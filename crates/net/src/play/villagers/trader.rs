@@ -122,7 +122,7 @@ impl PlayPlan {
             profession: if trader == TraderKind::Wandering {
                 "minecraft:wandering_trader".into()
             } else {
-                "minecraft:farmer".into()
+                "minecraft:none".into()
             },
             level: 1,
             xp: 0,
@@ -248,7 +248,7 @@ impl PlayPlan {
             last_job_check: 0,
             failed_job_pois: std::collections::HashMap::new(),
             custom_name: None,
-            persistent: trader == TraderKind::Villager,
+            persistent: false,
         };
         if let Some(nbt) = nbt {
             apply_villager_nbt(&mut v, nbt, |n| self.item_id(n), |i| self.max_stack(i));

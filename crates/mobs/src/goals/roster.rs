@@ -1112,14 +1112,12 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             ));
             return (Selector::new(goals), Selector::default());
         }
-        // Рыба, спрут и светящийся спрут: `FishSwimGoal` (
-        // `RandomSwimmingGoal(1.0, 40)`); без целей.
-        Species::Cod
-        | Species::Salmon
-        | Species::GlowSquid
-        | Species::Squid
-        | Species::TropicalFish
-        | Species::Pufferfish => {
+        // Спрут плывёт толчками, без навигации (`squid::think`).
+        Species::Squid | Species::GlowSquid => {
+            return (Selector::default(), Selector::default());
+        }
+        // Рыба: `FishSwimGoal` (`RandomSwimmingGoal(1.0, 40)`); без целей.
+        Species::Cod | Species::Salmon | Species::TropicalFish | Species::Pufferfish => {
             return (
                 Selector::new(vec![(
                     4,
@@ -1798,7 +1796,9 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         2,
                         Goal::FrogTongue {
                             target: None,
-                            time: 0,
+                            time: -1,
+                            wait: 0,
+                            left: 0,
                         },
                     ),
                     (

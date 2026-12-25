@@ -62,7 +62,7 @@ pub(super) fn setblock(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Some(_) => return usage("/setblock <x> <y> <z> <block> [destroy|keep|replace|strict]"),
     };
     if !ctx.plan.in_world(pos) {
-        return Outcome::Feedback(translate("argument.pos.outofbounds", Vec::new()));
+        return Outcome::Feedback(translate("argument.pos.outofworld", Vec::new()));
     }
     let before = ctx.plan.block_name_at(pos);
     if matches!(mode, SetMode::Keep) && before.as_deref().is_some_and(|n| !n.ends_with(":air")) {
@@ -170,7 +170,7 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         }
     };
     if !ctx.plan.in_world(from) || !ctx.plan.in_world(to) {
-        return Outcome::Feedback(translate("argument.pos.outofbounds", Vec::new()));
+        return Outcome::Feedback(translate("argument.pos.outofworld", Vec::new()));
     }
     let volume = (i64::from(to[0] - from[0]).abs() + 1)
         * (i64::from(to[1] - from[1]).abs() + 1)
@@ -239,7 +239,7 @@ pub(super) fn fillbiome(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return usage("/fillbiome <from> <to> <biome> [replace <filter>]");
     }
     if !ctx.plan.in_world(from) || !ctx.plan.in_world(to) {
-        return failed("argument.pos.outofbounds", Vec::new());
+        return failed("argument.pos.outofworld", Vec::new());
     }
     let volume = (i64::from(to[0] - from[0]).abs() + 1)
         * (i64::from(to[1] - from[1]).abs() + 1)
@@ -426,23 +426,6 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         (Some(_), _, _) => return usage("/summon <entity> [x] [y] [z]"),
         _ => call.position(ctx),
     };
-    // `minecraft:lightning_bolt` — не моб: она бьёт в точку и отдаёт разряд
-    // молниеотводу, если он рядом (`LightningBolt`).
-    if name == "minecraft:lightning_bolt" {
-        let at = [
-            coords[0].floor() as i32,
-            coords[1].floor() as i32,
-            coords[2].floor() as i32,
-        ];
-        let struck = ctx.plan.thunder_strike(at);
-        return Outcome::Feedback(translate(
-            "commands.summon.success",
-            vec![
-                json!({"translate": "entity.minecraft.lightning_bolt"}),
-                Value::from(format!("{} {} {}", struck[0], struck[1], struck[2])),
-            ],
-        ));
-    }
     // `/summon <entity> <pos> <nbt>`: NBT применяется после создания, как в
     // `SummonCommand.createEntity` (`finalizeSpawn` при этом не вызывается).
     let nbt = if input.rest().is_empty() {
@@ -491,10 +474,7 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     match spawned {
         Some(id) => Outcome::Feedback(translate(
             "commands.summon.success",
-            vec![
-                json!({"translate": format!("entity.{}", name.replace(':', "."))}),
-                Value::from(id),
-            ],
+            vec![ctx.plan.summoned_name(id, &name), Value::from(id)],
         )),
         None => Outcome::Feedback(translate("commands.summon.failed", Vec::new())),
     }
@@ -723,7 +703,7 @@ pub(super) fn clone(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             Outcome::Feedback(translate("argument.pos.unloaded", Vec::new()))
         }
         Err(CloneError::OutOfBounds) => {
-            Outcome::Feedback(translate("argument.pos.outofbounds", Vec::new()))
+            Outcome::Feedback(translate("argument.pos.outofworld", Vec::new()))
         }
         Err(CloneError::Failed | CloneError::BadDimension) => {
             Outcome::Feedback(translate("commands.clone.failed", Vec::new()))

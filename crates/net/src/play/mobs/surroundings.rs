@@ -438,7 +438,7 @@ impl PlayPlan {
             let Some(egg) = self.item_id(item) else {
                 continue;
             };
-            self.drop_item(pos, [0.0; 3], Stack::new(egg, 1), items::BLOCK_DELAY);
+            self.drop_item(pos, popped(), Stack::new(egg, 1), items::BLOCK_DELAY);
             self.play_sound(
                 None,
                 "minecraft:entity.chicken.egg",

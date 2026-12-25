@@ -52,6 +52,18 @@ fn stages(base: &str) -> [String; 4] {
     ]
 }
 
+/// Невощёная медь: её первая стадия (`getFirst`) и предыдущая
+/// (`getPrevious`; у чистой меди — `None`).
+pub fn copper_origin(name: &str) -> Option<(String, Option<String>)> {
+    COPPER_FAMILIES.iter().find_map(|base| {
+        let all = stages(base);
+        let at = all.iter().position(|s| s == name)?;
+        let before = at.checked_sub(1).map(|i| all[i].clone());
+        let [first, ..] = all;
+        Some((first, before))
+    })
+}
+
 #[derive(Debug, Clone)]
 enum Pred {
     /// `matching_blocks` / `matching_block_tag` со смещением.
@@ -419,6 +431,28 @@ pub fn pop_from_face(pos: [i32; 3], face: u8, r: [f64; 6]) -> ([f64; 3], [f64; 3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copper_origin_walks_back_by_one_stage() {
+        let of = |n: &str| copper_origin(&format!("minecraft:{n}"));
+        let some = |a: &str, b: &str| {
+            let full = |n: &str| format!("minecraft:{n}");
+            Some((full(a), Some(full(b))))
+        };
+        assert_eq!(
+            of("oxidized_copper"),
+            some("copper_block", "weathered_copper")
+        );
+        assert_eq!(
+            of("exposed_copper_door"),
+            some("copper_door", "copper_door")
+        );
+        assert_eq!(
+            of("copper_grate"),
+            Some(("minecraft:copper_grate".into(), None))
+        );
+        assert_eq!(of("waxed_copper_block"), None);
+    }
 
     #[test]
     fn copper_stage_names() {

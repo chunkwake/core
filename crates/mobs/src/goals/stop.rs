@@ -74,6 +74,7 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             if target.is_some() {
                 m.out.push(Out::FrogTongue(None));
             }
+            m.pose = crate::POSE_STANDING;
             *target = None;
         }
         Goal::SnifferDig {

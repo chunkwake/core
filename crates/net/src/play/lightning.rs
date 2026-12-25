@@ -2,13 +2,22 @@
 
 use super::*;
 
+/// `LightningBolt`.
+pub(super) struct Bolt {
+    pub(super) id: i32,
+    pub(super) pos: [f64; 3],
+    life: i32,
+    flashes: u32,
+    /// `visualOnly`: без урона и огня.
+    visual: bool,
+}
+
 #[own_unit]
 impl PlayPlan {
     /// `LightningBolt`: удар молнии по цели заклинания «Проводимость» и
     /// триггер `channeled_lightning` по всем задетым сущностям.
     pub(super) fn channel_lightning(&self, owner: Uuid, at: [i32; 3]) {
-        let pos = self.thunder_strike(at);
-        let center = [pos[0] as f64 + 0.5, pos[1] as f64, pos[2] as f64 + 0.5];
+        let center = self.strike_block(at);
         let inside = |p: [f64; 3]| {
             (p[0] - center[0]).abs() <= 3.0
                 && p[1] >= center[1] - 3.0
@@ -356,88 +365,190 @@ impl PlayPlan {
         })
     }
 
+    /// Природная молния: её перетягивает громоотвод поблизости
+    /// (`ServerLevel.findLightningTargetAround`).
     pub(crate) fn thunder_strike(&self, at: [i32; 3]) -> [i32; 3] {
-        self.strike_lightning_bolt(at).1
+        let target = self
+            .nearest_lightning_rod(at)
+            .map_or(at, |[x, y, z]| [x, y + 1, z]);
+        let [x, y, z] = target.map(f64::from);
+        self.add_lightning([x + 0.5, y, z + 0.5], false);
+        target
     }
 
-    /// `World.spawnEntity(LIGHTNING_BOLT)`: только вспышка/удар в точке.
+    /// Молния «Проводимости»: громоотвод она бьёт сверху, соседних не ищет.
+    pub(super) fn strike_block(&self, at: [i32; 3]) -> [f64; 3] {
+        let rod = self
+            .block(at)
+            .is_some_and(|s| crate::redstone::is_lightning_rod(self.state_name(s)));
+        let [x, y, z] = at.map(f64::from);
+        let pos = [x + 0.5, y + f64::from(u8::from(rod)), z + 0.5];
+        self.add_lightning(pos, false);
+        pos
+    }
+
+    /// `World.spawnEntity(LIGHTNING_BOLT)` и `/summon`: ровно в точке.
     pub(crate) fn summon_lightning(&self, pos: [f64; 3]) -> i32 {
-        self.strike_lightning_bolt([
-            pos[0].floor() as i32,
-            pos[1].floor() as i32,
-            pos[2].floor() as i32,
-        ])
-        .0
+        self.add_lightning(pos, false)
     }
 
     /// `SkeletonHorseTrapTriggerGoal`: `LightningBolt.setVisualOnly(true)` —
     /// молния видна и звучит, но не ранит, не поджигает и не бьёт мобов.
     pub(crate) fn summon_visual_lightning(&self, pos: [f64; 3]) -> i32 {
+        self.add_lightning(
+            [pos[0].floor() + 0.5, pos[1].floor(), pos[2].floor() + 0.5],
+            true,
+        )
+    }
+
+    /// Гром и удар клиент озвучивает сам (`LightningBolt.tick`).
+    pub(super) fn add_lightning(&self, pos: [f64; 3], visual: bool) -> i32 {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let pos = [pos[0].floor() + 0.5, pos[1].floor(), pos[2].floor() + 0.5];
-        self.sim().lightning.lock().unwrap().push((
+        self.sim().lightning.lock().unwrap().push(Bolt {
             id,
-            self.game_time.load(Ordering::Relaxed) + 2,
             pos,
-        ));
+            life: 2,
+            flashes: 1 + rand::random::<u32>() % 3,
+            visual,
+        });
         self.mark_work();
         if let Some(packets) = self.lightning_spawn(id) {
             let range = self.tracking_range(self.survival.lightning_entity_type);
             self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
         }
-        self.play_sound(
-            None,
-            "minecraft:entity.lightning_bolt.thunder",
-            3,
-            pos,
-            10_000.0,
-            0.8,
-        );
-        self.play_sound(
-            None,
-            "minecraft:entity.lightning_bolt.impact",
-            3,
-            pos,
-            2.0,
-            0.8,
-        );
         id
     }
 
-    pub(super) fn strike_lightning_bolt(&self, at: [i32; 3]) -> (i32, [i32; 3]) {
-        let target = self.lightning_strike(at).unwrap_or(at);
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let pos = [
-            target[0] as f64 + 0.5,
-            target[1] as f64,
-            target[2] as f64 + 0.5,
-        ];
-        self.sim().lightning.lock().unwrap().push((
-            id,
-            self.game_time.load(Ordering::Relaxed) + 2,
-            pos,
-        ));
-        self.mark_work();
-        if let Some(packets) = self.lightning_spawn(id) {
-            let range = self.tracking_range(self.survival.lightning_entity_type);
-            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+    /// `LightningBolt.tick`: бьёт два тика подряд и после каждой новой вспышки.
+    pub(super) fn tick_lightning(&self) {
+        // `(id, точка, первый тик, пожар, бьёт)`.
+        let mut acts = Vec::new();
+        let mut gone = Vec::new();
+        self.sim().lightning.lock().unwrap().retain_mut(|b| {
+            let first = b.life == 2;
+            let mut fire = first;
+            b.life -= 1;
+            if b.life < 0 {
+                if b.flashes == 0 {
+                    gone.push(b.id);
+                    return false;
+                }
+                if b.life < -((rand::random::<u32>() % 10) as i32) {
+                    b.flashes -= 1;
+                    b.life = 1;
+                    fire = true;
+                }
+            }
+            acts.push((
+                b.id,
+                b.pos,
+                first,
+                fire && !b.visual,
+                b.life >= 0 && !b.visual,
+            ));
+            true
+        });
+        for (id, pos, first, fire, hits) in acts {
+            let at = pos.map(|v| v.floor() as i32);
+            if first {
+                // `getStrikePosition`: блок под точкой удара.
+                let under = [pos[0], pos[1] - 1.0e-6, pos[2]].map(|v| v.floor() as i32);
+                self.lightning_rod_strike(under);
+                self.lightning_clean_copper(under);
+                self.emit_vibration(pos, "minecraft:lightning_strike");
+            }
+            if fire {
+                self.lightning_fire(
+                    at,
+                    if first && self.difficulty().id() >= 2 {
+                        4
+                    } else {
+                        0
+                    },
+                );
+            }
+            if hits {
+                self.lightning_players(pos);
+                self.lightning_mobs(pos, id);
+            }
         }
-        self.play_sound(
-            None,
-            "minecraft:entity.lightning_bolt.thunder",
-            3,
-            pos,
-            10_000.0,
-            0.8,
-        );
-        self.play_sound(
-            None,
-            "minecraft:entity.lightning_bolt.impact",
-            3,
-            pos,
-            2.0,
-            0.8,
-        );
+        if !gone.is_empty() {
+            self.hub.remove_tracked(&gone);
+        }
+    }
+
+    /// `clearCopperOnLightningStrike`: медь под ударом чистая, а от неё
+    /// 3–5 случайных дорожек снимают по стадии окисления.
+    fn lightning_clean_copper(&self, at: [i32; 3]) {
+        use crate::transform::copper_origin;
+        let Some(state) = self.block(at) else { return };
+        let origin = copper_origin(self.state_name(state));
+        let waxed = self.state_name(state).starts_with("minecraft:waxed_");
+        if origin.is_none() && !waxed {
+            return;
+        }
+        if let Some((first, Some(_))) = origin {
+            self.swap_copper(at, state, &first);
+        }
+        let below = |n: u32| (rand::random::<u32>() % n) as i32;
+        for _ in 0..below(3) + 3 {
+            let mut here = at;
+            for _ in 0..below(8) + 1 {
+                let step = (0..10).find_map(|_| {
+                    let p = here.map(|c| c + below(3) - 1);
+                    let state = self.block(p)?;
+                    let (_, before) = copper_origin(self.state_name(state))?;
+                    Some((p, state, before))
+                });
+                let Some((p, state, before)) = step else {
+                    break;
+                };
+                if let Some(before) = before {
+                    self.swap_copper(p, state, &before);
+                }
+                self.hub.send(
+                    None,
+                    play::level_event(self.ids.level_event, 3002, p, -1, false),
+                );
+                here = p;
+            }
+        }
+    }
+
+    /// Та же медь другой стадии: свойства переносятся (`withPropertiesOf`).
+    fn swap_copper(&self, at: [i32; 3], old: u32, name: &str) {
+        let Some(&fresh) = self.survival.block_defaults.get(name) else {
+            return;
+        };
+        let pl = &self.survival.placement;
+        let next = pl
+            .props(old)
+            .iter()
+            .fold(fresh, |s, (k, v)| pl.with_prop(s, k, v).unwrap_or(s));
+        if let Some(old) = self.set_block(at, next) {
+            self.wake(at, old);
+        }
+    }
+
+    /// `LightningBolt.spawnFire`: огонь в точке и `extra` попыток вокруг.
+    fn lightning_fire(&self, at: [i32; 3], extra: u32) {
+        if !self.fire_may_spread(at) {
+            return;
+        }
+        let step = || (rand::random::<u32>() % 3) as i32 - 1;
+        let around = (0..extra).map(|_| [at[0] + step(), at[1] + step(), at[2] + step()]);
+        for p in std::iter::once(at).chain(around) {
+            let air = self
+                .block(p)
+                .is_some_and(|s| self.state_name(s).ends_with("air"));
+            if air && !self.ignite_cancelled(p, "LIGHTNING", None, None) {
+                self.ignite_at(p, 0);
+            }
+        }
+    }
+
+    /// `ServerPlayer.thunderHit`: рамка молнии 6×9×6 (x±3, y−3…+9, z±3).
+    fn lightning_players(&self, pos: [f64; 3]) {
         let players: Vec<_> = self
             .hub
             .players
@@ -447,9 +558,8 @@ impl PlayPlan {
             .filter(|p| p.collects)
             .map(|p| (p.entry.uuid, p.pos))
             .collect();
-        // `LightningBolt`: AABB 6×9×6 от точки удара (x±3, y−3…+6, z±3).
         let lo = [pos[0] - 3.0, pos[1] - 3.0, pos[2] - 3.0];
-        let hi = [pos[0] + 3.0, pos[1] + 6.0, pos[2] + 3.0];
+        let hi = [pos[0] + 3.0, pos[1] + 9.0, pos[2] + 3.0];
         for (uuid, feet) in players {
             let plo = [feet[0] - 0.3, feet[1], feet[2] - 0.3];
             let phi = [feet[0] + 0.3, feet[1] + 1.8, feet[2] + 0.3];
@@ -466,26 +576,6 @@ impl PlayPlan {
                     ),
                 );
             }
-        }
-        self.lightning_mobs(pos, id);
-        if target == at && !self.ignite_cancelled(at, "LIGHTNING", None, None) {
-            self.ignite_at(at, 0);
-        }
-        (id, target)
-    }
-
-    pub(super) fn tick_lightning(&self) {
-        let now = self.game_time.load(Ordering::Relaxed);
-        let mut flashes = self.sim().lightning.lock().unwrap();
-        let expired: Vec<_> = flashes
-            .iter()
-            .filter(|(_, due, _)| *due <= now)
-            .map(|(id, _, _)| *id)
-            .collect();
-        flashes.retain(|(_, due, _)| *due > now);
-        drop(flashes);
-        if !expired.is_empty() {
-            self.hub.remove_tracked(&expired);
         }
     }
 
@@ -530,35 +620,6 @@ impl PlayPlan {
         self.wake_near(back);
         // Сам стержень тоже меняет слабый выход — соседи читают его.
         self.wake_near(pos);
-    }
-
-    /// Удар молнии в `pos`: если рядом (в радиусе 128) есть молниеотвод, он
-    /// принимает разряд (`LightningBolt` ищет стержень в своём радиусе).
-    ///
-    /// Возвращает позицию стержня, если разряд принят. Это и есть точка
-    /// входа для молнии: её вызывает тик грозы и команды/плагины.
-    pub fn lightning_strike(&self, pos: [i32; 3]) -> Option<[i32; 3]> {
-        let Some(rod) = self.nearest_lightning_rod(pos) else {
-            self.emit_vibration(
-                [
-                    pos[0] as f64 + 0.5,
-                    pos[1] as f64 + 0.5,
-                    pos[2] as f64 + 0.5,
-                ],
-                "minecraft:lightning_strike",
-            );
-            return None;
-        };
-        self.emit_vibration(
-            [
-                rod[0] as f64 + 0.5,
-                rod[1] as f64 + 0.5,
-                rod[2] as f64 + 0.5,
-            ],
-            "minecraft:lightning_strike",
-        );
-        self.lightning_rod_strike(rod);
-        Some(rod)
     }
 
     /// Ближайший молниеотвод в радиусе `LIGHTNING_ROD_RANGE`.

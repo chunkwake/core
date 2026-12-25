@@ -1744,37 +1744,33 @@ impl PlayPlan {
     /// по мобам и криперы, которых плагин не дал зарядить.
     pub(super) fn lightning_replies(
         &self,
-        bolt: i32,
         touches: impl Fn([f64; 3], (f64, f64)) -> bool,
-    ) -> (FxHashMap<i32, u32>, FxHashSet<i32>) {
-        let mut burns = FxHashMap::default();
+    ) -> FxHashSet<i32> {
         let mut uncharged = FxHashSet::default();
-        if !self.wants(Event::EntityCombust) && !self.wants(Event::CreeperPower) {
-            return (burns, uncharged);
+        if !self.wants(Event::CreeperPower) {
+            return uncharged;
         }
-        let near: Vec<(i32, Species)> = self
+        let near: Vec<i32> = self
             .sim()
             .mobs
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, e)| e.mob.alive() && touches(e.mob.pos, e.mob.size()))
-            .map(|(&id, e)| (id, e.mob.species))
+            .filter(|(_, e)| {
+                e.mob.species == Species::Creeper
+                    && !e.mob.powered
+                    && e.mob.alive()
+                    && touches(e.mob.pos, e.mob.size())
+            })
+            .map(|(&id, _)| id)
             .collect();
-        let by = self.object_token(bolt, "minecraft:lightning_bolt");
-        for (id, species) in near {
-            let token = mob_token(id, species);
-            // `Turtle`/`Pig.thunderHit` не поджигают.
-            if !matches!(species, Species::Turtle | Species::Pig) {
-                burns.insert(id, self.combust(&token, 160, &by).unwrap_or(0));
-            }
-            if species == Species::Creeper
-                && self.entity_cancelled(Event::CreeperPower, || format!("{token} LIGHTNING -"))
-            {
+        for id in near {
+            let token = mob_token(id, Species::Creeper);
+            if self.entity_cancelled(Event::CreeperPower, || format!("{token} LIGHTNING -")) {
                 uncharged.insert(id);
             }
         }
-        (burns, uncharged)
+        uncharged
     }
 
     /// Уже применённое лечение моба: отменить или заменить прибавку.

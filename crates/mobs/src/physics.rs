@@ -355,6 +355,25 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     if m.sulfur_filled() {
         return sulfur::travel_filled(m, forward, w);
     }
+    // `Squid.travel`: только перенос, скорость считает `squid::after_move`.
+    if matches!(m.species, Species::Squid | Species::GlowSquid) {
+        let (wd, h) = m.size();
+        let mut want = m.vel;
+        let stuck = std::mem::take(&mut m.stuck);
+        if stuck != [0.0; 3] {
+            want = std::array::from_fn(|i| want[i] * stuck[i]);
+            m.vel = [0.0; 3];
+        }
+        let got = collide_move(m.pos, wd / 2.0, h, want, m.on_ground, STEP, w);
+        m.pos = std::array::from_fn(|i| m.pos[i] + got[i]);
+        m.on_ground = want[1] < 0.0 && got[1] != want[1];
+        for i in 0..3 {
+            if (got[i] - want[i]).abs() > EPS {
+                m.vel[i] = 0.0;
+            }
+        }
+        return (got[0] - want[0]).abs() > EPS || (got[2] - want[2]).abs() > EPS;
+    }
     // `Bat.tick`: спящая прижата к потолку и не движется.
     if m.species == Species::Bat && m.bat_resting {
         m.vel = [0.0; 3];

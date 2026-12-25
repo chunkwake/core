@@ -288,7 +288,24 @@ impl PlayPlan {
             "minecraft:fireball" => thrown(T::LargeFireball),
             "minecraft:wind_charge" => thrown(T::WindCharge),
             "minecraft:shulker_bullet" => thrown(T::ShulkerBullet),
-            "minecraft:llama_spit" => thrown(T::LlamaSpit),
+            "minecraft:llama_spit" => thrown(T::LlamaSpit).map(|mut shot| {
+                shot.thrown = true;
+                shot
+            }),
+            "minecraft:dragon_fireball" => thrown(T::DragonFireball),
+            "minecraft:wither_skull" => thrown(T::WitherSkull).map(|mut shot| {
+                let blue = nbt.and_then(|n| n.get("dangerous"));
+                shot.dangerous = blue.and_then(entities::tag_num).unwrap_or(0.0) != 0.0;
+                shot
+            }),
+            "minecraft:evoker_fangs" => thrown(T::Fangs).map(|mut shot| {
+                let warmup = nbt.and_then(|n| n.get("Warmup"));
+                // Отрицательный остаток — уже показавшийся клык.
+                let left = warmup.and_then(entities::tag_num).unwrap_or(0.0) as i32;
+                shot.life = left.max(0) as u16;
+                shot.age = left.min(0).unsigned_abs() as _;
+                shot
+            }),
             "minecraft:firework_rocket" => Some(self.rocket_shot(pos, vel, nbt)),
             _ => None,
         }?;

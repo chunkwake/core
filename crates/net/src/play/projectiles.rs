@@ -251,7 +251,7 @@ impl PlayPlan {
             .hooks()
             .is_some_and(|h| h.listens(Event::ProjectileHit));
         let mut projectile_hits: Vec<ProjectileHit> = Vec::new();
-        let mut special_blocks: Vec<(ar::ThrownKind, [f64; 3], Option<Uuid>, i32)> = Vec::new();
+        let mut special_blocks: Vec<(ar::ThrownKind, [f64; 3], i32)> = Vec::new();
         // Взрывы с мощностью плагина (`Explosive.setYield`).
         let mut yields: HashMap<i32, (f32, bool)> = HashMap::new();
         let mut landed = Vec::new();
@@ -276,6 +276,7 @@ impl PlayPlan {
         // `EvokerFangs`: попадания клыков по игрокам и мобам в момент атаки.
         let mut fang_players: Vec<(Uuid, [f64; 3], i32, Option<Uuid>)> = Vec::new();
         let mut fang_mobs: Vec<(i32, [f64; 3], Option<Uuid>)> = Vec::new();
+        let mut fangs_up: Vec<i32> = Vec::new();
         // Вернувшиеся трезубцы: позиция для клиента и предмет для дропа.
         let mut trident_syncs: Vec<(i32, [f64; 3], [f64; 3])> = Vec::new();
         let mut trident_returns: Vec<(i32, Option<Stack>, [f64; 3], bool)> = Vec::new();
@@ -294,21 +295,24 @@ impl PlayPlan {
                     if !simulated.is_empty() && !simulated.contains(&chunk_of(a.pos)) {
                         continue;
                     }
-                    // `EvokerFangs.tick`: статичный клык ждёт warmup, бьёт
-                    // `magic` 6 и исчезает через ATTACK_DURATION (20 тиков).
+                    // `EvokerFangs.tick`: клык ждёт `Warmup`, на −1 показывается,
+                    // на −8 бьёт рамкой, раздутой на 0.2, на −23 исчезает.
                     if a.thrown_kind == Some(ar::ThrownKind::Fangs) {
                         a.age += 1;
-                        let warmup = u32::from(a.life).max(1);
-                        if a.age == warmup {
+                        let delay = i64::from(a.life) - a.age as i64;
+                        if delay == -1 {
+                            fangs_up.push(id);
+                        }
+                        if delay == -8 {
                             let pos = a.pos;
                             for (uuid, feet) in &alive {
                                 if a.owner == Some(*uuid) {
                                     continue;
                                 }
-                                if (feet[0] - pos[0]).abs() <= 0.7
-                                    && (feet[2] - pos[2]).abs() <= 0.7
-                                    && feet[1] >= pos[1] - 0.5
-                                    && feet[1] <= pos[1] + 1.2
+                                if (feet[0] - pos[0]).abs() < 0.45 + 0.3
+                                    && (feet[2] - pos[2]).abs() < 0.45 + 0.3
+                                    && feet[1] + 1.8 > pos[1]
+                                    && feet[1] < pos[1] + 0.8
                                 {
                                     fang_players.push((*uuid, pos, id, a.owner));
                                 }
@@ -317,17 +321,17 @@ impl PlayPlan {
                                 if a.owner.map(|u| u.as_u128()) == Some(*uuid) {
                                     continue;
                                 }
-                                let half = 0.7 + size.0 / 2.0;
-                                if (feet[0] - pos[0]).abs() <= half
-                                    && (feet[2] - pos[2]).abs() <= half
-                                    && feet[1] >= pos[1] - 0.5
-                                    && feet[1] <= pos[1] + 1.5 + size.1
+                                let half = 0.45 + size.0 / 2.0;
+                                if (feet[0] - pos[0]).abs() < half
+                                    && (feet[2] - pos[2]).abs() < half
+                                    && feet[1] + size.1 > pos[1]
+                                    && feet[1] < pos[1] + 0.8
                                 {
                                     fang_mobs.push((*mob_id, pos, a.owner));
                                 }
                             }
                         }
-                        if a.age >= warmup + 20 {
+                        if delay <= -23 {
                             gone.push(id);
                         }
                         continue;
@@ -535,7 +539,7 @@ impl PlayPlan {
                                 self.note_projectile_break(&mut fragile, a, w, cell, speed, id);
                                 if a.special() {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
-                                    special_blocks.push((kind, a.pos, a.owner, id));
+                                    special_blocks.push((kind, a.pos, id));
                                     if let Some(blast) = a.blast {
                                         yields.insert(id, blast);
                                     }
@@ -748,7 +752,7 @@ impl PlayPlan {
                 broken.retain(|b| !ids.contains(&b.0));
                 impacts.retain(|i| !ids.contains(&i.5));
                 special_hits.retain(|s| !ids.contains(&s.4));
-                special_blocks.retain(|s| !ids.contains(&s.3));
+                special_blocks.retain(|s| !ids.contains(&s.2));
                 target_hits.retain(|t| !ids.contains(&t.arrow));
                 fragile.retain(|hit| !ids.contains(&hit.0));
                 fire_blocks.retain(|hit| !ids.contains(&hit.0));
@@ -962,13 +966,14 @@ impl PlayPlan {
                 ar::ThrownKind::SmallFireball
                 | ar::ThrownKind::LargeFireball
                 | ar::ThrownKind::DragonFireball
+                | ar::ThrownKind::WitherSkull
                 | ar::ThrownKind::WindCharge
                 | ar::ThrownKind::ShulkerBullet
                 | ar::ThrownKind::LlamaSpit
                 | ar::ThrownKind::Fangs => {}
             }
         }
-        for (kind, pos, owner, id) in special_blocks {
+        for (kind, pos, id) in special_blocks {
             match kind {
                 ar::ThrownKind::SmallFireball => {
                     // `SmallFireball.onHitBlock`: огонь в соседней пустой клетке.
@@ -980,8 +985,11 @@ impl PlayPlan {
                 ar::ThrownKind::LargeFireball => {
                     self.explode_fireball(pos, yields.get(&id).copied());
                 }
-                ar::ThrownKind::WindCharge => self.wind_burst(pos, owner),
+                ar::ThrownKind::WindCharge => self.wind_burst(pos),
                 ar::ThrownKind::DragonFireball => self.dragon_fireball_hit(id, pos),
+                ar::ThrownKind::WitherSkull => {
+                    self.explode_skull(id, pos, yields.get(&id).copied());
+                }
                 _ => {}
             }
         }
@@ -1053,6 +1061,10 @@ impl PlayPlan {
                     ),
                 ]
             }));
+        for id in fangs_up {
+            self.hub
+                .send_about(id, inv::entity_event(self.ids.entity_event, id, 4));
+        }
         for (uuid, pos, id, owner) in fang_players {
             let blame = survival::Blame::owner(owner.map(|o| o.as_u128()))
                 .via(id, "minecraft:evoker_fangs");
@@ -1081,8 +1093,12 @@ impl PlayPlan {
                         && let Some(died) = crate::mobs::hurt(
                             &mut e.mob,
                             6.0,
-                            crate::mobs::Source::at(at, owner.map(|u| u.as_u128()))
-                                .kind("minecraft:indirect_magic"),
+                            if owner.is_some() {
+                                crate::mobs::Source::at(at, owner.map(|u| u.as_u128()))
+                                    .kind("minecraft:indirect_magic")
+                            } else {
+                                crate::mobs::Source::of("minecraft:magic")
+                            },
                             0.0,
                         )
                     {
@@ -1348,7 +1364,7 @@ impl PlayPlan {
                 match owner {
                     Some(owner) => self.channel_lightning(Uuid::from_u128(owner), pos),
                     None => {
-                        self.thunder_strike(pos);
+                        self.strike_block(pos);
                     }
                 }
             }

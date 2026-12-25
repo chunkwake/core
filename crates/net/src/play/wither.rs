@@ -15,22 +15,10 @@ const WITHER_HEALTH: f32 = 300.0;
 const DRAGON_HEALTH: f32 = 200.0;
 /// Дальность, на которой виден босс-бар.
 const BAR_RANGE: f64 = 48.0;
-/// Скорость черепа за тик.
-const SKULL_SPEED: f64 = 0.4;
-/// Предел жизни черепа (тиков).
-const SKULL_LIFE: i32 = 100;
-
 pub(crate) struct WitherBar {
     bar: Uuid,
     players: HashSet<Uuid>,
     progress: f32,
-}
-
-pub(crate) struct WitherSkull {
-    pos: [f64; 3],
-    vel: [f64; 3],
-    owner: u128,
-    life: i32,
 }
 
 #[own_unit]
@@ -39,7 +27,6 @@ impl PlayPlan {
     pub(super) fn tick_bosses(&self) {
         self.tick_wither_bars();
         self.tick_dragon_bars();
-        self.tick_wither_skulls();
     }
 
     /// Общий список живых боссов нужного вида.
@@ -188,182 +175,113 @@ impl PlayPlan {
             return;
         };
         let to = [feet[0], feet[1] + crate::mobs::PLAYER_SIZE.1 * 0.6, feet[2]];
-        self.spawn_wither_skull(eye, to, uuid);
-    }
-
-    fn spawn_wither_skull(&self, from: [f64; 3], to: [f64; 3], owner: u128) {
         let Some(&ty) = self.survival.entity_types.get("minecraft:wither_skull") else {
             return;
         };
-        let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
-        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
-        let vel = [
-            d[0] / len * SKULL_SPEED,
-            d[1] / len * SKULL_SPEED,
-            d[2] / len * SKULL_SPEED,
-        ];
-        let (yaw, pitch) = crate::arrows::rotation(vel);
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let uuid = Uuid::from_u128(rand::random());
+        let d: [f64; 3] = std::array::from_fn(|i| to[i] - eye[i]);
+        let len = d.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-6);
+        let kind = crate::arrows::ThrownKind::WitherSkull;
+        let mut skull =
+            self.thrown_shot(eye, d.map(|v| v / len * crate::arrows::ACCEL), kind, None);
+        skull.owner = Some(Uuid::from_u128(uuid));
+        self.launch(ty, skull);
         self.hub.send(
             None,
-            play::add_entity_moving(self.ids.add_entity, id, uuid, ty, from, vel, yaw, pitch, 0),
-        );
-        self.sim().wither_skulls.lock().unwrap().insert(
-            id,
-            WitherSkull {
-                pos: from,
-                vel,
-                owner,
-                life: 0,
-            },
+            play::level_event(
+                self.ids.level_event,
+                1024,
+                eye.map(|c| c.floor() as i32),
+                0,
+                false,
+            ),
         );
     }
 
-    fn tick_wither_skulls(&self) {
-        // Черепов нет — нечего двигать: снимки игроков и всех мобов ниже
-        // нужны только им, а строились каждый тик.
-        if self.sim().wither_skulls.lock().unwrap().is_empty() {
-            return;
-        }
-        let dim = self.active_dim();
-        let players: Vec<(Uuid, [f64; 3])> = self
-            .live
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, l)| l.dimension == dim && l.health > 0.0)
-            .map(|(&uuid, l)| (uuid, l.pos))
-            .collect();
-        let mobs: Vec<(u128, [f64; 3], (f64, f64))> = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| e.mob.alive())
-            .map(|e| (e.mob.uuid, e.mob.pos, e.mob.size()))
-            .collect();
-        let ids: Vec<i32> = self
-            .sim()
-            .wither_skulls
-            .lock()
-            .unwrap()
-            .keys()
-            .copied()
-            .collect();
-        let mut packets: Vec<Vec<u8>> = Vec::new();
-        let mut blasts: Vec<[f64; 3]> = Vec::new();
-        let mut hits: Vec<(Uuid, [f64; 3], survival::Blame)> = Vec::new();
-        let mut mob_hits: Vec<(u128, [f64; 3], u128, i32)> = Vec::new();
-        for id in ids {
-            let (pos, vel, owner, life) = {
-                let map = self.sim().wither_skulls.lock().unwrap();
-                let Some(s) = map.get(&id) else { continue };
-                (s.pos, s.vel, s.owner, s.life)
-            };
-            let next = [pos[0] + vel[0], pos[1] + vel[1], pos[2] + vel[2]];
-            let block = [
-                next[0].floor() as i32,
-                next[1].floor() as i32,
-                next[2].floor() as i32,
-            ];
-            let solid = self.block(block).is_some_and(|s| {
-                crate::fluids::state_fluid(&self.survival.placement, s).is_none()
-                    && !chunkwake_world::has_flag(s, chunkwake_world::flags::AIR)
-            });
-            let player = players.iter().find(|(_, p)| {
-                (next[0] - p[0]).abs() <= 0.4
-                    && next[1] >= p[1]
-                    && next[1] <= p[1] + crate::mobs::PLAYER_SIZE.1
-                    && (next[2] - p[2]).abs() <= 0.4
-            });
-            let mob = mobs.iter().find(|(uuid, p, size)| {
-                *uuid != owner
-                    && (next[0] - p[0]).abs() <= size.0 / 2.0
-                    && next[1] >= p[1]
-                    && next[1] <= p[1] + size.1
-                    && (next[2] - p[2]).abs() <= size.0 / 2.0
-            });
-            if solid || player.is_some() || mob.is_some() || life >= SKULL_LIFE {
-                self.sim().wither_skulls.lock().unwrap().remove(&id);
-                packets.push(play::remove_entities(self.ids.remove_entities, &[id]));
-                if let Some((uuid, _)) = player {
-                    let blame = survival::Blame::by(owner).via(id, "minecraft:wither_skull");
-                    hits.push((*uuid, next, blame));
-                }
-                if let Some((uuid, _, _)) = mob {
-                    mob_hits.push((*uuid, next, owner, id));
-                }
-                if solid || player.is_some() || mob.is_some() {
-                    blasts.push(next);
-                }
-                continue;
-            }
-            {
-                let mut map = self.sim().wither_skulls.lock().unwrap();
-                if let Some(s) = map.get_mut(&id) {
-                    s.pos = next;
-                    s.vel = [vel[0] * 0.95, vel[1] * 0.95, vel[2] * 0.95];
-                    s.life += 1;
-                }
-            }
-            let (yaw, pitch) = crate::arrows::rotation(vel);
-            packets.push(play::teleport_entity(
-                self.ids.teleport_entity,
-                id,
-                next,
-                yaw,
-                pitch,
-                false,
-            ));
-        }
-        for packet in packets {
-            self.hub.send(None, packet);
-        }
-        for (uuid, at, blame) in hits {
+    /// `WitherSkull.onHitEntity`: 8 урона от визера (убил — лечится на 5),
+    /// без хозяина 5 магией; выжившему — иссушение II по сложности.
+    pub(super) fn wither_skull_hit(
+        &self,
+        target: u128,
+        player: Option<Uuid>,
+        owner: Option<Uuid>,
+        from: impl Fn([f64; 3]) -> [f64; 3],
+        blame: survival::Blame,
+    ) {
+        let kind = if owner.is_some() {
+            "minecraft:wither_skull"
+        } else {
+            "minecraft:magic"
+        };
+        let amount = if owner.is_some() { 8.0 } else { 5.0 };
+        let ticks = match self.difficulty().id() {
+            2 => 200,
+            3 => 800,
+            _ => 0,
+        };
+        let wither = self
+            .survival
+            .effects
+            .get("minecraft:wither")
+            .filter(|_| ticks > 0)
+            .map(|&id| crate::survival::Effect::plain(id, 1, ticks));
+        if let Some(uuid) = player {
             self.push_control(
                 uuid,
-                Control::Hurt(
-                    8.0,
-                    Cause::Typed("minecraft:wither_skull"),
-                    Some(at),
-                    0.0,
-                    0,
-                    blame,
-                ),
+                Control::Hurt(amount, Cause::Typed(kind), None, 0.0, 0, blame),
             );
+            if let Some(effect) = wither {
+                self.push_control(
+                    uuid,
+                    Control::Effect {
+                        effect,
+                        force: false,
+                        command: false,
+                    },
+                );
+            }
+            return;
         }
-        let mut roses: Vec<[f64; 3]> = Vec::new();
-        if !mob_hits.is_empty() {
+        let mut struck = None;
+        let mut rose = None;
+        {
             let mut mobs = self.sim().mobs.lock().unwrap();
-            let withers: HashSet<u128> = mobs
-                .values()
-                .filter(|e| e.mob.species == crate::mobs::Species::Wither)
-                .map(|e| e.mob.uuid)
-                .collect();
-            for (uuid, at, owner, skull) in mob_hits {
-                if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == uuid) {
-                    let died = crate::mobs::hurt(
-                        &mut e.mob,
-                        8.0,
-                        crate::mobs::Source::at(at, Some(owner))
-                            .kind("minecraft:wither_skull")
-                            .via(Some((skull, "minecraft:wither_skull"))),
-                        0.0,
-                    )
-                    .is_some_and(|dead| dead);
-                    // `LivingEntity.createWitherRose`: гибель от визера.
-                    if died && withers.contains(&owner) {
-                        roses.push(e.mob.pos);
+            if let Some((&id, e)) = mobs.iter_mut().find(|(_, e)| e.mob.uuid == target) {
+                let source = match owner {
+                    Some(o) => crate::mobs::Source::at(from(e.mob.pos), Some(o.as_u128()))
+                        .kind(kind)
+                        .via(blame.direct),
+                    None => crate::mobs::Source::of(kind),
+                };
+                if let Some(died) = crate::mobs::hurt(&mut e.mob, amount, source, 0.4f32.into()) {
+                    struck = Some((id, died));
+                    if died {
+                        rose = Some(e.mob.pos);
+                    } else if let Some(effect) = wither {
+                        e.mob.add_effect(effect);
                     }
                 }
             }
+            let boss = owner.and_then(|o| mobs.values_mut().find(|e| e.mob.uuid == o.as_u128()));
+            match boss {
+                Some(e) if rose.is_some() => {
+                    e.mob.health = (e.mob.health + 5.0).min(e.mob.max_health());
+                    if e.mob.species != crate::mobs::Species::Wither {
+                        rose = None;
+                    }
+                }
+                _ => rose = None,
+            }
         }
-        for at in blasts {
-            self.explode_mob(at, 1.0, "minecraft:wither_skull");
+        if let Some((id, died)) = struck {
+            self.hub
+                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            if died {
+                self.hub
+                    .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));
+            }
+            self.refresh_mob(id);
         }
-        for at in roses {
+        if let Some(at) = rose {
             self.create_wither_rose(at);
         }
     }

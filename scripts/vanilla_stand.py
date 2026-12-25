@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import zlib
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -291,8 +292,12 @@ class Server:
 
 # --- Сравнение ---------------------------------------------------------------
 
-def is_format(kind, vanilla, ours):
-    """Разница записи, а не поведения: нет ключа, иначе хранится расписание."""
+def is_format(kind, path, vanilla, ours):
+    """Разница записи, а не поведения: нет ключа, иначе хранится расписание.
+
+    Сущность без `Health` — уже поведение: её урон остался бы незамеченным."""
+    if path.endswith(' Health'):
+        return False
     return kind == 'тики' or kind != 'блок' and (vanilla is None or ours is None)
 
 
@@ -368,7 +373,8 @@ def compare(vanilla, ours):
                 out.append((kind, str(at), x or empty, y or empty))
     a, b = vanilla[3], ours[3]
     if [e['id'] for e in a] != [e['id'] for e in b]:
-        out.append(('сущности', 'состав', [e['id'] for e in a], [e['id'] for e in b]))
+        x, y = (Counter(e['id'] for e in side) for side in (a, b))
+        out.append(('сущности', 'лишние', sorted((x - y).elements()), sorted((y - x).elements())))
     else:
         for i, (x, y) in enumerate(zip(a, b)):
             if resting(x) and resting(y) and close(x, y):
@@ -426,6 +432,7 @@ def main():
     p.add_argument('--out', type=Path, help='полный отчёт в JSON')
     p.add_argument('--limit', type=int, default=6, help='строк отличий на сценарий')
     p.add_argument('--format', action='store_true', help='показать разницу записи NBT и расписания')
+    p.add_argument('--all', action='store_true', help='не останавливаться на первом отличии: каждое поле и тик, где оно разошлось')
     p.add_argument('--zero', action='store_true', help='сравнивать и до первого тика')
     p.add_argument('--work', type=Path, help='каталог серверов; без него временный')
     args = p.parse_args()
@@ -518,23 +525,27 @@ def run(servers, scenarios, args):
 
     # `final`: случайные тики, сравнивается только конец — его ждёт второй проход.
     length = [0 if s.get('final') else min(args.ticks or 10 ** 6, s.get('ticks', 40)) for s in scenarios]
-    first, form = {}, {}
+    first, form, every = {}, {}, {}
     for tick in range(max(length) + 1):
         if tick:
             both(Server.step)
         issue(tick)
         a, b = both(Server.snapshot)
         for i in range(len(scenarios)):
-            if tick <= length[i] and i not in first and not scenarios[i].get('final'):
+            if tick <= length[i] and (args.all or i not in first) and not scenarios[i].get('final'):
                 diff = check(scenarios[i], a, b, i)
-                rough = [d for d in diff if is_format(d[0], d[2], d[3])]
+                rough = [d for d in diff if is_format(*d)]
                 for d in rough:
                     form.setdefault(i, {}).setdefault((d[0], re.sub(r'^\S+#\d+ |^\(.*?\) ?|\[\d+\]', '', d[1])), (tick, *d))
                 # Нулевой тик — мир до первого шага: события блоков (поршни)
                 # ваниль при заморозке откладывает до него.
                 diff = [d for d in diff if d not in rough]
-                if diff and (tick or args.zero):
+                if diff and i not in first and (tick or args.zero):
                     first[i] = (tick, diff)
+                if args.all and i in first:
+                    fields = every.setdefault(i, {})
+                    for d in diff:
+                        fields.setdefault(d[:2], (d[0], f'{d[1]} @{tick}', *d[2:]))
     late = [i for i, s in enumerate(scenarios) if s.get('final')]
     if late:
         issue(0, True)
@@ -544,8 +555,10 @@ def run(servers, scenarios, args):
             both(Server.step)
         a, b = both(Server.snapshot)
         for i in late:
-            if diff := [d for d in check(scenarios[i], a, b, i) if not is_format(d[0], d[2], d[3])]:
+            if diff := [d for d in check(scenarios[i], a, b, i) if not is_format(*d)]:
                 first[i] = (ticks, diff)
+    for i, fields in every.items():
+        first[i] = (first[i][0], list(fields.values()))
     known, formats = 0, {}
     report = []
     for found in form.values():

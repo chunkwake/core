@@ -46,13 +46,9 @@ pub(super) fn structure_entity_chunk(nbt: &Compound) -> Option<(i32, i32)> {
     Some((x >> 4, z >> 4))
 }
 
-pub(super) fn jockey_pair(mount: Species, rider: &Mob) -> bool {
-    match mount {
-        Species::ZombieNautilus => rider.species == Species::Drowned,
-        Species::CamelHusk => matches!(rider.species, Species::Husk | Species::Parched),
-        Species::Chicken => rider.species.is_zombie_like() && rider.is_baby(),
-        _ => false,
-    }
+/// `Entity.getMaxPassengers`: на верблюдах два места, на прочих мобах одно.
+pub(super) fn mob_seats(mount: Species) -> usize {
+    1 + usize::from(matches!(mount, Species::Camel | Species::CamelHusk))
 }
 
 pub(super) fn saved_jockeys(
@@ -64,16 +60,13 @@ pub(super) fn saved_jockeys(
     let Some(list) = nbt.get("Passengers").and_then(Tag::as_list) else {
         return Vec::new();
     };
-    let capacity = if mount == Species::CamelHusk { 2 } else { 1 };
     list.iter()
-        .take(if capacity == 1 { 1 } else { list.len() })
         .filter_map(|item| {
             let tag = item.as_compound()?;
             let rider = decode(tag)?;
-            (jockey_pair(mount, &rider) && register(rider.uuid))
-                .then(|| MobEntry::saved(rider, tag))
+            register(rider.uuid).then(|| MobEntry::saved(rider, tag))
         })
-        .take(capacity)
+        .take(mob_seats(mount))
         .collect()
 }
 
@@ -196,25 +189,7 @@ pub(super) fn read_nautilus(m: &mut Mob, nbt: &Compound) {
                 _ => {}
             }
         }
-    } else if m.species == Species::Nautilus
-        && let Some(air) = nbt.get("Air").and_then(Tag::as_i64)
-    {
-        m.nautilus_air = air.clamp(-20, 300) as i32;
     }
-}
-
-/// `Nautilus.handleAirSupply`: сухость бьёт раз в 20 тиков после запаса воздуха.
-pub(super) fn nautilus_dry_out(m: &mut Mob, water: bool) -> bool {
-    if water {
-        m.nautilus_air = crate::environment::MAX_AIR;
-    } else {
-        m.nautilus_air -= 1;
-        if m.nautilus_air <= -20 {
-            m.nautilus_air = 0;
-            return true;
-        }
-    }
-    false
 }
 
 /// Группа спавна: вид, вес, минимум и максимум.
@@ -318,8 +293,15 @@ pub(super) fn zombie_reaches_chicken(
     zx.0 < cx.1 && zx.1 > cx.0 && zy.0 < cy.1 && zy.1 > cy.0 && zz.0 < cz.1 && zz.1 > cz.0
 }
 
-/// `Mob.getEquipmentSlotForItem`: слот для поднятого предмета.
-pub(super) fn pickup_slot(equip: Option<&str>, attack: f32) -> Option<usize> {
+/// Скорость предмета из `Entity.spawnAtLocation` (конструктор `ItemEntity`).
+pub(super) fn popped() -> [f64; 3] {
+    let drift = || rand::random::<f64>() * 0.2 - 0.1;
+    [drift(), 0.2, drift()]
+}
+
+/// `Mob.getEquipmentSlotForItem`: слот для поднятого предмета; без
+/// `equippable` это рука, конская броня и сёдла мобу не лезут.
+pub(super) fn pickup_slot(equip: Option<&str>) -> Option<usize> {
     // Индексы — позиции `EQUIPMENT_SLOTS`, а не сетевые id: 0 mainhand,
     // 1 offhand, 2 feet, 3 legs, 4 chest, 5 head.
     match equip {
@@ -328,25 +310,48 @@ pub(super) fn pickup_slot(equip: Option<&str>, attack: f32) -> Option<usize> {
         Some("legs") => Some(3),
         Some("feet") => Some(2),
         Some("offhand") => Some(1),
-        Some("mainhand") => Some(0),
-        _ if attack > 1.0 => Some(0),
-        _ => None,
+        Some("mainhand") | None => Some(0),
+        Some(_) => None,
     }
 }
 
-/// `Mob.isBetterEquipment`: броня по armor/toughness, оружие по урону.
-pub(super) fn pickup_better(
-    slot: usize,
-    new: (f32, f32, f32),
-    old: Option<(f32, f32, f32)>,
-) -> bool {
+/// Чем поднятый предмет сравнивается с надетым (`Mob.canReplaceCurrentItem`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Gear {
+    /// `#…_preferred_weapons` вида.
+    pub preferred: bool,
+    pub attack: f32,
+    pub armor: f32,
+    pub toughness: f32,
+    pub enchantments: usize,
+    pub damage: i32,
+    pub named: bool,
+    /// Проклятие несъёмности.
+    pub bound: bool,
+}
+
+/// `Mob.canReplaceCurrentItem`: в руке — любимое оружие и урон, на теле —
+/// броня и её твёрдость, при равенстве `canReplaceEqualItem`.
+pub(super) fn pickup_better(slot: usize, new: Gear, old: Option<Gear>) -> bool {
     let Some(old) = old else {
         return true;
     };
-    if slot == 0 {
-        new.0 > old.0
+    let equal = if new.enchantments != old.enchantments {
+        new.enchantments > old.enchantments
+    } else if new.damage != old.damage {
+        new.damage < old.damage
     } else {
-        (new.1, new.2) > (old.1, old.2)
+        new.named && !old.named
+    };
+    match slot {
+        0 if new.preferred != old.preferred => new.preferred,
+        0 if new.attack != old.attack => new.attack > old.attack,
+        0 => equal,
+        1 => false,
+        _ if old.bound => false,
+        _ if new.armor != old.armor => new.armor > old.armor,
+        _ if new.toughness != old.toughness => new.toughness > old.toughness,
+        _ => equal,
     }
 }
 
@@ -1201,9 +1206,12 @@ impl MobMeta {
                     out.push((23, Meta::Byte(self.panda_flags)));
                 }
             }
-            // `Frog`: вариант (18, FROG_VARIANT/29) и цель языка
+            // `Frog`: вариант (18, FROG_VARIANT/27) и цель языка
             // (19, OPTIONAL_UNSIGNED_INT/19: 0 — нет, иначе id+1).
             Species::Frog => {
+                if old.is_none_or(|m| m.pose != self.pose) {
+                    out.push((6, Meta::Pose(self.pose)));
+                }
                 if old.is_none_or(|m| m.frog_variant != self.frog_variant) {
                     out.push((18, Meta::FrogVariant(self.frog_variant)));
                 }
@@ -1415,6 +1423,7 @@ impl MobEntry {
             .iter()
             .map(|fx| (fx.id, fx.amplifier, fx.flags()))
             .collect();
+        let max_air = mob.species.max_air();
         Self {
             meta: MobMeta::of(&mob),
             sent: play::quantize(mob.pos),
@@ -1426,7 +1435,11 @@ impl MobEntry {
             killer_damage: None,
             charged_creeper_kill: false,
             spawn_reason: None,
-            environment: Default::default(),
+            environment: crate::environment::State {
+                air: max_air,
+                max_air,
+                ..Default::default()
+            },
             seen: None,
             trigger: false,
             vehicle: None,

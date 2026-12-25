@@ -48,7 +48,9 @@ impl PlayPlan {
                 m.vindicator_johnny = true;
             }
         }
-        if let Some(Tag::Byte(baby)) = nbt.get("IsBaby") {
+        if m.species.has_baby_flag()
+            && let Some(Tag::Byte(baby)) = nbt.get("IsBaby")
+        {
             m.age = if *baby != 0 { mb::BABY_AGE } else { 0 };
         }
         if let Some(age) = nbt.get("Age").and_then(Tag::as_i64) {

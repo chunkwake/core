@@ -27,14 +27,6 @@ pub(super) fn in_splash_box(potion: [f64; 3], feet: [f64; 3], (width, height): (
         && feet[1] + height > potion[1] - 2.0
 }
 
-/// `LivingEntity.isSensitiveToWater`.
-pub(super) fn water_sensitive(species: Species) -> bool {
-    matches!(
-        species,
-        Species::Blaze | Species::Enderman | Species::SnowGolem | Species::Strider
-    )
-}
-
 /// `Shulker.hitByShulkerBullet`: чем больше шалкеров рядом, тем реже копия.
 pub(super) fn shulker_splits(near: usize, roll: f32) -> bool {
     roll >= (near as f32 - 1.0) / 5.0
@@ -104,7 +96,7 @@ impl PlayPlan {
                 wet.rehydrate.push(token.clone());
             }
             if near(m.pos) < SPLASH_SQ {
-                if water_sensitive(m.species) {
+                if m.species.sensitive_to_water() {
                     wet.hurt.push(token.clone());
                 }
                 if e.environment.burning > 0 {
@@ -666,8 +658,8 @@ mod tests {
         assert!(in_splash_box([0.0, 64.0, 0.0], [3.9, 64.0, 0.0], size));
         assert!(!in_splash_box([0.0, 64.0, 0.0], [4.5, 64.0, 0.0], size));
         assert!(!in_splash_box([0.0, 64.0, 0.0], [0.0, 67.0, 0.0], size));
-        assert!(water_sensitive(Species::Blaze) && water_sensitive(Species::Strider));
-        assert!(!water_sensitive(Species::Zombie));
+        assert!(Species::Blaze.sensitive_to_water() && Species::Strider.sensitive_to_water());
+        assert!(!Species::Zombie.sensitive_to_water());
     }
 
     #[test]

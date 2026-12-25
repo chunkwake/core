@@ -271,6 +271,10 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         return;
     }
     let water = in_water(m, w);
+    if matches!(m.species, Species::Squid | Species::GlowSquid) {
+        squid::think(m, w, s, water);
+        return;
+    }
     let walk = walker(m, w, s.difficulty, water);
     if let Some((to, speed)) = m.nav.tick(w, &walk, m.follow_range()) {
         m.move_ctl.set_wanted(to, speed);
@@ -291,19 +295,22 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
 }
 
+/// `Mob.aiStep`: рамка моба, раздутая на 1 блок по XZ, задевает предмет.
+fn in_pickup_reach(m: &Mob, i: &GroundItem) -> bool {
+    let (w, h) = m.size();
+    let range = 1.0 + w / 2.0 + 0.125;
+    i.pickup_delay == 0
+        && (i.pos[0] - m.pos[0]).abs() < range
+        && (i.pos[2] - m.pos[2]).abs() < range
+        && i.pos[1] + 0.25 > m.pos[1]
+        && i.pos[1] < m.pos[1] + h
+}
+
 /// `Mob.aiStep`: ближайший предмет в рамке, раздутой на 1 блок по XZ.
 pub(super) fn pickup_near(m: &Mob, items: &[GroundItem]) -> Option<GroundItem> {
-    let (w, h) = m.size();
-    let range = 1.0 + w / 2.0;
     items
         .iter()
-        .filter(|i| {
-            i.pickup_delay == 0
-                && (i.pos[0] - m.pos[0]).abs() <= range
-                && (i.pos[2] - m.pos[2]).abs() <= range
-                && i.pos[1] >= m.pos[1] - 0.1
-                && i.pos[1] <= m.pos[1] + h + 0.1
-        })
+        .filter(|i| in_pickup_reach(m, i))
         .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
         .copied()
 }
@@ -311,16 +318,29 @@ pub(super) fn pickup_near(m: &Mob, items: &[GroundItem]) -> Option<GroundItem> {
 pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     if m.death_time > 0 {
         // Убитый до своего тика начинает отсчёт с этого же тика.
-        if !std::mem::take(&mut m.just_died) {
+        if m.just_died > 0 {
+            m.just_died -= 1;
+        } else {
             m.death_time += 1;
+        }
+        // `Endermite.aiStep` считает срок и у мёртвого.
+        if m.species == Species::Endermite && !m.persistent {
+            m.endermite_life = m.endermite_life.saturating_add(1);
         }
         m.xxa = 0.0;
         if m.species == Species::EnderDragon {
             // `EnderDragon.tickDeath`: 200 тиков частиц и опыта, без движения.
             return m.death_time >= DRAGON_DEATH_TICKS;
         }
+        // `Tadpole.aiStep` растит и мёртвого.
+        if m.species == Species::Tadpole && !m.age_locked {
+            m.age += 1;
+        }
         if !m.no_ai {
             let _ = travel(m, 0.0, w);
+        }
+        if matches!(m.species, Species::Squid | Species::GlowSquid) {
+            squid::after_move(m, w);
         }
         return m.death_time >= DEATH_TICKS;
     }
@@ -395,7 +415,8 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         // (золотой одуванчик) замораживает возраст совсем.
         if !matches!(m.species, Species::SkeletonHorse | Species::ZombieHorse) && !m.age_locked {
             let old_age = m.age;
-            if m.age < 0 {
+            // Головастик растёт от нуля вверх (`Tadpole.age`).
+            if m.age < 0 || m.species == Species::Tadpole {
                 m.age += 1;
             } else if m.age > 0 {
                 m.age -= 1;
@@ -407,7 +428,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
                 m.out.push(goals::Out::TurtleGrow);
             }
         }
-        if m.species == Species::Tadpole && !m.age_locked && m.age >= 0 {
+        if m.species == Species::Tadpole && !m.age_locked && m.age >= 24000 {
             m.out.push(goals::Out::TadpoleGrow);
         }
         m.love = (m.love - 1).max(0);
@@ -430,7 +451,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.age_lock_particle_timer -= 1;
     }
     // `Fox.SleepGoal`: днём под укрытием и без игроков рядом лиса спит.
-    if m.species == Species::Fox {
+    if m.species == Species::Fox && !m.no_ai {
         let (_, h) = m.size();
         let above = [
             m.pos[0].floor() as i32,
@@ -462,12 +483,12 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             m.discard = true;
         }
     }
-    // `SkeletonHorse.aiStep`: ловушка живёт 18000 тиков без имени/поводка.
+    // `SkeletonHorse.aiStep`: `trapTime++ >= 18000`, без имени и поводка.
     if m.species == Species::SkeletonHorse && m.skeleton_trap && !m.persistent {
-        m.skeleton_trap_time = m.skeleton_trap_time.saturating_add(1);
         if m.skeleton_trap_time >= 18000 {
             m.discard = true;
         }
+        m.skeleton_trap_time = m.skeleton_trap_time.saturating_add(1);
     }
     // `SkeletonTrapGoal.canUse`: игрок в 10 блоках снимает ловушку.
     if m.species == Species::SkeletonHorse
@@ -519,11 +540,6 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     // `applyInput`: ход затухает до ИИ (`WAIT` гасит только `zza`).
     m.xxa = f64::from(m.xxa as f32 * 0.98);
     m.zza = f64::from(m.zza as f32 * 0.98);
-    // `LivingEntity.aiStep` → `isSensitiveToWater`: страйдер получает 1 урон
-    // за тик в воде/под дождём.
-    if m.species == Species::Strider && m.alive() && in_water(m, w) {
-        let _ = hurt(m, 1.0, Source::of("minecraft:drown"), 0.0);
-    }
     if m.species == Species::Axolotl {
         axolotl_tick(m, w);
     }
@@ -593,6 +609,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     }
     // `LivingEntity.aiStep`: без `isEffectiveAi` нет и `travel` — моба не
     // двигают ни гравитация, ни удар, а набранная скорость не гаснет.
+    let old_y = m.pos[1];
     let blocked = if m.no_ai && !m.ridden {
         m.horizontal_collision
     } else {
@@ -600,7 +617,11 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     };
     m.horizontal_collision = blocked;
     if m.species == Species::Strider {
-        strider_float(m, w);
+        strider_float(m, w, old_y);
+    }
+    // `Squid.aiStep`: и без ИИ тоже.
+    if matches!(m.species, Species::Squid | Species::GlowSquid) {
+        squid::after_move(m, w);
     }
     m.jump = false;
     // `Spider.tick`: лезет, пока упёрся.
@@ -621,12 +642,13 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             m.out.push(Out::Pickup { item: i.id });
         }
     } else if m.species != Species::SulfurCube && m.can_pick_up_loot && m.alive() {
-        m.pickup_cooldown = m.pickup_cooldown.saturating_sub(1);
-        if m.pickup_cooldown == 0
-            && let Some(item) = pickup_near(m, s.items)
-        {
-            m.out.push(Out::Pickup { item: item.id });
-            m.pickup_cooldown = 10;
+        // Все предметы вокруг и каждый тик: годность решает `wantsToPickUp`.
+        if s.mob_griefing {
+            for item in s.items {
+                if in_pickup_reach(m, item) {
+                    m.out.push(Out::Pickup { item: item.id });
+                }
+            }
         }
     }
     // `playerTouch` идёт со стороны игрока, а не из целей куба: NoAI не глушит ожог.

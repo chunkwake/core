@@ -19,7 +19,8 @@ pub(super) fn pack_living(
             && e.mob.alive()
             && mobs
                 .get(&v)
-                .is_some_and(|mount| mount.mob.alive() && jockey_pair(mount.mob.species, &e.mob))
+                // Третий этаж пишется отдельно: `Passengers` здесь в один уровень.
+                .is_some_and(|mount| mount.mob.alive() && mount.vehicle.is_none())
         {
             riders.entry(v).or_default().push(id);
         }
@@ -48,7 +49,17 @@ pub(super) fn pack_living(
                 Tag::List(
                     passengers
                         .iter()
-                        .map(|rid| Tag::Compound(save(&mobs[rid])))
+                        .map(|rid| {
+                            let mut rider = save(&mobs[rid]);
+                            // `Entity.saveWithoutId`: x и z — от скакуна.
+                            if let Some(Tag::List(pos)) = rider.get_mut("Pos")
+                                && let [x, _, z] = &mut pos[..]
+                            {
+                                *x = Tag::Double(e.mob.pos[0]);
+                                *z = Tag::Double(e.mob.pos[2]);
+                            }
+                            Tag::Compound(rider)
+                        })
                         .collect(),
                 ),
             );
@@ -567,7 +578,11 @@ impl PlayPlan {
         nbt.insert("fall_distance".into(), Tag::Double(e.fall));
         nbt.insert(
             "DeathTime".into(),
-            Tag::Short(e.mob.death_time.saturating_sub(u16::from(e.mob.just_died)) as i16),
+            Tag::Short(
+                e.mob
+                    .death_time
+                    .saturating_sub(u16::from(e.mob.just_died > 0)) as i16,
+            ),
         );
         if !e.tags.is_empty() {
             nbt.insert(

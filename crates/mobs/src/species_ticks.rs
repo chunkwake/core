@@ -578,17 +578,9 @@ pub(super) fn bee_ai_step(m: &mut Mob, s: &mut Senses) {
         .set_wanted([p.pos[0], p.pos[1] + 1.0, p.pos[2]], 1.0);
 }
 
-/// `Vex`: летит к цели, машет мечом раз в 20 тиков и исчезает по
-/// `setLimitedLife` (умирает как `discard` без лута).
+/// `Vex`: летит к цели, машет мечом раз в 20 тиков.
 pub(super) fn vex_ai_step(m: &mut Mob, s: &mut Senses) {
     m.no_gravity = true;
-    if m.limited_life > 0 {
-        m.limited_life -= 1;
-        if m.limited_life == 0 {
-            m.discard = true;
-            return;
-        }
-    }
     let target = m
         .target
         .and_then(|t| s.players.iter().find(|p| p.uuid == t).copied())
@@ -839,16 +831,17 @@ pub fn strider_boost_step(boosting: bool, time: i32, total: i32) -> (bool, i32) 
 /// `Strider`: 1 HP раз в 10 тиков под водой или дождём.
 pub const STRIDER_WET_DAMAGE_TICKS: i32 = 10;
 
-pub fn strider_wet_tick(ticks: i32, wet: bool) -> (i32, bool) {
-    if !wet {
-        return (0, false);
+/// `Vex.tick`: срок вышел — голод бьёт раз в 20 тиков.
+pub fn vex_starves(m: &mut Mob) -> bool {
+    if m.limited_life <= 0 {
+        return false;
     }
-    let ticks = ticks + 1;
-    if ticks >= STRIDER_WET_DAMAGE_TICKS {
-        (0, true)
-    } else {
-        (ticks, false)
+    m.limited_life -= 1;
+    if m.limited_life > 0 {
+        return false;
     }
+    m.limited_life = 20;
+    true
 }
 
 /// `Sniffer.storeExploredPosition`: до 20 последних точек, новые в начале.
@@ -862,32 +855,28 @@ pub fn remember_sniff(m: &mut Mob, pos: [i32; 3]) {
 
 /// `Strider.floatStrider`: лава держит страйдера на поверхности
 /// (`getLiquidCollisionShape` — столб 16×8 пикселей, верх на 0.5 блока).
-pub(super) fn strider_float(m: &mut Mob, w: &World) {
+pub(super) fn strider_float(m: &mut Mob, w: &World, old_y: f64) {
     let feet = [
         m.pos[0].floor() as i32,
         m.pos[1].floor() as i32,
         m.pos[2].floor() as i32,
     ];
     let lava = |p: [i32; 3]| path::cell(w, p).kind == path::PathType::Lava;
-    let surface = if lava(feet) {
-        let mut top = feet[1];
-        while top - feet[1] < 8 && lava([feet[0], top + 1, feet[2]]) {
-            top += 1;
-        }
-        Some(top as f64 + 0.5)
-    } else if lava([feet[0], feet[1] - 1, feet[2]]) {
-        Some(f64::from(feet[1]) - 0.5)
+    if !lava(feet) {
+        return;
+    }
+    let open = !lava([feet[0], feet[1] + 1, feet[2]]);
+    let crust = f64::from(feet[1]) + 0.5;
+    // `Strider.canStandOnFluid`: стоящему выше половины блока лава — опора.
+    if open && old_y > crust - 1.0e-5 && m.pos[1] < crust {
+        m.pos[1] = crust;
+        m.vel[1] = 0.0;
+    }
+    // `floatStrider`: на корке стоит, глубже — всплывает по 0.05.
+    if open && m.pos[1] > crust - 1.0e-5 {
+        m.on_ground = true;
     } else {
-        None
-    };
-    if let Some(surface) = surface {
-        if m.pos[1] < surface {
-            m.pos[1] = surface;
-            m.vel[1] = 0.0;
-            m.on_ground = true;
-        } else if m.pos[1] <= surface + 0.05 {
-            m.on_ground = true;
-        }
+        m.vel = [m.vel[0] * 0.5, m.vel[1] * 0.5 + 0.05, m.vel[2] * 0.5];
     }
 }
 

@@ -96,9 +96,9 @@ impl PlayPlan {
     /// `Entity.thunderHit` для мобов: 5 урона, огонь на 8 секунд,
     /// крипер заряжается. Область — `AABB(pos).inflate(3)` вверх до `y + 9`.
     pub(in crate::play) fn lightning_mobs(&self, at: [f64; 3], bolt: i32) {
-        // `LightningBolt`: AABB x±3, y−3…+6, z±3.
+        // `LightningBolt`: AABB x±3, y−3…+9, z±3.
         let lo = [at[0] - 3.0, at[1] - 3.0, at[2] - 3.0];
-        let hi = [at[0] + 3.0, at[1] + 6.0, at[2] + 3.0];
+        let hi = [at[0] + 3.0, at[1] + 9.0, at[2] + 3.0];
         let touches = |pos: [f64; 3], (w, h): (f64, f64)| {
             let mlo = [pos[0] - w / 2.0, pos[1], pos[2] - w / 2.0];
             let mhi = [pos[0] + w / 2.0, pos[1] + h, pos[2] + w / 2.0];
@@ -106,7 +106,7 @@ impl PlayPlan {
         };
         let peaceful = self.difficulty().id() == 0;
         // Ответы плагинов — до замка: поджог и заряд крипера.
-        let (burns, uncharged) = self.lightning_replies(bolt, touches);
+        let uncharged = self.lightning_replies(touches);
         let mut hits = Vec::new();
         let mut pigs = Vec::new();
         let mut conversions = Vec::new();
@@ -145,6 +145,9 @@ impl PlayPlan {
                     e.mob.mooshroom_last_lightning = Some(bolt);
                     conversions.push((id, e.mob.pos));
                 }
+                if e.mob.species == Species::Mooshroom {
+                    continue;
+                }
                 // `Turtle.thunderHit`: молния убивает черепаху без огня.
                 let turtle = e.mob.species == Species::Turtle;
                 let damage = if turtle { f32::MAX } else { 5.0 };
@@ -155,8 +158,9 @@ impl PlayPlan {
                     0.0,
                 ) == Some(true);
                 if !turtle {
-                    let ticks = burns.get(&id).copied().unwrap_or(160);
-                    e.environment.burning = e.environment.burning.max(ticks as _);
+                    // `Entity.thunderHit`: счётчик огня +1; на 8 секунд моба
+                    // это не поджигает — `getFireImmuneTicks` у него 0.
+                    e.environment.burning += 1;
                 }
                 if e.mob.species == Species::Creeper && !uncharged.contains(&id) {
                     e.mob.powered = true;
@@ -260,13 +264,13 @@ impl PlayPlan {
     /// `finalizeSpawn(CONVERSION)`, `setPersistenceRequired`,
     /// `releaseAllPois` (его делает [`Self::remove_entity`]).
     pub(super) fn lightning_villager(&self, id: i32) {
-        let Some((pos, yaw, name)) = self
+        let Some((pos, yaw, name, no_ai)) = self
             .sim()
             .villagers
             .lock()
             .unwrap()
             .get(&id)
-            .map(|v| (v.pos, v.yaw, v.custom_name.clone()))
+            .map(|v| (v.pos, v.yaw, v.custom_name.clone(), v.no_ai))
         else {
             return;
         };
@@ -283,6 +287,8 @@ impl PlayPlan {
             |m| {
                 m.custom_name = name;
                 m.persistent = true;
+                m.no_ai = no_ai;
+                m.raider_can_join = true;
             },
         );
     }
@@ -667,50 +673,145 @@ impl PlayPlan {
         if self.sulfur_swallow_drop(id, item_id, stack, &item_name) {
             return;
         }
-        if stack.count != 1 {
-            return;
-        }
-        let Some(info) = self.survival.items.get(stack.item as usize) else {
+        let tagged = |tag: &str| {
+            self.survival
+                .item_tags
+                .get(tag)
+                .is_some_and(|t| t.contains(item_name.as_str()))
+        };
+        let Some((species, baby, riding, worn, chances, mob_pos)) =
+            self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+                (
+                    e.mob.species,
+                    e.mob.is_baby(),
+                    e.vehicle.is_some(),
+                    e.mob.equipment,
+                    e.mob.drop_chances,
+                    e.mob.pos,
+                )
+            })
+        else {
             return;
         };
-        let Some(slot) = pickup_slot(info.equip, info.attack) else {
-            return;
-        };
-        let current = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&id)
-            .and_then(|e| e.mob.equipment[slot])
-            .and_then(|s| self.survival.items.get(s.item as usize))
-            .map(|i| (i.attack, i.armor, i.toughness));
-        if !pickup_better(slot, (info.attack, info.armor, info.toughness), current) {
-            return;
-        }
-        if self.mob_pickup_cancelled(id, item_id, 0) {
-            return;
-        }
-        if self
-            .sim()
-            .dropped
-            .lock()
-            .unwrap()
-            .remove(&item_id)
-            .is_none()
+        // `wantsToPickUp` и `canHoldItem` видов.
+        let zombie = matches!(
+            species,
+            Species::Zombie | Species::Husk | Species::Drowned | Species::ZombieVillager
+        );
+        let skeleton = matches!(
+            species,
+            Species::Skeleton
+                | Species::Stray
+                | Species::Bogged
+                | Species::Parched
+                | Species::WitherSkeleton
+        );
+        if zombie && item_name == "minecraft:glow_ink_sac"
+            || (skeleton || species == Species::Drowned) && tagged("minecraft:spears")
+            || zombie && baby && riding && tagged("minecraft:eggs")
         {
             return;
         }
-        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
-            e.mob.equipment[slot] = Some(stack);
-            e.mob.drop_chances[slot] = mb::DEFAULT_DROP_CHANCE;
+        let favourite = match species {
+            Species::Drowned => "minecraft:drowned_preferred_weapons",
+            Species::Pillager => "minecraft:pillager_preferred_weapons",
+            Species::Piglin if !baby => "minecraft:piglin_preferred_weapons",
+            _ if skeleton => "minecraft:skeleton_preferred_weapons",
+            _ => "",
+        };
+        let gear = |s: &Stack| {
+            let info = self.survival.items.get(s.item as usize);
+            let name = self.item_name(s.item);
+            let extra = chunkwake_protocol::components::get(s.extra);
+            Gear {
+                preferred: self
+                    .survival
+                    .item_tags
+                    .get(favourite)
+                    .is_some_and(|t| t.contains(name)),
+                attack: info.map_or(0.0, |i| i.attack),
+                armor: info.map_or(0.0, |i| i.armor),
+                toughness: info.map_or(0.0, |i| i.toughness),
+                enchantments: extra.enchantments.len(),
+                damage: s.damage,
+                named: extra.custom_name.is_some(),
+                bound: chunkwake_protocol::components::stack_level(
+                    s.extra,
+                    "minecraft:binding_curse",
+                ) > 0,
+            }
+        };
+        let Some(info) = self.survival.items.get(stack.item as usize) else {
+            return;
+        };
+        let Some(mut slot) = pickup_slot(info.equip) else {
+            return;
+        };
+        if !pickup_better(slot, gear(&stack), worn[slot].as_ref().map(gear)) {
+            // Негодную броню моб возьмёт в пустую руку.
+            if slot < 2 || worn[0].is_some() {
+                return;
+            }
+            slot = 0;
         }
+        // `EquipmentSlot.limit`: на тело — одна штука, в руку — вся стопка.
+        let taken = Stack {
+            count: if slot < 2 { stack.count } else { 1 },
+            ..stack
+        };
+        let rest = stack.count - taken.count;
+        if self.mob_pickup_cancelled(id, item_id, rest) {
+            return;
+        }
+        {
+            let mut dropped = self.sim().dropped.lock().unwrap();
+            let Some(d) = dropped.get_mut(&item_id) else {
+                return;
+            };
+            if rest > 0 {
+                d.stack.count = rest;
+                let left = d.stack;
+                self.hub.send_about(
+                    item_id,
+                    chunkwake_protocol::inventory::set_entity_item(
+                        self.ids.set_entity_data,
+                        item_id,
+                        Some(left),
+                    ),
+                );
+            } else {
+                dropped.remove(&item_id);
+            }
+        }
+        // Прежний предмет падает по своему шансу.
+        if let Some(old) = worn[slot]
+            && (rand::random::<f32>() - 0.1).max(0.0) < chances[slot]
+        {
+            self.drop_item(mob_pos, popped(), old, items::BLOCK_DELAY);
+        }
+        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            e.mob.equipment[slot] = Some(taken);
+            // `setItemSlotAndDropWhenKilled`: подобранное выпадает всегда.
+            e.mob.drop_chances[slot] = 2.0;
+            e.mob.persistent = true;
+        }
+        self.hub.send_about(
+            item_id,
+            chunkwake_protocol::inventory::take_item_entity(
+                self.ids.take_item_entity,
+                item_id,
+                id,
+                taken.count,
+            ),
+        );
         let network = mb::EQUIPMENT_SLOTS[slot].1;
         self.hub.send_about(
             id,
-            play::set_equipment(self.ids.set_equipment, id, &[(network, Some(stack))]),
+            play::set_equipment(self.ids.set_equipment, id, &[(network, Some(taken))]),
         );
-        self.hub.remove_tracked(&[item_id]);
+        if rest == 0 {
+            self.hub.remove_tracked(&[item_id]);
+        }
         self.mark_drops_dirty();
         self.mark_work();
     }
@@ -1200,7 +1301,7 @@ impl PlayPlan {
         let mut shot = crate::arrows::Arrow::flight(pos, [0.0; 3], true);
         shot.thrown_kind = Some(crate::arrows::ThrownKind::Fangs);
         shot.entity = Some("minecraft:evoker_fangs");
-        shot.life = warmup.max(1);
+        shot.life = warmup;
         shot.owner = uuid.map(Uuid::from_u128);
         shot.left_owner = false;
         self.launch(ty, shot);

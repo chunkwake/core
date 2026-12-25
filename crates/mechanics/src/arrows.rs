@@ -50,6 +50,8 @@ pub enum ThrownKind {
     LargeFireball,
     /// `DragonFireball`: летит как прочие огненные шары, оставляет облако.
     DragonFireball,
+    /// `WitherSkull`: 8 урона, иссушение и взрыв; синий (`dangerous`) медленнее.
+    WitherSkull,
     /// `ShulkerBullet`: самонаводится на цель и накладывает левитацию.
     ShulkerBullet,
     /// `WindCharge`: без гравитации и трения, взрыв-порыв при попадании.
@@ -70,6 +72,8 @@ pub struct Arrow {
     /// Снежок или яйцо (`ThrowableProjectile`): гравитация 0.03, без урона, бьётся о блок.
     pub thrown: bool,
     pub thrown_kind: Option<ThrownKind>,
+    /// `Entity.tickCount`: от него зависит запас попадания ([`Arrow::margin`]).
+    pub ticks: u32,
     pub potion_extra: u32,
     /// Ракета с арбалета: без гравитации и урона, гаснет по таймеру.
     pub firework: bool,
@@ -146,6 +150,8 @@ pub struct Arrow {
     /// `AbstractHurtingProjectile.accelerationPower` из NBT; `None` — свой у
     /// вида: 0.1, у брошенного ветра 0.
     pub accel: Option<f64>,
+    /// `WitherSkull.isDangerous`: синий череп.
+    pub dangerous: bool,
 }
 
 /// `AbstractHurtingProjectile.INITAL_ACCELERATION_POWER`.
@@ -162,6 +168,7 @@ impl Arrow {
                 ThrownKind::SmallFireball
                     | ThrownKind::LargeFireball
                     | ThrownKind::DragonFireball
+                    | ThrownKind::WitherSkull
                     | ThrownKind::WindCharge
                     | ThrownKind::ShulkerBullet
             )
@@ -175,6 +182,7 @@ impl Arrow {
                 ThrownKind::SmallFireball
                     | ThrownKind::LargeFireball
                     | ThrownKind::DragonFireball
+                    | ThrownKind::WitherSkull
                     | ThrownKind::WindCharge
             )
         )
@@ -193,6 +201,7 @@ impl Arrow {
         let inertia = match (wind, liquid) {
             (true, _) => 1.0,
             (_, true) => f64::from(0.8f32),
+            _ if self.dangerous => f64::from(0.73f32),
             _ => f64::from(0.95f32),
         };
         let l = len(self.vel);
@@ -229,6 +238,7 @@ impl Arrow {
             Some(ThrownKind::SmallFireball) => "minecraft:small_fireball",
             Some(ThrownKind::LargeFireball) => "minecraft:fireball",
             Some(ThrownKind::DragonFireball) => "minecraft:dragon_fireball",
+            Some(ThrownKind::WitherSkull) => "minecraft:wither_skull",
             Some(ThrownKind::ShulkerBullet) => "minecraft:shulker_bullet",
             Some(ThrownKind::WindCharge) => "minecraft:wind_charge",
             Some(ThrownKind::LlamaSpit) => "minecraft:llama_spit",
@@ -264,6 +274,7 @@ impl Arrow {
             age: 0,
             thrown,
             thrown_kind: None,
+            ticks: 0,
             potion_extra: 0,
             firework: false,
             life: 0,
@@ -298,6 +309,7 @@ impl Arrow {
             arrow_effect: None,
             blast: None,
             accel: None,
+            dangerous: false,
             rot: None,
             owner_block: None,
             has_been_shot: false,
@@ -309,7 +321,49 @@ impl Arrow {
 
     /// Куда повёрнут снаряд: рысканье и тангаж в градусах.
     pub fn facing(&self) -> (f32, f32) {
-        self.rot.unwrap_or_else(|| rotation(self.vel))
+        self.rot.unwrap_or_else(|| self.heading())
+    }
+
+    /// Поворот вдоль скорости: у шаров, пуль и ветра
+    /// (`ProjectileUtil.rotateTowardsMovement`) оси зеркальны стреле.
+    fn heading(&self) -> (f32, f32) {
+        if !self.accelerates() && self.thrown_kind != Some(ThrownKind::ShulkerBullet) {
+            return rotation(self.vel);
+        }
+        let v = self.vel;
+        let h = (v[0] * v[0] + v[2] * v[2]).sqrt();
+        let deg = |y, x| (crate::mth::atan2(y, x) * crate::mth::DEGREES) as f32;
+        (deg(v[2], v[0]) + 90.0, deg(h, v[1]) - 90.0)
+    }
+
+    fn turn(&mut self, part: f32) {
+        let ((yaw, pitch), to) = (self.facing(), self.heading());
+        self.rot = Some((
+            lerp_rotation(yaw, to.0, part),
+            lerp_rotation(pitch, to.1, part),
+        ));
+    }
+
+    /// `ProjectileUtil.computeMargin`: рамки целей растут на 0.05 за тик
+    /// полёта, до 0.3.
+    fn margin(&self) -> f64 {
+        f64::from(((self.ticks as f32 - 2.0) / 20.0).clamp(0.0, 0.3))
+    }
+
+    /// Доля пути, на которой снаряд задевает коробку. Стрела сперва ищет
+    /// саму коробку, остальные — сразу раздутую; начавший внутри раздутой
+    /// её не задевает (`AABB.clip`).
+    fn meets(&self, lo: [f64; 3], hi: [f64; 3]) -> Option<f64> {
+        let grown = |by: f64| entry(self.pos, self.vel, lo.map(|v| v - by), hi.map(|v| v + by));
+        if !self.thrown && self.thrown_kind.is_none() {
+            if (0..3).all(|i| self.pos[i] >= lo[i] && self.pos[i] < hi[i]) {
+                return Some(0.0);
+            }
+            if let Some(t) = grown(0.0) {
+                return Some(t);
+            }
+        }
+        grown(self.margin())
     }
 
     /// Шар огня, заряд ветра и пуля шалкера: свои правила движения.
@@ -320,6 +374,7 @@ impl Arrow {
                 ThrownKind::SmallFireball
                     | ThrownKind::LargeFireball
                     | ThrownKind::DragonFireball
+                    | ThrownKind::WitherSkull
                     | ThrownKind::ShulkerBullet
                     | ThrownKind::WindCharge
                     | ThrownKind::LlamaSpit
@@ -433,8 +488,25 @@ fn enter(from: [f64; 3], dir: [f64; 3], cell: [i32; 3]) -> [f64; 3] {
     std::array::from_fn(|i| from[i] + dir[i] * t)
 }
 
-/// `Projectile.lerpRotation`: на пятую часть к цели, кратчайшей дугой.
-fn lerp_rotation(from: f32, to: f32) -> f32 {
+/// `AABB.clip`: доля отрезка `from + dir`, где он входит в коробку снаружи.
+fn entry(from: [f64; 3], dir: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> Option<f64> {
+    let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
+    for i in 0..3 {
+        if dir[i].abs() < 1.0e-7 {
+            if from[i] < lo[i] || from[i] > hi[i] {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((lo[i] - from[i]) / dir[i], (hi[i] - from[i]) / dir[i]);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    (near <= far && (0.0..=1.0).contains(&near)).then_some(near)
+}
+
+/// `Projectile.lerpRotation`: на долю `part` к цели, кратчайшей дугой.
+fn lerp_rotation(from: f32, to: f32, part: f32) -> f32 {
     let mut from = from;
     while to - from < -180.0 {
         from -= 360.0;
@@ -442,7 +514,7 @@ fn lerp_rotation(from: f32, to: f32) -> f32 {
     while to - from >= 180.0 {
         from += 360.0;
     }
-    from + 0.2 * (to - from)
+    from + part * (to - from)
 }
 
 /// Поворот сущности по скорости (`yRot`, `xRot` в градусах) для спавна у клиента.
@@ -451,6 +523,22 @@ pub fn rotation(v: [f64; 3]) -> (f32, f32) {
     let yaw = (crate::mth::atan2(v[0], v[2]) * crate::mth::DEGREES) as f32;
     let pitch = (crate::mth::atan2(v[1], h) * crate::mth::DEGREES) as f32;
     (yaw, pitch)
+}
+
+/// Чьё тело на пути снаряда: номер в списке.
+#[derive(Clone, Copy)]
+enum Body {
+    Player(usize),
+    Mob(usize),
+    Frame(usize),
+}
+
+fn body_box(feet: [f64; 3], (width, height): (f64, f64)) -> ([f64; 3], [f64; 3]) {
+    let r = width / 2.0;
+    (
+        [feet[0] - r, feet[1], feet[2] - r],
+        [feet[0] + r, feet[1] + height, feet[2] + r],
+    )
 }
 
 /// Попадает ли точка в рамку игрока (0.6 × 1.8), расширенную на 0.3 (`inflate`).
@@ -577,6 +665,7 @@ pub fn step_frames(
     water: impl Fn([i32; 3]) -> bool,
     border: impl Fn([f64; 3], [f64; 3]) -> [f64; 3],
 ) -> Vec<Hit> {
+    a.ticks = a.ticks.saturating_add(1);
     // `Entity.baseTick`: огонь тает по тику, вода его гасит.
     a.fire_ticks = a.fire_ticks.saturating_sub(1);
     if a.fire_ticks > 0 && water(a.pos.map(|c| c.floor() as i32)) {
@@ -586,13 +675,15 @@ pub fn step_frames(
         a.age += 1;
         // `AbstractArrow.tickDespawn`.
         a.life = a.life.saturating_add(1);
-        if a.trident && a.age > 4 {
+        // Срок проверяется до прибавки (`inGroundTime > 4` прошлого тика).
+        if a.trident && a.age > 5 {
             a.dealt_damage = true;
         }
         return Vec::new();
     }
     if a.accelerates() {
         a.apply_inertia(water(a.pos.map(|c| c.floor() as i32)));
+        a.turn(0.2);
     }
     if a.firework && a.life >= FIREWORK_FUSE && a.lifetime == 0 {
         return vec![Hit::Pop];
@@ -666,21 +757,43 @@ pub fn step_frames(
         };
         a.vel = a.vel.map(|v| v * drag);
     }
-    if ballistic {
-        let (yaw, pitch) = a.facing();
-        let to = rotation(a.vel);
-        a.rot = Some((lerp_rotation(yaw, to.0), lerp_rotation(pitch, to.1)));
+    if ballistic || a.thrown_kind == Some(ThrownKind::LlamaSpit) {
+        a.turn(0.2);
+    } else if a.thrown_kind == Some(ThrownKind::ShulkerBullet) {
+        a.turn(0.5);
+    }
+    // Встречи с телами на пути этого тика, ближайшие первыми.
+    let mut meets: Vec<(f64, Body)> = Vec::new();
+    if !a.firework && !(a.trident && a.dealt_damage) {
+        let mut add = |body, lo, hi| {
+            if let Some(t) = a.meets(lo, hi) {
+                meets.push((t, body));
+            }
+        };
+        for (k, (_, f)) in players.iter().enumerate() {
+            let (lo, hi) = body_box(*f, (0.6, 1.8));
+            add(Body::Player(k), lo, hi);
+        }
+        for (k, (_, f, size)) in mobs.iter().enumerate() {
+            let (lo, hi) = body_box(*f, *size);
+            add(Body::Mob(k), lo, hi);
+        }
+        for (k, (_, [lo, hi])) in frames.iter().enumerate() {
+            add(Body::Frame(k), *lo, *hi);
+        }
+        meets.sort_by(|x, y| x.0.total_cmp(&y.0));
     }
     let speed = len(a.vel);
     let n = (speed / 0.1).ceil().max(1.0) as usize;
-    let mut prev = a.pos;
+    let start = a.pos;
+    let mut prev = start;
     let mut hits = Vec::new();
     for i in 1..=n {
         let t = i as f64 / n as f64;
         let p = [
-            a.pos[0] + a.vel[0] * t,
-            a.pos[1] + a.vel[1] * t,
-            a.pos[2] + a.vel[2] * t,
+            start[0] + a.vel[0] * t,
+            start[1] + a.vel[1] * t,
+            start[2] + a.vel[2] * t,
         ];
         let clipped = border(prev, p);
         if clipped != p {
@@ -696,15 +809,30 @@ pub fn step_frames(
             }
             return hits;
         }
-        if !a.firework
-            && !(a.trident && a.dealt_damage)
-            && let Some(k) = players.iter().position(|(id, f)| {
-                touches(*f, p)
-                    && !remembers(a, *id)
-                    && (a.left_owner || a.owner != Some(*id))
-                    && a.owner.is_none_or(|owner| can_harm(owner, *id))
-            })
+        while let Some(&(at, body)) = meets.first()
+            && at <= t
         {
+            meets.remove(0);
+            let own = |id: uuid::Uuid| !a.left_owner && a.owner == Some(id);
+            let id = match body {
+                Body::Player(k) => players[k].0,
+                Body::Mob(k) => uuid::Uuid::from_u128(mobs[k].0),
+                // Рамки: снаряд задевает коробку раньше блока; пустую рамку
+                // `hurtServer` не трогает, но стрела всё равно останавливается.
+                Body::Frame(k) => {
+                    a.pos = std::array::from_fn(|i| start[i] + a.vel[i] * at);
+                    a.stopped = true;
+                    hits.push(Hit::Frame(k));
+                    return hits;
+                }
+            };
+            if own(id) || remembers(a, id) {
+                continue;
+            }
+            if matches!(body, Body::Player(_)) && a.owner.is_some_and(|owner| !can_harm(owner, id))
+            {
+                continue;
+            }
             let roll = a.crit.then(rand::random::<u32>);
             let dmg = if a.trident {
                 a.base_damage as f32
@@ -715,9 +843,11 @@ pub fn step_frames(
             } else {
                 arrow_damage(speed, a.base_damage, roll)
             };
-            a.pos = p;
-            let id = players[k].0;
-            hits.push(Hit::Player(k, dmg, a.vel));
+            a.pos = std::array::from_fn(|i| start[i] + a.vel[i] * at);
+            hits.push(match body {
+                Body::Player(k) => Hit::Player(k, dmg, a.vel),
+                Body::Mob(k) | Body::Frame(k) => Hit::Mob(k, dmg, a.vel),
+            });
             if a.trident {
                 // `onHitEntity` → `deflect(REVERSE, power 0.02/0.2/0.02)`.
                 a.dealt_damage = true;
@@ -728,65 +858,31 @@ pub fn step_frames(
             // при `pierceLevel > 0`.
             if a.pierce > 0 && (a.pierced_n as usize) < a.pierce as usize + 1 {
                 remember(a, id);
-                prev = p;
                 continue;
             }
             a.stopped = true;
-            return hits;
-        }
-        if !a.firework
-            && !(a.trident && a.dealt_damage)
-            && let Some(k) = mobs.iter().position(|(id, feet, (width, height))| {
-                (p[0] - feet[0]).abs() <= width / 2.0 + 0.3
-                    && (p[2] - feet[2]).abs() <= width / 2.0 + 0.3
-                    && p[1] >= feet[1] - 0.3
-                    && p[1] <= feet[1] + height + 0.3
-                    && !remembers(a, uuid::Uuid::from_u128(*id))
-                    && (a.left_owner || a.owner.map(|owner| owner.as_u128()) != Some(*id))
-            })
-        {
-            let roll = a.crit.then(rand::random::<u32>);
-            let dmg = if a.trident {
-                a.base_damage as f32
-            } else if a.thrown_kind == Some(ThrownKind::LlamaSpit) {
-                1.0
-            } else if a.thrown {
-                0.0
-            } else {
-                arrow_damage(speed, a.base_damage, roll)
-            };
-            a.pos = p;
-            hits.push(Hit::Mob(k, dmg, a.vel));
-            if a.trident {
-                a.dealt_damage = true;
-                a.vel = [a.vel[0] * -0.01, a.vel[1] * -0.1, a.vel[2] * -0.01];
-                return hits;
-            }
-            if a.pierce > 0 && (a.pierced_n as usize) < a.pierce as usize + 1 {
-                remember(a, uuid::Uuid::from_u128(mobs[k].0));
-                prev = p;
-                continue;
-            }
-            a.stopped = true;
-            return hits;
-        }
-        // Рамки: снаряд задевает коробку раньше блока; пустую рамку
-        // `hurtServer` не трогает, но стрела всё равно останавливается.
-        if !a.firework
-            && !(a.trident && a.dealt_damage)
-            && let Some(k) = frames
-                .iter()
-                .position(|(_, b)| (0..3).all(|i| p[i] > b[0][i] - 0.3 && p[i] < b[1][i] + 0.3))
-        {
-            a.pos = p;
-            a.stopped = true;
-            hits.push(Hit::Frame(k));
             return hits;
         }
         if a.thrown_kind != Some(ThrownKind::ShulkerBullet) && solid(p.map(|c| c.floor() as i32)) {
             let cell = p.map(|c| c.floor() as i32);
             let speed = len(a.vel);
             a.pos = prev;
+            // Взрывы считаются от точного места удара, порыв — ещё и на
+            // четверть блока от грани (`AbstractWindCharge.onHitBlock`).
+            if let Some(
+                ThrownKind::WitherSkull | ThrownKind::LargeFireball | ThrownKind::WindCharge,
+            ) = a.thrown_kind
+            {
+                a.pos = enter(prev, a.vel, cell);
+                if a.thrown_kind == Some(ThrownKind::WindCharge) {
+                    let vel = a.vel;
+                    let face = |i: usize| f64::from(cell[i]) + if vel[i] < 0.0 { 1.0 } else { 0.0 };
+                    let hit = a.pos;
+                    if let Some(i) = (0..3).find(|&i| vel[i] != 0.0 && hit[i] == face(i)) {
+                        a.pos[i] -= vel[i].signum() * 0.25;
+                    }
+                }
+            }
             if a.firework {
                 hits.push(Hit::Pop);
             } else if a.thrown {
@@ -1110,6 +1206,63 @@ mod tests {
         );
         assert_eq!(armor_slot("minecraft:iron_boots"), Some(8));
         assert!(in_cell([2.5, 64.0, 0.5], [2, 64, 0]) && !in_cell([3.9, 64.0, 0.5], [2, 64, 0]));
+    }
+
+    /// `ProjectileUtil.computeMargin`: рамки растут с третьего тика до 0.3.
+    #[test]
+    fn hit_margin_grows_with_flight_time() {
+        let mut a = Arrow::flight([0.0; 3], [1.0, 0.0, 0.0], false);
+        for (ticks, margin) in [(1, 0.0), (2, 0.0), (4, 0.1), (8, 0.3), (100, 0.3)] {
+            a.ticks = ticks;
+            assert!((a.margin() - margin).abs() < 1e-6, "тик {ticks}");
+        }
+    }
+
+    /// Пронзающая стрела задевает мобов по порядку пути, а не списка.
+    #[test]
+    fn piercing_arrow_hits_mobs_in_path_order() {
+        let mut a = Arrow::flight([0.0, 1.0, 0.5], [3.0, 0.0, 0.0], false);
+        a.pierce = 2;
+        let size = (0.6, 1.8);
+        let hits = step(
+            &mut a,
+            &[],
+            &[(2, [2.4, 0.0, 0.5], size), (1, [1.0, 0.0, 0.5], size)],
+            |_, _| true,
+            |_| false,
+            |_| false,
+            |_, to| to,
+        );
+        let order: Vec<usize> = hits
+            .iter()
+            .filter_map(|h| match h {
+                Hit::Mob(i, ..) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, [1, 0]);
+    }
+
+    /// `inGroundTime > 4`: трезубец считается ударившим с шестого тика в земле.
+    #[test]
+    fn stuck_trident_spends_its_hit_after_five_ticks() {
+        let mut a = Arrow::flight([0.5, 1.0, 0.5], [0.0; 3], false);
+        a.trident = true;
+        a.stuck = true;
+        let mut spent = Vec::new();
+        for _ in 0..7 {
+            step(
+                &mut a,
+                &[],
+                &[],
+                |_, _| true,
+                |_| true,
+                |_| false,
+                |_, to| to,
+            );
+            spent.push(a.dealt_damage);
+        }
+        assert_eq!(spent, [false, false, false, false, false, true, true]);
     }
 
     #[test]

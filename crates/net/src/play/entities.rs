@@ -566,7 +566,7 @@ impl PlayPlan {
         }
         {
             let flashes = self.sim().lightning.lock().unwrap();
-            for &(id, _, pos) in flashes.iter() {
+            for &super::lightning::Bolt { id, pos, .. } in flashes.iter() {
                 out.push(PluginEntity {
                     id,
                     kind: "minecraft:lightning_bolt".into(),
@@ -812,13 +812,14 @@ impl PlayPlan {
                 pitch: 0.0,
             });
         }
-        if let Some(&(_, _, pos)) = self
+        if let Some(pos) = self
             .sim()
             .lightning
             .lock()
             .unwrap()
             .iter()
-            .find(|(flash, _, _)| *flash == id)
+            .find(|b| b.id == id)
+            .map(|b| b.pos)
         {
             return Some(PluginEntity {
                 id,

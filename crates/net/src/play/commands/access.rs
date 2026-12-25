@@ -283,6 +283,13 @@ impl PlayPlan {
                 out.push(entity_ref(*entity_id, eye.pos, "minecraft:eye_of_ender"));
             }
         }
+        {
+            // Молния живёт считаные тики, но `@e` и `/kill` её видят.
+            let bolts = self.sim().lightning.lock().unwrap();
+            for bolt in bolts.iter() {
+                out.push(entity_ref(bolt.id, bolt.pos, "minecraft:lightning_bolt"));
+            }
+        }
         out.extend(self.fixture_targets());
         let tags = self.entity_tags.lock().unwrap();
         let (before, after) = out.split_at_mut(mob_end);
@@ -1269,7 +1276,7 @@ impl PlayPlan {
         let lightning = {
             let mut flashes = self.sim().lightning.lock().unwrap();
             let before = flashes.len();
-            flashes.retain(|(id, _, _)| *id != entity_id);
+            flashes.retain(|b| b.id != entity_id);
             before != flashes.len()
         };
         let mut removed = mob.is_some() | boat.is_some() | villager.is_some() | lightning;
@@ -2405,14 +2412,16 @@ impl PlayPlan {
                         a.insert("base".into(), Tag::Double(base));
                         Tag::Compound(a)
                     };
-                    root.insert(
-                        "attributes".into(),
-                        Tag::List(vec![
-                            attr("minecraft:max_health", f64::from(m.horse_health)),
-                            attr("minecraft:movement_speed", m.horse_speed),
-                            attr("minecraft:jump_strength", m.horse_jump),
-                        ]),
-                    );
+                    // Ваниль пишет только тронутые атрибуты: у лошади это всегда скорость.
+                    let usual = m.species.horse_defaults();
+                    let mut list = vec![attr("minecraft:movement_speed", m.horse_speed)];
+                    if usual.is_none_or(|d| d.0 != m.horse_health) {
+                        list.push(attr("minecraft:max_health", f64::from(m.horse_health)));
+                    }
+                    if usual.is_none_or(|d| d.2 != m.horse_jump) {
+                        list.push(attr("minecraft:jump_strength", m.horse_jump));
+                    }
+                    root.insert("attributes".into(), Tag::List(list));
                     if matches!(
                         m.species,
                         crate::mobs::Species::Donkey

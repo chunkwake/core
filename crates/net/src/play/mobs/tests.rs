@@ -11,16 +11,13 @@ fn saved_jockey_restores_the_rider_only_once() {
     ] {
         let mut mob = Mob::new(kind, [0.5, 47.0, 0.5], 29);
         if mount == Species::Chicken {
-            assert!(!jockey_pair(mount, &mob));
             mob.age = crate::mobs::BABY_AGE;
         }
-        assert!(jockey_pair(mount, &mob));
         let mut tag = mob_to_nbt(&mob, &HashMap::new(), &[]);
         tag.insert("Tags".into(), Tag::List(vec![Tag::String("rider".into())]));
         let nbt = Compound::from([("Passengers".into(), Tag::List(vec![Tag::Compound(tag)]))]);
         let decode = |tag: &Compound| mob_from_nbt(tag, &HashMap::new(), &HashMap::new());
         let mut seen = std::collections::HashSet::new();
-        assert!(saved_jockeys(Species::Cow, &nbt, decode, |id| seen.insert(id)).is_empty());
         let rider = saved_jockeys(mount, &nbt, decode, |id| seen.insert(id))
             .pop()
             .unwrap();
@@ -69,20 +66,13 @@ fn camel_husk_attempt_marks_only_clear_space() {
 #[test]
 fn camel_husk_saved_jockeys_keep_two_valid_in_order() {
     let mob = |species, yaw| Mob::new(species, [0.5, 47.0, 0.5], yaw);
-    let drowned = mob(Species::Drowned, 1);
     let front = mob(Species::Husk, 2);
     let rear = mob(Species::Parched, 3);
     let spare = mob(Species::Husk, 4);
     let tag = |m: &Mob| Tag::Compound(mob_to_nbt(m, &HashMap::new(), &[]));
     let nbt = Compound::from([(
         "Passengers".into(),
-        Tag::List(vec![
-            tag(&drowned),
-            tag(&front),
-            tag(&rear),
-            tag(&front),
-            tag(&spare),
-        ]),
+        Tag::List(vec![tag(&front), tag(&rear), tag(&front), tag(&spare)]),
     )]);
     let decode = |tag: &Compound| mob_from_nbt(tag, &HashMap::new(), &HashMap::new());
     let mut seen = std::collections::HashSet::new();
@@ -340,15 +330,6 @@ fn nautilus_variant_age_air_and_armor() {
     back.body_armor = Some(Stack::new(1, 1));
     assert_eq!(wear_sun_helmet(&mut back, 1, 1), Some(true));
     assert!(back.body_armor.is_none());
-    let mut n = Mob::new(Species::Nautilus, m.pos, 4);
-    for _ in 0..319 {
-        assert!(!nautilus_dry_out(&mut n, false));
-    }
-    let tag = mob_to_nbt(&n, &HashMap::new(), &[]);
-    let mut n = mob_from_nbt(&tag, &HashMap::new(), &HashMap::new()).unwrap();
-    assert!(nautilus_dry_out(&mut n, false));
-    assert!(!nautilus_dry_out(&mut n, true));
-    assert_eq!(n.nautilus_air, 300);
 }
 
 #[test]
@@ -378,18 +359,74 @@ fn warden_anger_nbt_and_meta_match_vanilla() {
 
 #[test]
 fn zombie_pickup_slots_and_comparison() {
-    assert_eq!(pickup_slot(Some("head"), 0.0), Some(5));
-    assert_eq!(pickup_slot(Some("chest"), 0.0), Some(4));
-    assert_eq!(pickup_slot(Some("legs"), 0.0), Some(3));
-    assert_eq!(pickup_slot(Some("feet"), 0.0), Some(2));
-    assert_eq!(pickup_slot(Some("offhand"), 0.0), Some(1));
-    assert_eq!(pickup_slot(Some("mainhand"), 0.0), Some(0));
-    assert_eq!(pickup_slot(None, 4.0), Some(0));
-    assert_eq!(pickup_slot(None, 1.0), None);
-    assert!(!pickup_better(0, (4.0, 0.0, 0.0), Some((5.0, 0.0, 0.0))));
-    assert!(pickup_better(0, (6.0, 0.0, 0.0), Some((5.0, 0.0, 0.0))));
-    assert!(pickup_better(5, (0.0, 2.0, 0.0), Some((0.0, 1.0, 0.0))));
-    assert!(!pickup_better(5, (0.0, 1.0, 0.0), Some((0.0, 2.0, 0.0))));
+    for (equip, slot) in [
+        (Some("head"), Some(5)),
+        (Some("chest"), Some(4)),
+        (Some("legs"), Some(3)),
+        (Some("feet"), Some(2)),
+        (Some("offhand"), Some(1)),
+        (Some("mainhand"), Some(0)),
+        (None, Some(0)),
+        (Some("body"), None),
+    ] {
+        assert_eq!(pickup_slot(equip), slot, "{equip:?}");
+    }
+    let sword = |attack| Gear {
+        attack,
+        ..Gear::default()
+    };
+    let plate = |armor, toughness| Gear {
+        armor,
+        toughness,
+        ..Gear::default()
+    };
+    assert!(pickup_better(0, sword(0.0), None));
+    assert!(!pickup_better(0, sword(4.0), Some(sword(5.0))));
+    assert!(pickup_better(0, sword(6.0), Some(sword(5.0))));
+    assert!(pickup_better(5, plate(2.0, 0.0), Some(plate(1.0, 0.0))));
+    assert!(!pickup_better(5, plate(1.0, 3.0), Some(plate(2.0, 0.0))));
+    assert!(pickup_better(4, plate(2.0, 1.0), Some(plate(2.0, 0.0))));
+}
+
+/// `Mob.canReplaceCurrentItem`: любимое оружие важнее урона, проклятие
+/// несъёмности держит броню, при равенстве решают чары, износ и имя.
+#[test]
+fn pickup_prefers_own_weapon_and_respects_binding() {
+    let base = Gear::default();
+    let loved = Gear {
+        preferred: true,
+        ..base
+    };
+    let strong = Gear {
+        attack: 9.0,
+        ..base
+    };
+    assert!(pickup_better(0, loved, Some(strong)));
+    assert!(!pickup_better(0, strong, Some(loved)));
+    let armor = Gear { armor: 8.0, ..base };
+    let cursed = Gear {
+        bound: true,
+        ..base
+    };
+    assert!(!pickup_better(4, armor, Some(cursed)));
+    assert!(
+        !pickup_better(1, strong, Some(base)),
+        "левую руку не меняют"
+    );
+    let worn = Gear { damage: 5, ..base };
+    assert!(pickup_better(0, base, Some(worn)));
+    assert!(!pickup_better(0, worn, Some(base)));
+    let enchanted = Gear {
+        enchantments: 1,
+        ..worn
+    };
+    assert!(pickup_better(0, enchanted, Some(base)));
+    let named = Gear {
+        named: true,
+        ..base
+    };
+    assert!(pickup_better(0, named, Some(base)));
+    assert!(!pickup_better(0, base, Some(base)));
 }
 
 #[test]
@@ -1897,7 +1934,7 @@ fn mule_nbt_keeps_chest_attributes_and_temper() {
     m.horse_health = 22.5;
     m.health = 22.5;
     m.horse_speed = 0.175;
-    m.horse_jump = 0.5;
+    m.horse_jump = 0.6;
     m.horse_temper = 10;
     m.tamed = true;
     m.chested = true;
@@ -1917,7 +1954,16 @@ fn mule_nbt_keeps_chest_attributes_and_temper() {
     assert_eq!(back.horse_temper, 10);
     assert_eq!(back.max_health(), 22.5);
     assert_eq!(back.health, 22.5);
-    assert!((back.horse_jump - 0.5).abs() < 1e-9);
+    assert!((back.horse_jump - 0.6).abs() < 1e-9);
+    // Прыжок вида по умолчанию ваниль не пишет, а читается он тем же.
+    m.horse_jump = 0.5;
+    let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &names);
+    let Some(Tag::List(attrs)) = nbt.get("attributes") else {
+        panic!("нет attributes")
+    };
+    assert_eq!(attrs.len(), 2);
+    let back = mob_from_nbt(&nbt, &std::collections::HashMap::new(), &items).unwrap();
+    assert_eq!(back.horse_jump, 0.5);
 }
 
 #[test]

@@ -102,7 +102,9 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         Goal::PandaIdle { time, .. } => *time > 0 && m.target.is_none(),
         Goal::PandaSneeze => false,
-        Goal::FrogTongue { target, time } => target.and_then(|t| c.prey(t)).is_some() && *time < 10,
+        Goal::FrogTongue {
+            target, time, left, ..
+        } => target.and_then(|t| c.prey(t)).is_some() && *time <= 10 && *left > 0,
         Goal::SnifferDig { phase, .. } => *phase < 6 && m.target.is_none(),
         Goal::TurtleLayEgg { time, .. } => m.turtle_has_egg && (*time > 0 || !m.turtle_laying),
         Goal::TurtleGoWater { target } => {

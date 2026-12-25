@@ -904,8 +904,12 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             };
             true
         }
-        // `FrogAi.Tongue`: цель — мелкий куб в 10 блоках.
-        Goal::FrogTongue { target, time } => {
+        // `FrogAi.Tongue`: цель — мелкий куб в 10 блоках, до которого есть путь.
+        Goal::FrogTongue { target, wait, .. } => {
+            if *wait > 0 {
+                *wait -= 2;
+                return false;
+            }
             let eye = m.eye();
             let Some(p) =
                 c.s.prey
@@ -915,8 +919,15 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             else {
                 return false;
             };
+            let water = crate::in_water(m, c.w);
+            let walk = crate::walker(m, c.w, c.s.difficulty, water);
+            let path = m.nav.path_to(c.w, &walk, p.pos, 0, m.follow_range());
+            if path.is_none_or(|p| p.dist_to_target >= 1.75) {
+                // `UNREACHABLE_TONGUE_TARGETS`: забыть на 100 тиков.
+                *wait = 100;
+                return false;
+            }
             *target = Some(p.uuid);
-            *time = 0;
             true
         }
         // `Sniffer.canDig`: взрослый, на земле, не в воде, без паники.

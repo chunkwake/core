@@ -1,33 +1,14 @@
 //! Тесты мобов.
 
 #[test]
-fn vex_limited_life_discards() {
-    let mut m = Mob::new(Species::Vex, [0.0; 3], 1);
+fn vex_starves_after_its_time() {
+    let mut m = Mob::new(Species::Vex, [0.0, 64.0, 0.0], 1);
     m.limited_life = 2;
-    let mut rnd = || 0.5;
-    let sight = |_: [f64; 3], _: [f64; 3]| true;
-    let mut s = Senses {
-        nautilus_targets: &[],
-        team: None,
-        players: &[],
-        rand: &mut rnd,
-        prey: &[],
-        tempters: &[],
-        kin: &[],
-        sight: &sight,
-        difficulty: 2,
-        entity_id: 1,
-        bright_outside: true,
-        mob_griefing: true,
-        jump_boost: None,
-        items: &[],
-        trusted_hurts: &[],
-    };
-    vex_ai_step(&mut m, &mut s);
-    assert!(!m.discard);
-    vex_ai_step(&mut m, &mut s);
-    assert!(m.discard);
-    assert!(m.no_gravity);
+    assert!(!vex_starves(&mut m));
+    assert!(vex_starves(&mut m));
+    assert_eq!((1..=20).filter(|_| vex_starves(&mut m)).count(), 1);
+    m.limited_life = 0;
+    assert!(!vex_starves(&mut m));
 }
 
 #[test]
@@ -4960,14 +4941,6 @@ fn strider_boost_roll_and_tick() {
 }
 
 #[test]
-fn strider_wet_tick_ticks_to_damage() {
-    assert_eq!(strider_wet_tick(0, false), (0, false));
-    assert_eq!(strider_wet_tick(8, true), (9, false));
-    assert_eq!(strider_wet_tick(9, true), (0, true));
-    assert_eq!(strider_wet_tick(5, false), (0, false));
-}
-
-#[test]
 fn strider_walks_on_lava_and_floats() {
     let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
     let water = |_: [i32; 3]| false;
@@ -4998,7 +4971,9 @@ fn strider_walks_on_lava_and_floats() {
         0.0,
         "strider must path through lava"
     );
-    strider_float(&mut m, &w);
+    strider_float(&mut m, &w, 63.2);
+    assert_eq!((m.pos[1], m.vel[1], m.on_ground), (63.2, 0.05, false));
+    strider_float(&mut m, &w, 63.6);
     assert!(m.on_ground);
     assert!((m.pos[1] - 63.5).abs() < 1e-9, "pos={:?}", m.pos);
 }
@@ -5307,4 +5282,43 @@ fn fox_eats_food_from_mouth_after_wait() {
     assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::None);
     m.set_fox_flag(FOX_SLEEPING, false);
     assert_eq!(m.fox_eat_tick(false, 0.5), FoxEat::None);
+}
+
+/// `EntityAttachments`: наездник садится на точку скакуна, а не на макушку.
+#[test]
+fn riders_sit_on_vanilla_attachment_points() {
+    let adult = |s| Mob::new(s, [0.0; 3], 1);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let height = |mount: &Mob, rider: &Mob| {
+        riding::seat(mount).0 - riding::sink(rider, Some(mount.size().0))
+    };
+    let zombie = adult(Species::Zombie);
+    assert!(near(height(&adult(Species::Pig), &zombie), 0.16875));
+    assert!(near(height(&adult(Species::Horse), &zombie), 0.74375));
+    let skeleton = adult(Species::Skeleton);
+    assert!(near(height(&adult(Species::Spider), &skeleton), 0.065));
+    let mut baby = adult(Species::Zombie);
+    baby.age = -1;
+    assert!(near(height(&adult(Species::Chicken), &baby), 0.5125));
+    assert!(near(riding::seat(&adult(Species::Chicken)).1, -0.1));
+}
+
+/// `Enderman.customServerAiStep`: днём под открытым небом цель держится
+/// 600 тиков, потом эндермен бросает её и уходит.
+#[test]
+fn enderman_leaves_target_in_daylight() {
+    let mut m = Mob::new(Species::Enderman, [0.0; 3], 1);
+    m.tick_count = 700;
+    m.target = Some(7);
+    assert!(!m.enderman_shuns_sun(true, 1.0, true, 0.0), "цель новая");
+    m.tick_count = 1299;
+    assert!(!m.enderman_shuns_sun(true, 1.0, true, 0.0));
+    m.tick_count = 1300;
+    assert!(!m.enderman_shuns_sun(false, 1.0, true, 0.0), "ночь");
+    assert!(!m.enderman_shuns_sun(true, 0.5, true, 0.0), "темно");
+    assert!(!m.enderman_shuns_sun(true, 1.0, false, 0.0), "крыша");
+    // Порог броска: (1.0 − 0.4) · 2 / 30 = 0.04.
+    assert!(!m.enderman_shuns_sun(true, 1.0, true, 0.05));
+    assert!(m.enderman_shuns_sun(true, 1.0, true, 0.03));
+    assert_eq!(m.target, None);
 }

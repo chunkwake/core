@@ -179,7 +179,18 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::SulfurTempt { .. } => {}
         Goal::SulfurSearch { target } => *target = None,
-        Goal::FrogTongue { time, .. } => *time = 0,
+        Goal::FrogTongue {
+            target,
+            time,
+            wait,
+            left,
+        } => {
+            (*time, *wait, *left) = (-1, 10, 100);
+            if let Some(p) = target.and_then(|t| c.prey(t)) {
+                m.out.push(Out::FrogTongue(Some(p.uuid)));
+                move_to(m, c, p.pos, 0, 2.0);
+            }
+        }
         Goal::SnifferDig { target, .. } => {
             m.sniffer_state = crate::SNIFFER_SCENTING;
             if let Some(p) = *target {

@@ -153,9 +153,9 @@ impl PlayPlan {
         )
     }
 
-    /// `EntityType.loadEntityRecursive`: пассажир `CamelHusk` из NBT. Отдельный
+    /// `EntityType.loadEntityRecursive`: пассажир из NBT. Отдельный
     /// метод разрывает рекурсивную мономорфизацию `spawn_mob_final_saved`.
-    pub(super) fn spawn_saved_camel_husk_rider(
+    pub(super) fn spawn_saved_rider(
         &self,
         kind: Species,
         pos: [f64; 3],
@@ -515,7 +515,11 @@ impl PlayPlan {
                 &self.survival.item_ids,
                 &self.survival.block_defaults,
             ) {
-                loaded.persistent |= m.persistent;
+                loaded.persistent |= matches!(reason, Some("BUCKET" | "TRIAL_SPAWNER"));
+                // Черепаха из `/summon` читается ещё до переноса на место.
+                if species == Species::Turtle && !tag.contains_key("home_pos") {
+                    loaded.turtle_home = Some([0; 3]);
+                }
                 if !tag.contains_key("Rotation") {
                     (loaded.yaw, loaded.head_yaw) = (yaw, yaw);
                 }
@@ -695,35 +699,32 @@ impl PlayPlan {
                 play::set_passengers(self.ids.set_passengers, id, &[jockey]),
             );
         }
-        if species == Species::CamelHusk
-            && let Some(list) = saved
-                .and_then(|tag| tag.get("Passengers"))
-                .and_then(Tag::as_list)
+        if let Some(list) = saved
+            .and_then(|tag| tag.get("Passengers"))
+            .and_then(Tag::as_list)
         {
             let riders: Vec<_> = list
                 .iter()
                 .filter_map(|item| {
                     let tag = item.as_compound()?;
                     let kind = Species::from_name(tag.get("id")?.as_str()?)?;
-                    if !matches!(kind, Species::Husk | Species::Parched) {
-                        return None;
-                    }
-                    self.spawn_saved_camel_husk_rider(kind, pos, yaw, reason, tag)
+                    self.spawn_saved_rider(kind, pos, yaw, reason, tag)
                 })
-                .take(2)
+                .take(mob_seats(species))
                 .collect();
-            self.seat_camel_husk(id, &riders);
+            self.seat_riders(id, &riders);
         }
         Some(id)
     }
 
-    pub(super) fn seat_camel_husk(&self, mount: i32, riders: &[i32]) {
+    pub(super) fn seat_riders(&self, mount: i32, riders: &[i32]) {
         let ids = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let Some(e) = mobs.get(&mount) else { return };
+            let seats = mob_seats(e.mob.species);
             let mut seat = usize::from(e.rider.is_some()) + usize::from(e.rear_rider.is_some());
             for &id in riders {
-                if seat == 2 {
+                if seat >= seats {
                     break;
                 }
                 if let Some(r) = mobs.get_mut(&id)

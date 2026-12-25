@@ -175,65 +175,8 @@ impl PlayPlan {
 
     /// `World.strikeLightning*`: молния в точку, без перенацеливания на громоотвод.
     fn strike_lightning_api(&self, at: [i32; 3], effect: bool) -> Option<i32> {
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let pos = [at[0] as f64 + 0.5, at[1] as f64, at[2] as f64 + 0.5];
-        self.sim().lightning.lock().unwrap().push((
-            id,
-            self.game_time.load(Ordering::Relaxed) + 2,
-            pos,
-        ));
-        self.mark_work();
-        if let Some(packets) = self.lightning_spawn(id) {
-            let range = self.tracking_range(self.survival.lightning_entity_type);
-            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
-        }
-        self.play_sound(
-            None,
-            "minecraft:entity.lightning_bolt.thunder",
-            3,
-            pos,
-            10_000.0,
-            0.8,
-        );
-        self.play_sound(
-            None,
-            "minecraft:entity.lightning_bolt.impact",
-            3,
-            pos,
-            2.0,
-            0.8,
-        );
-        if !effect {
-            let players: Vec<_> = self
-                .hub
-                .players
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|p| p.collects)
-                .map(|p| (p.entry.uuid, p.pos))
-                .collect();
-            for (uuid, feet) in players {
-                let dx = feet[0] - pos[0];
-                let dz = feet[2] - pos[2];
-                if dx * dx + dz * dz <= 9.0 && (feet[1] - pos[1]).abs() <= 6.0 {
-                    self.push_control(
-                        uuid,
-                        Control::Hurt(
-                            5.0,
-                            Cause::Typed("minecraft:lightning_bolt"),
-                            Some(pos),
-                            0.0,
-                            0,
-                            crate::survival::Blame::NONE,
-                        ),
-                    );
-                }
-            }
-            self.lightning_mobs(pos, id);
-            self.ignite_at(at, 0);
-        }
-        Some(id)
+        let [x, y, z] = at.map(f64::from);
+        Some(self.add_lightning([x + 0.5, y, z + 0.5], effect))
     }
 
     /// `World.createExplosion`: `break_blocks=false` сохраняет блоки.

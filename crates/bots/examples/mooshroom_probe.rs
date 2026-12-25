@@ -1,5 +1,5 @@
 //! Грибная корова: `MushroomCow.thunderHit` — молния переключает
-//! красную и бурую корову (`DATA_TYPE` 17), бурая запоминает цветок и даёт
+//! красную и бурую корову (`DATA_TYPE` 18), бурая запоминает цветок и даёт
 //! `suspicious_stew` с эффектом, который применяется при еде.
 //!
 //! `mooshroom_probe <addr> <packets.json>`
@@ -67,7 +67,7 @@ impl Probe {
                     continue;
                 }
                 // `refresh_mob_meta` шлёт один `DATA_TYPE`
-                // (индекс 17, `INT` = 1) до маркера 0xFF.
+                // (индекс 18, `INT` = 1) до маркера 0xFF.
                 let Ok(index) = r.u8() else { continue };
                 if index == 0xff {
                     continue;
@@ -75,7 +75,7 @@ impl Probe {
                 let Ok(serializer) = r.var_int() else {
                     continue;
                 };
-                if index == 17 && serializer == 1 {
+                if index == 18 && serializer == 1 {
                     self.variant = r.var_int().ok();
                 }
             } else if id == self.cb_chat {

@@ -118,6 +118,12 @@ pub enum Out {
     GoatSound(&'static str),
     /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.
     FrogTongue(Option<u128>),
+    /// `ShootTongue`: выстрел языком — звук и рывок добычи к лягушке.
+    FrogCatch(u128),
+    /// `ShootTongue.eatEntity`: звук проглатывания.
+    FrogEat,
+    /// `Squid.aiStep`: новый взмах щупалец (событие 19).
+    SquidPulse,
     /// `Sniffer.dropSeed`: древнее семя из `sniffer_digging`.
     SnifferDig,
     /// `SnifferAi.FeelingHappy`: звук `entity.sniffer.happy`.
@@ -543,7 +549,14 @@ pub enum Goal {
     /// `Panda.PandaSneezeGoal`: младенец чихает.
     PandaSneeze,
     /// `Frog`: язык по мелкому слизню/магмовому кубу.
-    FrogTongue { target: Option<u128>, time: i32 },
+    /// `ShootTongue`: `time` −1 — подходит к цели, дальше такты языка;
+    /// `wait` — до нового пути (или новой попытки), `left` — срок поведения.
+    FrogTongue {
+        target: Option<u128>,
+        time: i32,
+        wait: i32,
+        left: i32,
+    },
     /// `SnifferAi`: поиск и выкапывание древних семян.
     SnifferDig {
         cooldown: i32,

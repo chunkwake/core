@@ -2359,6 +2359,10 @@ pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
         fly_move_control(m);
         return;
     }
+    // `DrownedMoveControl`: вне плавания утопленника чуть тянет вниз.
+    if m.species == super::Species::Drowned && !m.on_ground && !(in_water && m.target.is_some()) {
+        m.vel[1] -= 0.008;
+    }
     let base = m.speed();
     if m.species.is_nautilus() {
         // `SmoothSwimmingMoveControl(85, 10, 0.011, 0, true)`:

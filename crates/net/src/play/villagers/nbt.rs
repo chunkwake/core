@@ -184,6 +184,7 @@ impl PlayPlan {
         }
         c.insert("Offers".into(), self.offers_nbt(v));
         c.insert("Age".into(), Tag::Int(v.age));
+        c.insert("Health".into(), Tag::Float(v.health));
         c.insert("FoodLevel".into(), Tag::Byte(v.food_level as i8));
         let inventory: Vec<Tag> = v
             .inventory
@@ -312,7 +313,7 @@ impl PlayPlan {
             profession: if trader == TraderKind::Wandering {
                 "minecraft:wandering_trader".into()
             } else {
-                "minecraft:farmer".into()
+                "minecraft:none".into()
             },
             level: 1,
             xp: 0,
@@ -329,13 +330,19 @@ impl PlayPlan {
             last_job_check: 0,
             failed_job_pois: std::collections::HashMap::new(),
             custom_name: None,
-            persistent: trader == TraderKind::Villager,
+            persistent: false,
             gift_timer: 600,
             gift_wait: None,
             gossips: BTreeMap::new(),
             last_gossip_decay: 0,
             last_traded_player: None,
-            health: 20.0,
+            health: match c
+                .get("Health")
+                .and_then(crate::play::commands::snbt::number)
+            {
+                Some(health) => (health as f32).clamp(0.0, 20.0),
+                None => 20.0,
+            },
             effects: Vec::new(),
             activity: Activity::Idle,
             home: None,

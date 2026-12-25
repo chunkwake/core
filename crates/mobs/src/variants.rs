@@ -9,6 +9,8 @@ pub const POSE_LONG_JUMPING: u8 = 6;
 
 /// `Pose.ROARING` (индекс 11): страж во время рыка.
 pub const POSE_ROARING: u8 = 11;
+/// `Pose.USING_TONGUE`: лягушка ловит добычу языком.
+pub const POSE_USING_TONGUE: u8 = 9;
 
 pub const POSE_SLIDING: u8 = 15;
 

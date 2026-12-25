@@ -125,8 +125,9 @@ pub struct Mob {
     pub can_break_doors: bool,
     /// `Mob.canPickUpLoot`: зомби подбирает и надевает снаряжение.
     pub can_pick_up_loot: bool,
+    /// `Dolphin.MOISTNESS_LEVEL`.
+    pub moistness: i32,
     /// Пауза между проверками подбора предметов.
-    pub pickup_cooldown: u8,
     /// `Mob.isNoAi`: без целей, навигации и управления движением, но с
     /// физикой, гравитацией и получением урона.
     pub no_ai: bool,
@@ -242,6 +243,8 @@ pub struct Mob {
     pub blaze_time: i32,
     pub blaze_last_seen: i32,
     pub blaze_charged: bool,
+    /// `Enderman.targetChangeTime`: тик новой цели (0 — цели нет) и она сама.
+    pub enderman_target_since: (u32, Option<u128>),
     /// `Enderman`: после урона нужно телепортироваться.
     pub enderman_teleport: bool,
     /// Сколько раз пытаться (`repeatedlyTryToTeleport` для снаряда — 64).
@@ -342,6 +345,8 @@ pub struct Mob {
     /// `isEyeInFluid(WATER)` и `isInPowderSnow` этого тика (беда для трекера).
     pub eye_in_water: bool,
     pub in_powder_snow: bool,
+    /// То же к началу тика: `ConversionTracker` скелета идёт до `baseTick`.
+    pub was_in_powder_snow: bool,
     /// `Creaking`: на моба смотрит игрок — замер и неуязвимость.
     pub creaking_observed: bool,
     /// `Hoglin`: ближайший блок `#minecraft:hoglin_repellents`.
@@ -407,8 +412,6 @@ pub struct Mob {
     /// `ItemBasedSteering`: локальный отсчёт бума и признак активного бума.
     pub strider_boost_time: i32,
     pub strider_boosting: bool,
-    /// `Strider`: тики под водой/дождём до следующего урона (1 HP / 10 тиков).
-    pub strider_wet_ticks: i32,
     /// `Turtle.HAS_EGG`/`LAYING_EGG`, дом и счётчик кладки.
     pub turtle_has_egg: bool,
     pub turtle_laying: bool,
@@ -476,7 +479,6 @@ pub struct Mob {
     pub wolf_variant: u8,
     /// `ZombieNautilusVariant`: temperate (0) / warm (1).
     pub nautilus_warm: bool,
-    pub nautilus_air: i32,
     pub nautilus_dash_cooldown: u8,
     pub nautilus_input: u8,
     /// `minecraft:angry_at`: UUID обидчика и оставшийся TTL памяти (400).
@@ -670,7 +672,7 @@ pub struct Mob {
     /// `Entity.stuckSpeedMultiplier`: вязкий блок замедлит следующий шаг.
     pub stuck: [f64; 3],
     /// Умер в этом тике: `deathTime` пойдёт со следующего.
-    pub just_died: bool,
+    pub just_died: u8,
     /// Рамка в воде и в лаве на начало тика; `None` — смотреть клетку ног.
     pub wet: Option<(bool, bool)>,
     /// Жидкость глубже `getFluidJumpThreshold`: пора всплывать.
@@ -689,6 +691,7 @@ pub struct Mob {
     pub cube_size: i32,
     /// Серный куб: состояние архетипа, фитиль и таймеры.
     pub sulfur: sulfur::State,
+    pub squid: squid::State,
     pub was_on_ground: bool,
     pub cube: cube::CubeMove,
     /// Цели слизня, запрещённые плагином на этот тик ([`VETO_SWIM`] и соседи).
@@ -768,11 +771,8 @@ impl Mob {
             wither_invul: 0,
             last_damage: 0.0,
             death_time: 0,
-            age: if species == Species::Tadpole {
-                -24000
-            } else {
-                0
-            },
+            age: 0,
+            moistness: 2400,
             love: 0,
             sheared: false,
             color: 0,
@@ -799,7 +799,6 @@ impl Mob {
             persistent: false,
             can_break_doors: false,
             can_pick_up_loot: matches!(species, Species::Piglin | Species::PiglinBrute),
-            pickup_cooldown: 0,
             no_ai: false,
             resting: 0,
             born_tick: 0,
@@ -841,6 +840,7 @@ impl Mob {
             blaze_time: 0,
             blaze_last_seen: 0,
             blaze_charged: false,
+            enderman_target_since: (0, None),
             enderman_teleport: false,
             enderman_teleport_attempts: 0,
             carried_block: None,
@@ -896,6 +896,7 @@ impl Mob {
             },
             eye_in_water: false,
             in_powder_snow: false,
+            was_in_powder_snow: false,
             creaking_observed: false,
             flee_from: None,
             creaking_home: None,
@@ -936,7 +937,6 @@ impl Mob {
             strider_suffocating: false,
             strider_boost_time: 0,
             strider_boosting: false,
-            strider_wet_ticks: 0,
             turtle_has_egg: false,
             turtle_laying: false,
             turtle_home: None,
@@ -981,7 +981,6 @@ impl Mob {
             cat_lie_next: 0,
             wolf_variant: WOLF_VARIANT_PALE,
             nautilus_warm: false,
-            nautilus_air: chunkwake_mechanics::environment::MAX_AIR,
             nautilus_dash_cooldown: 0,
             nautilus_input: 0,
             nautilus_angry_at: None,
@@ -1111,7 +1110,7 @@ impl Mob {
             villager_xp: 0,
             villager_offers_nbt: None,
             villager_gossips_nbt: None,
-            conversion_time: 0,
+            conversion_time: -1,
             conversion_starter: None,
             equipment: [None; 6],
             attrs: None,
@@ -1125,7 +1124,7 @@ impl Mob {
             levitation: None,
             slow_falling: false,
             stuck: [0.0; 3],
-            just_died: false,
+            just_died: 0,
             wet: None,
             deep: None,
             swell: 0,
@@ -1137,6 +1136,7 @@ impl Mob {
             using_item: None,
             cube_size: if species == Species::SulfurCube { 2 } else { 1 },
             sulfur: sulfur::State::default(),
+            squid: squid::State::default(),
             was_on_ground: false,
             cube: cube::CubeMove::default(),
             vetoed: 0,
@@ -1862,6 +1862,29 @@ impl Mob {
 
     pub(super) fn next_egg_time() -> i32 {
         rand::Rng::gen_range(&mut rand::thread_rng(), 6000..12000)
+    }
+
+    /// `Enderman.customServerAiStep`: днём под открытым небом эндермен, не
+    /// менявший цель 600 тиков, бросает её и телепортируется.
+    pub fn enderman_shuns_sun(&mut self, bright: bool, light: f32, sky: bool, roll: f32) -> bool {
+        if self.target != self.enderman_target_since.1 {
+            let since = if self.target.is_some() {
+                self.tick_count
+            } else {
+                0
+            };
+            self.enderman_target_since = (since, self.target);
+        }
+        let leaves = bright
+            && !self.no_ai
+            && self.tick_count >= self.enderman_target_since.0 + 600
+            && light > 0.5
+            && sky
+            && roll * 30.0 < (light - 0.4) * 2.0;
+        if leaves {
+            self.target = None;
+        }
+        leaves
     }
 
     pub fn tick_chicken_egg(&mut self) -> Option<&'static str> {

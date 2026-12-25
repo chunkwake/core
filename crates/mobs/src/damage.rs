@@ -145,6 +145,15 @@ pub fn fall_damage_for(species: Species, fall: f64, safe: f32, on: crate::Landin
     if species.never_falls() {
         return 0.0;
     }
+    // `createBaseHorseAttributes`: `fall_damage_multiplier` 0.5.
+    let on = crate::Landing {
+        harm: if species.is_horse_like() {
+            on.harm * 0.5
+        } else {
+            on.harm
+        },
+        ..on
+    };
     let base = fall_damage(fall, safe, on);
     match species {
         Species::Frog => (base - 5.0).max(0.0),
@@ -433,7 +442,7 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
             return Some(false);
         }
         m.death_time = 1;
-        m.just_died = true;
+        m.just_died = 1;
         return Some(true);
     }
     Some(false)

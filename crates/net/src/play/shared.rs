@@ -710,14 +710,13 @@ impl PlayPlan {
                 (0.0, 0.0),
             );
             c.insert("Age".into(), Tag::Short(o.age.min(6000) as i16));
-            c.insert("Value".into(), Tag::Int(o.value));
+            c.insert("Health".into(), Tag::Short(items::HEALTH));
+            c.insert("Value".into(), Tag::Short(o.value.min(32767) as i16));
             c.insert("Count".into(), Tag::Int(o.count as i32));
             out.push((chunk_of(o.pos), c));
         }
         for (&id, a) in self.sim().arrows.lock().unwrap().iter() {
-            // Клыки заклинателя живут секунду и своего полёта не имеют.
-            let fangs = a.thrown_kind == Some(crate::arrows::ThrownKind::Fangs);
-            if !a.held && !a.stopped && !fangs {
+            if !a.held && !a.stopped {
                 out.push((chunk_of(a.pos), self.shot_nbt(id, a)));
             }
         }
@@ -850,7 +849,8 @@ impl PlayPlan {
         c.insert("life".into(), Tag::Short(a.life as i16));
         c.insert("inGround".into(), Tag::Byte(i8::from(a.stuck)));
         c.insert("pickup".into(), Tag::Byte(a.pickup()));
-        c.insert("damage".into(), Tag::Double(a.base_damage));
+        let base = if a.trident { 2.0 } else { a.base_damage };
+        c.insert("damage".into(), Tag::Double(base));
         c.insert("crit".into(), Tag::Byte(i8::from(a.crit)));
         c.insert("PierceLevel".into(), Tag::Byte(a.pierce as i8));
         c.insert(
@@ -876,6 +876,13 @@ impl PlayPlan {
     /// Ракета, снежок и прочие снаряды без `AbstractArrow`.
     fn thrown_nbt(&self, a: &crate::arrows::Arrow, c: &mut Compound) {
         let item = |s: Stack| crate::stack_nbt::to_nbt(s, self.item_name(s.item));
+        if a.thrown_kind == Some(crate::arrows::ThrownKind::Fangs) {
+            let left = i32::from(a.life) - a.age as i32;
+            c.insert("Warmup".into(), Tag::Int(left));
+        }
+        if a.thrown_kind == Some(crate::arrows::ThrownKind::WitherSkull) {
+            c.insert("dangerous".into(), Tag::Byte(i8::from(a.dangerous)));
+        }
         if a.firework {
             c.insert("Life".into(), Tag::Int(i32::from(a.life)));
             c.insert("LifeTime".into(), Tag::Int(i32::from(a.lifetime)));
@@ -963,7 +970,9 @@ impl PlayPlan {
                 a.pierce = num("PierceLevel").unwrap_or(0) as i32;
                 a.fire_ticks = num("Fire").unwrap_or(0).max(0) as u32;
                 a.weapon = stack("weapon");
-                if let Some(Tag::Double(v)) = c.get("damage") {
+                if !a.trident
+                    && let Some(Tag::Double(v)) = c.get("damage")
+                {
                     a.base_damage = *v;
                 }
                 if !a.trident
@@ -991,7 +1000,9 @@ impl PlayPlan {
             _ => match self.build_shot(kind, pos, vel, Some(c)) {
                 Some(mut a) => {
                     a.has_been_shot = num("HasBeenShot") == Some(1);
-                    a.life = num("Life").unwrap_or(0) as u16;
+                    if let Some(v) = num("Life") {
+                        a.life = v as u16;
+                    }
                     a.rot = Some(facing);
                     if let Some(v) = num("ExplosionPower") {
                         a.blast = Some((v as f32, a.blast.is_none_or(|b| b.1)));

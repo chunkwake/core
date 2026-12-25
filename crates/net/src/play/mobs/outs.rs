@@ -247,6 +247,51 @@ impl PlayPlan {
                         self.play_sound(None, name, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
                     }
                 }
+                Out::SquidPulse => self
+                    .hub
+                    .send_about(id, inv::entity_event(self.ids.entity_event, id, 19)),
+                Out::FrogEat => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.frog.eat",
+                            crate::sounds::NEUTRAL,
+                            pos,
+                            2.0,
+                            1.0,
+                        );
+                    }
+                }
+                Out::FrogCatch(uuid) => {
+                    let pos = {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        let pos = mobs.get(&id).map(|e| e.mob.pos);
+                        // Добычу рвёт к лягушке со скоростью 0.75.
+                        if let Some(pos) = pos
+                            && let Some(prey) = mobs.values_mut().find(|e| e.mob.uuid == uuid)
+                        {
+                            let d: [f64; 3] = std::array::from_fn(|i| pos[i] - prey.mob.pos[i]);
+                            let len = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+                            prey.mob.vel = if len < 1.0e-5 {
+                                [0.0; 3]
+                            } else {
+                                d.map(|v| v / len * 0.75)
+                            };
+                        }
+                        pos
+                    };
+                    if let Some(pos) = pos {
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.frog.tongue",
+                            crate::sounds::NEUTRAL,
+                            pos,
+                            2.0,
+                            1.0,
+                        );
+                    }
+                }
                 Out::FrogTongue(uuid) => {
                     let mut mobs = self.sim().mobs.lock().unwrap();
                     let target = uuid.and_then(|u| {
@@ -552,36 +597,17 @@ impl PlayPlan {
                         if let Some(pos) = pos
                             && let Some(scute) = self.item_id("minecraft:turtle_scute")
                         {
-                            let vel = [
-                                (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                                rand::random::<f64>() * 0.05,
-                                (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                            ];
-                            self.drop_item(
-                                [pos[0], pos[1] + 0.5, pos[2]],
-                                vel,
-                                Stack::new(scute, 1),
-                                items::BLOCK_DELAY,
-                            );
+                            self.drop_item(pos, popped(), Stack::new(scute, 1), items::BLOCK_DELAY);
                         }
                     }
                 }
                 Out::ArmadilloScute => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos
+                        && self.vars.flag("mob_drops")
                         && let Some(scute) = self.item_id("minecraft:armadillo_scute")
                     {
-                        let vel = [
-                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                            rand::random::<f64>() * 0.05,
-                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                        ];
-                        self.drop_item(
-                            [pos[0], pos[1] + 0.5, pos[2]],
-                            vel,
-                            Stack::new(scute, 1),
-                            items::BLOCK_DELAY,
-                        );
+                        self.drop_item(pos, popped(), Stack::new(scute, 1), items::BLOCK_DELAY);
                         let pitch = 1.0 + (rand::random::<f32>() - rand::random::<f32>()) * 0.2;
                         self.play_sound(
                             None,

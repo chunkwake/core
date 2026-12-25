@@ -252,7 +252,10 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
     if m.species == Species::Wither {
         c.insert("Invul".into(), Tag::Int(m.wither_invul));
     }
-    c.insert("Health".into(), Tag::Float(m.health));
+    // Кристалл — не живая сущность: здоровья в его записи нет.
+    if m.species != Species::EndCrystal {
+        c.insert("Health".into(), Tag::Float(m.health));
+    }
     if m.absorption > 0.0 {
         c.insert("AbsorptionAmount".into(), Tag::Float(m.absorption));
     }
@@ -354,14 +357,24 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
                 "CanPickUpLoot".into(),
                 Tag::Byte(i8::from(m.can_pick_up_loot)),
             );
-            c.insert("InWaterTime".into(), Tag::Int(m.husk_water_time));
+            let time = if m.eye_in_water {
+                m.husk_water_time
+            } else {
+                -1
+            };
+            c.insert("InWaterTime".into(), Tag::Int(time));
             c.insert(
                 "DrownedConversionTime".into(),
                 Tag::Int(m.husk_conversion_time),
             );
         }
         Species::Skeleton => {
-            c.insert("FreezingTime".into(), Tag::Int(m.husk_water_time));
+            let time = if m.in_powder_snow {
+                m.husk_water_time
+            } else {
+                -1
+            };
+            c.insert("FreezingTime".into(), Tag::Int(time));
             c.insert(
                 "StrayConversionTime".into(),
                 Tag::Int(m.husk_conversion_time),
@@ -466,14 +479,16 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
                 a.insert("base".into(), Tag::Double(base));
                 Tag::Compound(a)
             };
-            c.insert(
-                "attributes".into(),
-                Tag::List(vec![
-                    attr("minecraft:max_health", f64::from(m.horse_health)),
-                    attr("minecraft:movement_speed", m.horse_speed),
-                    attr("minecraft:jump_strength", m.horse_jump),
-                ]),
-            );
+            // Ваниль пишет только тронутые атрибуты: у лошади это всегда скорость.
+            let usual = m.species.horse_defaults();
+            let mut list = vec![attr("minecraft:movement_speed", m.horse_speed)];
+            if usual.is_none_or(|d| d.0 != m.horse_health) {
+                list.push(attr("minecraft:max_health", f64::from(m.horse_health)));
+            }
+            if usual.is_none_or(|d| d.2 != m.horse_jump) {
+                list.push(attr("minecraft:jump_strength", m.horse_jump));
+            }
+            c.insert("attributes".into(), Tag::List(list));
             if matches!(
                 m.species,
                 Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
@@ -571,7 +586,6 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
                 };
                 c.insert("variant".into(), Tag::String(name.into()));
             } else if m.species == Species::Nautilus {
-                c.insert("Air".into(), Tag::Short(m.nautilus_air as i16));
             } else {
                 c.insert("Variant".into(), Tag::Int(i32::from(m.parrot_variant)));
             }
@@ -602,6 +616,12 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
                 Tag::Byte(m.explosion_radius as i8),
             );
             c.insert("ignited".into(), Tag::Byte(i8::from(m.ignited)));
+        }
+        Species::Vex if m.limited_life > 0 => {
+            c.insert("life_ticks".into(), Tag::Int(m.limited_life));
+        }
+        Species::Dolphin => {
+            c.insert("Moistness".into(), Tag::Int(m.moistness));
         }
         // `Bat.addAdditionalSaveData`.
         Species::Bat => {
@@ -948,19 +968,18 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
             | Species::Llama
             | Species::TraderLlama
     ) {
-        if species == Species::Horse
-            && let Some(Tag::Int(v)) = c.get("Variant")
-        {
-            m.horse_variant = (*v & 0xFF) as u8;
-            m.horse_markings = ((*v >> 8) & 0xFF) as u8;
+        // Случайные значения раздаёт `finalizeSpawn`; без ключей — умолчания.
+        let variant = int("Variant").unwrap_or(0);
+        if species == Species::Horse {
+            m.horse_variant = (variant & 0xFF) as u8;
+            m.horse_markings = ((variant >> 8) & 0xFF) as u8;
         }
         if matches!(species, Species::Llama | Species::TraderLlama) {
-            if let Some(Tag::Int(v)) = c.get("Variant") {
-                m.llama_variant = (*v as u8).min(3);
-            }
-            if let Some(Tag::Int(v)) = c.get("Strength") {
-                m.llama_strength = (*v).clamp(1, 5) as u8;
-            }
+            m.llama_variant = (variant as u8).min(3);
+            m.llama_strength = int("Strength").unwrap_or(0).clamp(1, 5) as u8;
+        }
+        if let Some((health, speed, jump)) = species.horse_defaults() {
+            (m.horse_health, m.horse_speed, m.horse_jump) = (health, speed, jump);
         }
         m.horse_temper = int("Temper").unwrap_or(0).clamp(0, 100);
         m.horse_bred = byte("Bred").is_some_and(|b| b != 0);
@@ -1027,12 +1046,17 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     m.love = int("InLove").unwrap_or(0);
     m.sheared = byte("Sheared").is_some_and(|b| b != 0);
     m.color = byte("Color").unwrap_or(0) as u8 & 15;
-    if species == Species::Bat
-        && let Some(flags) = byte("BatFlags")
-    {
-        m.bat_resting = flags & 1 != 0;
+    if species == Species::Bat {
+        m.bat_resting = byte("BatFlags").unwrap_or(0) & 1 != 0;
     }
+    if species == Species::Vex {
+        m.limited_life = int("life_ticks").map_or(0, |v| v.max(1));
+    }
+    m.moistness = int("Moistness").unwrap_or(2400);
     if species == Species::Shulker {
+        // `Shulker.setPos`: всегда по середине клетки.
+        let [x, y, z] = m.pos;
+        m.pos = [x.floor() + 0.5, (y + 0.5).floor(), z.floor() + 0.5];
         m.shulker_attach = byte("AttachFace").unwrap_or(0).clamp(0, 5) as u8;
         m.shulker_peek = byte("Peek").unwrap_or(0).clamp(0, 100) as u8;
         m.shulker_color = byte("Color").unwrap_or(16) as u8;
@@ -1200,7 +1224,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         _ => None,
     };
     if let Some((affliction, conversion)) = tracker {
-        m.husk_water_time = int(affliction).unwrap_or(-1);
+        m.husk_water_time = int(affliction).unwrap_or(0);
         m.husk_conversion_time = int(conversion).unwrap_or(-1).max(-1);
     }
     if let Some(t) = int("EggLayTime") {
@@ -1227,15 +1251,11 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         m.spell_cast = int("SpellTicks").unwrap_or(0).max(0) as u32;
         m.evoker_spell = 0;
     }
-    // Зомби: детёныш навсегда (`IsBaby`), возраста у него нет.
-    if matches!(
-        species,
-        Species::Zombie
-            | Species::ZombieVillager
-            | Species::Drowned
-            | Species::Husk
-            | Species::ZombifiedPiglin
-    ) {
+    // `AbstractPiglin.readAdditionalSaveData`: пиглинам по умолчанию можно.
+    let piglin = matches!(species, Species::Piglin | Species::PiglinBrute);
+    m.can_pick_up_loot = byte("CanPickUpLoot").map_or(piglin, |b| b != 0);
+    // Детёныш навсегда (`IsBaby`), возраста у него нет.
+    if species.has_baby_flag() {
         m.age = if byte("IsBaby").is_some_and(|b| b != 0) {
             mb::BABY_AGE
         } else {
@@ -1243,9 +1263,6 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         };
         m.love = 0;
         m.can_break_doors = byte("CanBreakDoors").is_some_and(|b| b != 0);
-        if let Some(b) = byte("CanPickUpLoot") {
-            m.can_pick_up_loot = b != 0;
-        }
     }
     if species == Species::ZombieVillager {
         if let Some(Tag::Compound(data)) = c.get("VillagerData") {
@@ -1262,7 +1279,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         m.villager_xp = int("Xp").unwrap_or(0).max(0);
         m.villager_offers_nbt = c.get("Offers").cloned();
         m.villager_gossips_nbt = c.get("Gossips").cloned();
-        m.conversion_time = int("ConversionTime").unwrap_or(0).max(0);
+        m.conversion_time = int("ConversionTime").unwrap_or(-1).max(-1);
         if let Some(Tag::IntArray(a)) = c.get("ConversionPlayer")
             && a.len() == 4
         {

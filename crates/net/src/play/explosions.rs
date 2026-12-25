@@ -228,6 +228,7 @@ impl PlayPlan {
             K::ShulkerBullet => "minecraft:shulker_bullet",
             K::LargeFireball => "minecraft:fireball",
             K::SmallFireball => "minecraft:small_fireball",
+            K::WitherSkull => "minecraft:wither_skull",
             _ => "minecraft:wind_charge",
         };
         let blame = survival::Blame::owner(owner.map(|o| o.as_u128())).via(id, shot);
@@ -351,6 +352,10 @@ impl PlayPlan {
                 }
                 self.explode_fireball(pos, blast);
             }
+            K::WitherSkull => {
+                self.wither_skull_hit(target, player, owner, from, blame);
+                self.explode_skull(id, pos, blast);
+            }
             K::SmallFireball => {
                 if let Some(uuid) = player {
                     self.push_control(
@@ -437,29 +442,19 @@ impl PlayPlan {
                         }
                     }
                 }
-                self.wind_burst(pos, owner);
+                self.wind_burst(pos);
             }
             _ => {}
         }
     }
 
-    /// `WindCharge.explode`: порыв радиусом 1.2 — урон и отбрасывание без
-    /// разрушения блоков, частицы `gust_emitter_small` и звук взрыва.
-    pub(super) fn wind_burst(&self, center: [f64; 3], owner: Option<Uuid>) {
-        let radius = 1.2f64;
+    /// `WindCharge.explode`: порыв радиусом 1.2 только толкает (множитель
+    /// 1.22), блоки и здоровье не трогает.
+    pub(super) fn wind_burst(&self, center: [f64; 3]) {
+        const RADIUS: f32 = 1.2;
+        const PUSH: f64 = 1.22f32 as f64;
         // `BlockInteraction.TRIGGER`: рычаги, кнопки, люки, калитки и свечи.
-        self.trigger_blocks(center, radius);
-        let reach = radius * 2.0;
-        let owner_name = owner.and_then(|o| {
-            self.hub
-                .players
-                .lock()
-                .unwrap()
-                .values()
-                .find(|p| p.entry.uuid == o)
-                .map(|p| crate::survival::intern_name(&p.entry.name))
-        });
-        let cause = Cause::WindCharge(owner_name);
+        self.trigger_blocks(center, f64::from(RADIUS));
         let dim = self.active_dim();
         let players: Vec<(Uuid, [f64; 3])> = self
             .hub
@@ -471,100 +466,26 @@ impl PlayPlan {
             .map(|p| (p.entry.uuid, p.pos))
             .collect();
         for (uuid, feet) in players {
-            let eye = [feet[0], feet[1] + EYE_HEIGHT, feet[2]];
-            let d = [eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]];
-            let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            if dist >= reach {
+            let hit = self.blast_hit(center, RADIUS, feet, crate::mobs::PLAYER_SIZE, EYE_HEIGHT);
+            if let Some((_, push)) = hit {
+                self.push_control(uuid, Control::Velocity(push.map(|v| v * PUSH)));
+            }
+        }
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        for e in mobs.values_mut() {
+            let (pos, size) = (e.mob.pos, e.mob.size());
+            let near = (0..3).all(|i| (pos[i] - center[i]).abs() <= f64::from(RADIUS) * 2.0);
+            if !near || !e.mob.alive() {
                 continue;
             }
-            let exposure = self.explosion_exposure(center, feet, crate::mobs::PLAYER_SIZE);
-            let damage = crate::tnt::damage(dist, exposure, radius as f32);
-            if damage > 0.0 {
-                let blame = survival::Blame::owner(owner.map(|o| o.as_u128()));
-                self.push_control(
-                    uuid,
-                    Control::Hurt(damage, cause, Some(center), 0.0, 0, blame),
-                );
-            }
-            let len = dist.max(1e-4);
-            let strength = (1.0 - dist / reach) * exposure;
-            self.push_control(
-                uuid,
-                Control::Velocity([
-                    d[0] / len * strength,
-                    d[1] / len * strength + 0.1 * strength,
-                    d[2] / len * strength,
-                ]),
-            );
-        }
-        let targets: Vec<(u128, [f64; 3], (f64, f64))> = {
-            let mobs = self.sim().mobs.lock().unwrap();
-            mobs.values()
-                .filter(|e| e.mob.alive())
-                .map(|e| (e.mob.uuid, e.mob.pos, e.mob.size()))
-                .collect()
-        };
-        let mut hits = Vec::new();
-        for (uuid, pos, size) in targets {
-            let d = [pos[0] - center[0], pos[1] - center[1], pos[2] - center[2]];
-            let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            if dist >= reach {
-                continue;
-            }
-            let exposure = self.explosion_exposure(center, pos, size);
-            let damage = crate::tnt::damage(dist, exposure, radius as f32);
-            let len = dist.max(1e-4);
-            let strength = (1.0 - dist / reach) * exposure;
-            hits.push((
-                uuid,
-                damage,
-                [
-                    d[0] / len * strength,
-                    d[1] / len * strength + 0.1 * strength,
-                    d[2] / len * strength,
-                ],
-            ));
-        }
-        let mut animations = Vec::new();
-        {
-            let mut mobs = self.sim().mobs.lock().unwrap();
-            for (uuid, damage, vel) in hits {
-                let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == uuid) else {
-                    continue;
-                };
-                if damage > 0.0
-                    && crate::mobs::hurt(
-                        &mut e.mob,
-                        damage,
-                        crate::mobs::Source::at(center, owner.map(|u| u.as_u128()))
-                            .kind("minecraft:wind_charge"),
-                        0.0,
-                    )
-                    .is_some()
-                {
-                    animations.push(e.mob.uuid);
+            let eye = e.mob.eye()[1] - pos[1];
+            if let Some((_, push)) = self.blast_hit(center, RADIUS, pos, size, eye) {
+                for (vel, push) in e.mob.vel.iter_mut().zip(push) {
+                    *vel += push * PUSH;
                 }
-                e.mob.vel = [
-                    e.mob.vel[0] + vel[0],
-                    e.mob.vel[1] + vel[1],
-                    e.mob.vel[2] + vel[2],
-                ];
             }
         }
-        for uuid in animations {
-            if let Some(id) = self
-                .sim()
-                .mobs
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|(_, e)| e.mob.uuid == uuid)
-                .map(|(&id, _)| id)
-            {
-                self.hub
-                    .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
-            }
-        }
+        drop(mobs);
         if let Some(&particle) = self
             .particle_types
             .lock()
@@ -749,6 +670,17 @@ impl PlayPlan {
                 None,
             );
         });
+    }
+
+    /// `WitherSkull.onHit`: взрыв мощностью 1 без огня.
+    pub(super) fn explode_skull(&self, id: i32, center: [f64; 3], blast: Option<(f32, bool)>) {
+        let name = "minecraft:wither_skull";
+        let token = self.blast_token(|| self.object_token(id, name));
+        let (power, fire) = blast.unwrap_or((1.0, false));
+        let Some((power, fire)) = self.prime_explosion(&token, power, fire) else {
+            return;
+        };
+        entity_events::as_exploder(token, fire, || self.explode_mob(center, power, name));
     }
 
     /// Клетки взрыва (`ServerExplosion.calculateExplodedPositions`) без правок

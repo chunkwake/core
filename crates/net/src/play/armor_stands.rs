@@ -945,6 +945,8 @@ impl PlayPlan {
                     Tag::List(st.pos.iter().map(|v| Tag::Double(*v)).collect()),
                 );
                 c.insert("Motion".into(), Tag::List(st.vel.map(Tag::Double).to_vec()));
+                // Стойка ломается ударами целиком, убыли здоровья у неё нет.
+                c.insert("Health".into(), Tag::Float(20.0));
                 c.insert("OnGround".into(), Tag::Byte(i8::from(st.on_ground)));
                 if st.no_gravity {
                     c.insert("NoGravity".into(), Tag::Byte(1));

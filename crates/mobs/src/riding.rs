@@ -1,0 +1,95 @@
+//! Точки посадки (`EntityAttachments`): куда садится наездник и насколько он
+//! сам опущен относительно этой точки.
+
+use super::*;
+
+/// `EntityAttachment.PASSENGER` первого места: высота и сдвиг вперёд по
+/// взгляду скакуна. Без своей точки наездник сидит на макушке.
+pub fn seat(m: &Mob) -> (f64, f64) {
+    use Species::*;
+    let (y, z): (f32, f32) = if m.is_baby() {
+        match m.species {
+            Hoglin | Zoglin => (0.875, 0.0),
+            Pig => (0.5, 0.0),
+            Cow => (0.75, 0.0),
+            Sheep => (0.5625, 0.0),
+            Chicken => (0.375, 0.0),
+            Wolf => (0.4375, 0.0),
+            Cat => (0.3125, 0.0),
+            Goat => (0.53125, 0.0),
+            Fox => (0.375, 0.0),
+            Panda => (0.5625, 0.0),
+            PolarBear => (0.625, 0.0),
+            Strider => (0.65625, 0.0),
+            _ => return (m.size().1, 0.0),
+        }
+    } else {
+        match m.species {
+            Cat => (0.5125, 0.0),
+            Chicken => (0.7, -0.1),
+            Cow | Mooshroom => (1.36875, 0.0),
+            Donkey | Goat => (1.1125, 0.0),
+            Drowned | Piglin | PiglinBrute | Zombie => (2.0125, 0.0),
+            ElderGuardian => (2.350625, 0.0),
+            EnderDragon => (3.0, 0.0),
+            Enderman => (2.80625, 0.0),
+            Endermite | Silverfish => (0.2375, 0.0),
+            Evoker | Illusioner | Pillager | Vindicator | ZombifiedPiglin => (2.0, 0.0),
+            Fox => (0.6375, -0.25),
+            Frog => (0.375, -0.25),
+            Ghast => (4.0625, 0.0),
+            Guardian => (0.975, 0.0),
+            Hoglin | Zoglin => (1.49375, 0.0),
+            Horse => (1.44375, 0.0),
+            Husk => (2.075, 0.0),
+            Llama | TraderLlama => (1.37, -0.3),
+            Mule => (1.2125, 0.0),
+            Nautilus | ZombieNautilus => (1.1375, 0.0),
+            Ocelot => (0.6375, 0.0),
+            Parrot => (0.4625, 0.0),
+            Pig => (0.86875, 0.0),
+            Ravager => (2.2625, -0.0625),
+            Sheep => (1.2375, 0.0),
+            SkeletonHorse | ZombieHorse => (1.31875, 0.0),
+            Sniffer => (2.09375, 0.0),
+            Spider => (0.765, 0.0),
+            Turtle => (0.55625, -0.25),
+            Vex => (0.7375, 0.0),
+            Warden => (3.15, 0.0),
+            Witch => (2.2625, 0.0),
+            Wolf => (0.81875, -0.0625),
+            ZombieVillager => (2.125, 0.0),
+            // Призрак растёт целиком, вместе с точкой посадки.
+            Phantom => return (f64::from(0.3375f32) * m.size().1 / 0.5, 0.0),
+            _ => return (m.size().1, 0.0),
+        }
+    };
+    (f64::from(y), f64::from(z))
+}
+
+/// `Entity.getVehicleAttachmentPoint`: насколько наездник ниже точки
+/// посадки. `mount` — ширина скакуна.
+pub fn sink(m: &Mob, mount: Option<f64>) -> f64 {
+    use Species::*;
+    let y: f32 = if m.is_baby() {
+        match m.species {
+            Zombie | Husk | Drowned | Piglin | ZombifiedPiglin => 0.1875,
+            ZombieVillager => 0.125,
+            _ => 0.0,
+        }
+    } else {
+        match m.species {
+            Allay | Vex => -0.04,
+            Bogged | Drowned | Husk | Parched | Piglin | PiglinBrute | Skeleton | Stray
+            | Zombie | ZombieVillager | ZombifiedPiglin => 0.7,
+            WitherSkeleton => 0.875,
+            Evoker | Illusioner | Pillager | Vindicator => 0.6,
+            Ghast => -0.5,
+            Phantom => return f64::from(0.125f32) * m.size().1 / 0.5,
+            // `Spider`: на скакуне не шире себя.
+            Spider | CaveSpider if mount.is_some_and(|w| w <= m.size().0) => 0.3125,
+            _ => 0.0,
+        }
+    };
+    f64::from(y)
+}

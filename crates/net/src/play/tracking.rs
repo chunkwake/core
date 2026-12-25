@@ -156,7 +156,7 @@ impl PlayPlan {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|&(id, _, pos)| Tracked { id, pos, range }),
+                .map(|&super::lightning::Bolt { id, pos, .. }| Tracked { id, pos, range }),
         );
     }
 
@@ -291,8 +291,8 @@ impl PlayPlan {
             .lock()
             .unwrap()
             .iter()
-            .find(|(i, _, _)| *i == id)
-            .map(|(_, _, pos)| *pos)?;
+            .find(|b| b.id == id)
+            .map(|b| b.pos)?;
         Some(vec![play::add_entity_moving(
             self.ids.add_entity,
             id,

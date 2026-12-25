@@ -502,21 +502,35 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 }
             }
         }
-        Goal::FrogTongue { target, time } => {
+        Goal::FrogTongue {
+            target,
+            time,
+            wait,
+            left,
+        } => {
+            *left -= 1;
             let Some(p) = target.and_then(|t| c.prey(t)) else {
-                *target = None;
                 return;
             };
             m.look_ctl.set(p.eye(), 30.0, 30.0);
-            if *time == 0 {
-                m.out.push(Out::FrogTongue(Some(p.uuid)));
+            if *time < 0 {
+                if dist2(p.pos, m.pos) < 1.75 * 1.75 {
+                    m.pose = crate::POSE_USING_TONGUE;
+                    m.out.push(Out::FrogCatch(p.uuid));
+                    *time = 0;
+                } else if *wait <= 0 {
+                    move_to(m, c, p.pos, 0, 2.0);
+                    *wait = 10;
+                } else {
+                    *wait -= 1;
+                }
+                return;
+            }
+            if *time == 6 {
+                m.out.push(Out::FrogEat);
                 m.strike = Some(p.uuid);
             }
             *time += 1;
-            if *time >= 10 {
-                m.out.push(Out::FrogTongue(None));
-                *target = None;
-            }
         }
         Goal::PandaIdle { time, .. } => {
             *time -= 1;

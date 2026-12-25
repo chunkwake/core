@@ -5,6 +5,16 @@ use super::*;
 /// `PowderSnowBlock.FALLING_COLLISION_SHAPE`.
 const SNOW_CATCH: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 0.9f32 as f64, 1.0]];
 
+/// `Direction.values()`: низ, верх, север, юг, запад, восток.
+const SHULKER_FACES: [[i32; 3]; 6] = [
+    [0, -1, 0],
+    [0, 1, 0],
+    [0, 0, -1],
+    [0, 0, 1],
+    [-1, 0, 0],
+    [1, 0, 0],
+];
+
 #[own_unit]
 impl PlayPlan {
     pub(in crate::play) fn tick_mobs(&self) {
@@ -369,11 +379,11 @@ impl PlayPlan {
         // иначе каждый живой моб брал замок мира через `block`.
         let mut nautilus_targets: Vec<mb::NautilusTarget> = Vec::new();
         // Вагонетки как транспорт для мобов (`Entity.startRiding`).
-        let cart_vehicles: FastMap<i32, ([f64; 3], f32, f64)> = {
+        let cart_vehicles: FastMap<i32, ([f64; 3], f32, f64, f64)> = {
             let carts = self.sim().minecarts.lock().unwrap();
             carts
                 .iter()
-                .map(|(&id, e)| (id, (e.cart.pos, e.cart.yaw, 0.13 * 0.75)))
+                .map(|(&id, e)| (id, (e.cart.pos, e.cart.yaw, 0.1875, 0.0)))
                 .collect()
         };
         let target_events = self.hooks().is_some_and(|h| h.listens(Event::EntityTarget));
@@ -715,19 +725,23 @@ impl PlayPlan {
                 }
             }
             let mut camel_mounts = FastSet::default();
-            let vehicle_pos: FastMap<i32, ([f64; 3], f32, f64)> = if any_vehicle {
+            // Ширина скакунов: паук на широкой спине сидит глубже.
+            let vehicle_sizes: FastMap<i32, f64> = mobs
+                .values()
+                .filter(|_| any_vehicle)
+                .filter_map(|e| e.vehicle)
+                .filter_map(|id| Some((id, mobs.get(&id)?.mob.size().0)))
+                .collect();
+            let vehicle_pos: FastMap<i32, ([f64; 3], f32, f64, f64)> = if any_vehicle {
                 let mut map: FastMap<_, _> = mobs
                     .iter()
                     .map(|(&id, e)| {
-                        let offset = if e.mob.species.is_nautilus() {
-                            1.1375
-                        } else if e.mob.species == Species::CamelHusk {
+                        let (mut offset, mut back) = mb::riding::seat(&e.mob);
+                        if e.mob.species == Species::CamelHusk {
                             camel_mounts.insert(id);
-                            e.mob.size().1 - 0.375
-                        } else {
-                            e.mob.size().1 * 0.75
-                        };
-                        (id, (e.mob.pos, e.mob.yaw, offset))
+                            (offset, back) = (e.mob.size().1 - 0.375, 0.0);
+                        }
+                        (id, (e.mob.pos, e.mob.yaw, offset, back))
                     })
                     .collect();
                 map.extend(cart_vehicles);
@@ -1255,8 +1269,16 @@ impl PlayPlan {
                             // `Entity.rideTick`: в транспорте моб не думает и не идёт,
                             // позицию ему каждый тик ставит лодка.
                             if let Some(vehicle) = e.vehicle {
-                                if let Some((vpos, yaw, height)) = vehicle_pos.get(&vehicle) {
-                                    e.mob.pos = [vpos[0], vpos[1] + height, vpos[2]];
+                                if let Some((vpos, yaw, height, back)) = vehicle_pos.get(&vehicle) {
+                                    let wide = vehicle_sizes.get(&vehicle);
+                                    let low = mb::riding::sink(&e.mob, wide.copied());
+                                    // Точка посадки крутится вместе с телом.
+                                    let (sin, cos) = f64::from(*yaw).to_radians().sin_cos();
+                                    e.mob.pos = [
+                                        vpos[0] - back * sin,
+                                        vpos[1] + height - low,
+                                        vpos[2] + back * cos,
+                                    ];
                                     if camel_mounts.contains(&vehicle) {
                                         e.mob.pos = camel_seat_pos(e.mob.pos, *yaw, e.vehicle_seat);
                                     }
@@ -1264,7 +1286,7 @@ impl PlayPlan {
                                     e.mob.head_yaw = *yaw;
                                 }
                                 e.mob.vel = [0.0; 3];
-                                e.mob.on_ground = true;
+                                e.mob.on_ground = false;
                                 continue;
                             }
                             let species = e.mob.species;
@@ -1541,49 +1563,79 @@ impl PlayPlan {
                             {
                                 vibrations.push((e.mob.pos, "minecraft:flap"));
                             }
+                            if species == Species::Enderman && e.mob.alive() {
+                                let cell = info(e.mob.pos.map(|v| v.floor() as i32));
+                                let roll = rand::random();
+                                e.mob.enderman_teleport |= e.mob.enderman_shuns_sun(
+                                    darken < 4,
+                                    cell.brightness,
+                                    cell.sky,
+                                    roll,
+                                );
+                            }
                             if e.mob.enderman_teleport {
                                 e.mob.enderman_teleport = false;
                                 let from = e.mob.pos;
-                                let attempts =
-                                    16 * u32::from(e.mob.enderman_teleport_attempts.max(1));
+                                let attempts = e.mob.enderman_teleport_attempts.max(1);
                                 e.mob.enderman_teleport_attempts = 0;
                                 let forbidden = self
                                     .survival
                                     .block_tags
                                     .get("minecraft:enderman_does_not_teleport_to");
-                                let mut spot = None;
-                                for _ in 0..attempts {
-                                    let x = e.mob.pos[0] + (rand::random::<f64>() - 0.5) * 64.0;
-                                    let y = e.mob.pos[1]
+                                let boxes = |q: [i32; 3]| self.shape_at(w.block(q), q);
+                                let liquid = |q: [i32; 3]| {
+                                    w.block(q).is_some_and(|s| {
+                                        crate::fluids::state_fluid(&self.survival.placement, s)
+                                            .is_some()
+                                    })
+                                };
+                                let (width, height) = e.mob.size();
+                                let half = width / 2.0;
+                                // `teleport(x, y, z)` + `randomTeleport`: вниз до
+                                // опоры, место для рамки и никакой жидкости.
+                                let spot = (0..attempts).find_map(|_| {
+                                    let x = from[0] + (rand::random::<f64>() - 0.5) * 64.0;
+                                    let z = from[2] + (rand::random::<f64>() - 0.5) * 64.0;
+                                    let y = from[1]
                                         + f64::from((rand::random::<u32>() % 64) as i32 - 32);
-                                    let z = e.mob.pos[2] + (rand::random::<f64>() - 0.5) * 64.0;
-                                    let p = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
-                                    let air = |q: [i32; 3]| {
-                                        w.block(q)
-                                            .is_some_and(|s| self.state_name(s).ends_with(":air"))
+                                    let (bx, bz) = (x.floor() as i32, z.floor() as i32);
+                                    let mut by = y.floor() as i32;
+                                    w.block([bx, by, bz])?;
+                                    while by > min_y && boxes([bx, by, bz]).is_empty() {
+                                        by -= 1;
+                                    }
+                                    let floor = [bx, by, bz];
+                                    let banned = liquid(floor)
+                                        || w.block(floor).is_none_or(|s| {
+                                            forbidden
+                                                .is_some_and(|t| t.contains(self.state_name(s)))
+                                        });
+                                    if by <= min_y || banned {
+                                        return None;
+                                    }
+                                    let feet = f64::from(by + 1);
+                                    let lo = [x - half, feet, z - half];
+                                    let hi = [x + half, feet + height, z + half];
+                                    let cells = |i: usize| {
+                                        lo[i].floor() as i32..=(hi[i] - 1.0e-7).floor() as i32
                                     };
-                                    let floor = [p[0], p[1] - 1, p[2]];
-                                    let banned = forbidden.is_some_and(|tag| {
-                                        [p, floor].into_iter().any(|q| {
-                                            w.block(q)
-                                                .is_some_and(|s| tag.contains(self.state_name(s)))
+                                    let free = cells(0).all(|cx| {
+                                        cells(2).all(|cz| {
+                                            cells(1).all(|cy| {
+                                                let q = [cx, cy, cz];
+                                                !liquid(q)
+                                                    && boxes(q).iter().all(|b| {
+                                                        (0..3).any(|i| {
+                                                            let c = f64::from(q[i]);
+                                                            c + b[i] >= hi[i]
+                                                                || c + b[i + 3] <= lo[i]
+                                                        })
+                                                    })
+                                            })
                                         })
                                     });
-                                    if !banned
-                                        && air(p)
-                                        && air([p[0], p[1] + 1, p[2]])
-                                        && air([p[0], p[1] + 2, p[2]])
-                                        && w.block(floor)
-                                            .is_some_and(|s| self.survival.placement.sturdy(s, 1))
-                                    {
-                                        spot = Some([
-                                            f64::from(p[0]) + 0.5,
-                                            f64::from(p[1]),
-                                            f64::from(p[2]) + 0.5,
-                                        ]);
-                                        break;
-                                    }
-                                }
+                                    free.then_some([x, feet, z])
+                                });
                                 if let Some(pos) = spot {
                                     e.mob.pos = pos;
                                     e.mob.vel = [0.0; 3];
@@ -1601,6 +1653,23 @@ impl PlayPlan {
                             // `Shulker.teleportSomewhere`: 5 попыток в кубе
                             // ±8, пустая клетка и твёрдая опора с любой стороны.
                             let bitten = std::mem::take(&mut e.mob.shulker_hit);
+                            // `Shulker.tick`: опоры нет — другая грань или прочь.
+                            if species == Species::Shulker && e.vehicle.is_none() {
+                                let at = e.mob.pos.map(|v| v.floor() as i32);
+                                let stays = |face: u8| {
+                                    let d = SHULKER_FACES[usize::from(face)];
+                                    let support = std::array::from_fn(|i| at[i] + d[i]);
+                                    w.block(support).is_none_or(|s| {
+                                        self.survival.placement.sturdy(s, usize::from(face ^ 1))
+                                    })
+                                };
+                                if !stays(e.mob.shulker_attach) {
+                                    match (0..6).find(|&f| stays(f)) {
+                                        Some(face) => e.mob.shulker_attach = face,
+                                        None => e.mob.shulker_teleport = true,
+                                    }
+                                }
+                            }
                             if e.mob.shulker_teleport || bitten {
                                 e.mob.shulker_teleport = false;
                                 let base = [
@@ -1609,14 +1678,6 @@ impl PlayPlan {
                                     e.mob.pos[2].floor() as i32,
                                 ];
                                 let off = || (rand::random::<u32>() % 17) as i32 - 8;
-                                let dirs: [(u8, [i32; 3]); 6] = [
-                                    (0, [0, -1, 0]),
-                                    (1, [0, 1, 0]),
-                                    (2, [0, 0, -1]),
-                                    (3, [0, 0, 1]),
-                                    (4, [-1, 0, 0]),
-                                    (5, [1, 0, 0]),
-                                ];
                                 let old = e.mob.pos;
                                 'find: for _ in 0..5 {
                                     let p = [base[0] + off(), base[1] + off(), base[2] + off()];
@@ -1629,10 +1690,10 @@ impl PlayPlan {
                                     {
                                         continue;
                                     }
-                                    for &(face, d) in &dirs {
+                                    for (face, d) in (0u8..).zip(SHULKER_FACES) {
                                         let support = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
                                         if w.block(support).is_some_and(|s| {
-                                            self.survival.placement.sturdy(s, 1)
+                                            self.survival.placement.sturdy(s, usize::from(face ^ 1))
                                                 && self
                                                     .survival
                                                     .block_tags
@@ -2336,21 +2397,58 @@ impl PlayPlan {
                                 && !e.mob.species.info().fire_immune
                                 && !e.mob.effects.iter().any(|x| Some(x.id) == fireproof_id);
                             let inert = species.info().fire_immune;
-                            let dry_out = species == Species::Nautilus
-                                && nautilus_dry_out(&mut e.mob, before.water);
                             let mut air = before;
                             air.submerged &= !species.breathes_under_water();
+                            // `IronGolem.decreaseAirSupply` ничего не отнимает.
+                            air.hold_air |= species == Species::IronGolem;
                             let pulse = e.environment.base(air, inert);
+                            if !e.mob.alive() {
+                                e.environment.air = old.air;
+                            }
+                            // `WaterAnimal` и `Axolotl.handleAirSupply`: на суше
+                            // задыхаются, в воде и мёртвыми — полный запас.
+                            let axolotl = species == Species::Axolotl;
+                            let rained = |m: &Mob| {
+                                let cell = m.pos.map(|v| v.floor() as i32);
+                                weather.rain
+                                    && w.sky_light_at(cell) == Some(15)
+                                    && self.raining_in_view(w, cell)
+                            };
+                            // `Dolphin.tick`: без воды кожа сохнет 2400 тиков.
+                            let mut parched = false;
+                            if species == Species::Dolphin && !e.mob.no_ai && e.mob.alive() {
+                                if before.water || rained(&e.mob) {
+                                    e.mob.moistness = 2400;
+                                } else {
+                                    e.mob.moistness -= 1;
+                                    parched = e.mob.moistness <= 0;
+                                }
+                            }
                             let mut gasps = false;
-                            if species == Species::Nautilus {
-                                e.environment.air = e.mob.nautilus_air;
-                            } else if species.is_water_animal() {
-                                // `WaterAnimal.handleAirSupply`.
-                                e.environment.air = if before.water { 300 } else { old.air - 1 };
+                            // `Nautilus.baseTick` — то же, но дождь не помогает.
+                            let shell = species == Species::Nautilus;
+                            if (axolotl || shell) && !e.mob.no_ai || species.is_water_animal() {
+                                let wet = before.water || axolotl && rained(&e.mob);
+                                e.environment.air = if e.mob.alive() && !wet {
+                                    old.air - 1
+                                } else {
+                                    species.max_air()
+                                };
                                 if e.environment.air <= -20 {
                                     e.environment.air = 0;
                                     gasps = true;
                                 }
+                            } else if e.mob.alive()
+                                && (before.water
+                                    && matches!(
+                                        species,
+                                        Species::Guardian | Species::ElderGuardian
+                                    )
+                                    || species == Species::Dolphin
+                                        && (e.mob.no_ai || !before.submerged))
+                            {
+                                // `Guardian.aiStep` и `Dolphin.tick`.
+                                e.environment.air = species.max_air();
                             }
                             let in_wall = before.walls
                                 && !matches!(species, Species::Vex | Species::EnderDragon)
@@ -2364,11 +2462,12 @@ impl PlayPlan {
                                 (pulse.burn && burns, 1.0, "minecraft:on_fire"),
                                 (in_wall, 1.0, "minecraft:in_wall"),
                                 (
-                                    (pulse.drown || gasps) && drowning_damage,
+                                    (pulse.drown || gasps && !axolotl && !shell) && drowning_damage,
                                     2.0,
                                     "minecraft:drown",
                                 ),
-                                (dry_out, 2.0, "minecraft:dry_out"),
+                                (gasps && (axolotl || shell), 2.0, "minecraft:dry_out"),
+                                (parched, 1.0, "minecraft:dry_out"),
                             ]
                             .into_iter()
                             {
@@ -2400,6 +2499,8 @@ impl PlayPlan {
                                     ));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
+                                        // Высыхание — уже после `tickDeath`.
+                                        e.mob.just_died += u8::from(gasps || parched);
                                         vibrations.push((e.mob.pos, "minecraft:entity_die"));
                                     }
                                 }
@@ -2526,7 +2627,9 @@ impl PlayPlan {
                             e.mob.on_fire = e.environment.burning > 0;
                             let prev_target = e.mob.target;
                             let removed = mb::tick(&mut e.mob, &world, &mut senses);
-                            e.mob.just_died |= late_death;
+                            if late_death {
+                                e.mob.just_died = 1;
+                            }
                             if species == Species::SulfurCube && e.mob.alive() && !e.mob.discard {
                                 mb::sulfur::shove_players(&mut e.mob, &player_pushes);
                                 mb::sulfur::touch_boxes(&mut e.mob, &touch_boxes);
@@ -2996,6 +3099,7 @@ impl PlayPlan {
                             e.trigger = view.trigger;
                             // Беда для `ConversionTracker`: глаза в воде, рыхлый снег.
                             e.mob.eye_in_water = view.submerged;
+                            e.mob.was_in_powder_snow = e.mob.in_powder_snow;
                             e.mob.in_powder_snow = view.powder_snow;
                             if !view.water
                                 && !view.lava
@@ -3107,22 +3211,22 @@ impl PlayPlan {
                                     }
                                 }
                             }
-                            // `Strider`: вода или дождь снимают 1 HP раз в 10 тиков.
-                            if e.mob.species == Species::Strider && e.mob.alive() {
+                            // `LivingEntity.aiStep`: `isSensitiveToWater` — вода и
+                            // дождь бьют на 1; `Vex.tick`: вышел срок жизни.
+                            if species.sensitive_to_water() || e.mob.limited_life > 0 {
                                 let cell = e.mob.eye().map(|v| v.floor() as i32);
                                 let sees_sky = w.sky_light_at(cell).is_some_and(|sky| sky == 15);
                                 let wet = view.water
                                     || (weather.rain && sees_sky && self.raining_in_view(w, cell));
-                                let (ticks, damage) =
-                                    mb::strider_wet_tick(e.mob.strider_wet_ticks, wet);
-                                e.mob.strider_wet_ticks = ticks;
-                                if damage
-                                    && let Some(died) = mb::hurt(
-                                        &mut e.mob,
-                                        1.0,
-                                        mb::Source::of("minecraft:drown"),
-                                        0.0,
-                                    )
+                                let hit = if species == Species::Vex {
+                                    mb::vex_starves(&mut e.mob).then_some("minecraft:starve")
+                                } else {
+                                    wet.then_some("minecraft:drown")
+                                };
+                                if e.mob.alive()
+                                    && let Some(kind) = hit
+                                    && let Some(died) =
+                                        mb::hurt(&mut e.mob, 1.0, mb::Source::of(kind), 0.0)
                                 {
                                     packets.push((
                                         id,
@@ -3152,7 +3256,7 @@ impl PlayPlan {
                                     }
                                 }
                             }
-                            // `SnowGolem.aiStep`: тает в горячих биомах и в воде/дожде,
+                            // `SnowGolem.aiStep`: тает в горячих биомах,
                             // оставляя снежный след из 4 позиций (`mobGriefing`).
                             if e.mob.species == Species::SnowGolem && e.mob.alive() {
                                 let feet = e.mob.pos.map(|v| v.floor() as i32);
@@ -3161,16 +3265,7 @@ impl PlayPlan {
                                     .and_then(|b| self.survival.weather_biomes.get(b as usize))
                                     .copied()
                                     .unwrap_or_default();
-                                let sees_sky = w
-                                    .sky_light_at(e.mob.eye().map(|v| v.floor() as i32))
-                                    .is_some_and(|sky| sky == 15);
-                                let wet = view.water
-                                    || (weather.rain
-                                        && sees_sky
-                                        && biome_weather
-                                            .precipitation_at(feet, self.login.spawn.sea_level)
-                                            == crate::weather::Precipitation::Rain);
-                                if mb::snow_golem_melts(biome_weather.temperature, wet)
+                                if mb::snow_golem_melts(biome_weather.temperature, false)
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, 1.0, mb::Source::of("melting"), 0.0)
                                 {
@@ -3476,6 +3571,14 @@ impl PlayPlan {
                                         vibrations.push((e.mob.pos, "minecraft:entity_die"));
                                     }
                                 }
+                            }
+                            // `Allay.aiStep`: +1 здоровья раз в 10 тиков, уже после
+                            // урона среды (`baseTick`).
+                            if species == Species::Allay
+                                && e.mob.tick_count.is_multiple_of(10)
+                                && e.mob.alive()
+                            {
+                                e.mob.health = (e.mob.health + 1.0).min(e.mob.max_health());
                             }
                             if old.burning == 0 && e.environment.burning > 0
                                 || old.burning > 0 && e.environment.burning == 0
@@ -4011,7 +4114,9 @@ impl PlayPlan {
             ));
         }
         for (pos, state) in enderman_blocks {
-            self.set_block(pos, state);
+            if let Some(old) = self.set_block(pos, state) {
+                self.wake(pos, old);
+            }
         }
         // `OfferFlowerGoal.stop`: цветок в antenna-слот медного голема.
         if !gift_poppies.is_empty() {

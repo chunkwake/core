@@ -27,12 +27,12 @@ impl PlayPlan {
                 if e.mob.conversion_time <= 0
                     && let Some(e) = mobs.remove(&id)
                 {
-                    cured.push((id, e.mob));
+                    cured.push((id, e.mob, e.tags));
                 }
             }
         }
-        for (id, m) in cured {
-            self.finish_zombie_villager_conversion(id, &m);
+        for (id, m, tags) in cured {
+            self.finish_zombie_villager_conversion(id, &m, tags);
         }
     }
 
@@ -174,7 +174,7 @@ impl PlayPlan {
                         "minecraft:entity.husk.converted_to_zombie",
                     ),
                     Species::Skeleton => (
-                        m.in_powder_snow,
+                        m.was_in_powder_snow,
                         140,
                         Species::Stray,
                         "minecraft:entity.skeleton.converted_to_stray",
@@ -347,7 +347,7 @@ impl PlayPlan {
         }
     }
 
-    pub(super) fn finish_zombie_villager_conversion(&self, id: i32, m: &Mob) {
+    pub(super) fn finish_zombie_villager_conversion(&self, id: i32, m: &Mob, tags: Vec<String>) {
         let pos = [
             m.pos[0].floor() as i32,
             m.pos[1].floor() as i32,
@@ -375,6 +375,11 @@ impl PlayPlan {
                 ),
             ),
         ]);
+        if m.is_baby() {
+            // Жители тикают после мобов в том же тике, а новая сущность ванили —
+            // только со следующего.
+            nbt.insert("Age".into(), Tag::Int(mb::BABY_AGE - 1));
+        }
         if let Some(offers) = &m.villager_offers_nbt {
             nbt.insert("Offers".into(), offers.clone());
         }
@@ -382,6 +387,13 @@ impl PlayPlan {
             nbt.insert("Gossips".into(), gossips.clone());
         }
         if let Some(villager) = self.summon_villager(m.pos, Some(&nbt)) {
+            // `ConversionType.convertCommon`: метки переходят к жителю.
+            if !tags.is_empty() {
+                self.entity_tags
+                    .lock()
+                    .unwrap()
+                    .insert(entity_uuid(villager), tags);
+            }
             if let Some(starter) = m.conversion_starter
                 && let Some(v) = self.sim().villagers.lock().unwrap().get_mut(&villager)
             {

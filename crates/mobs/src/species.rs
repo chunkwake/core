@@ -2072,6 +2072,57 @@ impl Species {
             )
     }
 
+    /// `Entity.getMaxAirSupply`.
+    pub fn max_air(self) -> i32 {
+        match self {
+            Self::Axolotl => 6000,
+            Self::Dolphin => 4800,
+            _ => 300,
+        }
+    }
+
+    /// `LivingEntity.isSensitiveToWater`.
+    pub fn sensitive_to_water(self) -> bool {
+        matches!(
+            self,
+            Self::Blaze | Self::Enderman | Self::SnowGolem | Self::Strider
+        )
+    }
+
+    /// Детёныш хранится флагом `IsBaby`, а не отрицательным `Age`.
+    pub fn has_baby_flag(self) -> bool {
+        self.is_zombie_like() || matches!(self, Self::Piglin | Self::Zoglin)
+    }
+
+    /// Лошади и ламы: `AbstractHorse`.
+    pub fn is_horse_like(self) -> bool {
+        matches!(
+            self,
+            Self::Horse
+                | Self::Donkey
+                | Self::Mule
+                | Self::SkeletonHorse
+                | Self::ZombieHorse
+                | Self::Llama
+                | Self::TraderLlama
+                | Self::Camel
+                | Self::CamelHusk
+        )
+    }
+
+    /// Здоровье, скорость и прыжок до `randomizeAttributes`: их получает
+    /// лошадь, прочитанная из NBT без атрибутов.
+    pub fn horse_defaults(self) -> Option<(f32, f64, f64)> {
+        Some(match self {
+            Self::Horse => (53.0, f64::from(0.225f32), 0.7),
+            Self::Donkey | Self::Mule | Self::Llama | Self::TraderLlama => {
+                (53.0, f64::from(0.175f32), 0.5)
+            }
+            Self::SkeletonHorse => (15.0, f64::from(0.2f32), 0.7),
+            _ => return None,
+        })
+    }
+
     /// `WaterAnimal.handleAirSupply`: задыхается на суше.
     pub fn is_water_animal(self) -> bool {
         use Species::*;
@@ -2095,6 +2146,8 @@ impl Species {
     pub fn never_freezes(self) -> bool {
         use Species::*;
         matches!(self, Stray | PolarBear | SnowGolem | Wither)
+            // `Skeleton.canFreeze`: скелет в рыхлом снеге превращается, а не мёрзнет.
+            || self == Skeleton
     }
 
     /// `#freeze_hurts_extra_types`: мороз бьёт впятеро.

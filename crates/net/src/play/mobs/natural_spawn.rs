@@ -341,7 +341,7 @@ impl PlayPlan {
                     {
                         riders.push(rear);
                     }
-                    self.seat_camel_husk(mount, &riders);
+                    self.seat_riders(mount, &riders);
                 }
             } else {
                 self.spawn_mob(species, pos, yaw, baby, Some("NATURAL"));

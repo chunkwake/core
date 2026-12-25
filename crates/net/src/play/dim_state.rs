@@ -20,8 +20,6 @@ pub(crate) struct DimSim {
     pub(super) vibrations: Mutex<Vec<game_events::PendingVibration>>,
     /// Босс-бары визеров (`WitherBoss.bossEvent`).
     pub(super) wither_bars: Mutex<FastMap<u128, wither::WitherBar>>,
-    /// Летящие черепа визера (`minecraft:wither_skull`).
-    pub(super) wither_skulls: Mutex<FastMap<i32, wither::WitherSkull>>,
     /// Скалк-визгуны: состояние предупреждений.
     pub(super) shriekers: Mutex<FastMap<[i32; 3], sculk::Shrieker>>,
     /// Ожидающие появления стражи: точка и тик.
@@ -58,7 +56,7 @@ pub(crate) struct DimSim {
     pub(super) eyes: Mutex<FastMap<i32, EnderEye>>,
     pub(super) tnt: Mutex<FastMap<i32, crate::tnt::Primed>>,
     /// Молнии измерения: ID, тик конца вспышки и позиция.
-    pub(super) lightning: Mutex<Vec<(i32, i64, [f64; 3])>>,
+    pub(super) lightning: Mutex<Vec<super::lightning::Bolt>>,
     /// Отложенные тики жидкостей (`FlowingFluid`): место и тик.
     pub(super) fluid_ticks: Mutex<crate::ticks::TickQueue>,
     /// Переключения факелов за последние тики — для перегорания.

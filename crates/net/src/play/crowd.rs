@@ -203,6 +203,12 @@ impl PlayPlan {
         use crate::mobs::Species;
         let simulated = self.simulated_set();
         let mobs = self.sim().mobs.lock().unwrap();
+        // Мобы на мобах: наездника и скакуна друг от друга не толкает.
+        let mounts: FastSet<i32> = mobs.values().filter_map(|e| e.vehicle).collect();
+        let mount_uuid = |id: i32| {
+            mobs.get(&id)
+                .map_or_else(|| entity_uuid(id), |e| Uuid::from_u128(e.mob.uuid))
+        };
         for (&id, entry) in mobs.iter() {
             let m = &entry.mob;
             let still = matches!(m.species, Species::Bat | Species::EnderDragon);
@@ -224,8 +230,11 @@ impl PlayPlan {
                 half: width / 2.0,
                 height,
                 team: teams.then(|| uuid.to_string()),
-                vehicle: riding.get(&uuid).copied(),
-                carries: m.ridden || carrying.contains(&uuid),
+                vehicle: riding
+                    .get(&uuid)
+                    .copied()
+                    .or_else(|| entry.vehicle.map(mount_uuid)),
+                carries: m.ridden || mounts.contains(&id) || carrying.contains(&uuid),
                 pushable: true,
                 // У вредины свой тик идёт без физики (`noPhysics`).
                 pushes: m.species != Species::Vex,
