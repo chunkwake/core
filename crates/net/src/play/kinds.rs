@@ -40,8 +40,33 @@ pub(crate) struct MobCell {
     pub env: u16,
     pub water: bool,
     pub edible_sheep: bool,
-    /// Полная жидкость (`amount >= 8`): под ней трава не живёт.
-    pub full_fluid: bool,
+    /// Под этим блоком трава не живёт (`SpreadingSnowyBlock.canStayAlive`):
+    /// полная жидкость или форма, закрывающая свет всей нижней гранью.
+    pub smothers: bool,
+}
+
+/// `useShapeForLightOcclusion`: свет закрывает форма блока, а не он целиком.
+fn shapes_light(name: &str) -> bool {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    name.ends_with("_slab")
+        || name.ends_with("_stairs")
+        || matches!(
+            name,
+            "snow"
+                | "farmland"
+                | "dirt_path"
+                | "daylight_detector"
+                | "enchanting_table"
+                | "end_portal_frame"
+                | "lectern"
+                | "stonecutter"
+                | "piston"
+                | "sticky_piston"
+                | "piston_head"
+                | "sculk_sensor"
+                | "calibrated_sculk_sensor"
+                | "sculk_shrieker"
+        )
 }
 
 #[own_unit]
@@ -58,11 +83,59 @@ impl PlayPlan {
                         env: self.environment_kind_of(state),
                         water: fluid.is_some_and(|f| f.kind == crate::fluids::Kind::Water),
                         edible_sheep: edible.is_some_and(|t| t.contains(self.state_name(state))),
-                        full_fluid: fluid.is_some_and(|f| f.amount >= 8),
+                        smothers: fluid.is_some_and(|f| f.amount >= 8)
+                            || shapes_light(self.state_name(state))
+                                && pl.sturdy(state, 0)
+                                && pl.prop(state, "layers") != Some("1"),
                     }
                 })
                 .collect()
         })
+    }
+
+    /// [`crate::mobs::Surface`] всех состояний.
+    pub(super) fn surfaces(&self) -> &[crate::mobs::Surface] {
+        use crate::mobs::{Grip, Surface};
+        self.surfaces.get_or_init(|| {
+            let physics = self.survival.physics.as_deref();
+            (0..self.survival.block_names.len() as u32)
+                .map(|state| {
+                    let name = self.state_name(state);
+                    let of = |list: Option<&Vec<f32>>, plain: f32| {
+                        list.and_then(|l| l.get(state as usize))
+                            .copied()
+                            .unwrap_or(plain)
+                    };
+                    let drag = || self.survival.placement.prop(state, "drag") == Some("true");
+                    Surface {
+                        friction: of(physics.map(|p| &p.friction), 0.6),
+                        speed: of(physics.map(|p| &p.speed), 1.0),
+                        bounce: match name {
+                            "minecraft:slime_block" => 1.0,
+                            _ if name.ends_with("_bed") => 0.75,
+                            _ => 0.0,
+                        },
+                        fall: super::players::landing_on(name),
+                        grip: match name {
+                            "minecraft:cobweb" => Grip::Web,
+                            "minecraft:sweet_berry_bush" => Grip::Berries,
+                            "minecraft:powder_snow" => Grip::Snow,
+                            "minecraft:honey_block" => Grip::Honey,
+                            "minecraft:slime_block" => Grip::Slime,
+                            "minecraft:bubble_column" => Grip::Bubbles { drag: drag() },
+                            _ => Grip::None,
+                        },
+                    }
+                })
+                .collect()
+        })
+    }
+
+    pub(super) fn surface(&self, state: Option<u32>) -> crate::mobs::Surface {
+        state
+            .and_then(|s| self.surfaces().get(s as usize))
+            .copied()
+            .unwrap_or(crate::mobs::Surface::PLAIN)
     }
 
     /// Флаги видов всех состояний.
@@ -214,13 +287,13 @@ impl PlayPlan {
         if distance < 7 {
             if next != state {
                 self.set_block(pos, next);
-                self.redstone_update(&crate::redstone::around(pos));
+                self.wake_near(pos);
             }
         } else if self.survival.placement.prop(state, "distance") == Some("7") {
             self.drop_block(pos, next, None);
         } else {
             self.pop_block(pos, state);
-            self.redstone_update(&crate::redstone::around(pos));
+            self.wake_near(pos);
         }
     }
 
@@ -238,7 +311,7 @@ impl PlayPlan {
         }
         self.set_block(pos, 0);
         // `removeBlock` будит соседей: снег и лианы на листве осыпаются.
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         for st in self.block_loot(state, None, None) {
             self.pop_resource(pos, st);
         }

@@ -414,6 +414,7 @@ mod tests {
             water,
             cell: None,
             info: None,
+            surface: None,
             min_y: -64,
         }
     }

@@ -133,18 +133,24 @@ impl Source {
 /// Удар по мобу (`LivingEntity.hurt`): неуязвимость, отбрасывание, память об
 /// обидчике и источнике (для `HurtByTargetGoal` и `PanicGoal`).
 /// `None` — урон не прошёл; `Some(true)` — моб умер.
-/// `LivingEntity.causeFallDamage`: урон только за высоту сверх безопасной.
-pub fn fall_damage(fall: f64, safe: f32) -> f32 {
-    ((fall - f64::from(safe)).ceil()).max(0.0) as f32
+/// `LivingEntity.calculateFallDamage`: урон только за высоту сверх безопасной;
+/// `on` — чем смягчил блок приземления.
+pub fn fall_damage(fall: f64, safe: f32, on: crate::Landing) -> f32 {
+    let power = fall * on.height + 1.0e-6 - f64::from(safe);
+    (power * f64::from(on.harm)).floor().max(0.0) as f32
 }
 
 /// `Frog.calculateFallDamage`: `super.calculateFallDamage(distance, multiplier) - 5`.
-pub fn fall_damage_for(species: Species, fall: f64, safe: f32) -> f32 {
-    let base = fall_damage(fall, safe);
-    if species == Species::Frog {
-        (base - 5.0).max(0.0)
-    } else {
-        base
+pub fn fall_damage_for(species: Species, fall: f64, safe: f32, on: crate::Landing) -> f32 {
+    if species.never_falls() {
+        return 0.0;
+    }
+    let base = fall_damage(fall, safe, on);
+    match species {
+        Species::Frog => (base - 5.0).max(0.0),
+        // `Goat.calculateFallDamage`.
+        Species::Goat => (base - 10.0).max(0.0),
+        _ => base,
     }
 }
 
@@ -200,6 +206,9 @@ pub fn enderman_hit(projectile: bool, has_attacker: bool, roll: u32) -> Enderman
         EndermanHit::Plain
     }
 }
+
+/// Кого-то ранили в этом тике; гасит начало следующего.
+pub static HURT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> Option<bool> {
     if !m.alive() {
@@ -279,6 +288,16 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     // `Creaking`: пока на него смотрят, урон не проходит.
     if m.species == Species::Creaking && m.creaking_observed {
         return None;
+    }
+    if !HURT.load(std::sync::atomic::Ordering::Relaxed) {
+        HURT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    // `EndCrystal.hurtServer`: любой удар, кроме драконьего, уничтожает.
+    if m.species == Species::EndCrystal {
+        if src.direct.is_some_and(|d| d.1 == "minecraft:ender_dragon") {
+            return None;
+        }
+        amount = amount.max(m.health);
     }
     let mut wound = Wound {
         src,
@@ -414,6 +433,7 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
             return Some(false);
         }
         m.death_time = 1;
+        m.just_died = true;
         return Some(true);
     }
     Some(false)

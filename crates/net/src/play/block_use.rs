@@ -136,7 +136,7 @@ impl PlayPlan {
                 {
                     let used = item.to_owned();
                     self.set_block(pos, n);
-                    self.redstone_update(&crate::redstone::around(pos));
+                    self.wake_near(pos);
                     self.block_sound(None, "minecraft:block.cake.add_candle", pos, 1.0, 1.0);
                     self.changed_by(click.uuid, pos);
                     self.award_stat(click.uuid, "minecraft:used", &used, 1);
@@ -179,7 +179,7 @@ impl PlayPlan {
                 };
                 if !self.pot_cancelled(click.uuid, pos, held, true) {
                     self.set_block(pos, n);
-                    self.redstone_update(&crate::redstone::around(pos));
+                    self.wake_near(pos);
                     self.changed_by(click.uuid, pos);
                     self.award_stat(click.uuid, "minecraft:custom", "minecraft:pot_flower", 1);
                     self.spend(conn, click, state).await?;
@@ -213,7 +213,7 @@ impl PlayPlan {
                 }
                 if let Some(&n) = self.survival.block_defaults.get("minecraft:flower_pot") {
                     self.set_block(pos, n);
-                    self.redstone_update(&crate::redstone::around(pos));
+                    self.wake_near(pos);
                 }
                 self.changed_by(click.uuid, pos);
                 Ok(true)
@@ -353,7 +353,7 @@ impl PlayPlan {
         }
         self.send_health(conn, &state.vitals).await?;
         self.set_block(pos, next);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         if let Some((feet, _, _)) = self.player_at(click.uuid) {
             self.emit_vibration_from(feet, "minecraft:eat", click.uuid);
         }
@@ -409,7 +409,7 @@ impl PlayPlan {
         Ok(true)
     }
 
-    fn compost_percent(&self, item: i32) -> u8 {
+    pub(super) fn compost_percent(&self, item: i32) -> u8 {
         self.survival
             .items
             .get(item as usize)
@@ -459,7 +459,7 @@ impl PlayPlan {
             return None;
         }
         self.set_block(pos, n);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         if next == 7 {
             self.schedule(pos, 20);
         }
@@ -480,7 +480,7 @@ impl PlayPlan {
         }
         if let Some(n) = self.survival.placement.with_prop(s, "level", "0") {
             self.set_block(pos, n);
-            self.redstone_update(&crate::redstone::around(pos));
+            self.wake_near(pos);
         }
         self.block_sound(None, "minecraft:block.composter.empty", pos, 1.0, 1.0);
     }
@@ -562,7 +562,7 @@ impl PlayPlan {
             .and_then(|&c| pl.with_prop(c, "facing", crate::placement::DIRS[dir]))
         {
             self.set_block(pos, n);
-            self.redstone_update(&crate::redstone::around(pos));
+            self.wake_near(pos);
         }
         self.emit_vibration_from(
             pos.map(|v| f64::from(v) + 0.5),
@@ -626,8 +626,8 @@ impl PlayPlan {
             );
             self.set_block(to, s);
             self.set_block(pos, AIR);
-            self.redstone_update(&crate::redstone::around(pos));
-            self.redstone_update(&crate::redstone::around(to));
+            self.wake_near(pos);
+            self.wake_near(to);
             return;
         }
     }

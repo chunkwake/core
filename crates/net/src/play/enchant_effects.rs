@@ -741,7 +741,7 @@ impl PlayPlan {
         });
         if holds && let Some(&water) = self.survival.block_defaults.get("minecraft:water") {
             self.set_block(pos, water);
-            self.redstone_update(&crate::redstone::around(pos));
+            self.wake_near(pos);
         }
     }
 
@@ -794,7 +794,7 @@ impl PlayPlan {
 
     /// `ServerExplosion.hurtEntities` без урона: толчок от центра к глазам.
     fn gust(&self, center: [f64; 3], radius: f64, multiplier: f64) {
-        let push = |feet: [f64; 3], eye: f64| {
+        let push = |feet: [f64; 3], size: (f64, f64), eye: f64| {
             let far = (0..3)
                 .map(|i| (feet[i] - center[i]).powi(2))
                 .sum::<f64>()
@@ -809,7 +809,7 @@ impl PlayPlan {
             if len < 1e-6 {
                 return None;
             }
-            let power = (1.0 - dist) * self.explosion_exposure(center, head) * multiplier;
+            let power = (1.0 - dist) * self.explosion_exposure(center, feet, size) * multiplier;
             Some(d.map(|v| v / len * power))
         };
         let dim = self.active_dim();
@@ -828,7 +828,7 @@ impl PlayPlan {
             }
             let yields =
                 1.0 - self.player_attribute(uuid, "minecraft:explosion_knockback_resistance");
-            if let Some(v) = push(feet, EYE_HEIGHT) {
+            if let Some(v) = push(feet, crate::mobs::PLAYER_SIZE, EYE_HEIGHT) {
                 self.push_control(uuid, Control::Velocity(v.map(|c| c * yields)));
             }
         }
@@ -836,7 +836,7 @@ impl PlayPlan {
         let mut mobs = sim.mobs.lock().unwrap();
         for e in mobs.values_mut().filter(|e| e.mob.alive()) {
             let near = (0..3).all(|i| (e.mob.pos[i] - center[i]).abs() <= radius * 2.0);
-            if near && let Some(v) = push(e.mob.pos, e.mob.eye_height()) {
+            if near && let Some(v) = push(e.mob.pos, e.mob.size(), e.mob.eye_height()) {
                 for (vel, add) in e.mob.vel.iter_mut().zip(v) {
                     *vel += add;
                 }

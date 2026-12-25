@@ -64,6 +64,19 @@ impl PlayPlan {
             .collect()
     }
 
+    /// Рамка задевает розу иссушения.
+    pub(super) fn in_wither_rose(
+        &self,
+        w: &WorldView<'_>,
+        pos: [f64; 3],
+        (width, height): (f64, f64),
+    ) -> bool {
+        box_cells(pos, width, height).any(|c| {
+            w.block(c)
+                .is_some_and(|s| self.state_name(s) == "minecraft:wither_rose")
+        })
+    }
+
     /// То же для всех живых мобов: до тика и вне замка мобов.
     pub(super) fn mob_inside_blocks(&self) -> HashMap<i32, Vec<[i32; 3]>> {
         if !self.wants(Event::EntityInsideBlock) {

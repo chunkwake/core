@@ -31,8 +31,8 @@ impl PlayPlan {
         self.schedule(pos, crate::redstone::SCULK_ACTIVE_TICKS);
         let waterlogged = pl.prop(next, "waterlogged") == Some("true");
         // `updateNeighbours`: сам сенсор и блок под ним.
-        self.redstone_update(&crate::redstone::around(pos));
-        self.redstone_update(&crate::redstone::around(crate::redstone::place(pos, 0, 1)));
+        self.wake_near(pos);
+        self.wake_near(pos);
         self.resonate(pos, frequency);
         // `sculk_clicking` с дрожащей высотой `random * 0.2 + 0.8`; в воде
         // звука нет.
@@ -59,8 +59,8 @@ impl PlayPlan {
         };
         self.set_block(pos, next);
         self.schedule(pos, crate::redstone::SCULK_COOLDOWN_TICKS);
-        self.redstone_update(&crate::redstone::around(pos));
-        self.redstone_update(&crate::redstone::around(crate::redstone::place(pos, 0, 1)));
+        self.wake_near(pos);
+        self.wake_near(pos);
     }
 
     /// `tryResonateVibration`: аметист вокруг сенсора откликается на частоту.

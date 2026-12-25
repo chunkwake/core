@@ -235,7 +235,7 @@ impl PlayPlan {
                         .with_prop(s, "charges", &(charge - 1).to_string())
             {
                 self.set_block(pos, next);
-                self.redstone_update(&crate::redstone::around(pos));
+                self.wake_near(pos);
             }
             return at.map(|v| (v, (look_at_yaw(v, pos), 0.0)));
         }
@@ -471,7 +471,7 @@ impl PlayPlan {
         let shield = near || water_at([pos[0], pos[1] + 1, pos[2]]).is_some();
         self.set_block_entity(pos, None);
         self.set_block(pos, AIR);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         let center = pos.map(|v| v as f64 + 0.5);
         self.explode_bad_respawn(center, 5.0, false, true, shield.then_some(pos));
     }
@@ -483,8 +483,8 @@ impl PlayPlan {
             self.set_block_entity(p, None);
             self.set_block(p, AIR);
         }
-        let mut touched = crate::redstone::around(head).to_vec();
-        touched.extend_from_slice(&crate::redstone::around(foot));
+        let mut touched = crate::redstone::near(head).to_vec();
+        touched.extend_from_slice(&crate::redstone::near(foot));
         self.redstone_update(&touched);
         let center = head.map(|v| v as f64 + 0.5);
         self.explode_bad_respawn(center, 5.0, false, true, None);

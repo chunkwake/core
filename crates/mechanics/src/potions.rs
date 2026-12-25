@@ -65,6 +65,40 @@ pub fn splash_strength(distance: f64, direct_hit: bool) -> f64 {
     }
 }
 
+/// `ProjectileUtil.computeMargin`: запас попадания растёт с возрастом снаряда.
+pub fn splash_margin(age: u32) -> f64 {
+    f64::from(((age as f32 - 2.0) / 20.0).clamp(0.0, 0.3))
+}
+
+/// `ThrownSplashPotion.onHitAsPotion`: расстояние от рамки разбившейся бутылки
+/// (0.25 блока) до рамки цели с запасом `margin`. `None` — не достаёт.
+pub fn splash_reach(
+    bottle: [f64; 3],
+    margin: f64,
+    feet: [f64; 3],
+    (width, height): (f64, f64),
+) -> Option<f64> {
+    let half = [0.125, 0.0, 0.125];
+    let mut sum = 0.0;
+    for i in 0..3 {
+        let (lo, hi) = (
+            bottle[i] - half[i],
+            bottle[i] + if i == 1 { 0.25 } else { half[i] },
+        );
+        let (a, b) = match i {
+            1 => (feet[1], feet[1] + height),
+            _ => (feet[i] - width / 2.0, feet[i] + width / 2.0),
+        };
+        let reach = if i == 1 { 2.0 } else { 4.0 };
+        if a >= hi + reach || b <= lo - reach {
+            return None;
+        }
+        let gap = (a - margin - hi).max(lo - b - margin).max(0.0);
+        sum += gap * gap;
+    }
+    (sum < 16.0).then(|| sum.sqrt())
+}
+
 /// `PotionContents` стопки: разобранные поля, а без них — сырой патч (старые
 /// сохранения и патч с неизвестными компонентами). `None` — компонента нет.
 ///
@@ -597,6 +631,20 @@ mod tests {
         assert_eq!(splash_instant_amount(6.0, 1.0), 6.0);
         assert_eq!(splash_instant_amount(6.0, 0.5), 3.0);
         assert_eq!(splash_instant_amount(6.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn splash_measures_the_gap_between_boxes() {
+        let cow = (f64::from(0.9f32), f64::from(1.4f32));
+        // Сценарий `damage/potion_cloud`: бутылка на полу в блоке от коровы.
+        let d = splash_reach([8.5, 0.0, 0.5], 0.3, [9.5, 0.0, 0.5], cow).unwrap();
+        assert!((d - 0.125).abs() < 1e-6, "{d}");
+        assert_eq!((900.0 * splash_strength(d, false)).round(), 872.0);
+        assert_eq!(splash_reach([0.0; 3], 0.3, [0.2, 0.0, 0.0], cow), Some(0.0));
+        assert_eq!(splash_reach([0.0; 3], 0.3, [6.0, 0.0, 0.0], cow), None);
+        assert_eq!(splash_reach([0.0; 3], 0.3, [0.0, 3.0, 0.0], cow), None);
+        assert_eq!(splash_margin(2), 0.0);
+        assert_eq!(splash_margin(40), f64::from(0.3f32));
     }
 
     #[test]

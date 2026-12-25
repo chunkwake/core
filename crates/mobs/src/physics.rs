@@ -225,6 +225,9 @@ pub fn breeze_pose(on_ground: bool, in_water: bool, path_done: bool) -> u8 {
 }
 
 pub(super) fn in_water(m: &Mob, w: &World) -> bool {
+    if let Some((water, _)) = m.wet {
+        return water;
+    }
     (w.water)([
         m.pos[0].floor() as i32,
         (m.pos[1] + 0.1).floor() as i32,
@@ -246,6 +249,106 @@ pub(super) fn in_liquid(m: &Mob, w: &World) -> bool {
     w.cell.is_some_and(|f| f(p).kind == path::PathType::Lava)
 }
 
+/// `Entity.isFree`: рамка в `pos` не задевает ни блоков, ни воды.
+fn is_free(pos: [f64; 3], half: f64, h: f64, w: &World) -> bool {
+    let lo = [pos[0] - half, pos[1], pos[2] - half];
+    let hi = [pos[0] + half, pos[1] + h, pos[2] + half];
+    if any_collider(lo, hi, w) {
+        return false;
+    }
+    let [a, b] = [lo.map(|v| v.floor() as i32), hi.map(|v| v.ceil() as i32)];
+    !(a[0]..b[0]).any(|x| (a[1]..b[1]).any(|y| (a[2]..b[2]).any(|z| (w.water)([x, y, z]))))
+}
+
+/// `LivingEntity.getFluidFallingAdjustedMovement`: в воде тонут медленно.
+fn sink(vy: f64, gravity: f64, falling: bool) -> f64 {
+    let step = gravity / 16.0;
+    if gravity == 0.0 {
+        vy
+    } else if falling && (vy - 0.005).abs() >= 0.003 && (vy - step).abs() < 0.003 {
+        -0.003
+    } else {
+        vy - step
+    }
+}
+
+/// `Block.entityInside` и `stepOn` блоков, меняющих движение, после шага
+/// моба: вязнет, сползает по мёду, несётся пузырями. `true` — высота
+/// падения сброшена.
+pub fn block_contact(m: &mut Mob, w: &World) -> bool {
+    let Some(surface) = w.surface else {
+        return false;
+    };
+    // `getOldDeltaY`/`getNewDeltaY`: скорость до трения и тяжести тика.
+    let old_dy = |vy: f64| vy / f64::from(0.98f32) + 0.08;
+    let new_dy = |vy: f64| (vy - 0.08) * f64::from(0.98f32);
+    if m.on_ground {
+        let on = surface([m.pos[0], m.pos[1] - 0.2, m.pos[2]].map(|v| v.floor() as i32));
+        if on.grip == Grip::Slime && m.vel[1].abs() < 0.1 {
+            let k = 0.4 + m.vel[1].abs() * 0.2;
+            m.vel[0] *= k;
+            m.vel[2] *= k;
+        }
+    }
+    let (width, h) = m.size();
+    let half = width / 2.0 - 1.0e-5;
+    let a = [m.pos[0] - half, m.pos[1] + 1.0e-5, m.pos[2] - half].map(|v| v.floor() as i32);
+    let b = [m.pos[0] + half, m.pos[1] + h - 1.0e-5, m.pos[2] + half].map(|v| v.floor() as i32);
+    let feet = m.pos.map(|v| v.floor() as i32);
+    let mut reset = false;
+    for x in a[0]..=b[0] {
+        for y in a[1]..=b[1] {
+            for z in a[2]..=b[2] {
+                let p = [x, y, z];
+                match surface(p).grip {
+                    Grip::None | Grip::Slime => {}
+                    Grip::Web => {
+                        m.stuck = [0.25, f64::from(0.05f32), 0.25];
+                        reset = true;
+                    }
+                    Grip::Berries => {
+                        if !matches!(m.species, Species::Fox | Species::Bee) {
+                            m.stuck = [f64::from(0.8f32), 0.75, f64::from(0.8f32)];
+                            reset = true;
+                        }
+                    }
+                    Grip::Snow => {
+                        if surface(feet).grip == Grip::Snow {
+                            m.stuck = [f64::from(0.9f32), 1.5, f64::from(0.9f32)];
+                            reset = true;
+                        }
+                    }
+                    Grip::Honey => {
+                        let reach = 0.4375 + width / 2.0;
+                        let near = |v: f64, c: i32| (f64::from(c) + 0.5 - v).abs() + 1.0e-7 > reach;
+                        let vy = old_dy(m.vel[1]);
+                        if !m.on_ground
+                            && m.pos[1] <= f64::from(y) + 0.9375 - 1.0e-7
+                            && vy < -0.08
+                            && (near(m.pos[0], x) || near(m.pos[2], z))
+                        {
+                            if vy < -0.13 {
+                                let k = -0.05 / vy;
+                                m.vel[0] *= k;
+                                m.vel[2] *= k;
+                            }
+                            m.vel[1] = new_dy(-0.05);
+                            reset = true;
+                        }
+                    }
+                    Grip::Bubbles { drag } => {
+                        let up = [x, y + 1, z];
+                        let above = (w.shape)(up).is_empty() && !(w.water)(up);
+                        m.vel[1] = bubble_push(m.vel[1], drag, above);
+                        reset |= !above;
+                    }
+                }
+            }
+        }
+    }
+    reset
+}
+
 /// Один тик движения (`LivingEntity.travel` + `Entity.move`): `forward` — ускорение вдоль `yaw`.
 /// Возвращает, упёрся ли моб по горизонтали.
 pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
@@ -261,14 +364,16 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     }
     let water = in_water(m, w);
     let lava = !water
-        && w.cell.is_some_and(|f| {
-            f([
-                m.pos[0].floor() as i32,
-                (m.pos[1] + 0.1).floor() as i32,
-                m.pos[2].floor() as i32,
-            ])
-            .kind
-                == path::PathType::Lava
+        && m.wet.map(|(_, lava)| lava).unwrap_or_else(|| {
+            w.cell.is_some_and(|f| {
+                f([
+                    m.pos[0].floor() as i32,
+                    (m.pos[1] + 0.1).floor() as i32,
+                    m.pos[2].floor() as i32,
+                ])
+                .kind
+                    == path::PathType::Lava
+            })
         });
     // `moveRelative(amount, (xxa, 0, zza))`: в воде 0.02; на земле
     // `getFrictionInfluencedSpeed` — скорость моба (`Mob.setSpeed` ставит и
@@ -276,14 +381,40 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     // `movement_speed` 0.2 разгоняется на 0.04 за тик); в воздухе 0.02.
     // `Phantom.travel` → `travelFlying(input, 0.2f)`: в воздухе 0.2,
     // в воде и лаве 0.02.
+    // `getBlockPosBelowThatAffectsMyMovement`.
+    let under = |pos: [f64; 3], dy: f64| {
+        let p = [pos[0], pos[1] - dy, pos[2]].map(|v| v.floor() as i32);
+        w.surface.map_or(Surface::PLAIN, |f| f(p))
+    };
+    let grip = if m.on_ground {
+        f64::from(under(m.pos, 0.500001).friction)
+    } else {
+        1.0
+    };
+    // Лавомерка по лаве ходит (`canStandOnFluid`), вязнут в ней остальные.
+    let bogged = lava && !matches!(m.species, Species::Strider | Species::Phantom);
+    let gravity = if m.no_gravity {
+        0.0
+    } else {
+        m.attr("minecraft:gravity", GRAVITY)
+    };
+    // `getEffectiveGravity`: медленное падение только вниз.
+    let slow_falling = m.slow_falling;
+    let pull = move |vy: f64| {
+        if slow_falling && vy <= 0.0 {
+            gravity.min(0.01)
+        } else {
+            gravity
+        }
+    };
     let amount = if m.species == Species::Phantom {
         if water || lava { 0.02 } else { 0.2 }
     } else if water && m.species.is_nautilus() {
         m.move_speed
-    } else if water {
+    } else if water || bogged {
         0.02
     } else if m.on_ground {
-        friction_speed(m.move_speed, GROUND_FRICTION)
+        friction_speed(m.move_speed, grip)
     } else {
         AIR_ACCEL
     };
@@ -319,7 +450,15 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
 
     let (wd, h) = m.size();
     let half = wd / 2.0;
-    let want = m.vel;
+    let old_y = m.pos[1];
+    let falling = m.vel[1] <= 0.0;
+    // `Entity.move`: вязкий блок прошлого тика режет шаг и гасит скорость.
+    let mut want = m.vel;
+    let stuck = std::mem::take(&mut m.stuck);
+    if stuck != [0.0; 3] && !m.no_physics {
+        want = std::array::from_fn(|i| want[i] * stuck[i]);
+        m.vel = [0.0; 3];
+    }
     let [dx, dy, dz] = if m.no_physics {
         want
     } else {
@@ -329,7 +468,15 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     m.on_ground = want[1] < 0.0 && dy != want[1];
     let blocked = (dx - want[0]).abs() > EPS || (dz - want[2]).abs() > EPS;
     if (dy - want[1]).abs() > EPS {
-        m.vel[1] = 0.0;
+        // `restituteMovementAfterCollisions`: слизь и кровать подбрасывают.
+        let bounce = f64::from(under(m.pos, 0.2).bounce);
+        let g = pull(m.vel[1]);
+        m.vel[1] = if m.on_ground && bounce > 0.0 && -want[1] > g {
+            let part = dy / want[1];
+            (part * g - m.vel[1]) * (1.0 + part * (AIR_DRAG - 1.0)) * bounce
+        } else {
+            0.0
+        };
     }
     if (dx - want[0]).abs() > EPS {
         m.vel[0] = 0.0;
@@ -340,6 +487,17 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     // Лезет вверх, пока упирается (или прыгает).
     if climb && (blocked || (m.jump && !water)) {
         m.vel[1] = 0.2;
+    }
+    // `getBlockSpeedFactor`: песок душ и мёд — под ногами или блоком ниже.
+    if !m.no_physics {
+        let k = match under(m.pos, 0.0).speed {
+            1.0 if !water => under(m.pos, 0.500001).speed,
+            k => k,
+        };
+        if k != 1.0 {
+            m.vel[0] *= f64::from(k);
+            m.vel[2] *= f64::from(k);
+        }
     }
     if m.species == Species::Phantom {
         // `LivingEntity.travelFlying`: гравитации нет, сопротивление 0.91
@@ -355,25 +513,36 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     } else if water && m.species.is_nautilus() {
         // `AbstractNautilus.travelInWater`: нейтральная плавучесть и сопротивление 0.9.
         m.vel = m.vel.map(|v| v * 0.9);
-    } else if water {
-        // Всплывают сами только с `FloatGoal` (прыжок в жидкости, `tick`).
-        m.vel = [m.vel[0] * 0.8, m.vel[1] * 0.8 - 0.02, m.vel[2] * 0.8];
-    } else {
-        let f = if m.on_ground {
-            GROUND_FRICTION
+    } else if water || bogged {
+        // `travelInWater`/`travelInLava`. Всплывают сами только с `FloatGoal`
+        // (прыжок в жидкости, `tick`).
+        let k = if water { f64::from(0.8f32) } else { 0.5 };
+        m.vel = m.vel.map(|v| v * k);
+        m.vel[1] = if water {
+            sink(m.vel[1], pull(m.vel[1]), falling)
         } else {
-            AIR_FRICTION
+            m.vel[1] - pull(m.vel[1]) / 4.0
         };
+        // `jumpOutOfFluid`: у берега выпрыгивает.
+        let ahead = [
+            m.pos[0] + m.vel[0],
+            old_y + m.vel[1] + f64::from(0.6f32),
+            m.pos[2] + m.vel[2],
+        ];
+        if blocked && is_free(ahead, half, h, w) {
+            m.vel[1] = f64::from(0.3f32);
+        }
+    } else {
+        let f = f64::from(grip as f32 * 0.91f32);
         // `Allay.travel` -> `LivingEntity.travelFlying`: gravity is never
         // applied, even when the allay has no active MoveTo control.
         if m.species != Species::Allay {
-            // `getEffectiveGravity`: без гравитации сопротивление остаётся.
-            let pull = if m.no_gravity {
-                0.0
-            } else {
-                m.attr("minecraft:gravity", GRAVITY)
-            };
-            m.vel[1] = (m.vel[1] - pull) * AIR_DRAG;
+            // Без гравитации сопротивление остаётся.
+            let vy = m.vel[1];
+            m.vel[1] = match m.levitation {
+                Some(level) => vy + (0.05 * (f64::from(level) + 1.0) - vy) * 0.2,
+                None => vy - pull(vy),
+            } * AIR_DRAG;
         }
         // Курица планирует (`Chicken.aiStep`).
         if m.species == Species::Chicken && !m.on_ground && m.vel[1] < 0.0 {

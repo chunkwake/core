@@ -100,23 +100,39 @@ impl PlayPlan {
             .unwrap_or(0);
         let above = [pos[0], pos[1] + 1, pos[2]];
         if matches!(name, "minecraft:cactus" | "minecraft:sugar_cane") {
+            if !self
+                .block(above)
+                .is_some_and(|block| self.state_name(block).ends_with("air"))
+            {
+                return;
+            }
             let mut height = 1;
-            while height < 3
+            while height < 4
                 && self
                     .block([pos[0], pos[1] - height, pos[2]])
                     .is_some_and(|block| self.state_name(block) == name)
             {
                 height += 1;
             }
-            if height >= 3 {
+            // Высокий кактус не растёт, но доживает до цветка; тростник стоит.
+            let cactus = name == "minecraft:cactus";
+            if height >= 3 && (!cactus || age == max_age) {
                 return;
             }
-            if age == max_age {
-                if self
-                    .block(above)
-                    .is_some_and(|block| self.state_name(block) == "minecraft:air")
-                    && let Some(&new) = self.survival.block_defaults.get(name)
+            if cactus && age == 8 {
+                let sup = &pl.support;
+                let at = |q: [i32; 3]| self.block(q).unwrap_or(AIR);
+                let chance = if height >= 3 { 0.25 } else { 0.1 };
+                if sup.survives(pl, state, above, &at)
+                    && rand::random::<f64>() <= chance
+                    && let Some(&flower) =
+                        self.survival.block_defaults.get("minecraft:cactus_flower")
                 {
+                    self.grow_block(above, flower);
+                }
+            }
+            if age == max_age {
+                if let Some(&new) = self.survival.block_defaults.get(name) {
                     if !self.grow_block(above, new) {
                         return;
                     }
@@ -127,6 +143,10 @@ impl PlayPlan {
             } else if let Some(next) = pl.with_prop(state, "age", &(age + 1).to_string()) {
                 self.grow_block(pos, next);
             }
+            return;
+        }
+        // `TorchflowerCropBlock.randomTick`: треть тиков пропускает.
+        if name == "minecraft:torchflower_crop" && rand::random::<u32>().is_multiple_of(3) {
             return;
         }
         let light = self.with_world(|world| world.max_light_at(above));
@@ -184,6 +204,15 @@ impl PlayPlan {
             "minecraft:sweet_berry_bush" | "minecraft:cocoa" => 5,
             _ => self.crop_growth_denominator(pos),
         };
+        if name == "minecraft:torchflower_crop" && age + 1 == max_age {
+            // `getStateForAge(2)`: вырос в сам цветок.
+            if rand::random::<u32>().is_multiple_of(chance)
+                && let Some(&flower) = self.survival.block_defaults.get("minecraft:torchflower")
+            {
+                self.grow_block(pos, flower);
+            }
+            return;
+        }
         if rand::random::<u32>().is_multiple_of(chance)
             && let Some(next) = pl.with_prop(state, "age", &(age + 1).to_string())
         {
@@ -1023,21 +1052,17 @@ impl PlayPlan {
         use rand::Rng;
         let dirt = self.survival.block_defaults.get("minecraft:dirt").copied();
         let cells = self.mob_cells();
+        // `canStayAlive`: свет сюда не смотрят, только покров сверху.
         let suitable = |at: [i32; 3]| {
-            let above = [at[0], at[1] + 1, at[2]];
-            let cover = w.block(above)?;
-            if self.light.dampening(cover) >= 15
-                || cells.get(cover as usize).is_some_and(|c| c.full_fluid)
-            {
-                return None;
-            }
-            let light = w.max_light_at(above);
-            (light >= 4).then_some((cover, light))
+            let cover = w.block([at[0], at[1] + 1, at[2]])?;
+            let smothered = self.light.dampening(cover) >= 15
+                || cells.get(cover as usize).is_some_and(|c| c.smothers);
+            (!smothered).then_some(cover)
         };
-        let Some((_, light)) = suitable(pos) else {
+        if suitable(pos).is_none() {
             return Soil::Dirt;
-        };
-        if light < 9 || dirt.is_none() {
+        }
+        if w.max_light_at([pos[0], pos[1] + 1, pos[2]]) < 9 || dirt.is_none() {
             return Soil::Keep;
         }
         let mut rng = rand::thread_rng();
@@ -1049,7 +1074,9 @@ impl PlayPlan {
                 pos[2] + rng.r#gen::<i32>().rem_euclid(3) - 1,
             ];
             if w.block(target) == dirt
-                && let Some((cover, _)) = suitable(target)
+                && let Some(cover) = suitable(target)
+                // `canPropagate`: под водой не расползается.
+                && !cells.get(cover as usize).is_some_and(|c| c.water)
             {
                 *slot = Some((target, cover));
             }

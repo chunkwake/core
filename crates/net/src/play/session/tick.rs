@@ -388,6 +388,8 @@ impl PlayPlan {
             sess.environment = Default::default();
             Default::default()
         } else {
+            // `Player.getFireImmuneTicks` — 20: секунда до поджога.
+            sess.environment.ignition_delay = crate::environment::PLAYER_IGNITION;
             sess.environment.step(view, sess.game_ticks, leather)
         };
         // `Entity.tick` → `remainingFireTicks`: вода тушит, иначе тик тает.
@@ -450,21 +452,7 @@ impl PlayPlan {
                     2.0,
                     Cause::Drown,
                 ),
-                (
-                    pulse.freeze && self.vars.flag("freeze_damage"),
-                    1.0,
-                    Cause::Freeze,
-                ),
-                (pulse.lava && fire_damage, 4.0, Cause::Lava),
-                (
-                    pulse.burn && fire_damage && !pulse.lava,
-                    1.0,
-                    if view.fire {
-                        Cause::Typed("minecraft:in_fire")
-                    } else {
-                        Cause::Fire
-                    },
-                ),
+                (pulse.burn && fire_damage, 1.0, Cause::Fire),
                 (
                     state.vitals.fire_ticks > 0
                         && sess.environment.burning == 0
@@ -493,7 +481,32 @@ impl PlayPlan {
                     pulse.campfire,
                     Cause::Campfire,
                 ),
+                (
+                    pulse.fire > 0.0 && fire_damage,
+                    pulse.fire,
+                    Cause::Typed("minecraft:in_fire"),
+                ),
+                (pulse.lava && fire_damage, 4.0, Cause::Lava),
+                (
+                    pulse.freeze && self.vars.flag("freeze_damage"),
+                    1.0,
+                    Cause::Freeze,
+                ),
             ];
+            if view.trigger
+                && self.difficulty().id() > 0
+                && let Some(&id) = self.survival.effects.get("minecraft:wither")
+                && self.with_world(|w| self.in_wither_rose(w, feet, crate::mobs::PLAYER_SIZE))
+            {
+                self.push_control(
+                    uuid,
+                    Control::Effect {
+                        effect: crate::survival::Effect::plain(id, 0, 40),
+                        force: false,
+                        command: false,
+                    },
+                );
+            }
             for (hit, amount, cause) in hits {
                 if hit && !state.vitals.dead {
                     self.hurt(

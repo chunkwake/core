@@ -185,6 +185,12 @@ impl PlayPlan {
         if !idle.is_empty() {
             self.wake_hoppers(&mut idle, &mut ready);
         }
+        {
+            let order = sim.ticker_order.lock().unwrap();
+            if !order.1.is_empty() {
+                ready.sort_by_key(|p| order.1.get(p).copied().unwrap_or(0));
+            }
+        }
         for p in ready {
             // `None` — воронки здесь больше нет: срок не возвращаем.
             let Some(moved) = self.hopper_step(p) else {
@@ -358,6 +364,9 @@ impl PlayPlan {
             .prop(s, "facing")
             .and_then(|v| crate::redstone::DIRS.iter().position(|d| *d == v))
             .unwrap_or(0);
+        self.furnace_before(p, crate::redstone::step(p, f));
+        self.furnace_before(p, crate::redstone::step(p, 1));
+        moved |= f == 0 && self.hopper_compost(p, &mut me);
         // Отдать: первый непустой слот, что влезает в цель.
         if me.slots.iter().any(Option::is_some)
             && let Some(mut t) = self.hopper_search(p, crate::redstone::step(p, f), "DESTINATION")
@@ -405,7 +414,13 @@ impl PlayPlan {
             .all(|s| s.is_some_and(|s| s.count >= self.max_stack(s.item)));
         let above = crate::redstone::step(p, 1);
         if !full {
-            if let Some(mut a) = self.hopper_search(p, above, "SOURCE") {
+            if let Some(level) = self
+                .block(above)
+                .filter(|&b| self.state_name(b) == "minecraft:composter")
+                .and_then(|b| pl.prop(b, "level"))
+            {
+                moved |= level == "8" && self.hopper_empty_composter(above, &mut me);
+            } else if let Some(mut a) = self.hopper_search(p, above, "SOURCE") {
                 moved |= self.hopper_pull(&mut a, &mut me);
             } else if !self
                 .block(above)
@@ -418,6 +433,95 @@ impl PlayPlan {
             self.cont_put(&me);
         }
         Some(moved)
+    }
+
+    /// Печь старше воронки тикает до неё (`Level.blockEntityTickers` идёт в
+    /// порядке появления), а общий тик печей — после всех воронок.
+    fn furnace_before(&self, hopper: [i32; 3], at: [i32; 3]) {
+        let older = {
+            let order = self.sim().ticker_order.lock().unwrap();
+            match (order.1.get(&at), order.1.get(&hopper)) {
+                (Some(a), Some(b)) => a < b,
+                _ => false,
+            }
+        };
+        if older
+            && self
+                .block(at)
+                .is_some_and(|s| furnace_kind(self.state_name(s)).is_some())
+        {
+            self.furnace_pass(Some(at));
+        }
+    }
+
+    /// `ComposterBlock.InputContainer`: воронка сверху кормит компостер.
+    fn hopper_compost(&self, p: [i32; 3], me: &mut Cont) -> bool {
+        let at = crate::redstone::step(p, 0);
+        let Some(s) = self
+            .block(at)
+            .filter(|&s| self.state_name(s) == "minecraft:composter")
+        else {
+            return false;
+        };
+        if matches!(self.survival.placement.prop(s, "level"), Some("7" | "8")) {
+            return false;
+        }
+        for i in 0..me.slots.len() {
+            let Some(st) = me.slots[i].filter(|st| self.compost_percent(st.item) > 0) else {
+                continue;
+            };
+            let to = Cont {
+                parts: vec![at],
+                slots: vec![None],
+                furnace: false,
+                name: "minecraft:composter".into(),
+            };
+            let one = Stack { count: 1, ..st };
+            if self.move_event(me, &to, true, one).is_none() {
+                return false;
+            }
+            let Some(raised) = self.add_compost(at, s, st, None) else {
+                return false;
+            };
+            self.hub.send(
+                None,
+                play::level_event(self.ids.level_event, 1500, at, i32::from(raised), false),
+            );
+            crate::hoppers::take_one(&mut me.slots, i);
+            return true;
+        }
+        false
+    }
+
+    /// `ComposterBlock.OutputContainer`: костная мука уходит в воронку снизу.
+    fn hopper_empty_composter(&self, at: [i32; 3], me: &mut Cont) -> bool {
+        let Some(meal) = self.item_id("minecraft:bone_meal") else {
+            return false;
+        };
+        let one = Stack::new(meal, 1);
+        let all: Vec<usize> = (0..me.slots.len()).collect();
+        let mut trial = me.slots.clone();
+        if !crate::hoppers::insert_one(&mut trial, &all, one, |i| self.max_stack(i)) {
+            return false;
+        }
+        let from = Cont {
+            parts: vec![at],
+            slots: vec![Some(one)],
+            furnace: false,
+            name: "minecraft:composter".into(),
+        };
+        if self.move_event(&from, me, false, one).is_none() {
+            return false;
+        }
+        me.slots = trial;
+        if let Some(n) = self
+            .block(at)
+            .and_then(|s| self.survival.placement.with_prop(s, "level", "0"))
+        {
+            self.set_block(at, n);
+            self.wake_near(at);
+        }
+        true
     }
 
     /// Взять один предмет из контейнера `a` в воронку `me`

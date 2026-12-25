@@ -2499,6 +2499,7 @@ mod tests {
             water: &|_| false,
             cell,
             info: None,
+            surface: None,
             min_y: -64,
         };
         find_path(
@@ -2552,6 +2553,7 @@ mod tests {
             water: &|_| false,
             cell: Some(&cell),
             info: None,
+            surface: None,
             min_y: -64,
         };
         let mut walk = walker([0.5, 64.0, 0.5]);
@@ -2744,6 +2746,7 @@ mod tests {
             water: &water,
             cell: None,
             info: None,
+            surface: None,
             min_y: -64,
         };
         let mut walk = walker([0.5, 64.5, 0.5]);
@@ -2775,6 +2778,7 @@ mod tests {
             water: &water,
             cell: None,
             info: None,
+            surface: None,
             min_y: -64,
         };
         let mut walk = walker([0.5, 64.5, 0.5]);
@@ -2805,6 +2809,7 @@ mod tests {
             water: &water,
             cell: None,
             info: None,
+            surface: None,
             min_y: -64,
         };
         let mut nav = Navigation::water(false);
@@ -2831,6 +2836,7 @@ mod tests {
             water: &water,
             cell: None,
             info: None,
+            surface: None,
             min_y: -64,
         };
         let mut walk = walker([0.5, 68.5, 0.5]);
@@ -2859,6 +2865,7 @@ mod tests {
             water: &water,
             cell: None,
             info: None,
+            surface: None,
             min_y: -64,
         };
         let mut walk = walker([0.5, 65.5, 0.5]);
@@ -2880,6 +2887,7 @@ mod tests {
             water: &water,
             cell: None,
             info: None,
+            surface: None,
             min_y: -64,
         };
         let mut walk = walker([0.5, 64.5, 0.5]);

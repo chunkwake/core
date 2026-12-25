@@ -139,6 +139,7 @@ impl PlayPlan {
         // Один `watch` нельзя делить между потоками: под параллелью профиль
         // отключается. Порядок захвата блокировок в тик-пути канонический
         // (docs/lock-order.md), поэтому измерения можно тикать одновременно.
+        crate::mobs::HURT.store(false, Ordering::Relaxed);
         let dims = self.ticking_dims();
         let parallel = parallel_dims() && dims.len() > 1;
         let measured = watch.is_some() && !parallel;
@@ -261,6 +262,17 @@ impl PlayPlan {
         }
         lap(PH_PISTONS, watch);
         sim.handling_tick.store(false, Ordering::Relaxed);
+        // Сущности тикают по старшинству: мобы стоят раньше своих снарядов и
+        // выпавших вещей, а созданное в этой фазе ждёт следующего тика.
+        sim.newborn.store(
+            self.next_entity_id.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        self.drain_knockbacks();
+        self.drain_wounds();
+        self.drop_deaths();
+        self.tick_mobs();
+        lap(PH_MOBS, watch);
         self.tick_items();
         lap(PH_ITEMS, watch);
         self.tick_arrows();
@@ -271,10 +283,12 @@ impl PlayPlan {
         self.tick_armor_stands();
         self.tick_falling_blocks();
         self.tick_lightning();
-        self.drain_knockbacks();
-        self.drain_wounds();
-        self.drop_deaths();
-        self.tick_mobs();
+        // Второй обход — только если в этот тик кого-то ранили.
+        if crate::mobs::HURT.load(Ordering::Relaxed) {
+            self.drain_knockbacks();
+            self.drain_wounds();
+            self.drop_deaths();
+        }
         self.tick_pregnant_frogs();
         self.tick_minecarts();
         self.tick_boats();
@@ -300,6 +314,7 @@ impl PlayPlan {
             self.finish_moves(self.server_ticks.load(Ordering::Relaxed));
             lap(PH_PISTONS, watch);
             self.tick_hoppers();
+            self.tick_daylight();
             lap(PH_HOPPERS, watch);
         }
         self.tick_furnaces();
@@ -550,7 +565,9 @@ impl PlayPlan {
                 if let Some(hooks) = plan.hooks() {
                     hooks.settle(TICK);
                 }
+                plan.ticking.store(true, Ordering::Release);
                 plan.tick_once();
+                plan.ticking.store(false, Ordering::Release);
             }
         };
         std::thread::Builder::new()

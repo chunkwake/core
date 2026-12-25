@@ -449,7 +449,10 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         None
     } else {
         match super::snbt::parse_value(input.rest()) {
-            Some(Tag::Compound(c)) => Some(c),
+            Some(Tag::Compound(mut c)) => {
+                crate::play::entities::full_ids(&mut c);
+                Some(c)
+            }
             _ => return failed("argument.nbt.expected.compound", Vec::new()),
         }
     };

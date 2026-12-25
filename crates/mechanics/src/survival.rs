@@ -1050,6 +1050,9 @@ pub struct EffectKinds {
     pub slowness: Option<i32>,
     pub weakness: Option<i32>,
     pub strength: Option<i32>,
+    pub levitation: Option<i32>,
+    pub slow_falling: Option<i32>,
+    pub absorption: Option<i32>,
 }
 
 /// Итог тика эффектов: лечение, флаги урона, истощение и истёкшие.
@@ -1281,8 +1284,8 @@ impl Vitals {
     }
 
     /// Движение игрока: падение и истощение от спринта и прыжков. Возвращает
-    /// урон от падения при приземлении: `ceil(высота − 3)`, как в ванилле.
-    /// Плавное падение урон обнуляет.
+    /// при приземлении, насколько высота больше безопасной: урон из неё
+    /// считает блок под ногами. Плавное падение её обнуляет.
     pub fn on_move(
         &mut self,
         pos: Option<[f64; 3]>,
@@ -1315,8 +1318,8 @@ impl Vitals {
             return None;
         }
         let fall = std::mem::take(&mut self.fall);
-        let damage = (fall - self.safe_fall).ceil() as f32;
-        (takes_damage && !slow_falling && damage > 0.0).then_some(damage)
+        let over = (fall - self.safe_fall) as f32;
+        (takes_damage && !slow_falling && over > 0.0).then_some(over)
     }
 
     /// Применяет урон; `true` — игрок умер.

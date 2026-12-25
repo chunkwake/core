@@ -8,7 +8,7 @@ pub(super) struct PackedMob {
     pub(super) nbt: Compound,
 }
 
-/// Живые мобы чанками: наездник лежит в `Passengers` маунта, не отдельной записью.
+/// Мобы чанками: наездник лежит в `Passengers` маунта, не отдельной записью.
 pub(super) fn pack_living(
     mobs: &FastMap<i32, MobEntry>,
     mut save: impl FnMut(&MobEntry) -> Compound,
@@ -28,7 +28,11 @@ pub(super) fn pack_living(
         sort_jockeys(mobs, ids);
     }
     let mut out = Vec::new();
-    for (&id, e) in mobs.iter().filter(|(_, e)| e.mob.alive() && !e.transient()) {
+    for (&id, e) in mobs.iter().filter(|(_, e)| {
+        // Умирающий сохраняется с `DeathTime`; дракон доигрывает смерть в бою.
+        let dying = e.mob.death_time > 0 && e.mob.species != Species::EnderDragon;
+        (e.mob.alive() || dying) && !e.transient()
+    }) {
         if e.vehicle
             .and_then(|v| riders.get(&v))
             .is_some_and(|list| list.contains(&id))
@@ -444,7 +448,42 @@ impl PlayPlan {
 
     /// Чанки `entities/*.mca` к записи: где есть мобы, где они были и новые заселённые.
     pub fn unsaved_entities(&self) -> Vec<((i32, i32), Vec<Compound>)> {
+        let out = self.collect_entities();
+        if self.source.get().is_none() {
+            return out;
+        }
+        // Регион, где ещё не читали ни одного блока, с диска не поднят. Запись
+        // затёрла бы лежащих там, а поздняя загрузка удвоила бы записанных.
+        let mut absent: Vec<(i32, i32)> = {
+            let regions = self.dim_state().regions.lock().unwrap();
+            out.iter()
+                .map(|((x, z), _)| (x >> 5, z >> 5))
+                .filter(|key| !regions.contains(key))
+                .collect()
+        };
+        if absent.is_empty() {
+            return out;
+        }
+        absent.sort_unstable();
+        absent.dedup();
+        for (x, z) in absent {
+            self.ensure_region(x << 5, z << 5);
+        }
+        self.collect_entities()
+    }
+
+    fn collect_entities(&self) -> Vec<((i32, i32), Vec<Compound>)> {
         let mut by_chunk: HashMap<(i32, i32), Vec<Compound>> = HashMap::new();
+        // Прочитанные с диска, но ещё не вошедшие в тик. Очередь раньше
+        // `mobs`: перешедший между чтениями попадёт в обе и отсеется по UUID.
+        let queued: Vec<_> = self
+            .sim()
+            .mobs_loaded
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(e, riders)| (chunk_of(e.mob.pos), self.pack_loaded_nbt(e, riders)))
+            .collect();
         let mobs = self.sim().mobs.lock().unwrap();
         let mut seen = std::collections::HashSet::new();
         for packed in pack_living(&mobs, |e| self.mob_entry_nbt(e)) {
@@ -466,6 +505,13 @@ impl PlayPlan {
             }
         }
         drop(mobs);
+        for (pos, c) in queued {
+            if compound_uuid(&c).is_some_and(|u| seen.contains(&u)) {
+                continue;
+            }
+            note_uuids(&c, &mut seen);
+            by_chunk.entry(pos).or_default().push(c);
+        }
         self.prune_registry();
         for (pos, mut c) in self
             .boats_nbt()
@@ -508,6 +554,20 @@ impl PlayPlan {
             &self.survival.effects,
             &self.item_names,
             &self.survival.block_names,
+        );
+        let env = &e.environment;
+        nbt.insert(
+            "Fire".into(),
+            Tag::Short(env.burning.min(i16::MAX as u32) as i16),
+        );
+        nbt.insert("Air".into(), Tag::Short(env.air as i16));
+        if env.frozen > 0 {
+            nbt.insert("TicksFrozen".into(), Tag::Int(env.frozen as i32));
+        }
+        nbt.insert("fall_distance".into(), Tag::Double(e.fall));
+        nbt.insert(
+            "DeathTime".into(),
+            Tag::Short(e.mob.death_time.saturating_sub(u16::from(e.mob.just_died)) as i16),
         );
         if !e.tags.is_empty() {
             nbt.insert(

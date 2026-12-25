@@ -676,7 +676,7 @@ impl PlayPlan {
                         Some(crate::redstone::step(front, facing ^ 1)),
                     )
                 {
-                    self.redstone_update(&crate::redstone::around(front));
+                    self.wake_near(front);
                     let mut s = st;
                     me.slots[i] = (!self.wear_one(&mut s)).then_some(s);
                     return Some(true);

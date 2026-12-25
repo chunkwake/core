@@ -1097,6 +1097,37 @@ fn wither_ignores_projectiles_in_second_phase() {
     );
 }
 
+/// Снежок и яйцо бьют на 0, но толкают; `calculateHorizontalHurtKnockbackDirection`
+/// отбрасывает по полёту.
+#[test]
+fn harmless_throw_still_pushes() {
+    let mut m = Mob::new(Species::Cow, [0.0; 3], 1);
+    m.on_ground = true;
+    let health = m.health;
+    let from = Source::projectile([-1.0, 0.0, 0.0], None);
+    assert_eq!(hurt(&mut m, 0.0, from, 0.4), Some(false));
+    assert_eq!(m.health, health);
+    assert!((m.vel[0] - 0.4).abs() < 1e-9 && (m.vel[1] - 0.4).abs() < 1e-9);
+}
+
+/// `AbsorptionMobEffect.applyEffectTick`: сердца кончились — эффекта нет.
+#[test]
+fn absorption_effect_ends_with_its_hearts() {
+    use chunkwake_mechanics::survival::{Effect, EffectKinds};
+    let kinds = EffectKinds {
+        absorption: Some(22),
+        ..Default::default()
+    };
+    let mut m = Mob::new(Species::Cow, [0.0; 3], 1);
+    m.effects.push(Effect::plain(22, 0, 100));
+    m.absorption = 4.0;
+    m.tick_effects(kinds);
+    assert_eq!(m.effects.len(), 1);
+    m.absorption = 0.0;
+    m.tick_effects(kinds);
+    assert!(m.effects.is_empty());
+}
+
 /// `Enderman.hurtServer`: снаряд не ранит и запускает телепорт, удар
 /// живого существа ранит без телепорта.
 #[test]
@@ -1188,6 +1219,7 @@ fn dragon_lethal_blow_enters_dying_and_lands_at_podium() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 1);
@@ -1640,6 +1672,7 @@ fn slime_player_touch_hits_every_overlapping_player() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Slime, [8.5, 64.0, 8.5], 1);
@@ -1699,6 +1732,7 @@ fn lava_counts_as_liquid_for_cube_mobs() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let m = Mob::new(Species::Slime, [0.5, 64.0, 0.5], 1);
@@ -1713,6 +1747,7 @@ fn walk_speed_matches_vanilla() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
@@ -1765,6 +1800,7 @@ fn falls_and_lands() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Cow, [0.5, 70.0, 0.5], 1);
@@ -1809,6 +1845,7 @@ fn chicken_glides() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut c = Mob::new(Species::Chicken, [0.5, 80.0, 0.5], 1);
@@ -1844,6 +1881,7 @@ fn rests_on_partial_blocks() {
             water: &|_| false,
             cell: None,
             info: None,
+            surface: None,
             min_y: -64,
         };
         let mut m = Mob::new(Species::Cow, [3.5, 70.0, 0.5], 1);
@@ -1860,6 +1898,7 @@ fn steps_onto_slab_without_jump() {
         water: &|_| false,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Pig, [0.5, 64.0, 0.5], 1);
@@ -1888,6 +1927,7 @@ fn walks_through_flowers() {
         water: &|_| false,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Cow, [3.5, 70.0, 0.5], 1);
@@ -1905,6 +1945,7 @@ fn wall_stops_and_jumps() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Pig, [0.5, 64.0, 0.5], 1);
@@ -1950,6 +1991,7 @@ fn panics_away_from_attacker() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
@@ -1997,6 +2039,7 @@ fn dies_and_despawns() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Chicken, [0.5, 64.0, 0.5], 1);
@@ -2031,6 +2074,7 @@ fn follows_food() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Sheep, [0.5, 64.0, 0.5], 1);
@@ -2170,20 +2214,33 @@ fn jump_boost_raises_jump_and_safe_fall() {
     assert_eq!(safe_fall_distance(3.0, None), 3.0);
     assert_eq!(safe_fall_distance(3.0, Some(0)), 4.0);
     assert_eq!(safe_fall_distance(3.0, Some(4)), 8.0);
-    assert_eq!(fall_damage(10.0, safe_fall_distance(3.0, Some(3))), 3.0);
+    assert_eq!(
+        fall_damage(10.0, safe_fall_distance(3.0, Some(3)), Landing::HARD),
+        3.0
+    );
 }
 
 #[test]
 fn fall_damage_starts_above_safe_distance() {
-    assert_eq!(fall_damage(3.0, 3.0), 0.0);
-    assert_eq!(fall_damage(3.1, 3.0), 1.0);
-    assert_eq!(fall_damage(10.0, 3.0), 7.0);
-    assert_eq!(fall_damage(0.0, 3.0), 0.0);
+    assert_eq!(fall_damage(3.0, 3.0, Landing::HARD), 0.0);
+    // `calculateFallDamage`: `Mth.floor`, неполный блок не ранит.
+    assert_eq!(fall_damage(3.9, 3.0, Landing::HARD), 0.0);
+    assert_eq!(fall_damage(4.0, 3.0, Landing::HARD), 1.0);
+    // Тег `#fall_damage_immune`.
+    assert_eq!(
+        fall_damage_for(Species::Chicken, 50.0, 3.0, Landing::HARD),
+        0.0
+    );
+    assert_eq!(fall_damage(10.0, 3.0, Landing::HARD), 7.0);
+    assert_eq!(fall_damage(0.0, 3.0, Landing::HARD), 0.0);
     // `Frog.calculateFallDamage`: −5 к базовому урону, не ниже нуля.
-    assert_eq!(fall_damage_for(Species::Frog, 10.0, 3.0), 2.0);
-    assert_eq!(fall_damage_for(Species::Frog, 8.0, 3.0), 0.0);
-    assert_eq!(fall_damage_for(Species::Frog, 6.0, 3.0), 0.0);
-    assert_eq!(fall_damage_for(Species::Cow, 10.0, 3.0), 7.0);
+    assert_eq!(
+        fall_damage_for(Species::Frog, 10.0, 3.0, Landing::HARD),
+        2.0
+    );
+    assert_eq!(fall_damage_for(Species::Frog, 8.0, 3.0, Landing::HARD), 0.0);
+    assert_eq!(fall_damage_for(Species::Frog, 6.0, 3.0, Landing::HARD), 0.0);
+    assert_eq!(fall_damage_for(Species::Cow, 10.0, 3.0, Landing::HARD), 7.0);
     // Данные `DefaultAttributes` доходят до вида.
     assert_eq!(Species::Cow.safe_fall(), 3.0);
 }
@@ -2207,6 +2264,7 @@ fn zombie_run(
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
@@ -2279,6 +2337,7 @@ fn zombie_walks_around_wall() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
@@ -2384,6 +2443,7 @@ fn zombie_leaves_fence_pen_like_vanilla() {
         water: &|_| false,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Zombie, [0.5, 64.0, -5.5], 1);
@@ -2524,6 +2584,7 @@ fn zombie_forgets_unseen_target() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
@@ -2581,6 +2642,7 @@ fn zombie_targets_attacker_and_alerts() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let player = Prey {
@@ -2636,6 +2698,7 @@ fn monsters_do_not_panic_and_babies_stay_babies() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut rnd = || 0.9;
@@ -3038,6 +3101,7 @@ fn ghast_is_a_flying_nether_monster() {
         water: &water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut ghast = Mob::new(Species::Ghast, [0.5, 64.0, 0.5], 1);
@@ -3274,6 +3338,7 @@ fn piglin_admire_timer_barters_and_hurt_disables_admiring() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
@@ -3458,6 +3523,7 @@ fn squid_species_data_and_water_navigation() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let walk = walker(&m, &w, 2, true);
@@ -3578,6 +3644,7 @@ fn axolotl_dries_out_after_air_runs_out() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Axolotl, [0.5, 64.0, 0.5], 1);
@@ -3615,6 +3682,7 @@ fn axolotl_stays_still_while_playing_dead() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Axolotl, [0.5, 64.0, 0.5], 1);
@@ -3657,6 +3725,7 @@ fn pufferfish_puffs_and_stings_nearby_player() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Pufferfish, [0.5, 64.5, 0.5], 1);
@@ -3719,6 +3788,7 @@ fn bee_collects_nectar_at_flower() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Bee, [0.5, 64.5, 0.5], 1);
@@ -3756,6 +3826,7 @@ fn bee_returns_and_enters_hive() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Bee, [0.5, 64.5, 0.5], 1);
@@ -3792,6 +3863,7 @@ fn bee_dies_after_sting() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Bee, [0.5, 66.0, 0.5], 1);
@@ -3828,6 +3900,7 @@ fn dolphin_swims_to_item_target() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Dolphin, [0.5, 64.5, 0.5], 1);
@@ -3866,6 +3939,7 @@ fn dolphin_grace_only_for_swimming_player() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Dolphin, [0.5, 64.0, 0.5], 1);
@@ -4120,6 +4194,7 @@ fn monster_run_armed(
         water: &*water,
         cell: None,
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(species, from, 1);
@@ -4207,6 +4282,7 @@ fn creeper_deflates_and_powered_doubles() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut s = Senses {
@@ -4456,6 +4532,7 @@ fn spider_leaps_at_target() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Spider, [0.5, 64.0, 0.5], 1);
@@ -4502,6 +4579,7 @@ fn nautilus_water_path_and_attributes() {
         water: &water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     for (kind, cat, speed) in [
@@ -4547,6 +4625,7 @@ fn cod_swims_along_water_path() {
         water: &water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Cod, [0.5, 65.0, 0.5], 1);
@@ -4594,6 +4673,7 @@ fn allay_flies_without_gravity_when_idle() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Allay, [0.5, 70.0, 0.5], 1);
@@ -4615,6 +4695,7 @@ fn phantom_move_control_flies_to_target() {
         water: &water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Phantom, [0.5, 68.5, 0.5], 1);
@@ -4762,6 +4843,7 @@ fn drowned_uses_amphibious_navigation() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let m = Mob::new(Species::Drowned, [0.5, 64.0, 0.5], 1);
@@ -4782,6 +4864,7 @@ fn bee_stings_target_and_anger_expires() {
         water: &*water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Bee, [0.5, 66.0, 0.5], 1);
@@ -4847,6 +4930,7 @@ fn strider_warm_blocks_prevent_suffocation() {
         water: &water,
         cell: Some(&cell),
         info: Some(&warm_info),
+        surface: None,
         min_y: -64,
     };
     assert!(
@@ -4859,6 +4943,7 @@ fn strider_warm_blocks_prevent_suffocation() {
         water: &water,
         cell: Some(&cell),
         info: Some(&cold_info),
+        surface: None,
         min_y: -64,
     };
     assert!(strider_suffocating(&m, &cold));
@@ -4904,6 +4989,7 @@ fn strider_walks_on_lava_and_floats() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Strider, [0.5, 63.2, 0.5], 1);
@@ -4956,6 +5042,7 @@ fn strider_settles_on_lava_surface() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Strider, [0.5, 100.0, 0.5], 1);
@@ -5018,6 +5105,7 @@ fn sniffer_digs_after_cooldown() {
         water: &water,
         cell: Some(&cell),
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Sniffer, [0.5, 64.0, 0.5], 1);
@@ -5111,6 +5199,7 @@ fn skeleton_trap_triggers_near_a_player_and_becomes_persistent() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::SkeletonHorse, [0.5, 64.0, 0.5], 1);

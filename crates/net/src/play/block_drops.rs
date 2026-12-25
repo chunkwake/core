@@ -181,6 +181,10 @@ impl PlayPlan {
         let Some(block) = self.survival.placement.name(state) else {
             return Vec::new();
         };
+        // Слой снега без опоры исчезает: таблица требует того, кто ломал.
+        if block == "minecraft:snow" && held.is_none() {
+            return Vec::new();
+        }
         // `minecraft:sherds`: треснувшая ваза роняет стороны, а не себя.
         // Таблица зовёт `dynamic`, которого ролл не раскрывает.
         if block == "minecraft:decorated_pot"

@@ -297,13 +297,13 @@ impl PlayPlan {
         kind
     }
 
-    pub(super) fn fall_scale(&self, feet: [f64; 3]) -> f32 {
+    pub(super) fn landing_at(&self, feet: [f64; 3]) -> crate::mobs::Landing {
         let below = [
             feet[0].floor() as i32,
             (feet[1] - 0.2).floor() as i32,
             feet[2].floor() as i32,
         ];
-        fall_kept(self.block(below).map_or("", |s| self.state_name(s)))
+        self.surface(self.block(below)).fall
     }
 
     /// `ItemStack.canBreakBlockInAdventureMode`: пустая рука и предмет без
@@ -748,7 +748,7 @@ impl PlayPlan {
         } {
             self.update_power(old, pos);
         } else {
-            self.redstone_update(&crate::redstone::around(pos));
+            self.wake(pos, old);
         }
         // `affectNeighborsAfterRemoval` передаёт крюкам снятую нить с
         // `powered=true`: обычный разрыв даёт импульс, ножницы — нет.

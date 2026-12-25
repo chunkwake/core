@@ -45,6 +45,30 @@ impl PluginEntity {
     }
 }
 
+/// `ResourceLocation.parse`: `id` без пространства имён — ванильный. Рукописный
+/// NBT команд пишут коротко, а дальше имена сравниваются целиком.
+pub(super) fn full_ids(c: &mut Compound) {
+    fn walk(tag: &mut Tag) {
+        match tag {
+            Tag::Compound(c) => full_ids(c),
+            Tag::List(l) => l.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    for (key, tag) in c.iter_mut() {
+        match tag {
+            Tag::String(s) if matches!(key.as_str(), "id" | "potion") => {
+                let plain =
+                    |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-./".contains(&b);
+                if !s.is_empty() && s.bytes().all(plain) {
+                    s.insert_str(0, "minecraft:");
+                }
+            }
+            tag => walk(tag),
+        }
+    }
+}
+
 /// `Motion` сущности (`[x, y, z]`), без него — ноль.
 pub(super) fn nbt_motion(c: &Compound) -> [f64; 3] {
     let Some(Tag::List(l)) = c.get("Motion") else {
@@ -1392,6 +1416,8 @@ impl PlayPlan {
             put("Motion", pos_tag(d.vel));
             put("Age", Tag::Int(d.age as i32));
             put("PickupDelay", Tag::Int(d.pickup_delay as i32));
+            put("Health", Tag::Int(i32::from(d.health)));
+            put("Fire", Tag::Int(d.fire as i32));
             put("Owner", Field::tag(&d.target));
             put("Thrower", Field::tag(&d.owner));
             put("cw.mob_pickup", Tag::Byte(i8::from(d.mob_pickup)));
@@ -1681,6 +1707,8 @@ impl PlayPlan {
             d.vel = motion.unwrap_or(d.vel);
             d.age = num("Age").map_or(d.age, |v| v as i64 as u32);
             d.pickup_delay = num("PickupDelay").map_or(d.pickup_delay, |v| v.max(0.0) as u32);
+            d.health = num("Health").map_or(d.health, |v| v as i16);
+            d.fire = num("Fire").map_or(d.fire, |v| v.max(0.0) as u32);
             if let Some(t) = patch.get("Owner") {
                 d.target.read(t);
             }
@@ -2017,6 +2045,23 @@ impl PlayPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_ids_get_the_vanilla_namespace() {
+        let mut c = Compound::new();
+        c.insert("id".into(), Tag::String("speed".into()));
+        c.insert("CustomName".into(), Tag::String("speed".into()));
+        let mut item = Compound::new();
+        item.insert("id".into(), Tag::String("mod:thing".into()));
+        c.insert("Item".into(), Tag::Compound(item));
+        full_ids(&mut c);
+        assert_eq!(c.get("id"), Some(&Tag::String("minecraft:speed".into())));
+        assert_eq!(c.get("CustomName"), Some(&Tag::String("speed".into())));
+        let Some(Tag::Compound(item)) = c.get("Item") else {
+            panic!()
+        };
+        assert_eq!(item.get("id"), Some(&Tag::String("mod:thing".into())));
+    }
 
     #[test]
     fn plugin_uuid_is_stable_and_unique_by_id() {

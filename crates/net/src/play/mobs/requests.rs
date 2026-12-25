@@ -31,6 +31,7 @@ impl PlayPlan {
                 water: &water,
                 cell: Some(&cell),
                 info: None,
+                surface: None,
                 min_y: self.min_y(),
             };
             let feet = [

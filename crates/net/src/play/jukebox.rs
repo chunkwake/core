@@ -141,7 +141,7 @@ impl PlayPlan {
             ],
             "minecraft:jukebox_play",
         );
-        self.redstone_update(&crate::redstone::around(pos));
+        self.contents_changed(pos);
         self.mark_work();
     }
 
@@ -187,7 +187,7 @@ impl PlayPlan {
             ],
             "minecraft:jukebox_stop_play",
         );
-        self.redstone_update(&crate::redstone::around(pos));
+        self.contents_changed(pos);
     }
 
     /// `popOutTheItem`: пластинка вылетает из верха блока

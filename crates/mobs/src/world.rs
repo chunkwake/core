@@ -18,8 +18,79 @@ pub struct World<'a, 's, 'r> {
     /// Трава и яркость клетки для прогулок и еды овцы; `None` — яркость 0.5
     /// и травы нет.
     pub info: Option<&'a dyn Fn([i32; 3]) -> CellInfo>,
+    /// Чем блок действует на движение; `None` — все обычные ([`Surface::PLAIN`]).
+    pub surface: Option<&'a dyn Fn([i32; 3]) -> Surface>,
     /// Нижняя граница мира.
     pub min_y: i32,
+}
+
+/// Как блок смягчает падение (`Block.fallOn`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Landing {
+    /// Доля высоты (`getFallDistanceReduction`): кровать — 0.5.
+    pub height: f64,
+    /// Множитель урона: сено и мёд — 0.2, слизь — 0.
+    pub harm: f32,
+}
+
+/// Свойства блока для движения: трение, скорость, отскок, падение, вязкость.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    /// `Block.getFriction`.
+    pub friction: f32,
+    /// `Block.getSpeedFactor`.
+    pub speed: f32,
+    /// `Block.getBounceRestitution`: слизь 1, кровать 0.75.
+    pub bounce: f32,
+    pub fall: Landing,
+    pub grip: Grip,
+}
+
+/// Что блок делает с тем, кто внутри него или на нём.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grip {
+    None,
+    /// `makeStuckInBlock`: паутина, куст ягод, рыхлый снег.
+    Web,
+    Berries,
+    Snow,
+    /// `HoneyBlock.doSlideMovement`.
+    Honey,
+    /// `SlimeBlock.stepOn`.
+    Slime,
+    /// Столб пузырей: вниз (`drag`) или вверх.
+    Bubbles {
+        drag: bool,
+    },
+}
+
+impl Landing {
+    pub const HARD: Self = Self {
+        height: 1.0,
+        harm: 1.0,
+    };
+}
+
+#[chunkwake_units::own_unit]
+impl Surface {
+    pub const PLAIN: Self = Self {
+        friction: 0.6,
+        speed: 1.0,
+        bounce: 0.0,
+        fall: Landing::HARD,
+        grip: Grip::None,
+    };
+}
+
+/// `Entity.onInsideBubbleColumn`, а у поверхности (`above`) —
+/// `onAboveBubbleColumn`: новая вертикальная скорость.
+pub fn bubble_push(vy: f64, drag: bool, above: bool) -> f64 {
+    match (above, drag) {
+        (true, true) => (vy - 0.03).max(-0.9),
+        (true, false) => (vy + 0.1).min(1.8),
+        (false, true) => (vy - 0.03).max(-0.3),
+        (false, false) => (vy + 0.06).min(0.7),
+    }
 }
 
 /// Полный куб.

@@ -12,6 +12,7 @@ pub fn age_limit(name: &str) -> Option<u8> {
         | "minecraft:sweet_berry_bush"
         | "minecraft:cocoa" => Some(3),
         "minecraft:cactus" | "minecraft:sugar_cane" => Some(15),
+        "minecraft:torchflower_crop" => Some(2),
         _ => None,
     }
 }

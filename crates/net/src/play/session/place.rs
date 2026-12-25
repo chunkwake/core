@@ -257,13 +257,18 @@ impl PlayPlan {
                 }
                 // Дверь у включённого рычага сразу открыта (`getStateForPlacement`: `powered`).
                 self.refresh_openable(target, false);
-                self.redstone_update(&crate::redstone::around(target));
+                // Клетка отдельно: `getStateForPlacement` и `setPlacedBy` сами
+                // смотрят на сигнал (лампа, повторитель, раздатчик).
+                self.wake_near(target);
+                self.redstone_update(&[target]);
                 let mut touched = self.update_connections(target);
                 // Рельсы: форма нового и перестройка соседей (`RailState`).
                 let rails = self
                     .survival
                     .placement
-                    .rails(target, &|p| self.block(p).unwrap_or(AIR));
+                    .rails(target, self.powered_at(target), &|p| {
+                        self.block(p).unwrap_or(AIR)
+                    });
                 for (p, st) in rails {
                     self.set_block(p, st);
                     touched.push(p);

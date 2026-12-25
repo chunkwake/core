@@ -33,7 +33,8 @@ impl PlayPlan {
     }
 
     /// Чанки, которые выгрузка не трогает: квадрат обзора с запасом вокруг
-    /// каждого игрока измерения и симулируемые чанки.
+    /// каждого игрока измерения, симулируемые чанки и `/forceload`: последние
+    /// попадут в симуляцию только со следующим тиком.
     fn keep_test(&self, dim: Dimension) -> impl Fn((i32, i32)) -> bool + use<> {
         let r = self.view_radius.load(Ordering::Relaxed).max(2) + KEEP_MARGIN;
         let centers: Vec<(i32, i32)> = self
@@ -54,11 +55,16 @@ impl PlayPlan {
             .dims
             .get(&dim)
             .map(|s| s.simulated.lock().unwrap().clone());
+        let forced = self
+            .dims
+            .get(&dim)
+            .map(|s| s.sim.forced.lock().unwrap().clone());
         move |c: (i32, i32)| {
             centers
                 .iter()
                 .any(|o| (c.0 - o.0).abs() <= r && (c.1 - o.1).abs() <= r)
                 || simulated.as_ref().is_some_and(|s| s.contains(&c))
+                || forced.as_ref().is_some_and(|s| s.contains(&c))
         }
     }
 

@@ -1153,7 +1153,11 @@ impl PlayPlan {
                 .map(|i| (pos[i] - center[i]).powi(2))
                 .sum::<f64>()
                 .sqrt();
-            let exposure = self.explosion_exposure(center, pos);
+            let exposure = self.explosion_exposure(
+                center,
+                pos,
+                (crate::minecart::WIDTH, crate::minecart::HEIGHT),
+            );
             let damage = crate::tnt::damage(dist, exposure, power);
             if damage <= 0.0 {
                 continue;
@@ -1489,6 +1493,15 @@ impl PlayPlan {
                 }
                 // `NewMinecartBehavior.stepAlongTrack` может пройти несколько
                 // рельсов за тик: детекторы и активаторы срабатывают на каждом.
+                // Рельс жмёт коробка вагонетки, ещё до его середины.
+                let (lo, hi) = e.bounds();
+                let cells =
+                    |i: usize| (lo[i] + 1e-5).floor() as i32..=(hi[i] - 1e-5).floor() as i32;
+                for x in cells(0) {
+                    for z in cells(2) {
+                        pressed.push([x, lo[1].floor() as i32, z]);
+                    }
+                }
                 for (rail_pos, rail) in &step.rails {
                     match rail.kind {
                         Kind::Detector => pressed.push(*rail_pos),
@@ -1896,8 +1909,8 @@ impl PlayPlan {
         }
         if let Some(on) = pl.with_prop(s, "powered", "true") {
             self.set_block(pos, on);
-            let mut around = crate::redstone::around(pos).to_vec();
-            around.extend_from_slice(&crate::redstone::around([pos[0], pos[1] - 1, pos[2]]));
+            let mut around = crate::redstone::near(pos).to_vec();
+            around.extend_from_slice(&crate::redstone::near([pos[0], pos[1] - 1, pos[2]]));
             self.redstone_update(&around);
             self.schedule(pos, crate::redstone::DETECTOR_RAIL_CHECK_PERIOD);
         }

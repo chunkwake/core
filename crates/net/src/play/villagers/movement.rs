@@ -375,7 +375,7 @@ impl PlayPlan {
             }
         }
         if v.fallen > 0.0 {
-            let damage = crate::mobs::fall_damage(v.fallen, 3.0);
+            let damage = crate::mobs::fall_damage(v.fallen, 3.0, crate::mobs::Landing::HARD);
             fell.damage = (damage > 0.0).then_some(damage);
         }
         (v.fall_speed, v.fallen) = (0.0, 0.0);

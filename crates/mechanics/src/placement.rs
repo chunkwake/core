@@ -27,11 +27,11 @@ pub fn opposite(dir: usize) -> usize {
 }
 
 /// По часовой стрелке (вид сверху).
-fn counter_clockwise(dir: usize) -> usize {
+pub(crate) fn counter_clockwise(dir: usize) -> usize {
     opposite(clockwise(dir))
 }
 
-fn clockwise(dir: usize) -> usize {
+pub(crate) fn clockwise(dir: usize) -> usize {
     match dir {
         2 => 5,
         5 => 3,
@@ -360,11 +360,16 @@ impl Placement {
         };
         let mut s = state;
         let on: [bool; 4] = std::array::from_fn(|i| self.attaches(j, sides[i], i + 2));
+        // Что верхний блок накрывает: стороны и столб (`WallBlock.isCovered`).
+        let cover = if j == Joint::Wall {
+            self.wall_cover(above)
+        } else {
+            0
+        };
         for (i, &c) in on.iter().enumerate() {
             let key = DIRS[i + 2];
             if j == Joint::Wall {
-                // Высокая сторона, если сверху блок с прочной нижней гранью.
-                let tall = self.sturdy(above, DOWN) || self.joint(above) == Some(Joint::Wall);
+                let tall = cover >> i & 1 == 1;
                 self.set(
                     &mut s,
                     key,
@@ -381,13 +386,39 @@ impl Placement {
             }
         }
         if j == Joint::Wall {
-            // Столб — если стена не прямая (`WallBlock.shouldRaisePost`).
-            let [n, so, w, e] = [on[0], on[1], on[2], on[3]];
-            let straight = (n && so && !w && !e) || (w && e && !n && !so);
-            let post = !straight || self.prop(above, "up") == Some("true");
+            // `WallBlock.shouldRaisePost`.
+            let [n, so, w, e] = on;
+            let tall = |i: usize| on[i] && cover >> i & 1 == 1;
+            let post = self.joint(above) == Some(Joint::Wall)
+                && self.prop(above, "up") == Some("true")
+                || !(n || so || w || e)
+                || n != so
+                || w != e
+                || !(tall(0) && tall(1) || tall(2) && tall(3))
+                    && (cover >> 4 & 1 == 1 || self.support.raises_post(above));
             self.set(&mut s, "up", if post { "true" } else { "false" });
         }
         s
+    }
+
+    /// Биты накрытия стены блоком сверху: север, юг, запад, восток, столб.
+    fn wall_cover(&self, above: u32) -> u8 {
+        if let Some(bits) = self.support.under(above) {
+            return bits;
+        }
+        // Без форм коллизии: прочная грань накрывает всё, стена — своё.
+        if self.sturdy(above, DOWN) {
+            return 0b1_1111;
+        }
+        if self.joint(above) != Some(Joint::Wall) {
+            return 0;
+        }
+        let side = |i: usize| self.prop(above, DIRS[i + 2]).is_some_and(|v| v != "none");
+        (0..4).fold(0b1_0000, |bits, i| bits | u8::from(side(i)) << i)
+    }
+
+    pub fn is_wall(&self, state: u32) -> bool {
+        self.joint(state) == Some(Joint::Wall)
     }
 
     pub fn name(&self, state: u32) -> Option<&'static str> {
@@ -662,6 +693,37 @@ impl Placement {
             .collect()
     }
 
+    /// Развилка (`RailState.place`, рельсы на трёх сторонах и больше): поворот
+    /// выбирает сигнал. `None` — это не развилка.
+    fn rail_fork(&self, state: u32, sides: &[usize], signal: bool) -> Option<&'static str> {
+        if sides.len() < 3 || self.with(state, "shape", "south_east").is_none() {
+            return None;
+        }
+        let curves = [
+            ("south_east", 3, 5),
+            ("south_west", 3, 4),
+            ("north_east", 2, 5),
+            ("north_west", 2, 4),
+        ];
+        let fits = |c: &&(&str, usize, usize)| sides.contains(&c.1) && sides.contains(&c.2);
+        let found = if signal {
+            curves.iter().rev().find(fits)
+        } else {
+            curves.iter().find(fits)
+        };
+        found.map(|c| c.0)
+    }
+
+    /// Развилка на три стороны, которую переключает сигнал
+    /// (`RailBlock.updateState`).
+    pub fn rail_switches(&self, pos: [i32; 3], at: &dyn Fn([i32; 3]) -> u32) -> bool {
+        self.name(at(pos)) == Some("minecraft:rail")
+            && (2..6)
+                .filter(|&d| self.rail_near(pos, d, at).is_some())
+                .count()
+                == 3
+    }
+
     /// Форма по сторонам (как `RailState.place`): прямая, поворот, подъём к рельсу выше.
     fn rail_shape(
         &self,
@@ -713,7 +775,13 @@ impl Placement {
     }
 
     /// Новый рельс в `pos`: его форма и перестроенные к нему соседи.
-    pub fn rails(&self, pos: [i32; 3], at: &dyn Fn([i32; 3]) -> u32) -> Vec<([i32; 3], u32)> {
+    /// `signal` — есть ли сигнал: на развилке он выбирает поворот.
+    pub fn rails(
+        &self,
+        pos: [i32; 3],
+        signal: bool,
+        at: &dyn Fn([i32; 3]) -> u32,
+    ) -> Vec<([i32; 3], u32)> {
         let state = at(pos);
         if !self.is_rail(state) {
             return Vec::new();
@@ -724,11 +792,14 @@ impl Placement {
             .filter(|&(_, q)| self.rail_live(q, at).len() < 2 || self.rail_points_to(q, pos, at))
             .collect();
         let dirs: Vec<usize> = free.iter().map(|f| f.0).collect();
-        let me = self.rail_shape(state, pos, &dirs, at);
+        let me = self.rail_fork(state, &dirs, signal).map_or_else(
+            || self.rail_shape(state, pos, &dirs, at),
+            |shape| self.with(state, "shape", shape).unwrap_or(state),
+        );
         let mut out = vec![(pos, me)];
         let view = |p: [i32; 3]| if p == pos { me } else { at(p) };
         for (d, q) in free {
-            if !self.rail_links(me).iter().any(|l| l.0 == d) || self.rail_points_to(q, pos, &view) {
+            if !self.rail_links(me).iter().any(|l| l.0 == d) {
                 continue;
             }
             let mut sides = self.rail_live(q, &view);
@@ -999,7 +1070,7 @@ mod tests {
             [1, 0, 0] => id("east_west"),
             _ => air,
         };
-        let out = p.rails([0, 0, 0], &world);
+        let out = p.rails([0, 0, 0], false, &world);
         assert_eq!(out[0], ([0, 0, 0], id("south_east")));
         // Рельс выше на севере — подъём.
         let world = |q: [i32; 3]| match q {
@@ -1008,7 +1079,7 @@ mod tests {
             _ => air,
         };
         assert_eq!(
-            p.rails([0, 0, 0], &world)[0],
+            p.rails([0, 0, 0], false, &world)[0],
             ([0, 0, 0], id("ascending_north"))
         );
     }

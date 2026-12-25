@@ -584,6 +584,7 @@ fn fox_defends_trusted_player() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let trusted = 7u128;
@@ -652,6 +653,7 @@ fn trader_llama_defends_its_wandering_trader() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let trader = 7u128;
@@ -736,6 +738,7 @@ fn llama_joins_a_caravan_tail_or_a_leashed_head() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let llama = |id: i32, x: f64, leashed: bool, head: Option<i32>, tail: bool| Kin {
@@ -835,6 +838,7 @@ fn rabbit_raids_carrot_garden() {
         water: &water,
         cell: Some(&cell),
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Rabbit, [0.5, 64.0, 1.9], 1);
@@ -894,6 +898,7 @@ fn fox_searches_for_items_with_empty_mouth() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let items = [crate::GroundItem {
@@ -951,6 +956,7 @@ fn allay_seeks_only_matching_item_while_holding() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let items = [
@@ -1033,6 +1039,7 @@ fn allay_delivers_to_note_block_and_liked_player() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -1152,6 +1159,7 @@ fn allay_follows_liked_player_beyond_sixteen_blocks() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -1235,6 +1243,7 @@ fn horse_eating_grass_sets_the_horse_flag() {
         water: &water,
         cell: Some(&cell),
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Horse, [0.5, 64.0, 0.5], 1);
@@ -1278,6 +1287,7 @@ fn horse_random_stand_sets_and_clears_the_flag() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Horse, [0.5, 64.0, 0.5], 1);
@@ -1335,6 +1345,7 @@ fn strider_lava_goal_finds_nearest_lava() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Strider, [0.5, 64.0, 0.5], 1);
@@ -1386,6 +1397,7 @@ fn sniffer_skips_explored_dig_position() {
         water: &water,
         cell: Some(&cell),
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -1450,6 +1462,7 @@ fn llama_spits_after_forty_ticks() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let player = Prey {
@@ -1522,6 +1535,7 @@ fn turtle_goes_to_water_when_on_land() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
@@ -1569,6 +1583,7 @@ fn turtle_goes_home_with_egg() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
@@ -1624,6 +1639,7 @@ fn turtle_travels_only_in_water() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
@@ -1665,6 +1681,7 @@ fn turtle_travels_only_in_water() {
         water: &dry,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut c2 = Ctx { w: &w2, s: &mut s };
@@ -1693,6 +1710,7 @@ fn fox_eats_sweet_berries_after_wait() {
         water: &water,
         cell: Some(&cell),
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -1766,6 +1784,7 @@ fn fox_avoids_wild_wolf_but_not_tamed() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -1826,6 +1845,7 @@ fn guardian_targets_only_prey_outside_three_blocks() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -1896,6 +1916,7 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -2075,6 +2096,7 @@ fn ghast_targets_only_players_within_four_vertical_blocks() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -2150,6 +2172,7 @@ fn sun_goals_skip_mobs_with_head_equipment() {
         water: &water,
         cell: Some(&cell),
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -2202,6 +2225,7 @@ fn skeleton_avoids_all_wolves() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -2274,6 +2298,7 @@ fn creeper_avoids_cat_and_ocelot() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -2343,6 +2368,7 @@ fn goat_long_jump_starts_and_lands() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -2401,6 +2427,7 @@ fn break_door_goal_breaks_wooden_door_on_hard() {
         water: &water,
         cell: Some(&cell),
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
@@ -2478,6 +2505,7 @@ fn tempt_goal_scare_matches_vanilla() {
             water: &water,
             cell: Some(&cell),
             info: None,
+            surface: None,
             min_y: -64,
         };
         let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -2650,6 +2678,7 @@ fn raider_hold_ground_goal_matches_vanilla() {
             water: &water,
             cell: Some(&cell),
             info: None,
+            surface: None,
             min_y: -64,
         };
         let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -2785,6 +2814,7 @@ fn raider_raid_goals_match_vanilla() {
             water: &water,
             cell: Some(&cell),
             info: None,
+            surface: None,
             min_y: -64,
         };
         let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -2994,6 +3024,7 @@ fn cat_relax_and_stray_avoid_match_vanilla() {
             water: &water,
             cell: Some(&cell),
             info: None,
+            surface: None,
             min_y: -64,
         };
         let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -3131,6 +3162,7 @@ fn turtle_walk_value_prefers_water_and_sand() {
         water: &water,
         cell: Some(&cell),
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -3177,6 +3209,7 @@ fn silverfish_merge_goal_hides_in_adjacent_host_block() {
         water: &water,
         cell: Some(&cell),
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -3253,6 +3286,7 @@ fn phantom_target_scans_highest_player_on_cooldown() {
         water: &water,
         cell: None,
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let player = |uuid, pos| Prey {
@@ -3358,6 +3392,7 @@ fn phantom_swoops_hits_and_updates_anchor() {
         water: &water,
         cell: None,
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let player = Prey {
@@ -3435,6 +3470,7 @@ fn phantom_sweep_is_scared_by_cat() {
         water: &water,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let player = Prey {
@@ -3514,6 +3550,7 @@ fn phantom_circle_around_anchor_and_block_avoidance() {
         water: &water,
         cell: None,
         info: Some(&info),
+        surface: None,
         min_y: -64,
     };
     let mut rnd = || 0.5;

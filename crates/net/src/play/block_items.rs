@@ -69,7 +69,7 @@ impl PlayPlan {
     fn reset_honey(&self, pos: [i32; 3], s: u32) {
         if let Some(empty) = self.survival.placement.with_prop(s, "honey_level", "0") {
             self.set_block(pos, empty);
-            self.redstone_update(&crate::redstone::around(pos));
+            self.wake_near(pos);
         }
     }
 
@@ -299,7 +299,7 @@ impl PlayPlan {
             return false;
         };
         self.set_block(pos, next);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         let center = pos.map(|v| v as f64 + 0.5);
         self.emit_vibration(center, "minecraft:block_change");
         self.play_sound(
@@ -386,7 +386,7 @@ impl PlayPlan {
         self.block_sound(None, "minecraft:item.bottle.empty", sound_at, 1.0, 1.0);
         self.emit_vibration(pos.map(|v| v as f64 + 0.5), "minecraft:fluid_place");
         self.set_block(pos, mud);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         true
     }
 

@@ -255,7 +255,7 @@ impl PlayPlan {
         };
         self.block_sound(None, sound, pos, 1.0, 1.0);
         self.set_block(pos, next);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
     }
 
     /// Спросить про отложенные телепорты эндерменов до тика

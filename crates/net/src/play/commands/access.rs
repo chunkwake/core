@@ -1087,7 +1087,9 @@ impl PlayPlan {
         if self.place_lights_portal(pos, state) {
             self.try_light_portal(pos, 0);
         }
-        let mut touched = crate::redstone::around(pos).to_vec();
+        let mut touched = Vec::new();
+        self.wake_into(&mut touched, pos, old);
+        self.block_replaced(pos, old, state);
         if old != state {
             touched.extend(self.settle_block(pos));
         }
@@ -1622,7 +1624,11 @@ impl PlayPlan {
             let cooldown = be.nbt.get("TransferCooldown").and_then(Tag::as_i64);
             cooldown.unwrap_or(-1).max(1) as u64
         });
+        let was_auto = self.command_block_auto(pos);
         self.set_block_entity(pos, Some(be));
+        if was_auto == Some(false) && self.command_block_auto(pos) == Some(true) {
+            self.command_block_enabled(pos);
+        }
         // Механизмы, которые живут в памяти, перечитывают новые данные.
         if let Some(cooldown) = hopper {
             let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
@@ -1642,6 +1648,7 @@ impl PlayPlan {
         if let Some(tag) = tag {
             self.sync_editor_entity(pos, &id, &tag);
         }
+        self.contents_changed(pos);
         true
     }
 
@@ -3218,16 +3225,23 @@ impl PlayPlan {
         // всей команды, а порядок обхода был случайным от запуска к запуску.
         let mut origins: Vec<[i32; 3]> = Vec::new();
         let mut changed = 0;
-        for (&(position, target), old) in list.iter().zip(self.set_blocks(&list)) {
+        let olds = self.set_blocks(&list);
+        // `onPlace` всех клеток идёт раньше обновлений соседей: от этого
+        // зависит очередь тиков жидкости.
+        for (&(position, target), old) in list.iter().zip(&olds) {
+            if old.is_some_and(|old| old != target) {
+                self.wake_fluid(position, 6);
+            }
+        }
+        for (&(position, target), old) in list.iter().zip(olds) {
             if old.is_some_and(|old| old != target) {
                 changed += 1;
-                origins.extend(crate::redstone::around(position));
+                self.wake_into(&mut origins, position, old.unwrap_or(target));
                 if mode != FillMode::Strict && self.settles(target) {
                     origins.extend(self.settle_block(position));
                 }
             }
         }
-        dedup_positions(&mut origins);
         if !origins.is_empty() {
             self.redstone_update(&origins);
         }

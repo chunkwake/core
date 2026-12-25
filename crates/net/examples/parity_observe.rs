@@ -14,6 +14,7 @@ fn mob_ticks(case: &str, mut mob: Mob, ticks: u32) {
         water: &|_| false,
         cell: None,
         info: None,
+        surface: None,
         min_y: -64,
     };
     let mut senses = Senses {

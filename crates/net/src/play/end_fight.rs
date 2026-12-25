@@ -116,6 +116,61 @@ impl PlayPlan {
         Some(id)
     }
 
+    /// `EndCrystal.hurtServer`: разбитый кристалл исчезает сразу и взрывается
+    /// силой 6, если его разбил не взрыв. Дракона, которого он лечил, это
+    /// ранит на 10 (`EnderDragon.onCrystalDestroyed`).
+    pub(super) fn burst_crystals(&self) {
+        let broken: Vec<_> = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| {
+                e.mob.species == crate::mobs::Species::EndCrystal && e.mob.death_time > 0
+            })
+            .map(|(&id, e)| (id, e.mob.pos, e.mob.last_damage_kind))
+            .collect();
+        for (id, pos, kind) in broken {
+            self.remove_entity(id);
+            self.dragon_fight
+                .lock()
+                .unwrap()
+                .crystals
+                .retain(|c| c.1 != id);
+            {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                let near = |d: &super::mobs::MobEntry| crate::mobs::dist2(d.mob.pos, pos);
+                if let Some(d) = mobs
+                    .values_mut()
+                    .filter(|d| {
+                        d.mob.species == crate::mobs::Species::EnderDragon
+                            && d.mob.alive()
+                            && near(d) <= 32.0 * 32.0
+                    })
+                    .min_by(|a, b| near(a).total_cmp(&near(b)))
+                {
+                    let _ = crate::mobs::hurt(
+                        &mut d.mob,
+                        10.0,
+                        crate::mobs::Source::at(pos, None).kind("minecraft:explosion"),
+                        0.0,
+                    );
+                }
+            }
+            if kind.contains("explosion") {
+                continue;
+            }
+            let token =
+                self.blast_token(|| entity_events::mob_token(id, crate::mobs::Species::EndCrystal));
+            if let Some((power, fire)) = self.prime_explosion(&token, 6.0, false) {
+                entity_events::as_exploder(token, fire, || {
+                    self.explode_with(pos, power, false, fire, None);
+                });
+            }
+        }
+    }
+
     /// `EnderDragonFight.tryRespawn`: после убийства дракона и четырёх
     /// кристаллов по сторонам центра (по 3 блока) дракон появляется снова.
     pub(super) fn try_respawn_dragon(&self) {

@@ -28,15 +28,16 @@ pub(super) fn player_hits_cube(feet: [f64; 3], block: [i32; 3]) -> bool {
     })
 }
 
-/// Доля урона от падения, которая остаётся на блоке приземления.
-pub(super) fn fall_kept(name: &str) -> f32 {
-    if name == "minecraft:slime_block" || name.ends_with("_bed") {
-        0.0
-    } else if name == "minecraft:hay_block" {
-        0.2
-    } else {
-        1.0
-    }
+/// Чем блок приземления смягчает падение.
+pub(super) fn landing_on(name: &str) -> crate::mobs::Landing {
+    let (height, harm) = match name {
+        // `PowderSnowBlock.fallOn` урона не наносит.
+        "minecraft:slime_block" | "minecraft:powder_snow" => (1.0, 0.0),
+        "minecraft:hay_block" | "minecraft:honey_block" => (1.0, 0.2),
+        _ if name.ends_with("_bed") => (0.5, 1.0),
+        _ => (1.0, 1.0),
+    };
+    crate::mobs::Landing { height, harm }
 }
 
 /// Ширина и рост игрока стоя (`EntityDimensions` игрока).

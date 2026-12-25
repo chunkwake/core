@@ -140,6 +140,7 @@ impl PlayPlan {
             Some(r) => r.strip_prefix("m ").unwrap_or(line),
             None => line,
         };
+        self.tick_break().await;
         if let Some(reply) = self.console_builtin(line) {
             return reply;
         }
@@ -153,6 +154,17 @@ impl PlayPlan {
             String::new()
         } else {
             format!("Unknown command: {line}")
+        }
+    }
+
+    /// `MinecraftServer.handleConsoleInputs`: команда консоли и RCON идёт между
+    /// тиками, а не посреди. Тик, застрявший дольше секунды, команду не держит.
+    async fn tick_break(&self) {
+        for _ in 0..1000 {
+            if !self.ticking.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
 
@@ -183,6 +195,7 @@ impl PlayPlan {
             Some(r) => r.strip_prefix("m ").unwrap_or(line),
             None => line,
         };
+        self.tick_break().await;
         if let Some(reply) = self.console_builtin(line) {
             return reply;
         }

@@ -97,7 +97,7 @@ impl PlayPlan {
                 continue;
             };
             self.set_block(p, next);
-            self.redstone_update(&crate::redstone::around(p));
+            self.wake_near(p);
         }
         c.copper != copper
     }

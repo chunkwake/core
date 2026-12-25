@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
-        Goal::Float => deep_water(m, c.w),
+        Goal::Float => deep_water(m, c.w) || m.wet.is_some_and(|(_, lava)| lava),
         Goal::Spellcast => m.spell_cast > 0,
         Goal::Panic { to, .. } => {
             if !should_panic(m) {

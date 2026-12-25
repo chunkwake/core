@@ -126,10 +126,14 @@ impl PlayPlan {
         let simulated = self.block_ticking_set();
         let mut moved = Vec::new();
         let mut due = Vec::new();
+        let newborn = self.newborn();
         {
             let mut entities = self.sim().tnt.lock().unwrap();
             self.with_world(|w| {
                 for (&id, entity) in entities.iter_mut() {
+                    if id >= newborn {
+                        continue;
+                    }
                     let chunk = (
                         entity.pos[0].floor() as i32 >> 4,
                         entity.pos[2].floor() as i32 >> 4,
@@ -191,6 +195,7 @@ impl PlayPlan {
     }
 
     /// Огненный/ветряной заряд попал в сущность: урон, поджог или порыв.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn special_projectile_hit(
         &self,
         id: i32,
@@ -199,6 +204,7 @@ impl PlayPlan {
         pos: [f64; 3],
         direct: Option<u128>,
         blast: Option<(f32, bool)>,
+        vel: Option<[f64; 3]>,
     ) {
         use crate::arrows::ThrownKind as K;
         let owner_name = owner.and_then(|o| {
@@ -212,6 +218,11 @@ impl PlayPlan {
         });
         let Some(target) = direct else {
             return;
+        };
+        // `Projectile.calculateHorizontalHurtKnockbackDirection`: по полёту.
+        let from = |feet: [f64; 3]| match vel {
+            Some(v) => [feet[0] - v[0], pos[1], feet[2] - v[2]],
+            None => pos,
         };
         let shot = match kind {
             K::ShulkerBullet => "minecraft:shulker_bullet",
@@ -259,14 +270,14 @@ impl PlayPlan {
                     {
                         let mut mobs = self.sim().mobs.lock().unwrap();
                         if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == target) {
-                            let uuid = e.mob.uuid;
+                            let (uuid, at) = (e.mob.uuid, from(e.mob.pos));
                             if crate::mobs::hurt(
                                 &mut e.mob,
                                 4.0,
-                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                crate::mobs::Source::at(at, owner.map(|u| u.as_u128()))
                                     .kind("minecraft:mob_projectile")
                                     .via(blame.direct),
-                                0.0,
+                                f64::from(0.4f32),
                             )
                             .is_some()
                             {
@@ -307,14 +318,14 @@ impl PlayPlan {
                     {
                         let mut mobs = self.sim().mobs.lock().unwrap();
                         if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == target) {
-                            let uuid = e.mob.uuid;
+                            let (uuid, at) = (e.mob.uuid, from(e.mob.pos));
                             if crate::mobs::hurt(
                                 &mut e.mob,
                                 6.0,
-                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                crate::mobs::Source::at(at, owner.map(|u| u.as_u128()))
                                     .kind("minecraft:fireball")
                                     .via(blame.direct),
-                                0.0,
+                                f64::from(0.4f32),
                             )
                             .is_some()
                             {
@@ -352,14 +363,14 @@ impl PlayPlan {
                     {
                         let mut mobs = self.sim().mobs.lock().unwrap();
                         if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == target) {
-                            let id = e.mob.uuid;
+                            let (id, at) = (e.mob.uuid, from(e.mob.pos));
                             let hit = crate::mobs::hurt(
                                 &mut e.mob,
                                 5.0,
-                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                crate::mobs::Source::at(at, owner.map(|u| u.as_u128()))
                                     .kind("minecraft:fireball")
                                     .via(blame.direct),
-                                0.0,
+                                f64::from(0.4f32),
                             );
                             // `igniteForSeconds(5)`: при провалившемся ударе
                             // ваниль возвращает прежние тики горения.
@@ -396,14 +407,14 @@ impl PlayPlan {
                     {
                         let mut mobs = self.sim().mobs.lock().unwrap();
                         if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == target) {
-                            let uuid = e.mob.uuid;
+                            let (uuid, at) = (e.mob.uuid, from(e.mob.pos));
                             if crate::mobs::hurt(
                                 &mut e.mob,
                                 1.0,
-                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                crate::mobs::Source::at(at, owner.map(|u| u.as_u128()))
                                     .kind("minecraft:wind_charge")
                                     .via(blame.direct),
-                                0.0,
+                                f64::from(0.4f32),
                             )
                             .is_some()
                             {
@@ -466,7 +477,7 @@ impl PlayPlan {
             if dist >= reach {
                 continue;
             }
-            let exposure = self.explosion_exposure(center, eye);
+            let exposure = self.explosion_exposure(center, feet, crate::mobs::PLAYER_SIZE);
             let damage = crate::tnt::damage(dist, exposure, radius as f32);
             if damage > 0.0 {
                 let blame = survival::Blame::owner(owner.map(|o| o.as_u128()));
@@ -486,21 +497,21 @@ impl PlayPlan {
                 ]),
             );
         }
-        let targets: Vec<(u128, [f64; 3])> = {
+        let targets: Vec<(u128, [f64; 3], (f64, f64))> = {
             let mobs = self.sim().mobs.lock().unwrap();
             mobs.values()
                 .filter(|e| e.mob.alive())
-                .map(|e| (e.mob.uuid, e.mob.pos))
+                .map(|e| (e.mob.uuid, e.mob.pos, e.mob.size()))
                 .collect()
         };
         let mut hits = Vec::new();
-        for (uuid, pos) in targets {
+        for (uuid, pos, size) in targets {
             let d = [pos[0] - center[0], pos[1] - center[1], pos[2] - center[2]];
             let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             if dist >= reach {
                 continue;
             }
-            let exposure = self.explosion_exposure(center, pos);
+            let exposure = self.explosion_exposure(center, pos, size);
             let damage = crate::tnt::damage(dist, exposure, radius as f32);
             let len = dist.max(1e-4);
             let strength = (1.0 - dist / reach) * exposure;
@@ -597,7 +608,9 @@ impl PlayPlan {
             return;
         };
         entity_events::as_exploder(token, fire, || {
-            self.explode_with([pos[0], pos[1] + 0.0625, pos[2]], power, false, fire, None);
+            // `getY(0.0625)`: доля роста, а не блока.
+            let y = pos[1] + f64::from(0.98f32) * 0.0625;
+            self.explode_with([pos[0], y, pos[2]], power, false, fire, None);
         });
     }
 
@@ -899,7 +912,7 @@ impl PlayPlan {
             self.set_block(block, AIR);
             self.unlink_chest(block, state);
             touched.extend(self.update_connections(block));
-            touched.extend_from_slice(&crate::redstone::around(block));
+            self.wake_into(&mut touched, block, state);
             if rand::random::<f32>() < drop_chance {
                 let loot = self.dress_container_loot(
                     be.as_ref(),
@@ -919,7 +932,7 @@ impl PlayPlan {
                 None,
                 None,
             ) {
-                touched.extend_from_slice(&crate::redstone::around(block));
+                touched.extend_from_slice(&crate::redstone::near(block));
             }
         }
         // `ServerExplosion.createFire`: `nextInt(3) == 0`, пусто и под ним
@@ -938,8 +951,6 @@ impl PlayPlan {
             // `BaseFireBlock.onPlace` в рамке портала зажигает портал.
             self.ignite_at(p, 0);
         }
-        touched.sort_unstable();
-        touched.dedup();
         self.redstone_update(&touched);
         self.emit_vibration(center, "minecraft:explode");
         self.play_sound(
@@ -982,7 +993,6 @@ impl PlayPlan {
         blame: survival::Blame,
     ) {
         let difficulty = self.difficulty();
-        let reach = power as f64 * 2.0;
         let attacker = creeper.map(|(uuid, _)| uuid);
         // Взрыв задевает только игроков своего измерения.
         let dim = self.active_dim();
@@ -999,20 +1009,8 @@ impl PlayPlan {
             if !alive {
                 continue;
             }
-            let eye = [player[0], player[1] + EYE_HEIGHT, player[2]];
-            let dist = center
-                .iter()
-                .zip(eye)
-                .map(|(a, b)| (a - b).powi(2))
-                .sum::<f64>()
-                .sqrt();
-            if dist >= reach {
-                continue;
-            }
-            let damage = survival::mob_damage_for(
-                difficulty,
-                crate::tnt::damage(dist, self.explosion_exposure(center, eye), power),
-            );
+            let hit = self.blast_hit(center, power, player, crate::mobs::PLAYER_SIZE, EYE_HEIGHT);
+            let damage = hit.map_or(0.0, |(d, _)| survival::mob_damage_for(difficulty, d));
             if damage > 0.0 {
                 self.push_control(
                     uuid,
@@ -1031,19 +1029,10 @@ impl PlayPlan {
                 continue;
             }
             let mpos = entry.mob.pos;
-            let dist = center
-                .iter()
-                .zip(mpos)
-                .map(|(a, b)| (a - b).powi(2))
-                .sum::<f64>()
-                .sqrt();
-            if dist >= reach {
+            let (size, eye) = (entry.mob.size(), entry.mob.eye_height());
+            let Some((damage, push)) = self.blast_hit(center, power, mpos, size, eye) else {
                 continue;
-            }
-            let damage = crate::tnt::damage(dist, self.explosion_exposure(center, mpos), power);
-            if damage <= 0.0 {
-                continue;
-            }
+            };
             let hit = crate::mobs::hurt(
                 &mut entry.mob,
                 damage,
@@ -1053,8 +1042,16 @@ impl PlayPlan {
                 }
                 .kind(cause.damage_type())
                 .via(blame.direct),
-                0.4,
+                0.0,
             );
+            // `#no_knockback`: от взрыва толкает только он сам.
+            let yields = 1.0
+                - entry
+                    .mob
+                    .attr("minecraft:explosion_knockback_resistance", 0.0);
+            for (vel, add) in entry.mob.vel.iter_mut().zip(push) {
+                *vel += add * yields;
+            }
             if let Some(died) = hit {
                 if died
                     && creeper.is_some_and(|(_, powered)| powered)
@@ -1073,32 +1070,151 @@ impl PlayPlan {
         for pos in damaged {
             self.emit_vibration(pos, "minecraft:entity_damage");
         }
+        self.blast_objects(
+            center,
+            power,
+            cause.damage_type().trim_start_matches("minecraft:"),
+        );
         self.explode_minecarts(center, power);
         self.explode_item_frames(center, power);
         self.explode_paintings(center, power);
         self.explode_armor_stands(center, power);
     }
 
-    pub(super) fn explosion_exposure(&self, from: [f64; 3], to: [f64; 3]) -> f64 {
-        let steps = ((from
-            .iter()
-            .zip(to)
-            .map(|(a, b)| (a - b).powi(2))
-            .sum::<f64>()
-            .sqrt()
-            / 0.3)
-            .ceil() as usize)
-            .max(1);
-        for step in 1..steps {
-            let t = step as f64 / steps as f64;
-            let p = std::array::from_fn(|i| (from[i] + (to[i] - from[i]) * t).floor() as i32);
-            if self.block(p).is_some_and(|s| {
-                s != AIR && chunkwake_world::has_flag(s, chunkwake_world::flags::SOLID)
-            }) {
-                return 0.0;
+    /// `ServerExplosion.getSeenPercent`: какая доля точек рамки видна из
+    /// центра. `feet` — низ рамки, `size` — ширина и высота.
+    pub(super) fn explosion_exposure(
+        &self,
+        center: [f64; 3],
+        feet: [f64; 3],
+        size: (f64, f64),
+    ) -> f64 {
+        let (width, height) = size;
+        let low = [feet[0] - width / 2.0, feet[1], feet[2] - width / 2.0];
+        let step = [width, height, width].map(|v| 1.0 / (v * 2.0 + 1.0));
+        let inset = step.map(|s| (1.0 - (1.0 / s).floor() * s) / 2.0);
+        let points = |axis: usize| {
+            let mut at = 0.0;
+            std::iter::from_fn(move || {
+                let now = at;
+                at += step[axis];
+                (now <= 1.0).then_some(now)
+            })
+        };
+        self.with_world(|w| {
+            let (mut seen, mut all) = (0u32, 0u32);
+            for x in points(0) {
+                for y in points(1) {
+                    for z in points(2) {
+                        let p = [
+                            low[0] + width * x + inset[0],
+                            low[1] + height * y,
+                            low[2] + width * z + inset[2],
+                        ];
+                        seen += u32::from(self.clear_line(w, p, center));
+                        all += 1;
+                    }
+                }
+            }
+            f64::from(seen as f32 / all.max(1) as f32)
+        })
+    }
+
+    /// `ServerExplosion.hurtEntities` для одной сущности: урон и толчок от
+    /// центра к `aim` (глаза, у динамита — ноги). `None` — вне радиуса.
+    pub(super) fn blast_hit(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        feet: [f64; 3],
+        size: (f64, f64),
+        aim: f64,
+    ) -> Option<(f32, [f64; 3])> {
+        let reach = f64::from(power * 2.0);
+        let far = |p: [f64; 3]| {
+            let d: [f64; 3] = std::array::from_fn(|i| p[i] - center[i]);
+            (d, d.iter().map(|v| v * v).sum::<f64>().sqrt())
+        };
+        let dist = far(feet).1;
+        if power < 1.0e-5 || dist > reach {
+            return None;
+        }
+        let exposure = self.explosion_exposure(center, feet, size);
+        let damage = crate::tnt::damage(dist, exposure, power);
+        let (way, len) = far([feet[0], feet[1] + aim, feet[2]]);
+        let k = (1.0 - dist / reach) * exposure / len.max(1.0e-9);
+        Some((damage, way.map(|v| v * k)))
+    }
+
+    /// Взрыв и неживое: предметы гибнут и летят, динамит, падающие блоки и
+    /// стрелы только летят.
+    fn blast_objects(&self, center: [f64; 3], power: f32, kind: &str) {
+        let add = |vel: &mut [f64; 3], push: [f64; 3]| {
+            for i in 0..3 {
+                vel[i] += push[i];
+            }
+        };
+        let near = |p: [f64; 3]| {
+            let reach = f64::from(power) * 2.0 + 1.0;
+            (0..3).all(|i| (p[i] - center[i]).abs() <= reach)
+        };
+        let sim = self.sim();
+        let mut gone = Vec::new();
+        let mut spill = Vec::new();
+        for (&id, d) in sim.dropped.lock().unwrap().iter_mut() {
+            if !near(d.pos) {
+                continue;
+            }
+            // `getEyeHeight` предмета — 0.85 его роста.
+            let hit = self.blast_hit(center, power, d.pos, (0.25, 0.25), 0.2125);
+            let Some((damage, push)) = hit else { continue };
+            if !self.item_resists(d.stack, kind) && d.hurt(damage) {
+                gone.push(id);
+                spill.extend(bundles::contents(&d.stack).into_iter().map(|s| (d.pos, s)));
+                continue;
+            }
+            add(&mut d.vel, push);
+            d.on_ground = false;
+        }
+        if !gone.is_empty() {
+            let mut dropped = sim.dropped.lock().unwrap();
+            for id in &gone {
+                dropped.remove(id);
+            }
+            drop(dropped);
+            self.rebuild_drop_index();
+            self.hub.remove_tracked(&gone);
+        }
+        for (pos, stack) in spill {
+            self.drop_item(pos, [0.0, 0.05, 0.0], stack, Duration::from_millis(10));
+        }
+        for t in sim.tnt.lock().unwrap().values_mut().filter(|t| near(t.pos)) {
+            if let Some((_, push)) = self.blast_hit(center, power, t.pos, (0.98, 0.98), 0.0) {
+                add(&mut t.vel, push);
             }
         }
-        1.0
+        for f in sim
+            .falling_blocks
+            .lock()
+            .unwrap()
+            .values_mut()
+            .filter(|f| near(f.pos))
+        {
+            if let Some((_, push)) = self.blast_hit(center, power, f.pos, (0.98, 0.98), 0.833) {
+                add(&mut f.vel, push);
+            }
+        }
+        for a in sim
+            .arrows
+            .lock()
+            .unwrap()
+            .values_mut()
+            .filter(|a| near(a.pos) && !a.held)
+        {
+            if let Some((_, push)) = self.blast_hit(center, power, a.pos, (0.5, 0.5), 0.13) {
+                add(&mut a.vel, push);
+            }
+        }
     }
 }
 

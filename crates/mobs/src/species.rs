@@ -1945,6 +1945,30 @@ impl Species {
         }
     }
 
+    /// Тег `#fall_damage_immune`.
+    pub fn never_falls(self) -> bool {
+        matches!(
+            self,
+            Self::CopperGolem
+                | Self::IronGolem
+                | Self::SnowGolem
+                | Self::Shulker
+                | Self::Allay
+                | Self::Bat
+                | Self::Bee
+                | Self::Blaze
+                | Self::Cat
+                | Self::Chicken
+                | Self::Ghast
+                | Self::Phantom
+                | Self::MagmaCube
+                | Self::Ocelot
+                | Self::Parrot
+                | Self::Wither
+                | Self::Breeze
+        )
+    }
+
     pub fn is_undead(self) -> bool {
         // `EntityTypeTags.UNDEAD` = `#skeletons` + `#zombies` + wither + phantom.
         matches!(
@@ -2035,6 +2059,48 @@ impl Species {
 
     pub fn speed(self) -> f64 {
         self.info().speed
+    }
+
+    /// `#can_breathe_under_water`: под водой не задыхается.
+    pub fn breathes_under_water(self) -> bool {
+        use Species::*;
+        self.is_undead()
+            || self.is_water_animal()
+            || matches!(
+                self,
+                Axolotl | Frog | Guardian | ElderGuardian | Turtle | CopperGolem | Nautilus
+            )
+    }
+
+    /// `WaterAnimal.handleAirSupply`: задыхается на суше.
+    pub fn is_water_animal(self) -> bool {
+        use Species::*;
+        matches!(
+            self,
+            Cod | Salmon | TropicalFish | Pufferfish | Tadpole | Squid | GlowSquid
+        )
+    }
+
+    /// `Entity.isPushedByFluid`.
+    pub fn pushed_by_fluid(self) -> bool {
+        use Species::*;
+        !(self.is_water_animal()
+            || matches!(
+                self,
+                Dolphin | Axolotl | Frog | Turtle | Nautilus | ZombieNautilus
+            ))
+    }
+
+    /// `#freeze_immune_entity_types`.
+    pub fn never_freezes(self) -> bool {
+        use Species::*;
+        matches!(self, Stray | PolarBear | SnowGolem | Wither)
+    }
+
+    /// `#freeze_hurts_extra_types`: мороз бьёт впятеро.
+    pub fn hates_frost(self) -> bool {
+        use Species::*;
+        matches!(self, Strider | Blaze | MagmaCube)
     }
 
     pub fn safe_fall(self) -> f32 {

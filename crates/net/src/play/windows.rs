@@ -550,8 +550,8 @@ impl PlayPlan {
                 );
             }
             if name == "minecraft:trapped_chest" {
-                self.redstone_update(&crate::redstone::around(pos));
-                self.redstone_update(&crate::redstone::around(crate::redstone::step(pos, 0)));
+                self.wake_near(pos);
+                self.redstone_update(&crate::redstone::near(crate::redstone::step(pos, 0)));
             }
         }
         if changed {

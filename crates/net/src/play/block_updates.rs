@@ -61,7 +61,10 @@ impl PlayPlan {
         let pl = &self.survival.placement;
         let sup = &pl.support;
         let mut now = s;
-        if !own && sup.picky(s) {
+        if own && let Some(Some(n)) = sup.faces_left(pl, s, p, at) {
+            return Reaction::Put(n);
+        }
+        if sup.picky(s) && (!own || sup.drops_when_placed(pl, s)) {
             let gone = match sup.faces_left(pl, s, p, at) {
                 Some(Some(n)) => return Reaction::Put(n),
                 Some(None) => true,
@@ -88,7 +91,13 @@ impl PlayPlan {
             now = n;
         }
         match sup.habit(s) {
-            Habit::None | Habit::Snowy => {}
+            Habit::None
+            | Habit::Snowy
+            | Habit::Stairs
+            | Habit::Gate
+            | Habit::Chest
+            | Habit::Fire
+            | Habit::Rail => {}
             Habit::Falls(delay) => {
                 if sup.free(at(crate::redstone::step(p, 0))) {
                     self.schedule(p, u64::from(delay));
@@ -122,7 +131,7 @@ impl PlayPlan {
                 }
             }
             Habit::Sponge => {
-                if self.absorb_water(p) {
+                if self.absorb_water(p, own) {
                     return Reaction::Changed;
                 }
             }
@@ -167,7 +176,7 @@ impl PlayPlan {
                 self.drop_stalactite(p);
             } else {
                 self.pop_unsupported(p, s);
-                self.redstone_update(&crate::redstone::around(p));
+                self.wake_near(p);
             }
             return true;
         }
@@ -306,7 +315,17 @@ impl PlayPlan {
     pub(super) fn step_on_dripleaf(&self, p: [i32; 3], y: f64, by: &str) {
         let Some(s) = self.block(p) else { return };
         let pl = &self.survival.placement;
-        if pl.support.habit(s) != Habit::Dripleaf
+        // `canEntityTilt`: только стоящий на листе.
+        let flying = by
+            .split(':')
+            .nth(1)
+            .and_then(|id| id.parse::<i32>().ok())
+            .is_some_and(|id| {
+                let mobs = self.sim().mobs.lock().unwrap();
+                mobs.get(&id).is_some_and(|e| !e.mob.on_ground)
+            });
+        if flying
+            || pl.support.habit(s) != Habit::Dripleaf
             || pl.prop(s, "tilt") != Some("none")
             || y <= f64::from(p[1]) + 0.6875
             || self.powered_at(p)
@@ -407,19 +426,24 @@ impl PlayPlan {
         by.is_empty() || by.iter().any(|t| !self.step_cancelled(t, p))
     }
 
-    /// `SpongeBlock.tryAbsorbWater`: обход в ширину на 6 блоков, не больше
-    /// 64 клеток воды.
-    fn absorb_water(&self, start: [i32; 3]) -> bool {
+    /// Вода в шести шагах от `start` обходом в ширину, не больше `limit`
+    /// клеток; `gone` уже осушены. Клетка, прежнее состояние и новое.
+    fn reach_water(
+        &self,
+        start: [i32; 3],
+        gone: &[[i32; 3]],
+        limit: usize,
+    ) -> Vec<([i32; 3], u32, u32)> {
         let pl = &self.survival.placement;
-        let Some(&wet) = self.survival.block_defaults.get("minecraft:wet_sponge") else {
-            return false;
-        };
-        let mut seen: FastSet<[i32; 3]> = FastSet::default();
-        seen.insert(start);
+        // `BlockPos.breadthFirstTraversal`: клетка считается посещённой, когда
+        // до неё дошла очередь, губка входит в предел 65.
+        let mut seen: FastSet<[i32; 3]> = gone.iter().copied().collect();
         let mut queue = std::collections::VecDeque::from([(start, 0)]);
-        // (клетка, прежнее состояние, новое)
-        let mut taken: Vec<([i32; 3], u32, u32)> = Vec::new();
+        let mut taken = Vec::new();
         while let Some((p, depth)) = queue.pop_front() {
+            if !seen.insert(p) {
+                continue;
+            }
             if p != start {
                 let Some(s) = self.block(p).filter(|s| self.is_water(*s)) else {
                     continue;
@@ -438,18 +462,34 @@ impl PlayPlan {
                 });
                 let Some(next) = next else { continue };
                 taken.push((p, s, next));
-                if taken.len() >= 64 {
+                if taken.len() >= limit {
                     break;
                 }
             }
             if depth < 6 {
                 for d in 0..6 {
-                    let q = crate::redstone::step(p, d);
-                    if seen.insert(q) {
-                        queue.push_back((q, depth + 1));
-                    }
+                    queue.push_back((crate::redstone::step(p, d), depth + 1));
                 }
             }
+        }
+        taken
+    }
+
+    /// `SpongeBlock.tryAbsorbWater`: обход в ширину на 6 блоков, не больше
+    /// 64 клеток воды. У поставленной губки (`placed`) первая убранная вода
+    /// будит саму губку: внутри обхода проходит второй, полный, без этой
+    /// клетки, а затем первый идёт дальше.
+    fn absorb_water(&self, start: [i32; 3], placed: bool) -> bool {
+        let pl = &self.survival.placement;
+        let Some(&wet) = self.survival.block_defaults.get("minecraft:wet_sponge") else {
+            return false;
+        };
+        let mut taken = self.reach_water(start, &[], 64);
+        if placed && let Some(&first) = taken.first() {
+            let inner = self.reach_water(start, &[first.0], 64);
+            let gone: Vec<[i32; 3]> = inner.iter().map(|t| t.0).collect();
+            taken = self.reach_water(start, &gone, 64);
+            taken.extend(inner);
         }
         if taken.is_empty()
             || self.world_cancelled(Event::SpongeAbsorb, || {
@@ -479,5 +519,74 @@ impl PlayPlan {
         self.set_block(start, wet);
         self.block_sound(None, "minecraft:block.sponge.absorb", start, 1.0, 1.0);
         true
+    }
+
+    /// Вода над песком душ или магмой ждёт столба пузырей, сам столб —
+    /// перепроверки (`LiquidBlock.onPlace`, `BubbleColumnBlock.updateShape`).
+    /// `changed` — сторона изменившегося соседа, 6 — сам блок.
+    pub(super) fn wake_bubbles(&self, n: [i32; 3], s: u32, changed: usize) {
+        let name = self.state_name(s);
+        let below = self.block(crate::redstone::step(n, 0)).unwrap_or(AIR);
+        if name == "minecraft:water" {
+            if bubble_drag(self.state_name(below)).is_some() && self.bubbles_fit(s) {
+                self.schedule(n, 20);
+            }
+        } else if name == "minecraft:bubble_column" && changed != 6 {
+            let low = self.state_name(below);
+            let above = || self.block(crate::redstone::step(n, 1)).unwrap_or(AIR);
+            if changed == 0
+                || low != name && bubble_drag(low).is_none()
+                || changed == 1 && self.state_name(above()) != name && self.bubbles_fit(above())
+            {
+                self.schedule(n, 5);
+            }
+        }
+    }
+
+    /// `BubbleColumnBlock.canOccupy`.
+    fn bubbles_fit(&self, s: u32) -> bool {
+        let name = self.state_name(s);
+        name == "minecraft:bubble_column"
+            || name == "minecraft:water" && self.survival.placement.prop(s, "level") == Some("0")
+    }
+
+    /// `BubbleColumnBlock.updateColumn`: столб по блоку снизу.
+    pub(super) fn bubble_tick(&self, p: [i32; 3], s: u32) {
+        let pl = &self.survival.placement;
+        if !self.bubbles_fit(s) {
+            return;
+        }
+        let below = self.block(crate::redstone::step(p, 0)).unwrap_or(AIR);
+        let low = self.state_name(below);
+        let default = |name: &str| self.survival.block_defaults.get(name).copied();
+        let next = if low == "minecraft:bubble_column" {
+            Some(below)
+        } else if let Some(drag) = bubble_drag(low) {
+            default("minecraft:bubble_column")
+                .and_then(|c| pl.with_prop(c, "drag", if drag { "true" } else { "false" }))
+        } else if self.state_name(s) == "minecraft:bubble_column" {
+            default("minecraft:water")
+        } else {
+            None
+        };
+        let Some(next) = next else { return };
+        self.set_block(p, next);
+        let mut q = crate::redstone::step(p, 1);
+        while self
+            .block(q)
+            .is_some_and(|s| s != next && self.bubbles_fit(s))
+        {
+            self.set_block(q, next);
+            q = crate::redstone::step(q, 1);
+        }
+    }
+}
+
+/// `#enables_bubble_column_*`: тянет ли столб над блоком вниз.
+fn bubble_drag(name: &str) -> Option<bool> {
+    match name {
+        "minecraft:soul_sand" => Some(false),
+        "minecraft:magma_block" => Some(true),
+        _ => None,
     }
 }

@@ -503,6 +503,25 @@ impl PlayPlan {
         if finalize && species == Species::CamelHusk {
             m.camel_last_pose_tick = (self.game_time.load(Ordering::Relaxed) - 53).max(0);
         }
+        // `EntityType.loadEntityRecursive`: с NBT моб читается целиком, как из
+        // файла мира; `finalizeSpawn` поверх него не зовут.
+        if let Some(tag) = saved.filter(|_| !finalize) {
+            let mut full = tag.clone();
+            full.insert("id".into(), Tag::String(species.name().to_owned()));
+            full.insert("Pos".into(), Tag::List(pos.map(Tag::Double).to_vec()));
+            if let Some(mut loaded) = mob_from_nbt_with_blocks(
+                &full,
+                &self.survival.effects,
+                &self.survival.item_ids,
+                &self.survival.block_defaults,
+            ) {
+                loaded.persistent |= m.persistent;
+                if !tag.contains_key("Rotation") {
+                    (loaded.yaw, loaded.head_yaw) = (yaw, yaw);
+                }
+                m = loaded;
+            }
+        }
         setup(&mut m);
         // `Zombie.finalizeSpawn`: детёныш-зомби с шансом 5% едет на курице
         // (`Chicken` + `setChickenJockey`, причина `JOCKEY`): сначала пробует

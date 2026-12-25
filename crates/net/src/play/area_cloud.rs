@@ -382,7 +382,6 @@ impl PlayPlan {
                 let Some(Tag::String(name)) = e.get("id") else {
                     continue;
                 };
-                let name = name.strip_prefix("minecraft:").unwrap_or(name);
                 let Some(&id) = self.survival.effects.get(name) else {
                     continue;
                 };
@@ -409,6 +408,47 @@ impl PlayPlan {
             }
         }
         effects
+    }
+
+    /// Обратное к [`Self::summon_cloud`]; длительности уже с множителем.
+    pub(super) fn cloud_nbt(&self, id: i32, cloud: &Cloud) -> Compound {
+        let mut c = shared::entity_head(
+            "minecraft:area_effect_cloud",
+            entity_uuid(id),
+            cloud.pos,
+            [0.0; 3],
+            (0.0, 0.0),
+        );
+        c.insert("Age".into(), Tag::Int(cloud.age));
+        c.insert("Duration".into(), Tag::Int(cloud.duration));
+        c.insert("WaitTime".into(), Tag::Int(cloud.wait));
+        c.insert("ReapplicationDelay".into(), Tag::Int(cloud.reapply));
+        c.insert("DurationOnUse".into(), Tag::Int(cloud.duration_on_use));
+        c.insert("Radius".into(), Tag::Float(cloud.radius));
+        c.insert("RadiusOnUse".into(), Tag::Float(cloud.radius_on_use));
+        c.insert("RadiusPerTick".into(), Tag::Float(cloud.radius_per_tick));
+        let names = &self.survival.effects;
+        let effects: Vec<Tag> = cloud
+            .effects
+            .iter()
+            .filter_map(|e| {
+                let name = names.iter().find(|(_, id)| **id == e.id)?.0;
+                let mut t = Compound::new();
+                t.insert("id".into(), Tag::String(name.clone()));
+                t.insert("amplifier".into(), Tag::Byte(e.amplifier as i8));
+                t.insert("duration".into(), Tag::Int(e.duration));
+                t.insert("ambient".into(), Tag::Byte(i8::from(e.ambient)));
+                t.insert("show_particles".into(), Tag::Byte(i8::from(e.particles)));
+                t.insert("show_icon".into(), Tag::Byte(i8::from(e.show_icon)));
+                Some(Tag::Compound(t))
+            })
+            .collect();
+        if !effects.is_empty() {
+            let mut contents = Compound::new();
+            contents.insert("custom_effects".into(), Tag::List(effects));
+            c.insert("potion_contents".into(), Tag::Compound(contents));
+        }
+        c
     }
 
     fn spawn_cloud(&self, id: i32, cloud: Cloud) {
@@ -543,11 +583,16 @@ impl PlayPlan {
         let allowed = self.cloud_apply_event(&players, &mobs);
         let mut meta = Vec::new();
         let mut gone = Vec::new();
-        let mut player_hits: Vec<(Uuid, survival::Effect, Option<u128>)> = Vec::new();
-        let mut mob_hits: Vec<(i32, survival::Effect, Option<u128>)> = Vec::new();
+        let newborn = self.newborn();
+        type CloudHit<T> = (T, survival::Effect, Option<u128>, [f64; 3]);
+        let mut player_hits: Vec<CloudHit<Uuid>> = Vec::new();
+        let mut mob_hits: Vec<CloudHit<i32>> = Vec::new();
         {
             let mut clouds = self.sim().clouds.lock().unwrap();
             for (&id, cloud) in clouds.iter_mut() {
+                if id >= newborn {
+                    continue;
+                }
                 cloud.age += 1;
                 // `tickCount >= waitTime + duration` (у summoned `duration = -1`).
                 if cloud.age >= cloud.wait.saturating_add(cloud.duration) {
@@ -601,7 +646,7 @@ impl PlayPlan {
                     }
                     cloud.victims.insert(key, cloud.age + cloud.reapply);
                     for effect in &cloud.effects {
-                        player_hits.push((uuid, *effect, cloud.owner));
+                        player_hits.push((uuid, *effect, cloud.owner, cloud.pos));
                     }
                     used = true;
                 }
@@ -618,7 +663,7 @@ impl PlayPlan {
                     }
                     cloud.victims.insert(key, cloud.age + cloud.reapply);
                     for effect in &cloud.effects {
-                        mob_hits.push((mob_id, *effect, cloud.owner));
+                        mob_hits.push((mob_id, *effect, cloud.owner, cloud.pos));
                     }
                     used = true;
                 }
@@ -645,10 +690,15 @@ impl PlayPlan {
             self.hub.send(None, packet);
         }
         if !gone.is_empty() {
+            let mut clouds = self.sim().clouds.lock().unwrap();
+            for id in &gone {
+                clouds.remove(id);
+            }
+            drop(clouds);
             self.hub
                 .send(None, play::remove_entities(self.ids.remove_entities, &gone));
         }
-        for (uuid, effect, owner) in player_hits {
+        for (uuid, effect, owner, at) in player_hits {
             let Some(name) = self.effect_name(effect.id) else {
                 continue;
             };
@@ -665,7 +715,7 @@ impl PlayPlan {
                         Control::Hurt(
                             crate::potions::splash_instant_amount(amount, 0.5),
                             Cause::Typed("minecraft:indirect_magic"),
-                            None,
+                            Some(at),
                             0.0,
                             0,
                             crate::survival::Blame::owner(owner),
@@ -687,12 +737,12 @@ impl PlayPlan {
                 }
             }
         }
-        for (id, effect, owner) in mob_hits {
+        for (id, effect, owner, at) in mob_hits {
             let Some(name) = self.effect_name(effect.id) else {
                 continue;
             };
             let instant = survival::instant_effect(name, effect.amplifier);
-            self.mob_potion_effect(id, effect, instant, 0.5, owner);
+            self.mob_potion_effect(id, effect, instant, 0.5, owner, Some(at));
         }
     }
 }

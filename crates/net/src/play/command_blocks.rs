@@ -54,10 +54,10 @@ impl Mode {
     }
 }
 
-/// `CommandBlock(automatic)`: у цепного и повторяющего блоков `auto` по
-/// умолчанию истинно, у импульсного — ложно.
+/// `CommandBlock(automatic)`: `auto` по умолчанию истинно только у цепного
+/// блока (`Blocks`: `new CommandBlock(true, …)`).
 fn default_auto(name: &str) -> bool {
-    matches!(name, REPEATING_COMMAND_BLOCK | CHAIN_COMMAND_BLOCK)
+    name == CHAIN_COMMAND_BLOCK
 }
 
 /// `Direction.toYRot()`: взгляд командного блока — вдоль `facing`.
@@ -584,22 +584,33 @@ impl PlayPlan {
         }
     }
 
+    /// `CommandBlockEntity.setAutomatic`: включён ли сам собой блок, которому
+    /// от этого полагается тик; `None` — не командный блок, цепной или уже
+    /// под сигналом.
+    pub(super) fn command_block_auto(&self, pos: [i32; 3]) -> Option<bool> {
+        let name = self.state_name(self.block(pos)?);
+        if !is_command_block(name) || name == "minecraft:chain_command_block" {
+            return None;
+        }
+        let cb = CommandBlockData::load(&self.block_entity(pos)?.nbt, default_auto(name));
+        (!cb.powered).then_some(cb.auto)
+    }
+
+    /// `CommandBlockEntity.scheduleTick` после включения `auto` данными.
+    pub(super) fn command_block_enabled(&self, pos: [i32; 3]) {
+        let Some(state) = self.block(pos) else { return };
+        let name = self.state_name(state).to_owned();
+        let be = self.command_block_entity(pos, &name);
+        let mut cb = CommandBlockData::load(&be.nbt, default_auto(&name));
+        cb.condition_met = self.command_block_condition_met(pos, state);
+        self.store_command_block(pos, &cb);
+        self.schedule(pos, 1);
+    }
+
     /// `ServerLevel.updateNeighbourForOutputSignal`: достаточно пересчитать
     /// компараторов-соседей, читающих `SuccessCount`.
     fn notify_command_block_output(&self, pos: [i32; 3]) {
-        let mut list = Vec::new();
-        for d in 0..6 {
-            let q = crate::redstone::step(pos, d);
-            if self
-                .block(q)
-                .is_some_and(|s| crate::redstone::is_comparator(self.state_name(s)))
-            {
-                list.push(q);
-            }
-        }
-        if !list.is_empty() {
-            self.redstone_update(&list);
-        }
+        self.contents_changed(pos);
     }
 
     /// `ServerGamePacketListenerImpl.handleSetCommandBlock`: смена режима,

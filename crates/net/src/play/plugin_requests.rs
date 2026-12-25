@@ -1175,7 +1175,7 @@ impl PlayPlan {
         }
         if physics {
             if self.hooks().is_some_and(|h| h.on_plugin_thread()) {
-                self.redstone_update(&crate::redstone::around(p));
+                self.wake_near(p);
             } else {
                 self.sim().deferred_updates.lock().unwrap().push(p);
             }

@@ -91,14 +91,15 @@ pub fn affected(
     out
 }
 
-/// `ServerExplosion.hurtEntities`: радиус и множитель — удвоенная сила.
+/// `ExplosionDamageCalculator.getEntityDamageAmount`: внутри радиуса единица
+/// урона проходит и через стену. Радиус и множитель — удвоенная сила.
 pub fn damage(distance: f64, exposure: f64, power: f32) -> f32 {
-    let r = power as f64 * 2.0;
-    let impact = (1.0 - distance / r).max(0.0) * exposure.clamp(0.0, 1.0);
-    if impact == 0.0 {
+    let r = f64::from(power * 2.0);
+    if power <= 0.0 || distance / r > 1.0 {
         return 0.0;
     }
-    ((impact * impact + impact) / 2.0 * 7.0 * r + 1.0).floor() as f32
+    let impact = (1.0 - distance / r) * exposure.clamp(0.0, 1.0);
+    ((impact * impact + impact) / 2.0 * 7.0 * r + 1.0) as f32
 }
 
 #[cfg(test)]
@@ -112,6 +113,15 @@ mod tests {
             assert!(!t.burn());
         }
         assert!(t.burn());
+    }
+
+    #[test]
+    fn damage_follows_the_vanilla_formula() {
+        // Вплотную и на виду: 1 * 7 * 8 + 1; за стеной — единица.
+        assert_eq!(damage(0.0, 1.0, 4.0), 57.0);
+        assert_eq!(damage(4.0, 1.0, 4.0), 22.0);
+        assert_eq!(damage(4.0, 0.0, 4.0), 1.0);
+        assert_eq!(damage(8.1, 1.0, 4.0), 0.0);
     }
 
     #[test]
@@ -130,6 +140,7 @@ mod tests {
     #[test]
     fn blast_damage_falls_with_distance() {
         assert!(damage(0.0, 1.0, POWER) > damage(4.0, 1.0, POWER));
-        assert_eq!(damage(0.0, 0.0, POWER), 0.0);
+        assert_eq!(damage(0.0, 0.0, POWER), 1.0);
+        assert_eq!(damage(8.1, 1.0, POWER), 0.0);
     }
 }

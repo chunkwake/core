@@ -3,7 +3,7 @@
 /// Гравитация и сопротивление по вертикали (`LivingEntity.travel`).
 pub const GRAVITY: f64 = 0.08;
 
-pub const AIR_DRAG: f64 = 0.98;
+pub const AIR_DRAG: f64 = 0.98f32 as f64;
 
 /// Трение по горизонтали: блок 0.6 × 0.91 на земле, 0.91 в воздухе.
 pub const GROUND_FRICTION: f64 = 0.6 * 0.91;

@@ -482,6 +482,11 @@ pub(in crate::play) struct MobEntry {
     /// `CreatureSpawnEvent.SpawnReason`, с которой моб появился (`Paper.SpawnReason`).
     pub(in crate::play) spawn_reason: Option<Box<str>>,
     pub(in crate::play) environment: crate::environment::State,
+    /// Рамка задевает нить, большой капельник или скалк-сенсор.
+    pub(in crate::play) trigger: bool,
+    /// Среда на конец прошлого тика: место, счётчик правок мира и снимок.
+    /// Стоящего моба не щупают заново, пока вокруг ничего не меняли.
+    pub(super) seen: Option<([f64; 3], u64, crate::environment::View)>,
     /// Транспорт моба (лодка): позицию и поворот задаёт он (`rideTick`).
     pub(in crate::play) vehicle: Option<i32>,
     /// Порядок в `Passengers` не зависит от порядка обхода хеш-таблицы.
@@ -1365,6 +1370,20 @@ impl MobEntry {
             .and_then(Tag::as_str)
             .map(Into::into);
         entry.set_shared(shared::Shared::from_nbt(c));
+        let num = |key: &str| c.get(key).and_then(entities::tag_num);
+        let env = &mut entry.environment;
+        env.burning = num("Fire").map_or(0, |v| v.max(0.0) as u32);
+        env.frozen = num("TicksFrozen").map_or(0, |v| v.max(0.0) as u32);
+        if let Some(air) = num("Air") {
+            env.air = air as i32;
+        }
+        entry.mob.on_fire = env.burning > 0;
+        entry.fall = num("fall_distance").map_or(0.0, |v| v.max(0.0));
+        // Умиравший при сохранении доигрывает смерть; лут уже выпал.
+        if entry.mob.health <= 0.0 {
+            entry.mob.death_time = num("DeathTime").map_or(1, |v| (v as u16).max(1));
+            entry.looted = true;
+        }
         entry
     }
 
@@ -1408,6 +1427,8 @@ impl MobEntry {
             charged_creeper_kill: false,
             spawn_reason: None,
             environment: Default::default(),
+            seen: None,
+            trigger: false,
             vehicle: None,
             vehicle_seat: 0,
             rider: None,

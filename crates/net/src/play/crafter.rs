@@ -121,7 +121,7 @@ impl PlayPlan {
             let list = (0..9).filter(|i| mask & (1 << i) != 0).collect();
             n.insert("disabled_slots".into(), Tag::IntArray(list));
         });
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         self.crafter_notify(pos);
     }
 
@@ -312,6 +312,14 @@ impl PlayPlan {
             for t in map.values_mut() {
                 *t -= 1;
             }
+            let running: Vec<_> = map.iter().map(|(p, t)| (*p, *t)).collect();
+            drop(map);
+            for &(p, t) in running.iter().filter(|r| r.1 > 0) {
+                self.crafter_edit(p, |n| {
+                    n.insert("crafting_ticks_remaining".into(), Tag::Int(t));
+                });
+            }
+            let mut map = self.sim().crafters.lock().unwrap();
             let done: Vec<_> = map
                 .iter()
                 .filter(|(_, t)| **t <= 0)
@@ -333,7 +341,7 @@ impl PlayPlan {
                 && n != s
             {
                 self.set_block(pos, n);
-                self.redstone_update(&crate::redstone::around(pos));
+                self.wake_near(pos);
             }
         }
     }

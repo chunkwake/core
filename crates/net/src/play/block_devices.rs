@@ -412,7 +412,7 @@ impl PlayPlan {
             self.notify_lectern(pos);
             if let Some(on) = self.survival.placement.with_prop(state, "powered", "true") {
                 self.set_block(pos, on);
-                self.redstone_update(&crate::redstone::around(crate::redstone::place(pos, 0, 1)));
+                self.wake_near(pos);
             }
             self.schedule(pos, crate::redstone::LECTERN_PAGE_IMPULSE_TICKS);
             self.hub.send(
@@ -435,7 +435,7 @@ impl PlayPlan {
         be.nbt.insert("Page".into(), Tag::Int(0));
         self.set_block_entity(pos, Some(be));
         self.lectern_set_book_state(pos, state, false);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         self.notify_lectern(pos);
         Some(stack)
     }
@@ -451,7 +451,7 @@ impl PlayPlan {
             return;
         };
         self.set_block(pos, next);
-        self.redstone_update(&crate::redstone::around(crate::redstone::place(pos, 0, 1)));
+        self.wake_near(pos);
     }
 
     /// Страница и число страниц лектора: для компаратора.

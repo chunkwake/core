@@ -34,7 +34,7 @@ impl PlayPlan {
                 && let Some(off) = self.survival.placement.with_prop(state, "lit", "false")
             {
                 self.set_block(pos, off);
-                self.redstone_update(&crate::redstone::around(pos));
+                self.wake_near(pos);
             }
             return true;
         }
@@ -83,7 +83,7 @@ impl PlayPlan {
             return;
         };
         self.set_block(at, state);
-        self.redstone_update(&crate::redstone::around(at));
+        self.wake_near(at);
     }
 
     /// `RedStoneOreBlock.interact`: удар, шаг или клик зажигают руду.
@@ -99,7 +99,7 @@ impl PlayPlan {
             && let Some(lit) = self.survival.placement.with_prop(state, "lit", "true")
         {
             self.set_block(pos, lit);
-            self.redstone_update(&crate::redstone::around(pos));
+            self.wake_near(pos);
         }
         true
     }

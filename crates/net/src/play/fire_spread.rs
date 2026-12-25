@@ -131,7 +131,7 @@ impl PlayPlan {
         }
         if self.state_name(state) == "minecraft:tnt" {
             if self.prime_tnt(pos, crate::tnt::FUSE, "FIRE", None, None) {
-                self.redstone_update(&crate::redstone::around(pos));
+                self.wake_near(pos);
                 return true;
             }
             return false;
@@ -147,7 +147,7 @@ impl PlayPlan {
             return false;
         };
         self.set_block(pos, fire);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         true
     }
 
@@ -269,7 +269,7 @@ impl PlayPlan {
                     age.saturating_add(rand::random::<u8>() % 5 / 4).min(15),
                 );
             }
-            self.redstone_update(&crate::redstone::around(target));
+            self.wake_near(target);
         }
         // Пламя переходит в соседний воздух, если рядом есть горючая грань.
         for d in 0..6 {

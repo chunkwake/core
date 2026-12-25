@@ -39,28 +39,58 @@ impl PlayPlan {
             .then_some(name)
     }
 
-    pub(super) fn clear_line(&self, w: &WorldView<'_>, from: [f64; 3], to: [f64; 3]) -> bool {
-        let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
-        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let steps = (len / 0.2).ceil().max(1.0) as usize;
-        for i in 1..steps {
-            let t = i as f64 / steps as f64;
-            let p = [from[0] + d[0] * t, from[1] + d[1] * t, from[2] + d[2] * t];
-            let cell = p.map(|v| v.floor() as i32);
-            let local = [
-                p[0] - f64::from(cell[0]),
-                p[1] - f64::from(cell[1]),
-                p[2] - f64::from(cell[2]),
-            ];
-            let hit = self
-                .shape_at(w.block(cell), cell)
-                .iter()
-                .any(|b| (0..3).all(|a| local[a] >= b[a] && local[a] <= b[a + 3]));
-            if hit {
+    pub(in crate::play) fn clear_line(
+        &self,
+        w: &WorldView<'_>,
+        from: [f64; 3],
+        to: [f64; 3],
+    ) -> bool {
+        // `BlockGetter.traverseBlocks`: каждая клетка на пути ровно раз.
+        let d: [f64; 3] = std::array::from_fn(|i| to[i] - from[i]);
+        let mut cell = from.map(|v| v.floor() as i32);
+        let last = to.map(|v| v.floor() as i32);
+        let step = d.map(|v| if v > 0.0 { 1 } else { -1 });
+        let mut next: [f64; 3] = std::array::from_fn(|i| {
+            let edge = f64::from(cell[i] + i32::from(step[i] > 0));
+            if d[i] == 0.0 {
+                f64::INFINITY
+            } else {
+                (edge - from[i]) / d[i]
+            }
+        });
+        loop {
+            let blocked = self.shape_at(w.block(cell), cell).iter().any(|b| {
+                // Отрезок против коробки: общий промежуток по трём осям.
+                let (mut enter, mut leave) = (0.0f64, 1.0f64);
+                for i in 0..3 {
+                    let (lo, hi) = (f64::from(cell[i]) + b[i], f64::from(cell[i]) + b[i + 3]);
+                    if d[i] == 0.0 {
+                        if from[i] <= lo || from[i] >= hi {
+                            return false;
+                        }
+                        continue;
+                    }
+                    let (t1, t2) = ((lo - from[i]) / d[i], (hi - from[i]) / d[i]);
+                    enter = enter.max(t1.min(t2));
+                    leave = leave.min(t1.max(t2));
+                }
+                enter < leave
+            });
+            if blocked {
                 return false;
             }
+            if cell == last {
+                return true;
+            }
+            let axis = (0..3)
+                .min_by(|&a, &b| next[a].total_cmp(&next[b]))
+                .unwrap_or(0);
+            if next[axis] > 1.0 {
+                return true;
+            }
+            cell[axis] += step[axis];
+            next[axis] += 1.0 / d[axis].abs();
         }
-        true
     }
 
     /// `Entity.thunderHit` для мобов: 5 урона, огонь на 8 секунд,

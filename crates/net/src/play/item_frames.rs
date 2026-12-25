@@ -534,7 +534,7 @@ impl PlayPlan {
         drop(frames);
         self.hub.send_about(target, packet);
         self.play_sound(None, &name, crate::sounds::NEUTRAL, center, 1.0, 1.0);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.contents_changed(pos);
         Some(spend)
     }
 
@@ -595,7 +595,7 @@ impl PlayPlan {
             self.frame_drop(target, loot, false, creative);
             self.play_sound(None, &sound, crate::sounds::NEUTRAL, center, 1.0, 1.0);
             self.hub.send_about(target, packet);
-            self.redstone_update(&crate::redstone::around(pos));
+            self.contents_changed(pos);
             return Some(());
         }
         let kind = self
@@ -656,7 +656,7 @@ impl PlayPlan {
         self.frame_drop(target, loot, false, false);
         self.play_sound(None, &sound, crate::sounds::NEUTRAL, center, 1.0, 1.0);
         self.hub.send_about(target, packet);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.contents_changed(pos);
         self.emit_vibration(center, "minecraft:block_change");
         true
     }
@@ -679,7 +679,7 @@ impl PlayPlan {
         if let Some(loot) = f.take_loot() {
             self.frame_drop(id, loot, true, creative);
         }
-        self.redstone_update(&crate::redstone::around(f.pos));
+        self.contents_changed(f.pos);
     }
 
     /// `ItemFrame.dropItem(level, entity, withFrame)`: предмет из рамки (с

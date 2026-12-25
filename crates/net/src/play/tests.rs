@@ -758,7 +758,7 @@ fn generated_block_entities_cover_vanilla_block_entity_types() {
         command.nbt.get("Command"),
         Some(&Tag::String(String::new()))
     );
-    assert_eq!(command.nbt.get("auto"), Some(&Tag::Byte(1)));
+    assert_eq!(command.nbt.get("auto"), Some(&Tag::Byte(0)));
     let shelf = generated_block_entity("minecraft:chiseled_bookshelf").unwrap();
     assert_eq!(shelf.nbt.get("last_interacted_slot"), Some(&Tag::Int(-1)));
     assert_eq!(shelf.nbt.get("Items"), Some(&Tag::List(Vec::new())));
@@ -1372,10 +1372,13 @@ fn reach_and_body_and_fall() {
     assert!(super::block_reach(eye, [5, 64, 0], 5.0));
     assert!(super::player_hits_cube([0.5, 64.0, 0.5], [0, 65, 0]));
     assert!(!super::player_hits_cube([0.5, 64.0, 0.5], [2, 64, 0]));
-    assert_eq!(super::fall_kept("minecraft:hay_block"), 0.2);
-    assert_eq!(super::fall_kept("minecraft:slime_block"), 0.0);
-    assert_eq!(super::fall_kept("minecraft:red_bed"), 0.0);
-    assert_eq!(super::fall_kept("minecraft:stone"), 1.0);
+    let hurt = |name| crate::mobs::fall_damage(13.0, 3.0, super::landing_on(name));
+    assert_eq!(hurt("minecraft:hay_block"), 2.0);
+    assert_eq!(hurt("minecraft:honey_block"), 2.0);
+    assert_eq!(hurt("minecraft:slime_block"), 0.0);
+    // Кровать делит высоту, а не урон: 6.5 − 3.
+    assert_eq!(hurt("minecraft:red_bed"), 3.0);
+    assert_eq!(hurt("minecraft:stone"), 10.0);
     let spawn = [8.5, 64.0, 8.5];
     assert!(super::in_spawn(spawn, 16, [8, 64, 8]));
     assert!(super::in_spawn(spawn, 16, [23, 64, 8]));

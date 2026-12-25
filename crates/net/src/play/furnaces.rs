@@ -152,7 +152,7 @@ impl PlayPlan {
         {
             self.spawn_orbs_with(feet, xp, crate::orbs::REASON_FURNACE, Some(me), None);
         }
-        self.redstone_update(&crate::redstone::around(pos));
+        self.contents_changed(pos);
         self.save_furnace(pos, &fur);
         let controls = self.controls.lock().unwrap();
         for v in viewers.iter().filter(|v| **v != me) {
@@ -339,7 +339,7 @@ impl PlayPlan {
         };
         stand.slots = slots;
         self.save_brewing(pos, &stand);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.contents_changed(pos);
         for (id, tx) in self.controls.lock().unwrap().iter() {
             if *id != me {
                 let _ = tx.send(Control::Brewing(pos, stand.data(), true));
@@ -391,7 +391,7 @@ impl PlayPlan {
             let items = before != stand.slots;
             self.save_brewing(pos, &stand);
             if items {
-                self.redstone_update(&crate::redstone::around(pos));
+                self.contents_changed(pos);
             }
             if let Some(stack) = leftover {
                 let from = [
@@ -431,6 +431,21 @@ impl PlayPlan {
         for pos in pending {
             self.with_furnace(pos, |_| ());
         }
+        self.furnace_pass(None);
+        self.sim().early_furnaces.lock().unwrap().clear();
+    }
+
+    /// Тик всех печей или одной `only`, которой пора раньше общей очереди.
+    pub(super) fn furnace_pass(&self, only: Option<[i32; 3]>) {
+        let early = {
+            let mut early = self.sim().early_furnaces.lock().unwrap();
+            if let Some(p) = only
+                && !early.insert(p)
+            {
+                return;
+            }
+            early.clone()
+        };
         let mut done = Vec::new();
         // Со слушателями событий печи тикают по одной вне общего замка.
         let evented = self.furnace_listeners();
@@ -441,7 +456,7 @@ impl PlayPlan {
                 return;
             }
             let simulated = self.block_ticking_set();
-            map.retain(|&pos, e| {
+            let mut step = |pos: [i32; 3], e: &mut FurnaceEntry| {
                 // Печь вне симуляции стоит: без топлива время не идёт.
                 if !simulated.is_empty() && !simulated.contains(&(pos[0] >> 4, pos[2] >> 4)) {
                     return true;
@@ -479,7 +494,17 @@ impl PlayPlan {
                     ));
                 }
                 active || !e.viewers.is_empty()
-            });
+            };
+            match only {
+                Some(p) => {
+                    if let Some(mut e) = map.remove(&p)
+                        && step(p, &mut e)
+                    {
+                        map.insert(p, e);
+                    }
+                }
+                None => map.retain(|&p, e| early.contains(&p) || step(p, e)),
+            }
         }
         for pos in deferred {
             let Some((before, viewers)) = self
@@ -526,7 +551,7 @@ impl PlayPlan {
         drop(controls);
         for (pos, _, _, _, items, _) in &done {
             if *items {
-                self.redstone_update(&crate::redstone::around(*pos));
+                self.contents_changed(*pos);
             }
         }
         for (pos, f, flip, changed, _, _) in done {

@@ -1195,6 +1195,8 @@ impl PlayPlan {
         instant: survival::Instant,
         strength: f64,
         owner: Option<u128>,
+        // Откуда толкает вредящее зелье: место облака или колбы.
+        from: Option<[f64; 3]>,
     ) -> bool {
         let mut hit = None;
         let mut healed = false;
@@ -1217,9 +1219,10 @@ impl PlayPlan {
                     amount,
                     mb::Source {
                         attacker: owner,
+                        from,
                         ..mb::Source::of("minecraft:indirect_magic")
                     },
-                    0.0,
+                    f64::from(0.4f32),
                 )
             };
             let mut died_now = None;
@@ -1293,6 +1296,7 @@ impl PlayPlan {
         &self,
         effects: &[survival::Effect],
         pos: [f64; 3],
+        margin: f64,
         picked: Option<&entity_events::Splash>,
         owner: Option<u128>,
     ) {
@@ -1315,15 +1319,12 @@ impl PlayPlan {
                 if !entry.mob.alive() {
                     continue;
                 }
-                let p = entry.mob.pos;
-                let (_, height) = entry.mob.size();
-                let distance = ((p[0] - pos[0]).powi(2)
-                    + (p[1] + height * 0.5 - pos[1]).powi(2)
-                    + (p[2] - pos[2]).powi(2))
-                .sqrt();
-                if distance > 4.0 {
+                let feet = entry.mob.pos;
+                let Some(distance) =
+                    crate::potions::splash_reach(pos, margin, feet, entry.mob.size())
+                else {
                     continue;
-                }
+                };
                 let mut strength = crate::potions::splash_strength(distance, false);
                 if let Some(picked) = picked {
                     match picked.get(&entity_events::mob_token(id, entry.mob.species)) {
@@ -1338,7 +1339,7 @@ impl PlayPlan {
                             &mut entry.mob,
                             amount,
                             mb::Source::at(pos, owner).kind("minecraft:indirect_magic"),
-                            0.0,
+                            f64::from(0.4f32),
                         )
                     };
                     match *instant {
@@ -1737,6 +1738,7 @@ impl PlayPlan {
         self.emit_vibration(pos, "minecraft:entity_damage");
         if died {
             self.emit_vibration(pos, "minecraft:entity_die");
+            self.burst_crystals();
         }
         true
     }

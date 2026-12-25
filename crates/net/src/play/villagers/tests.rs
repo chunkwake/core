@@ -896,7 +896,7 @@ fn set_look_and_interact_range_is_four_blocks() {
 fn bed_jump_uses_living_entity_physics() {
     // `jump()` → 0.42, дальше гравитация 0.08 с drag 0.98.
     assert!((bed_jump_offset(1) - 0.42).abs() < 1e-9);
-    assert!((bed_jump_offset(2) - 0.7532).abs() < 1e-9);
+    assert!((bed_jump_offset(2) - 0.7532).abs() < 1e-6);
     // Вершина ≈ 1.2522 блока (а не 0.42), приземление на 12-м тике.
     let peak = (1..=12).map(bed_jump_offset).fold(f64::MIN, f64::max);
     assert!((peak - 1.252203).abs() < 1e-6, "{peak}");

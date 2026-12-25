@@ -67,6 +67,17 @@ pub(crate) struct DimSim {
     pub(super) torch_cool: Mutex<FastMap<[i32; 3], u64>>,
     /// Игроки на нажимных плитах: позиция плиты и сколько их.
     pub(super) plates: Mutex<FastMap<[i32; 3], usize>>,
+    /// Датчики дневного света: пересчёт раз в 20 тиков.
+    pub(super) daylight: Mutex<FastSet<[i32; 3]>>,
+    /// Порядок появления воронок и печей: в нём ваниль тикает
+    /// блок-сущности. Загруженные с диска стоят первыми и здесь не числятся.
+    pub(super) ticker_order: Mutex<(u64, FastMap<[i32; 3], u64>)>,
+    /// Печи, которым в этом тике уже дали сходить раньше воронки.
+    pub(super) early_furnaces: Mutex<FastSet<[i32; 3]>>,
+    /// Первый номер сущности, созданной в фазе сущностей: такие ещё не тикают.
+    pub(super) newborn: std::sync::atomic::AtomicI32,
+    /// Сколько раз меняли блоки мира (`after_block_change`).
+    pub(super) edits: std::sync::atomic::AtomicU64,
     /// Воронки мира и их пауза в тиках.
     pub(super) hopper_ticks: Mutex<crate::ticks::TickQueue>,
     /// Воронки без дела и номера правок их чанков на прошлой попытке: пока

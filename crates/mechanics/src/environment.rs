@@ -13,6 +13,26 @@ pub const CAMPFIRE: u16 = 128;
 pub const SOUL_CAMPFIRE: u16 = 256;
 /// `BlockState.isSuffocating`: голова внутри такого блока задыхается.
 pub const WALL: u16 = 512;
+/// Огонь душ (вместе с [`FIRE`]): `fireDamage` 2.
+pub const SOUL_FIRE: u16 = 1024;
+/// Столб пузырей: толкает вверх или вниз.
+pub const BUBBLES: u16 = 2048;
+/// Нить, большой капельник, скалк-сенсор, роза иссушения: заметят вошедшего.
+pub const TRIGGER: u16 = 4096;
+/// Лава в котле: жжёт, но жидкостью не считается.
+pub const LAVA_CAULDRON: u16 = 8192;
+/// Вода и рыхлый снег в котле: тушат.
+pub const WET_CAULDRON: u16 = 16384;
+/// Паутина, мёд и другие блоки, которые вязнут или держат.
+pub const STICKY: u16 = 32768;
+/// Что действует на лежащий предмет.
+pub const HARMS_ITEMS: u16 = WATER | LAVA | FIRE | CACTUS | BUBBLES | LAVA_CAULDRON | WET_CAULDRON;
+
+/// `igniteForSeconds(8)` огня и `lavaIgnite` (15 с).
+pub const FIRE_TICKS: u32 = 160;
+pub const LAVA_TICKS: u32 = 300;
+/// `Player.getFireImmuneTicks`: столько тиков в огне игрок не загорается.
+pub const PLAYER_IGNITION: u8 = 20;
 
 pub const MAX_AIR: i32 = 300;
 pub const MAX_FROZEN: u32 = 140;
@@ -20,12 +40,22 @@ pub const MAX_FROZEN: u32 = 140;
 pub fn block_kind(name: &str, waterlogged: bool) -> u16 {
     let mut kind = if waterlogged { WATER } else { 0 };
     kind |= match name {
-        "minecraft:water" | "minecraft:bubble_column" => WATER,
+        "minecraft:water" => WATER,
+        "minecraft:bubble_column" => WATER | BUBBLES,
         "minecraft:lava" => LAVA,
-        "minecraft:fire" | "minecraft:soul_fire" => FIRE,
+        "minecraft:fire" => FIRE,
+        "minecraft:soul_fire" => FIRE | SOUL_FIRE,
+        "minecraft:lava_cauldron" => LAVA_CAULDRON,
+        "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron" => WET_CAULDRON,
+        "minecraft:tripwire"
+        | "minecraft:big_dripleaf"
+        | "minecraft:wither_rose"
+        | "minecraft:sculk_sensor"
+        | "minecraft:calibrated_sculk_sensor" => TRIGGER,
+        "minecraft:cobweb" | "minecraft:honey_block" => STICKY,
         "minecraft:cactus" => CACTUS,
-        "minecraft:sweet_berry_bush" => BERRIES,
-        "minecraft:powder_snow" => POWDER_SNOW,
+        "minecraft:sweet_berry_bush" => BERRIES | STICKY,
+        "minecraft:powder_snow" => POWDER_SNOW | STICKY,
         "minecraft:magma_block" => MAGMA,
         _ => 0,
     };
@@ -50,6 +80,16 @@ pub struct View {
     pub soul_campfire: bool,
     /// Рамку задевает душащий блок: стоит спросить [`in_wall`].
     pub walls: bool,
+    pub soul_fire: bool,
+    pub bubbles: bool,
+    /// Рамку задевает нить, капельник или сенсор.
+    pub trigger: bool,
+    pub hot_cauldron: bool,
+    pub cauldron: bool,
+    /// Паутина, куст, рыхлый снег или мёд.
+    pub sticky: bool,
+    /// Под дождём (`isInRain`): ставит вызывающий, если сущность горит.
+    pub rain: bool,
 }
 
 /// Сканирует AABB сущности; `eye` — высота глаз от ног.
@@ -103,6 +143,13 @@ pub fn probe(
         campfire: bits & CAMPFIRE != 0,
         soul_campfire: bits & SOUL_CAMPFIRE != 0,
         walls: bits & WALL != 0,
+        soul_fire: bits & SOUL_FIRE != 0,
+        bubbles: bits & BUBBLES != 0,
+        trigger: bits & TRIGGER != 0,
+        hot_cauldron: bits & LAVA_CAULDRON != 0,
+        cauldron: bits & WET_CAULDRON != 0,
+        sticky: bits & STICKY != 0,
+        rain: false,
     }
 }
 
@@ -150,6 +197,10 @@ pub struct State {
     pub max_air: i32,
     /// `Entity.freezeLocked` (`lockFreezeTicks`): мороз не растёт и не тает.
     pub freeze_locked: bool,
+    /// Сколько тиков в огне сущность ещё не загорится и с чего счёт
+    /// начинается заново: у игрока [`PLAYER_IGNITION`], у остальных 0.
+    pub ignition: u8,
+    pub ignition_delay: u8,
 }
 
 impl Default for State {
@@ -160,6 +211,8 @@ impl Default for State {
             burning: 0,
             max_air: MAX_AIR,
             freeze_locked: false,
+            ignition: 0,
+            ignition_delay: 0,
         }
     }
 }
@@ -169,6 +222,8 @@ pub struct Pulse {
     pub drown: bool,
     pub freeze: bool,
     pub burn: bool,
+    /// Сам огонь (`in_fire`): 0 — нет, 1 или 2 (огонь душ).
+    pub fire: f32,
     pub lava: bool,
     pub cactus: bool,
     pub berries: bool,
@@ -179,8 +234,16 @@ pub struct Pulse {
 
 #[chunkwake_units::own_unit]
 impl State {
-    pub fn step(&mut self, view: View, tick: u64, leather_boots: bool) -> Pulse {
+    /// `Entity.baseTick` и `LivingEntity.baseTick`: до движения. `inert` —
+    /// огонь не берёт (`fireImmune`).
+    pub fn base(&mut self, view: View, inert: bool) -> Pulse {
         let mut pulse = Pulse::default();
+        if inert {
+            self.burning = 0;
+        } else if self.burning > 0 {
+            pulse.burn = self.burning.is_multiple_of(20) && !view.lava;
+            self.burning -= 1;
+        }
         if !view.submerged {
             self.air = (self.air + 4).min(self.max_air);
         } else if !view.hold_air {
@@ -193,38 +256,70 @@ impl State {
                 pulse.drown = true;
             }
         }
-        if self.freeze_locked {
-        } else if view.powder_snow && !leather_boots && !view.fire && !view.lava {
-            self.frozen = (self.frozen + 1).min(MAX_FROZEN);
-        } else {
-            self.frozen = self.frozen.saturating_sub(2);
-        }
-        if view.water {
-            self.burning = 0;
-        } else if view.lava {
-            self.burning = self.burning.max(300);
-        } else if view.fire {
-            self.burning = self.burning.max(160);
-        } else {
-            self.burning = self.burning.saturating_sub(1);
-        }
-        pulse.freeze = self.frozen >= MAX_FROZEN && tick.is_multiple_of(40);
-        pulse.burn = self.burning > 0 && tick.is_multiple_of(20);
-        pulse.lava = view.lava && tick.is_multiple_of(10);
-        pulse.cactus = view.cactus && tick.is_multiple_of(10);
-        pulse.berries = view.berries && tick.is_multiple_of(20);
-        pulse.magma = view.magma && tick.is_multiple_of(10);
-        // `entityInside` бьёт каждый тик, но после удара 10 тиков неуязвимости.
-        if tick.is_multiple_of(10) {
-            pulse.campfire = if view.soul_campfire {
-                2.0
-            } else if view.campfire {
-                1.0
-            } else {
-                0.0
-            };
-        }
         pulse
+    }
+
+    /// `applyEffectsFromBlocks` и мороз в `LivingEntity.aiStep`: после
+    /// движения. Урон идёт каждый тик, паузу даёт неуязвимость после удара.
+    /// `warm` — не мёрзнет (`canFreeze`), `tick` — возраст сущности.
+    pub fn contact(&mut self, view: View, tick: u64, warm: bool, inert: bool) -> Pulse {
+        let mut pulse = Pulse::default();
+        let hot = view.fire || view.lava || view.hot_cauldron;
+        let snow = view.powder_snow && !warm;
+        if !self.freeze_locked {
+            if snow {
+                self.frozen = (self.frozen + 1).min(MAX_FROZEN);
+            }
+            if hot {
+                self.frozen = 0;
+            }
+            if !snow {
+                self.frozen = self.frozen.saturating_sub(2);
+            }
+        }
+        if !inert {
+            if view.fire {
+                if self.burning == 0 && self.ignition > 0 {
+                    self.ignition -= 1;
+                } else {
+                    self.burning = self.burning.max(FIRE_TICKS);
+                }
+            } else {
+                self.ignition = self.ignition_delay;
+            }
+            if view.lava || view.hot_cauldron {
+                self.burning = self.burning.max(LAVA_TICKS);
+            }
+        }
+        if view.water || view.cauldron || view.rain {
+            self.burning = 0;
+        }
+        pulse.freeze = snow && self.frozen >= MAX_FROZEN && tick.is_multiple_of(40);
+        pulse.fire = match (view.fire, view.soul_fire) {
+            (_, true) => 2.0,
+            (true, _) => 1.0,
+            _ => 0.0,
+        };
+        pulse.lava = view.lava || view.hot_cauldron;
+        pulse.cactus = view.cactus;
+        pulse.berries = view.berries;
+        pulse.magma = view.magma;
+        pulse.campfire = match (view.campfire, view.soul_campfire) {
+            (_, true) => 2.0,
+            (true, _) => 1.0,
+            _ => 0.0,
+        };
+        pulse
+    }
+
+    /// Обе части подряд — для игрока, которого двигает клиент.
+    pub fn step(&mut self, view: View, tick: u64, leather_boots: bool) -> Pulse {
+        let base = self.base(view, false);
+        Pulse {
+            drown: base.drown,
+            burn: base.burn,
+            ..self.contact(view, tick, leather_boots, false)
+        }
     }
 }
 
@@ -296,7 +391,7 @@ mod tests {
             s.step(snow, t, false);
         }
         assert!(s.step(snow, 160, false).freeze);
-        s.step(snow, 161, true);
+        assert!(!s.step(snow, 161, true).freeze);
         assert_eq!(s.frozen, 138);
         s.step(
             View {
@@ -330,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn contact_damage_uses_independent_intervals() {
+    fn contact_damage_comes_every_tick() {
         let mut s = State::default();
         let danger = View {
             lava: true,
@@ -339,23 +434,59 @@ mod tests {
             magma: true,
             ..Default::default()
         };
-        let first = s.step(danger, 10, false);
-        assert!(first.lava && first.cactus && first.magma);
-        assert!(!first.berries && !first.burn);
-        let second = s.step(danger, 20, false);
-        assert!(second.lava && second.cactus && second.berries && second.burn);
-        assert_eq!(s.burning, 300);
+        for t in 10..60 {
+            let p = s.step(danger, t, false);
+            assert!(p.lava && p.cactus && p.magma && p.berries);
+            // `baseTick`: в лаве урона горения нет.
+            assert!(!p.burn);
+            assert_eq!(s.burning, 300);
+        }
+        // Вышел из лавы: горит ровно по секундам.
+        let burns = (0..300)
+            .filter(|&t| s.step(View::default(), t, false).burn)
+            .count();
+        assert_eq!((burns, s.burning), (15, 0));
     }
 
     #[test]
-    fn campfire_hurts_every_ten_ticks_soul_harder_without_burning() {
+    fn fire_ignites_mobs_at_once_and_players_after_a_second() {
+        let fire = View {
+            fire: true,
+            ..Default::default()
+        };
+        let mut mob = State::default();
+        assert_eq!(mob.step(fire, 0, false).fire, 1.0);
+        assert_eq!(mob.burning, FIRE_TICKS);
+        let mut player = State {
+            ignition: PLAYER_IGNITION,
+            ignition_delay: PLAYER_IGNITION,
+            ..Default::default()
+        };
+        for t in 0..20 {
+            assert_eq!(player.step(fire, t, false).fire, 1.0);
+            assert_eq!(player.burning, 0);
+        }
+        player.step(fire, 20, false);
+        assert_eq!(player.burning, FIRE_TICKS);
+        let soul = View {
+            soul_fire: true,
+            ..fire
+        };
+        assert_eq!(mob.contact(soul, 1, false, true).fire, 2.0);
+        // Огнеупорная не загорается, а горящая — гаснет.
+        assert!(!mob.base(View::default(), true).burn);
+        assert_eq!(mob.burning, 0);
+    }
+
+    #[test]
+    fn campfire_hurts_soul_harder_without_burning() {
         let mut s = State::default();
         let camp = probe([0.5, 0.4375, 0.5], 0.6, 1.8, 1.62, |p| {
             if p == [0, 0, 0] { CAMPFIRE } else { 0 }
         });
         assert!(camp.campfire && !camp.soul_campfire);
         assert_eq!(s.step(camp, 10, false).campfire, 1.0);
-        assert_eq!(s.step(camp, 11, false).campfire, 0.0);
+        assert_eq!(s.step(View::default(), 11, false).campfire, 0.0);
         assert_eq!(s.burning, 0);
         let soul = View {
             campfire: true,

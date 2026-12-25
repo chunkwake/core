@@ -30,45 +30,31 @@ pub enum Reaction {
     PushOnly,
 }
 
-/// Блоки с блок-сущностью: поршень их не двигает.
+/// Реакции на поршень и блок-сущности всех блоков 26.3: выписаны из
+/// `BlockState.getPistonPushReaction` и `hasBlockEntity` ванили. Строка —
+/// вид и имена; не названные блоки двигаются.
+const TABLE: &str = include_str!("piston_blocks.txt");
+
+type Names = std::collections::HashSet<&'static str>;
+
+/// `(ломаются, неподвижны, только толкаются, с блок-сущностью)`.
+fn table() -> &'static [Names; 4] {
+    static CELL: std::sync::OnceLock<[Names; 4]> = std::sync::OnceLock::new();
+    CELL.get_or_init(|| {
+        ["POPPED", "IMMOVEABLE", "PUSH", "ENTITY"].map(|kind| {
+            TABLE
+                .lines()
+                .filter_map(|l| l.split_once(' '))
+                .find(|(k, _)| *k == kind)
+                .map(|(_, names)| names.split_whitespace().collect())
+                .unwrap_or_default()
+        })
+    })
+}
+
+/// Блок-сущность: такой блок поршень не двигает.
 fn has_entity(name: &str) -> bool {
-    let p = name.strip_prefix("minecraft:").unwrap_or(name);
-    matches!(
-        p,
-        "chest"
-            | "trapped_chest"
-            | "ender_chest"
-            | "barrel"
-            | "furnace"
-            | "blast_furnace"
-            | "smoker"
-            | "hopper"
-            | "dispenser"
-            | "dropper"
-            | "brewing_stand"
-            | "enchanting_table"
-            | "beacon"
-            | "spawner"
-            | "jukebox"
-            | "lectern"
-            | "beehive"
-            | "bee_nest"
-            | "campfire"
-            | "soul_campfire"
-            | "conduit"
-            | "daylight_detector"
-            | "chiseled_bookshelf"
-            | "crafter"
-            | "trial_spawner"
-            | "vault"
-            | "sculk_sensor"
-            | "calibrated_sculk_sensor"
-            | "sculk_shrieker"
-            | "sculk_catalyst"
-            | "creaking_heart"
-            | "end_gateway"
-            | "end_portal"
-    )
+    table()[3].contains(name.strip_prefix("minecraft:").unwrap_or(name))
 }
 
 pub struct Ctx<'a> {
@@ -95,53 +81,27 @@ impl Ctx<'_> {
     pub fn reaction(&self, s: u32) -> Reaction {
         let name = self.name(s);
         let path = name.strip_prefix("minecraft:").unwrap_or(name);
-        if matches!(
-            path,
-            "obsidian"
-                | "crying_obsidian"
-                | "respawn_anchor"
-                | "reinforced_deepslate"
-                | "piston_head"
-                | "moving_piston"
-        ) {
-            return Reaction::Block;
+        let [popped, fixed, push, _] = table();
+        if popped.contains(path) {
+            Reaction::Destroy
+        } else if fixed.contains(path) {
+            Reaction::Block
+        } else if push.contains(path) {
+            Reaction::PushOnly
+        } else {
+            Reaction::Normal
         }
-        if path.ends_with("glazed_terracotta") {
-            return Reaction::PushOnly;
-        }
-        // Шалкер едет вместе с содержимым, даже если грани не прочные.
-        if path.ends_with("shulker_box") {
-            return Reaction::Normal;
-        }
-        let keeps = path.ends_with("_fence")
-            || path.ends_with("_wall")
-            || path.ends_with("_pane")
-            || path.ends_with("_trapdoor")
-            || path.ends_with("_fence_gate")
-            || matches!(
-                path,
-                "iron_bars" | "chain" | "ladder" | "piston" | "sticky_piston" | "hopper"
-            );
-        let fragile = path.ends_with("_bed")
-            || path.ends_with("_head")
-            || path.ends_with("_skull")
-            || matches!(
-                path,
-                "decorated_pot"
-                    | "cobweb"
-                    | "dragon_egg"
-                    | "scaffolding"
-                    | "comparator"
-                    | "repeater"
-            );
-        if fragile || (!keeps && (0..6).all(|f| !self.pl.sturdy(s, f))) {
-            return Reaction::Destroy;
-        }
-        Reaction::Normal
     }
 
     /// `PistonBaseBlock.isPushable`: `along` — направление проверки.
-    fn pushable(&self, s: u32, pos: [i32; 3], push: usize, destroy: bool, along: usize) -> bool {
+    pub fn pushable(
+        &self,
+        s: u32,
+        pos: [i32; 3],
+        push: usize,
+        destroy: bool,
+        along: usize,
+    ) -> bool {
         if pos[1] < self.min_y || pos[1] > self.max_y {
             return false;
         }
@@ -441,12 +401,12 @@ mod tests {
     }
 
     #[test]
-    fn shulker_moves_with_the_piston() {
+    fn shulker_breaks_under_the_piston() {
         let (pl, id) = table();
         let w = HashMap::from([([1, 0, 0], id["shulker"])]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
         let plan = resolve(&ctx(&pl, &at), [0, 0, 0], 5, true).unwrap();
-        assert_eq!(plan.push, vec![[1, 0, 0]]);
-        assert!(plan.destroy.is_empty());
+        assert!(plan.push.is_empty());
+        assert_eq!(plan.destroy, vec![[1, 0, 0]]);
     }
 }

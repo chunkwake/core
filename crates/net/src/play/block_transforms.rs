@@ -278,7 +278,7 @@ impl PlayPlan {
             None => self.emit_vibration(center, "minecraft:block_change"),
         }
         self.set_block(pos, next);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         true
     }
 
@@ -290,7 +290,7 @@ impl PlayPlan {
             return;
         }
         self.set_block(pos, next);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
     }
 
     /// `ChangeOverTimeBlock.getNextState`: медь в манхэттенском радиусе 4.
@@ -354,7 +354,7 @@ impl PlayPlan {
             s = pl.with_prop(s, k, v).unwrap_or(s);
         }
         if self.form_block(pos, s) {
-            self.redstone_update(&crate::redstone::around(pos));
+            self.wake_near(pos);
         }
     }
 }

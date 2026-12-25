@@ -180,6 +180,12 @@ impl PlayPlan {
             {
                 self.adopt_trial_block(*p);
             }
+            self.sim().daylight.lock().unwrap().extend(
+                c.block_entities
+                    .iter()
+                    .filter(|(_, be)| be.id == "minecraft:daylight_detector")
+                    .map(|(p, _)| *p),
+            );
             for (p, be) in c
                 .block_entities
                 .iter()
@@ -252,7 +258,8 @@ impl PlayPlan {
             let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
             let mut queue = self.sim().hopper_ticks.lock().unwrap();
             for (p, cooldown) in hoppers {
-                queue.schedule(p, now + cooldown, true);
+                // Срок пережившей выгрузку воронки точнее записанного.
+                queue.schedule(p, now + cooldown, false);
             }
         }
     }
@@ -405,11 +412,9 @@ impl PlayPlan {
             }
             if !fluids.is_empty() {
                 let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
-                let mut queue = self.sim().fluid_ticks.lock().unwrap();
                 for pos in fluids {
-                    queue.schedule(pos, now, false);
+                    self.schedule_fluid(pos, now);
                 }
-                drop(queue);
                 self.mark_work();
             }
             true

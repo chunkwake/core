@@ -293,6 +293,12 @@ impl PlayPlan {
             _ => None,
         }?;
         shot.owner = nbt.and_then(|n| entities::nbt_uuid(n.get("Owner")));
+        // `AbstractHurtingProjectile.readAdditionalSaveData`: из NBT — и у
+        // заряда ветра — разгон по умолчанию 0.1.
+        if let Some(n) = nbt {
+            let power = n.get("acceleration_power").and_then(entities::tag_num);
+            shot.accel = Some(power.unwrap_or(crate::arrows::ACCEL));
+        }
         // `AbstractArrow.pickup` без стрелка — `DISALLOWED`.
         if shot.trident || shot.entity.is_some() {
             shot.unclaimed = shot.owner.is_none();

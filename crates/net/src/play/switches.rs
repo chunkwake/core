@@ -101,7 +101,7 @@ impl PlayPlan {
                 }
             }
             self.set_block(pos, n);
-            self.redstone_update(&crate::redstone::around(pos));
+            self.wake_near(pos);
             let now = self.block(pos).unwrap_or(n);
             conn.send(&play::block_update(self.ids.block_update, pos, now as i32))
                 .await?;
@@ -174,10 +174,8 @@ impl PlayPlan {
         let face = pl.prop(source, "face").unwrap_or("wall");
         let facing = pl.prop(source, "facing").unwrap_or("north");
         let base = crate::redstone::attached(pos, face, facing);
-        let mut all: Vec<[i32; 3]> = crate::redstone::around(pos).to_vec();
-        all.extend_from_slice(&crate::redstone::around(base));
-        all.sort();
-        all.dedup();
+        let mut all: Vec<[i32; 3]> = crate::redstone::near(pos).to_vec();
+        all.extend_from_slice(&crate::redstone::near(base));
         self.redstone_update(&all);
     }
 

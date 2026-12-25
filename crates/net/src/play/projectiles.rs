@@ -237,11 +237,15 @@ impl PlayPlan {
         }
         let mut blasts: Vec<(BlastTarget, f32, [f64; 3], Option<Uuid>)> = Vec::new();
         let mut impacts = Vec::new();
+        // `ProjectileUtil.computeMargin` разбившихся зелий.
+        let mut margins: HashMap<i32, f64> = HashMap::new();
         // Блок, о который разбилась бутылка: вода гасит огонь вокруг.
         let mut splash_cells = FxHashMap::default();
         // Огненный/ветряной заряд: прямое попадание и удар о блок.
         type SpecialHit = (ar::ThrownKind, Option<Uuid>, [f64; 3], Option<u128>, i32);
         let mut special_hits: Vec<SpecialHit> = Vec::new();
+        // Полёт заряда в момент удара: по нему отбрасывает.
+        let mut shoves: HashMap<i32, [f64; 3]> = HashMap::new();
         // `ProjectileHitEvent` снарядов игроков: собираем под замком, шлём после.
         let hit_events = self
             .hooks()
@@ -278,12 +282,13 @@ impl PlayPlan {
         let simulated = self.simulated_set();
         let now = self.game_time.load(Ordering::Relaxed);
         let border = self.border_at(now);
+        let newborn = self.newborn();
         {
             let mut arrows = self.sim().arrows.lock().unwrap();
             self.with_world(|w| {
                 for (&id, a) in arrows.iter_mut() {
                     // Стрела в нетикающем чанке висит в воздухе, как и в ванили.
-                    if a.held {
+                    if a.held || id >= newborn {
                         continue;
                     }
                     if !simulated.is_empty() && !simulated.contains(&chunk_of(a.pos)) {
@@ -332,6 +337,11 @@ impl PlayPlan {
                     {
                         gone.push(id);
                         continue;
+                    }
+                    if matches!(a.thrown_kind, Some(ar::ThrownKind::Potion)) {
+                        // `age` считает только лежащих; срок полёта — `life`.
+                        a.life = a.life.saturating_add(1);
+                        margins.insert(id, crate::potions::splash_margin(u32::from(a.life)));
                     }
                     let punch = a.punch;
                     // `ThrownTrident.tick`: с Loyalty после попадания летит к
@@ -523,16 +533,7 @@ impl PlayPlan {
                             }
                             ar::Hit::Block(cell, speed) => {
                                 self.note_projectile_break(&mut fragile, a, w, cell, speed, id);
-                                if matches!(
-                                    a.thrown_kind,
-                                    Some(
-                                        ar::ThrownKind::SmallFireball
-                                            | ar::ThrownKind::LargeFireball
-                                            | ar::ThrownKind::DragonFireball
-                                            | ar::ThrownKind::WindCharge
-                                            | ar::ThrownKind::ShulkerBullet
-                                    )
-                                ) {
+                                if a.special() {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
                                     special_blocks.push((kind, a.pos, a.owner, id));
                                     if let Some(blast) = a.blast {
@@ -549,7 +550,12 @@ impl PlayPlan {
                                 }
                                 target_hits.push(TargetHit {
                                     arrow: id,
-                                    pos: a.pos,
+                                    // Точка удара: стрела отступила от неё на 0.05.
+                                    pos: std::array::from_fn(|i| {
+                                        let v = vel_before[i];
+                                        let back = if v == 0.0 { 0.0 } else { v.signum() };
+                                        a.pos[i] + back * f64::from(0.05f32)
+                                    }),
                                     vel: vel_before,
                                     owner: a.owner,
                                     direct: a.entity_name().to_owned(),
@@ -560,17 +566,8 @@ impl PlayPlan {
                                 bounced.push((id, a.pos, a.vel));
                             }
                             ar::Hit::Player(k, d, vel) => {
-                                if a.thrown {
-                                    if matches!(
-                                        a.thrown_kind,
-                                        Some(
-                                            ar::ThrownKind::SmallFireball
-                                                | ar::ThrownKind::LargeFireball
-                                                | ar::ThrownKind::DragonFireball
-                                                | ar::ThrownKind::WindCharge
-                                                | ar::ThrownKind::ShulkerBullet
-                                        )
-                                    ) {
+                                if a.thrown || a.special() {
+                                    if a.special() {
                                         let kind =
                                             a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
                                         if let Some(blast) = a.blast {
@@ -619,19 +616,8 @@ impl PlayPlan {
                                     }
                                 }
                             }
-                            ar::Hit::Mob(k, d, _) => {
-                                if a.thrown
-                                    && matches!(
-                                        a.thrown_kind,
-                                        Some(
-                                            ar::ThrownKind::SmallFireball
-                                                | ar::ThrownKind::LargeFireball
-                                                | ar::ThrownKind::DragonFireball
-                                                | ar::ThrownKind::WindCharge
-                                                | ar::ThrownKind::ShulkerBullet
-                                        )
-                                    )
-                                {
+                            ar::Hit::Mob(k, d, push) => {
+                                if a.special() {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
                                     if let Some(blast) = a.blast {
                                         yields.insert(id, blast);
@@ -643,6 +629,7 @@ impl PlayPlan {
                                         Some(mob_targets[k].0),
                                         id,
                                     ));
+                                    shoves.insert(id, push);
                                     gone.push(id);
                                     continue;
                                 }
@@ -651,7 +638,7 @@ impl PlayPlan {
                                 hurt_mobs.push((
                                     mob_targets[k].3,
                                     d,
-                                    a.pos,
+                                    push,
                                     a.owner.map(|u| u.as_u128()),
                                     a.trident_item,
                                     a.entity_name(),
@@ -944,7 +931,8 @@ impl PlayPlan {
                         let block = splash_cells.get(&id).copied();
                         self.water_splash(extra, pos, direct_hit, block, owner);
                     }
-                    self.splash_potion(extra, pos, direct_hit, owner);
+                    let margin = margins.get(&id).copied().unwrap_or(0.0);
+                    self.splash_potion(extra, pos, margin, direct_hit, owner);
                 }
                 ar::ThrownKind::Lingering => {
                     // `affectEntitiesAround` общий и для оседающей бутылки воды.
@@ -999,7 +987,8 @@ impl PlayPlan {
         }
         for (kind, owner, pos, direct, id) in special_hits {
             let blast = yields.get(&id).copied();
-            self.special_projectile_hit(id, kind, owner, pos, direct, blast);
+            let vel = shoves.get(&id).copied();
+            self.special_projectile_hit(id, kind, owner, pos, direct, blast, vel);
         }
         for hit in target_hits {
             self.target_hit(hit.arrow, hit.pos, hit.vel, hit.owner, &hit.direct);
@@ -1199,7 +1188,7 @@ impl PlayPlan {
             for (
                 id,
                 damage,
-                at,
+                push,
                 owner,
                 trident,
                 direct,
@@ -1216,23 +1205,37 @@ impl PlayPlan {
                 {
                     damage += self.weapon_bonus(Some(item), kind.name());
                 }
-                if damage > 0.0
+                // Снежок, яйцо и жемчуг не ранят, но толкают (`hurt(thrown, 0)`).
+                let soft = matches!(
+                    direct,
+                    "minecraft:snowball" | "minecraft:egg" | "minecraft:ender_pearl"
+                );
+                let damage_type = if trident.is_some() {
+                    "minecraft:trident"
+                } else if soft {
+                    "minecraft:thrown"
+                } else {
+                    "minecraft:arrow"
+                };
+                if (damage > 0.0 || soft)
                     && let Some(entry) = mobs.get_mut(&id)
+                    && let feet = entry.mob.pos
                     && let Some(dead) = crate::mobs::hurt(
                         &mut entry.mob,
                         damage,
-                        crate::mobs::Source::projectile(at, owner)
-                            .kind(if trident.is_some() {
-                                "minecraft:trident"
-                            } else {
-                                "minecraft:arrow"
-                            })
-                            .via(Some((arrow_id, direct))),
-                        0.4,
+                        // `Projectile.calculateHorizontalHurtKnockbackDirection`:
+                        // толкает по полёту, а не от точки удара.
+                        crate::mobs::Source::projectile(
+                            [feet[0] - push[0], feet[1], feet[2] - push[2]],
+                            owner,
+                        )
+                        .kind(damage_type)
+                        .via(Some((arrow_id, direct))),
+                        f64::from(0.4f32),
                     )
                 {
                     damaged.push(entry.mob.pos);
-                    if trident.is_none() && !dead {
+                    if trident.is_none() && !soft && !dead {
                         stuck_in.push((id, arrow_id));
                     }
                     // `AbstractArrow.onHitEntity`: огонь остаётся, только если урон прошёл.
@@ -1241,11 +1244,6 @@ impl PlayPlan {
                             entry.environment.burning.max(ar::HIT_FIRE_TICKS);
                     }
                     if let (Some(owner), Some(victim)) = (owner, victim) {
-                        let damage_type = if trident.is_some() {
-                            "minecraft:trident"
-                        } else {
-                            "minecraft:arrow"
-                        };
                         hurt_advancements.push((
                             Uuid::from_u128(owner),
                             victim.name(),
@@ -1256,15 +1254,11 @@ impl PlayPlan {
                     if dead {
                         died.push(entry.mob.pos);
                         if let Some(owner) = owner {
-                            let damage = if trident.is_some() {
-                                "minecraft:trident"
-                            } else {
-                                "minecraft:arrow"
-                            };
-                            killers.push((id, Uuid::from_u128(owner), damage));
+                            killers.push((id, Uuid::from_u128(owner), damage_type));
                         }
                         // `KilledByArrowTrigger`: жертвы этой стрелы.
                         if trident.is_none()
+                            && !soft
                             && let Some(owner) = owner
                             && let Some(victim) = victim
                         {
@@ -1309,6 +1303,7 @@ impl PlayPlan {
                     survival::Effect::plain(effect, amplifier as u8, duration),
                     instant,
                     1.0,
+                    None,
                     None,
                 );
             }
@@ -1404,6 +1399,7 @@ impl PlayPlan {
         &self,
         extra: u32,
         pos: [f64; 3],
+        margin: f64,
         direct_hit: Option<Uuid>,
         owner: Option<Uuid>,
     ) {
@@ -1413,7 +1409,7 @@ impl PlayPlan {
         if effects.is_empty() {
             return;
         }
-        let Ok(picked) = self.splash_event(extra, pos, direct_hit) else {
+        let Ok(picked) = self.splash_event(extra, pos, margin, direct_hit) else {
             return;
         };
         let players: Vec<_> = self
@@ -1426,13 +1422,10 @@ impl PlayPlan {
             .map(|p| (p.entry.uuid, p.pos))
             .collect();
         for (uuid, feet) in players {
-            let distance = ((feet[0] - pos[0]).powi(2)
-                + (feet[1] + 0.9 - pos[1]).powi(2)
-                + (feet[2] - pos[2]).powi(2))
-            .sqrt();
-            if distance > 4.0 && direct_hit != Some(uuid) {
+            let reach = crate::potions::splash_reach(pos, margin, feet, crate::mobs::PLAYER_SIZE);
+            let Some(distance) = reach.or((direct_hit == Some(uuid)).then_some(0.0)) else {
                 continue;
-            }
+            };
             let mut strength = crate::potions::splash_strength(distance, direct_hit == Some(uuid));
             if let Some(picked) = &picked {
                 match picked.get(&format!("P:{uuid}")) {
@@ -1490,6 +1483,6 @@ impl PlayPlan {
             }
         }
         // Мобы в радиусе 4: те же эффекты, но `active_effects` вместо Vitals.
-        self.splash_mobs(&effects, pos, picked.as_ref(), blame.by);
+        self.splash_mobs(&effects, pos, margin, picked.as_ref(), blame.by);
     }
 }

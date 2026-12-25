@@ -561,7 +561,7 @@ fn block_invalid(pos: [i32; 3]) -> Outcome {
 fn modified_block(pos: [i32; 3]) -> Outcome {
     Outcome::Feedback(translate(
         "commands.data.block.modified",
-        vec![json!({"text": block_label(pos)})],
+        pos.map(Value::from).to_vec(),
     ))
 }
 

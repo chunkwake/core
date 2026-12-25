@@ -480,6 +480,7 @@ impl PlayPlan {
                             survival::instant_effect("minecraft:instant_health", 0),
                             strength,
                             None,
+                            None,
                         );
                     }
                 } else if let Some(&effect_id) = self.survival.effects.get("minecraft:regeneration")
@@ -490,6 +491,7 @@ impl PlayPlan {
                         survival::Effect::plain(effect_id, 0, duration.max(1)),
                         survival::instant_effect("minecraft:regeneration", 0),
                         strength,
+                        None,
                         None,
                     );
                 }

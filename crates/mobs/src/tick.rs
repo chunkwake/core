@@ -310,7 +310,10 @@ pub(super) fn pickup_near(m: &Mob, items: &[GroundItem]) -> Option<GroundItem> {
 
 pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     if m.death_time > 0 {
-        m.death_time += 1;
+        // Убитый до своего тика начинает отсчёт с этого же тика.
+        if !std::mem::take(&mut m.just_died) {
+            m.death_time += 1;
+        }
         m.xxa = 0.0;
         if m.species == Species::EnderDragon {
             // `EnderDragon.tickDeath`: 200 тиков частиц и опыта, без движения.
@@ -319,7 +322,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         if !m.no_ai {
             let _ = travel(m, 0.0, w);
         }
-        return m.death_time > DEATH_TICKS;
+        return m.death_time >= DEATH_TICKS;
     }
     if m.species == Species::EnderDragon && m.dragon_phase == DRAGON_DYING {
         dragon_death_tick(m, w);
@@ -377,7 +380,6 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             m.shulker_peek_amount = (m.shulker_peek_amount - 0.05).max(target);
         }
     }
-    m.invulnerable = m.invulnerable.saturating_sub(1);
     m.strike = None;
     m.touch_strikes.clear();
     // `LivingEntity.baseTick`: обидчик забывается через 100 тиков.
@@ -569,11 +571,18 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             }
         }
     }
+    // `LivingEntity.aiStep`: малая скорость гаснет до нуля.
+    for v in &mut m.vel {
+        if v.abs() < 0.003 {
+            *v = 0.0;
+        }
+    }
     // Прыжок: в воде — всплытие (`jumpInLiquid`, +0.04), с земли — не чаще
     // раза в 10 тиков подряд.
     let water = in_water(m, w);
     if m.jump {
-        if water && (!m.on_ground || goals::deep_water(m, w)) {
+        let liquid = water || m.wet.is_some_and(|(_, lava)| lava);
+        if liquid && (!m.on_ground || goals::deep_water(m, w)) {
             m.vel[1] += 0.04;
         } else if m.on_ground && m.no_jump_delay == 0 {
             m.vel[1] = m.vel[1].max(jump_power(s.jump_boost));
@@ -583,9 +592,8 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.no_jump_delay = 0;
     }
     // `LivingEntity.aiStep`: без `isEffectiveAi` нет и `travel` — моба не
-    // двигают ни гравитация, ни удар.
+    // двигают ни гравитация, ни удар, а набранная скорость не гаснет.
     let blocked = if m.no_ai && !m.ridden {
-        m.vel = m.vel.map(|v| v * 0.98);
         m.horizontal_collision
     } else {
         travel(m, m.zza, w)

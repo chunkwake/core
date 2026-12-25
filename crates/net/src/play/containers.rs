@@ -911,7 +911,7 @@ impl PlayPlan {
                     nbt,
                 }),
             );
-            self.redstone_update(&crate::redstone::around(pos));
+            self.contents_changed(pos);
             return;
         }
         let id = self
@@ -926,7 +926,7 @@ impl PlayPlan {
             self.update_brewing_bottles(pos, slots);
         }
         // Компараторы рядом читают заполненность.
-        self.redstone_update(&crate::redstone::around(pos));
+        self.contents_changed(pos);
         if bookshelf {
             let changed =
                 (0..slots.len()).find(|&i| old_books.get(i).copied().flatten() != slots[i]);

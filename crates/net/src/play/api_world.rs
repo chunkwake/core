@@ -465,12 +465,7 @@ impl PlayPlan {
                 let now = self.game_time.load(Ordering::Relaxed) as u64;
                 match (arg, self.block(pos)) {
                     ("random", Some(state)) => self.random_tick_block(pos, state),
-                    ("fluid", _) => self
-                        .sim()
-                        .fluid_ticks
-                        .lock()
-                        .unwrap()
-                        .schedule(pos, now, false),
+                    ("fluid", _) => self.schedule_fluid(pos, now),
                     _ => self.scheduled_tick(pos, now),
                 }
                 String::new()

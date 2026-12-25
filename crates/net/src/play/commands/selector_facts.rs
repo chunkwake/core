@@ -50,8 +50,30 @@ impl PlayPlan {
 
     /// Бирка сущности как компонент.
     fn target_label(&self, target: &Target) -> Option<Value> {
-        let name = self.shared_of(target.entity_id).name?;
+        let Some(name) = self.shared_of(target.entity_id).name else {
+            return self.item_label(target);
+        };
         Some(chunkwake_mechanics::stack_nbt::tag_to_json(&name))
+    }
+
+    /// `ItemEntity.getName`: лежащий предмет зовётся как его стопка.
+    fn item_label(&self, target: &Target) -> Option<Value> {
+        if target.name != "minecraft:item" {
+            return None;
+        }
+        let dropped = self.sim().dropped.lock().unwrap();
+        let stack = dropped.get(&target.entity_id)?.stack;
+        drop(dropped);
+        let custom = chunkwake_protocol::components::get(stack.extra)
+            .custom_name
+            .as_deref()
+            .and_then(|n| serde_json::from_str(n).ok());
+        let name = self.item_name(stack.item);
+        let block = self.survival.block_defaults.contains_key(name);
+        let kind = if block { "block" } else { "item" };
+        Some(custom.unwrap_or_else(
+            || json!({"translate": format!("{kind}.{}", name.replacen(':', ".", 1))}),
+        ))
     }
 
     /// `Entity.getDisplayName`: команда, бирка либо вид, наведение и вставка.

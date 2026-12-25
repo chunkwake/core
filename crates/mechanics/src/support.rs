@@ -5,7 +5,9 @@
 //! таблиц по номеру состояния: волна обновлений спрашивает об этом каждого
 //! соседа изменившегося блока.
 
-use crate::placement::{Ctx, DIRS, DOWN, Placement, UP, opposite, step};
+use crate::placement::{
+    Ctx, DIRS, DOWN, Placement, UP, clockwise, counter_clockwise, opposite, step,
+};
 use chunkwake_data::world::{BlockPhysics, TagMap};
 
 /// Низ и верх формы закрывают центр 2×2 (`SupportType.CENTER`).
@@ -61,11 +63,13 @@ const OVERRIDE_CACTUS_FLOWER: u32 = 31;
 const OVERRIDE_MUSHROOM: u32 = 32;
 const SOUL_FIRE_BASE: u32 = 33;
 const UNSTABLE_CENTER: u32 = 34;
-const EXTRA_TAGS: [&str; 4] = [
+const WALL_POST_OVERRIDE: u32 = 35;
+const EXTRA_TAGS: [&str; 5] = [
     "support_override_cactus_flower",
     "overrides_mushroom_light_requirement",
     "soul_fire_base_blocks",
     "unstable_bottom_center",
+    "wall_post_override",
 ];
 
 fn tag(name: &str) -> u32 {
@@ -152,6 +156,16 @@ pub enum Habit {
     Sponge,
     /// `SnowyBlock`: снег сверху.
     Snowy,
+    /// Ступени: угол по соседям.
+    Stairs,
+    /// Калитка между стенами ниже.
+    Gate,
+    /// Половина двойного сундука.
+    Chest,
+    /// Огонь на песке душ становится огнём душ.
+    Fire,
+    /// Рельс: развилку переключает сигнал.
+    Rail,
 }
 
 fn habit_of(path: &str) -> Habit {
@@ -163,6 +177,12 @@ fn habit_of(path: &str) -> Habit {
         "big_dripleaf" => Habit::Dripleaf,
         "sponge" => Habit::Sponge,
         "grass_block" | "podzol" | "mycelium" => Habit::Snowy,
+        "fire" => Habit::Fire,
+        "rail" => Habit::Rail,
+        "chest" | "trapped_chest" => Habit::Chest,
+        _ if path.ends_with("copper_chest") => Habit::Chest,
+        _ if path.ends_with("_stairs") => Habit::Stairs,
+        _ if path.ends_with("_fence_gate") => Habit::Gate,
         _ if path.ends_with("_concrete_powder") => Habit::Powder,
         _ if path.starts_with("dead_") => Habit::None,
         _ if ["_coral", "_coral_block", "_coral_fan", "_coral_wall_fan"]
@@ -195,6 +215,8 @@ pub struct Support {
     tags: Vec<u64>,
     /// Состояние → первое состояние того же блока: сравнение блоков без строк.
     block: Vec<u32>,
+    /// Что нижняя грань накрывает у стены под ней ([`under_bits`]).
+    under: Vec<u8>,
 }
 
 fn rule_of(path: &str) -> Rule {
@@ -335,6 +357,25 @@ fn face_flags(boxes: &[[f64; 6]]) -> u8 {
         | (u8::from(rigid) * RIGID_UP)
 }
 
+/// Какие части стены накрывает нижняя грань формы: север, юг, запад, восток
+/// и столб (`WallBlock.TEST_SHAPES_WALL`, `TEST_SHAPE_POST`).
+fn under_bits(boxes: &[[f64; 6]]) -> u8 {
+    let m = face_mask(boxes, false);
+    let full = |z: std::ops::RangeInclusive<usize>, x: std::ops::RangeInclusive<usize>| {
+        z.clone().all(|z| x.clone().all(|x| m[z] >> x & 1 == 1))
+    };
+    [
+        full(0..=8, 7..=8),
+        full(7..=15, 7..=8),
+        full(7..=8, 0..=8),
+        full(7..=8, 7..=15),
+        full(7..=8, 7..=8),
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0, |bits, (i, on)| bits | u8::from(on) << i)
+}
+
 fn dir_of(name: &str) -> Option<usize> {
     DIRS.iter().position(|d| *d == name)
 }
@@ -355,7 +396,12 @@ impl Support {
             flags: vec![0; n],
             tags: vec![0; n],
             block: vec![0; n],
+            under: Vec::new(),
         };
+        if let Some(p) = physics {
+            let bits: Vec<u8> = p.boxes.iter().map(|b| under_bits(b)).collect();
+            out.under = p.shape.iter().map(|&i| bits[i as usize]).collect();
+        }
         // Форм на порядок меньше, чем состояний: каждая считается один раз.
         let shapes: Vec<u8> = physics
             .map(|p| p.boxes.iter().map(|b| face_flags(b)).collect())
@@ -430,6 +476,25 @@ impl Support {
         out
     }
 
+    /// Накрытие стены блоком `s` сверху; `None` — форм коллизии нет.
+    pub fn under(&self, s: u32) -> Option<u8> {
+        self.under.get(s as usize).copied()
+    }
+
+    /// `#wall_post_override`: факел или знамя сверху поднимают столб.
+    pub fn raises_post(&self, s: u32) -> bool {
+        self.tagged(s, WALL_POST_OVERRIDE)
+    }
+
+    /// Опора проверяется и у самого поставленного блока: провод и диоды
+    /// будят соседей своих соседей, то есть и себя.
+    pub fn drops_when_placed(&self, pl: &Placement, s: u32) -> bool {
+        match self.rule(s) {
+            Rule::Wire => true,
+            _ => matches!(self.loss(pl, s), Loss::Later(_)),
+        }
+    }
+
     /// Таблицы не собраны (тестовый мир): держится всё.
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
@@ -478,6 +543,11 @@ impl Support {
         self.flag(s, JOINT)
     }
 
+    /// Рельс любого вида.
+    pub fn is_rail(&self, s: u32) -> bool {
+        self.habit(s) == Habit::Rail
+    }
+
     pub fn is_speleothem(&self, s: u32) -> bool {
         self.rule(s) == Rule::Speleothem
     }
@@ -520,8 +590,32 @@ impl Support {
                     Some("minecraft:snow_block" | "minecraft:powder_snow")
                 );
             pl.with_prop(s, "snowy", if snow { "true" } else { "false" })?
+        } else if self.habit(s) == Habit::Stairs {
+            pl.with_prop(s, "shape", self.stairs_shape(pl, s, p, at)?)?
+        } else if self.habit(s) == Habit::Gate {
+            let f = pl.prop(s, "facing").and_then(dir_of)?;
+            let low = pl.is_wall(side(clockwise(f))) || pl.is_wall(side(counter_clockwise(f)));
+            pl.with_prop(s, "in_wall", if low { "true" } else { "false" })?
+        } else if self.habit(s) == Habit::Chest {
+            pl.with_prop(s, "type", self.chest_type(pl, s, p, at)?)?
+        } else if self.habit(s) == Habit::Fire {
+            if !self.tagged(side(DOWN), SOUL_FIRE_BASE) {
+                return None;
+            }
+            pl.default_state("minecraft:soul_fire")?
         } else {
             match self.rule(s) {
+                Rule::ChorusPlant if self.survives(pl, s, p, at) => {
+                    let mut n = s;
+                    for (d, key) in DIRS.iter().enumerate() {
+                        let q = side(d);
+                        let on = self.same(q, s)
+                            || self.rule(q) == Rule::ChorusFlower
+                            || d == DOWN && self.tagged(q, tag("supports_chorus_plant"));
+                        n = pl.with_prop(n, key, if on { "true" } else { "false" })?;
+                    }
+                    n
+                }
                 Rule::Speleothem => {
                     self.thickness(pl, s, p, pl.prop(s, "thickness") == Some("tip_merge"), at)?
                 }
@@ -536,6 +630,80 @@ impl Support {
             }
         };
         (n != s).then_some(n)
+    }
+
+    /// `StairBlock.getStairsShape`.
+    fn stairs_shape(
+        &self,
+        pl: &Placement,
+        s: u32,
+        p: [i32; 3],
+        at: &dyn Fn([i32; 3]) -> u32,
+    ) -> Option<&'static str> {
+        let f = pl.prop(s, "facing").and_then(dir_of)?;
+        let half = pl.prop(s, "half");
+        // Куда смотрят ступени той же половины в стороне `d`.
+        let stairs = |d: usize| {
+            let q = at(add(p, d));
+            (self.habit(q) == Habit::Stairs && pl.prop(q, "half") == half)
+                .then(|| pl.prop(q, "facing").and_then(dir_of))
+                .flatten()
+        };
+        let turned = |d: usize| (d < 4) != (f < 4);
+        let free = |d: usize| stairs(d) != Some(f);
+        if let Some(d) = stairs(f).filter(|&d| turned(d) && free(opposite(d))) {
+            return Some(if d == counter_clockwise(f) {
+                "outer_left"
+            } else {
+                "outer_right"
+            });
+        }
+        if let Some(d) = stairs(opposite(f)).filter(|&d| turned(d) && free(d)) {
+            return Some(if d == counter_clockwise(f) {
+                "inner_left"
+            } else {
+                "inner_right"
+            });
+        }
+        Some("straight")
+    }
+
+    /// `ChestBlock.updateShape`: половина без пары — одиночный сундук,
+    /// одиночный рядом с половиной, что смотрит на него, — её пара.
+    fn chest_type(
+        &self,
+        pl: &Placement,
+        s: u32,
+        p: [i32; 3],
+        at: &dyn Fn([i32; 3]) -> u32,
+    ) -> Option<&'static str> {
+        let toward = |q: u32| {
+            let f = pl.prop(q, "facing").and_then(dir_of)?;
+            match pl.prop(q, "type")? {
+                "left" => Some(clockwise(f)),
+                "right" => Some(counter_clockwise(f)),
+                _ => None,
+            }
+        };
+        let copper = |q: u32| pl.name(q).is_some_and(|n| n.ends_with("copper_chest"));
+        let pairs = |q: u32| self.same(q, s) || copper(q) && copper(s);
+        let kind = pl.prop(s, "type")?;
+        if let Some(d) = toward(s) {
+            return Some(if pairs(at(add(p, d))) { kind } else { "single" });
+        }
+        for d in 2..6 {
+            let q = at(add(p, d));
+            if pairs(q)
+                && toward(q) == Some(opposite(d))
+                && pl.prop(q, "facing") == pl.prop(s, "facing")
+            {
+                return Some(match pl.prop(q, "type") {
+                    Some("left") => "right",
+                    _ => "left",
+                });
+            }
+        }
+        Some(kind)
     }
 
     /// `GrowingPlantHeadBlock`/`GrowingPlantBodyBlock.updateShape`: конец

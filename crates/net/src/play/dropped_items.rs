@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Чем кончилось касание блоков за тик предмета.
+#[derive(Default)]
+pub(super) struct Touch {
+    /// Здоровье вышло: предмет сгорел.
+    burnt: bool,
+    /// Горящим попал в этот котёл.
+    cauldron: Option<[i32; 3]>,
+}
+
 #[own_unit]
 impl PlayPlan {
     /// Бросает предмет: клиентам — спавн со скоростью, дальше физику ведёт
@@ -770,6 +779,145 @@ impl PlayPlan {
         changed
     }
 
+    /// `ItemStack.canBeHurtBy`: какой урон предмету не страшен.
+    pub(super) fn item_resists(&self, stack: Stack, kind: &str) -> bool {
+        let fire = matches!(
+            kind,
+            "in_fire" | "on_fire" | "lava" | "hot_floor" | "campfire" | "fireball"
+        );
+        let blast = kind.contains("explosion");
+        let name = self.item_name(stack.item);
+        if let Some(types) = &chunkwake_protocol::components::get(stack.extra).damage_resistant {
+            return types.iter().any(|t| match t.as_str() {
+                "#minecraft:is_fire" => fire,
+                "#minecraft:is_explosion" => blast,
+                t => t.strip_prefix("minecraft:") == Some(kind),
+            });
+        }
+        fire && (name == "minecraft:ancient_debris"
+            || name.starts_with("minecraft:netherite_") && !name.ends_with("_template"))
+            || blast && name == "minecraft:nether_star"
+    }
+
+    fn hurt_item(&self, d: &mut Dropped, amount: f32, kind: &str, touch: &mut Touch) {
+        if !touch.burnt && !self.item_resists(d.stack, kind) {
+            touch.burnt = d.hurt(amount);
+        }
+    }
+
+    /// `Entity.baseTick`: горящий предмет теряет здоровье раз в секунду.
+    fn item_burns(&self, d: &mut Dropped, w: &WorldView<'_>, touch: &mut Touch) {
+        if d.fire == 0 {
+            return;
+        }
+        if self.item_resists(d.stack, "in_fire") {
+            d.fire = 0;
+            return;
+        }
+        let cell = d.pos.map(|v| v.floor() as i32);
+        let lava = self.environment_kind(w.block(cell)) & crate::environment::LAVA != 0;
+        if d.fire.is_multiple_of(20) && !lava {
+            self.hurt_item(d, 1.0, "on_fire", touch);
+        }
+        d.fire -= 1;
+    }
+
+    /// `applyEffectsFromBlocks`: пузыри, кактус, огонь, лава, вода и котлы.
+    fn item_contact(&self, d: &mut Dropped, w: &WorldView<'_>, burns: bool, touch: &mut Touch) {
+        use crate::environment as env;
+        let a = [d.pos[0] - 0.125, d.pos[1], d.pos[2] - 0.125].map(|v| (v + 1e-5).floor() as i32);
+        let b = [d.pos[0] + 0.125, d.pos[1] + 0.25, d.pos[2] + 0.125]
+            .map(|v| (v - 1e-5).floor() as i32);
+        let mut seen = 0;
+        for x in a[0]..=b[0] {
+            for y in a[1]..=b[1] {
+                for z in a[2]..=b[2] {
+                    let p = [x, y, z];
+                    let state = w.block(p);
+                    let kind = self.environment_kind(state);
+                    if kind & env::HARMS_ITEMS == 0 {
+                        continue;
+                    }
+                    if kind & env::CACTUS != 0 {
+                        self.hurt_item(d, 1.0, "cactus", touch);
+                    }
+                    if kind & env::BUBBLES != 0
+                        && let crate::mobs::Grip::Bubbles { drag } = self.surface(state).grip
+                    {
+                        let up = [x, y + 1, z];
+                        let above = w.block(up).unwrap_or(AIR);
+                        let open = self.shape_at(Some(above), up).is_empty()
+                            && crate::fluids::state_fluid(&self.survival.placement, above)
+                                .is_none();
+                        d.vel[1] = crate::mobs::bubble_push(d.vel[1], drag, open);
+                    }
+                    let mut kind = kind;
+                    // Жидкость действует только до своей поверхности.
+                    if kind & (env::LAVA | env::WATER) != 0 && !self.wades(w, d.pos[1], p) {
+                        kind &= !(env::LAVA | env::WATER);
+                    }
+                    if kind & (env::LAVA_CAULDRON | env::WET_CAULDRON) != 0 {
+                        // `getEntityInsideCollisionShape`: содержимое от дна.
+                        let level = self
+                            .survival
+                            .placement
+                            .prop(state.unwrap_or(AIR), "level")
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .unwrap_or(3.0);
+                        if d.pos[1] - f64::from(y) >= (6.0 + 3.0 * level) / 16.0 {
+                            kind = 0;
+                        } else if kind & env::WET_CAULDRON != 0 && d.fire > 0 {
+                            touch.cauldron = Some(p);
+                        }
+                    }
+                    seen |= kind;
+                }
+            }
+        }
+        let hot = !self.item_resists(d.stack, "in_fire");
+        if seen & env::FIRE != 0 {
+            if hot {
+                d.fire = d.fire.max(env::FIRE_TICKS);
+            }
+            if burns {
+                let soul = if seen & env::SOUL_FIRE != 0 { 2.0 } else { 1.0 };
+                self.hurt_item(d, soul, "in_fire", touch);
+            }
+        }
+        if seen & (env::LAVA | env::LAVA_CAULDRON) != 0 && hot {
+            d.fire = d.fire.max(env::LAVA_TICKS);
+            if burns {
+                self.hurt_item(d, 4.0, "lava", touch);
+            }
+        }
+        if seen & (env::WATER | env::WET_CAULDRON) != 0 {
+            d.fire = 0;
+        }
+    }
+
+    /// `LayeredCauldronBlock.handleEntityOnFireInside`: горящий тратит слой.
+    pub(super) fn quench_in_cauldron(&self, p: [i32; 3], by: impl FnOnce() -> String) {
+        let Some(state) = self.block(p) else { return };
+        let pl = &self.survival.placement;
+        let Some(level) = pl.prop(state, "level").and_then(|v| v.parse::<u8>().ok()) else {
+            return;
+        };
+        let of = |name: &str| self.survival.block_defaults.get(name).copied();
+        // Рыхлый снег от огня тает в воду того же уровня без слоя.
+        let next = if level <= 1 {
+            of("minecraft:cauldron")
+        } else {
+            of("minecraft:water_cauldron")
+                .and_then(|w| pl.with_prop(w, "level", &(level - 1).to_string()))
+        };
+        if let Some(next) = next
+            && let Some(next) = self.cauldron_event(p, next, "EXTINGUISH", by)
+        {
+            self.set_block(p, next);
+            self.redstone_update(&crate::redstone::near(p));
+        }
+    }
+
     /// Тик предметов (`ItemEntity.tick`): физика, слияние стопок, исчезновение.
     /// Клиентам — позиция и скорость при толчках и раз в секунду в полёте.
     /// Движение предмета за тик (`ItemEntity.tick`): течение, тяжесть или
@@ -780,9 +928,12 @@ impl PlayPlan {
         id: i32,
         d: &mut crate::items::Dropped,
         w: &WorldView<'_>,
+        burns: bool,
+        touch: &mut Touch,
     ) -> bool {
         const SIZE: (f64, f64) = (0.25, 0.25);
         let was_on_ground = d.on_ground;
+        self.item_burns(d, w, touch);
         let was_wet = self.fluid_push(w, d.pos, SIZE, &mut d.vel);
         // Плавучесть: медленно всплывает, теряя скорость.
         let mut float = |k: f64| {
@@ -810,6 +961,7 @@ impl PlayPlan {
             let step = self.move_body(w, body, &mut d.pos, &mut d.vel);
             hit = step.bumped;
             d.on_ground = step.landed;
+            self.item_contact(d, w, burns, touch);
             let mut friction = 0.98f32;
             if d.on_ground {
                 friction *= self.ground_friction(step.ground);
@@ -823,6 +975,8 @@ impl PlayPlan {
             if d.on_ground && d.vel[1] < 0.0 {
                 d.vel[1] *= -0.5;
             }
+        } else {
+            self.item_contact(d, w, burns, touch);
         }
         if d.age != items::NO_AGE {
             d.age = d.age.wrapping_add(1);
@@ -848,8 +1002,15 @@ impl PlayPlan {
             !simulated.is_empty() && !simulated.contains(&chunk_of(d.pos))
         };
         // Один замок мира на фазу: предметы проверяют опору тысячами раз.
-        let solid =
-            |w: &WorldView<'_>, p: [i32; 3]| p[1] >= min_y && w.block(p).is_none_or(|b| b != AIR);
+        // Полный куб виден сразу; плита, лист или край соседнего блока держат
+        // предмет своей формой.
+        let held = |w: &WorldView<'_>, pos: [f64; 3]| {
+            let below = [pos[0], pos[1] - 0.01, pos[2]].map(|c| c.floor() as i32);
+            let full = |s: u32| self.survival.placement.solid(s);
+            (below[1] >= min_y && w.block(below).is_none_or(full))
+                || self.sweep_box(pos, 0.25, 0.25, [0.0, -items::GRAVITY, 0.0], w)[1]
+                    > -items::GRAVITY / 2.0
+        };
         // Буферы тика: не новые векторы на каждый вызов, а взятые из запаса
         // мира — на бой с сотнями дропа это сотни аллокаций за тик.
         let mut syncs = std::mem::take(&mut *self.sim().items_syncs.lock().unwrap());
@@ -868,9 +1029,13 @@ impl PlayPlan {
         // Пересборка индекса - O(предметов). Делаем её только когда состав
         // чанков реально изменился, а не каждый тик на покоящихся предметах.
         let mut index_stale = self.sim().drops_dirty.swap(false, Ordering::Relaxed);
+        let fire_damage = self.vars.flag("fire_damage");
+        let newborn = self.newborn();
+        let mut quenched = Vec::new();
+        let mut flamed: Vec<(i32, bool)> = Vec::new();
         self.with_world(|w| {
             for (&id, d) in dropped.iter_mut() {
-                if asleep(d) {
+                if id >= newborn || asleep(d) {
                     continue;
                 }
                 // `ItemEntity.tick`: задержка подбора убывает каждый тик.
@@ -881,8 +1046,10 @@ impl PlayPlan {
                         crate::fluids::state_fluid(&self.survival.placement, s).is_none()
                     })
                 };
-                // Вода смывает лежащий предмет сразу.
-                if d.resting() && dry(cell) {
+                // Вода смывает лежащий предмет сразу, огонь и кактус его губят.
+                let calm = d.fire == 0
+                    && self.environment_kind(w.block(cell)) & crate::environment::HARMS_ITEMS == 0;
+                if d.resting() && calm && dry(cell) {
                     if d.age != items::NO_AGE {
                         d.age += 1;
                     }
@@ -890,8 +1057,7 @@ impl PlayPlan {
                         merging.push(id);
                     }
                     // Раз в 4 тика: не убрали ли опору.
-                    let below = [d.pos[0], d.pos[1] - 0.01, d.pos[2]].map(|c| c.floor() as i32);
-                    if !d.age.is_multiple_of(4) || solid(w, below) {
+                    if !d.age.is_multiple_of(4) || held(w, d.pos) {
                         if d.expired() && ask_despawn {
                             expired.push(id);
                         } else if d.expired() {
@@ -903,12 +1069,31 @@ impl PlayPlan {
                         }
                         continue;
                     }
+                    // Возраст прибавит `item_physics`.
+                    if d.age != items::NO_AGE {
+                        d.age = d.age.wrapping_sub(1);
+                    }
                     d.on_ground = false;
                     // Скорость, набранная за три тика без движения.
                     d.vel[1] = -3.0 * items::GRAVITY;
                 }
                 let old_pos = d.pos;
-                let mut hit = self.item_physics(id, d, w);
+                let (mut touch, was_burning) = (Touch::default(), d.fire > 0);
+                let mut hit = self.item_physics(id, d, w, fire_damage, &mut touch);
+                if let Some(p) = touch.cauldron {
+                    quenched.push((id, p));
+                }
+                if (d.fire > 0) != was_burning {
+                    flamed.push((id, d.fire > 0));
+                }
+                if touch.burnt {
+                    let items = bundles::contents(&d.stack);
+                    if !items.is_empty() {
+                        bundle_spill.push((d.pos, items));
+                    }
+                    gone.push(id);
+                    continue;
+                }
                 let clipped = border.clip_movement(game_time, old_pos, d.pos, 0.25);
                 for axis in [0, 2] {
                     if clipped[axis] != d.pos[axis] {
@@ -932,7 +1117,14 @@ impl PlayPlan {
                         bundle_spill.push((d.pos, items));
                     }
                     gone.push(id);
-                } else if d.age.is_multiple_of(2) {
+                } else if d
+                    .age
+                    .is_multiple_of(if d.pos.map(|c| c.floor() as i32) == cell {
+                        40
+                    } else {
+                        2 // сменил клетку
+                    })
+                {
                     merging.push(id);
                 }
             }
@@ -1019,6 +1211,21 @@ impl PlayPlan {
                 for stack in items {
                     self.drop_item(pos, [0.0, 0.05, 0.0], stack, Duration::from_millis(10));
                 }
+            }
+        }
+        for (id, p) in quenched {
+            self.quench_in_cauldron(p, || self.object_token(id, "minecraft:item"));
+        }
+        for (id, burning) in flamed {
+            if !gone.contains(&id) {
+                self.hub.send_about(
+                    id,
+                    chunkwake_protocol::inventory::set_entity_flags(
+                        self.ids.set_entity_data,
+                        id,
+                        u8::from(burning),
+                    ),
+                );
             }
         }
         // Индекс пересобираем только когда поменялся состав чанков: предметы

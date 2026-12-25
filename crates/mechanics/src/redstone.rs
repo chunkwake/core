@@ -81,7 +81,7 @@ pub fn opposite(d: usize) -> usize {
     d ^ 1
 }
 
-fn dir_index(name: &str) -> Option<usize> {
+pub fn dir_index(name: &str) -> Option<usize> {
     DIRS.iter().position(|d| *d == name)
 }
 
@@ -206,10 +206,12 @@ pub fn conductor_block(pl: &crate::placement::Placement, s: u32, name: &str) -> 
     (0..6).all(|f| pl.sturdy(s, f)) && !insulator(name)
 }
 
-/// Полные блоки, не проводящие сигнал (`isRedstoneConductor(never)`).
+/// Полные блоки, не проводящие сигнал (`isRedstoneConductor(never)`); список
+/// сверен с ванильным реестром состояний 26.3.
 fn insulator(name: &str) -> bool {
     name.contains("glass")
-        || name.ends_with("_leaves")
+        || name.ends_with("copper_bulb")
+        || name.ends_with("copper_grate")
         || matches!(
             name,
             "minecraft:redstone_block"
@@ -217,7 +219,11 @@ fn insulator(name: &str) -> bool {
                 | "minecraft:sticky_piston"
                 | "minecraft:observer"
                 | "minecraft:glowstone"
-                | "minecraft:soul_sand"
+                | "minecraft:sea_lantern"
+                | "minecraft:ice"
+                | "minecraft:frosted_ice"
+                | "minecraft:snow"
+                | "minecraft:tnt"
                 | "minecraft:beacon"
         )
 }
@@ -626,29 +632,28 @@ impl World<'_> {
         sides.map(|v| NAMES[v as usize])
     }
 
-    /// Соседние провода, куда течёт сигнал: только по сторонам, которые не `none`.
-    fn wire_links(&self, p: [i32; 3]) -> Vec<[i32; 3]> {
+    /// Соседние провода (`getIncomingWireSignal`): `(провод, отдаёт ли он
+    /// силу сюда, берёт ли отсюда)`. Вниз с непроводящего блока (стекло)
+    /// сигнал не идёт, хотя вверх на него — идёт.
+    fn wire_links(&self, p: [i32; 3]) -> Vec<([i32; 3], bool, bool)> {
         let mut out = Vec::new();
-        let here = (self.at)(p);
+        let wire = |q: [i32; 3]| is_wire(self.name((self.at)(q)));
         let above = self.conductor((self.at)(step(p, UP)));
-        for (d, side) in DIRS.iter().enumerate().skip(2) {
-            if self.prop(here, side).is_none_or(|v| v == "none") {
+        let below = self.conductor((self.at)(step(p, DOWN)));
+        for d in 2..6 {
+            let rel = step(p, d);
+            if wire(rel) {
+                out.push((rel, true, true));
                 continue;
             }
-            let rel = step(p, d);
-            let rs = (self.at)(rel);
-            if is_wire(self.name(rs)) {
-                out.push(rel);
-            } else if self.conductor(rs) {
-                let up = step(rel, UP);
-                if !above && is_wire(self.name((self.at)(up))) {
-                    out.push(up);
-                }
-            } else {
-                let down = step(rel, DOWN);
-                if is_wire(self.name((self.at)(down))) {
-                    out.push(down);
-                }
+            let solid = self.conductor((self.at)(rel));
+            let up = step(rel, UP);
+            if !above && wire(up) {
+                out.push((up, solid, true));
+            }
+            let down = step(rel, DOWN);
+            if !solid && wire(down) {
+                out.push((down, true, below));
             }
         }
         out
@@ -671,12 +676,14 @@ impl World<'_> {
         let mut i = 0;
         while i < nodes.len() {
             let mut l = Vec::new();
-            for q in self.wire_links(nodes[i]) {
+            for (q, _, gives) in self.wire_links(nodes[i]) {
                 let k = *index.entry(q).or_insert_with(|| {
                     nodes.push(q);
                     nodes.len() - 1
                 });
-                l.push(k);
+                if gives {
+                    l.push(k);
+                }
             }
             links.push(l);
             i += 1;
@@ -810,6 +817,56 @@ pub fn around(p: [i32; 3]) -> [[i32; 3]; 25] {
     }
     debug_assert_eq!(n, 25, "манхэттенский шар радиуса 2");
     out
+}
+
+/// Сам блок и шесть соседей в порядке `updateNeighborsAt`: обычная правка
+/// (`setBlock` с флагом 1) дальше не слышна.
+pub fn near([x, y, z]: [i32; 3]) -> [[i32; 3]; 7] {
+    [
+        [x, y, z],
+        [x - 1, y, z],
+        [x + 1, y, z],
+        [x, y - 1, z],
+        [x, y + 1, z],
+        [x, y, z - 1],
+        [x, y, z + 1],
+    ]
+}
+
+/// Блок перед источником и его соседи: сам он тоже получает
+/// `neighborChanged`.
+pub fn beyond(p: [i32; 3]) -> [[i32; 3]; 8] {
+    let mut out = [p; 8];
+    out[1..].copy_from_slice(&near(p));
+    out
+}
+
+/// Блок, чьих соседей источник сигнала будит вместе со своими (сильный
+/// сигнал); `None` — будит только своих.
+pub fn strong_target(pl: &crate::placement::Placement, s: u32, p: [i32; 3]) -> Option<[i32; 3]> {
+    let name = pl.name(s)?;
+    let facing = || pl.prop(s, "facing").and_then(dir_index);
+    if is_lever(name) || is_button(name) {
+        let face = pl.prop(s, "face").unwrap_or("wall");
+        return Some(attached(p, face, pl.prop(s, "facing").unwrap_or("north")));
+    }
+    if is_plate(name)
+        || is_lectern(name)
+        || is_detector_rail(name)
+        || is_sculk_sensor(name)
+        || name == "minecraft:trapped_chest"
+    {
+        return Some(step(p, DOWN));
+    }
+    if is_repeater(name)
+        || is_comparator(name)
+        || is_observer(name)
+        || is_tripwire_hook(name)
+        || is_lightning_rod(name)
+    {
+        return Some(step(p, opposite(facing()?)));
+    }
+    None
 }
 
 /// Звук перегоревшего факела (`RedstoneTorchBlock`): громкость 0.5.
@@ -1864,7 +1921,7 @@ mod tests {
     }
 
     #[test]
-    fn dot_wire_does_not_power_a_neighbour() {
+    fn wire_powers_a_neighbour_whatever_its_shape() {
         let (pl, id) = table();
         let blocks = HashMap::from([
             ([1, 1, -1], id["lever_true"]),
@@ -1882,7 +1939,8 @@ mod tests {
         let got = w.solve(&[[1, 1, 0], [2, 1, 0]]);
         let power = |p| got.iter().find(|g| g.0 == p).map(|g| g.1).unwrap_or(-1);
         assert_eq!(power([1, 1, 0]), 15);
-        assert_eq!(power([2, 1, 0]), 0);
+        // `getIncomingWireSignal` не смотрит на свойства сторон.
+        assert_eq!(power([2, 1, 0]), 14);
     }
 
     #[test]

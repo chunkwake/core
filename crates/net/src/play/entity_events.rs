@@ -563,6 +563,7 @@ impl PlayPlan {
     /// Только что умершие: `LivingEntity.die` роняет добычу и опыт сразу, а
     /// тело лежит ещё 20 тиков. Дракон платит в конце своей анимации.
     pub(super) fn drop_deaths(&self) {
+        self.burst_crystals();
         let dead: Vec<(i32, MobEntry)> = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             mobs.iter_mut()
@@ -1428,6 +1429,7 @@ impl PlayPlan {
         &self,
         extra: u32,
         pos: [f64; 3],
+        margin: f64,
         direct: Option<Uuid>,
     ) -> Result<Option<Splash>, ()> {
         if !self.wants(Event::PotionSplash) {
@@ -1444,13 +1446,10 @@ impl PlayPlan {
                 .values()
                 .filter(|p| p.collects)
             {
-                let feet = [p.pos[0], p.pos[1] + 0.9, p.pos[2]];
-                let d = (0..3)
-                    .map(|i| (feet[i] - pos[i]).powi(2))
-                    .sum::<f64>()
-                    .sqrt();
                 let hit = direct == Some(p.entry.uuid);
-                if d <= 4.0 || hit {
+                let reach =
+                    crate::potions::splash_reach(pos, margin, p.pos, crate::mobs::PLAYER_SIZE);
+                if let Some(d) = reach.or(hit.then_some(0.0)) {
                     let s = crate::potions::splash_strength(d, hit);
                     let _ = write!(targets, "P:{}={s};", p.entry.uuid);
                 }
@@ -1459,10 +1458,8 @@ impl PlayPlan {
                 if !e.mob.alive() {
                     continue;
                 }
-                let m = e.mob.pos;
-                let at = [m[0], m[1] + e.mob.size().1 * 0.5, m[2]];
-                let d = (0..3).map(|i| (at[i] - pos[i]).powi(2)).sum::<f64>().sqrt();
-                if d <= 4.0 {
+                let reach = crate::potions::splash_reach(pos, margin, e.mob.pos, e.mob.size());
+                if let Some(d) = reach {
                     let s = crate::potions::splash_strength(d, false);
                     let _ = write!(targets, "{}={s};", mob_token(id, e.mob.species));
                 }

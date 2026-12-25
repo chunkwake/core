@@ -2,6 +2,117 @@
 
 use super::*;
 
+/// `TickPriority` диодов: меньше — раньше внутри одного тика.
+const EXTREMELY_HIGH: i8 = -3;
+const VERY_HIGH: i8 = -2;
+const HIGH: i8 = -1;
+
+/// Зачем волна зашла в клетку: `updateShape`, `neighborChanged`, сам
+/// изменённый блок, форма провода по диагонали.
+const SHAPE: u8 = 1;
+const POWER: u8 = 2;
+const OWN: u8 = 4;
+const WIRE: u8 = 8;
+/// Сосед — источник сигнала: он переключает развилки рельсов.
+const SOURCE: u8 = 16;
+
+/// Клетки одного шага волны в порядке обхода, без повторов.
+#[derive(Default)]
+struct Wave {
+    list: Vec<([i32; 3], u8)>,
+    seen: FastMap<[i32; 3], usize>,
+}
+
+#[own_unit]
+impl Wave {
+    fn push(&mut self, p: [i32; 3], why: u8) {
+        match self.seen.entry(p) {
+            std::collections::hash_map::Entry::Occupied(e) => self.list[*e.get()].1 |= why,
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(self.list.len());
+                self.list.push((p, why));
+            }
+        }
+    }
+
+    /// Правка с флагом 1: сам блок и шесть соседей.
+    fn full(&mut self, p: [i32; 3]) {
+        for (i, q) in crate::redstone::near(p).into_iter().enumerate() {
+            self.push(q, SHAPE | if i == 0 { OWN } else { POWER });
+        }
+    }
+
+    /// Правка с флагом 2: соседи меняют только форму.
+    fn shape(&mut self, p: [i32; 3]) {
+        for q in &crate::redstone::near(p)[1..] {
+            self.push(*q, SHAPE);
+        }
+    }
+
+    /// Группы [`crate::redstone::around`] и [`crate::redstone::near`]
+    /// узнаются по началу; остальное — отдельные клетки. Дальние клетки
+    /// `around` форму не меняют: до них доходит только сигнал.
+    fn extend(&mut self, mut list: &[[i32; 3]]) {
+        while let Some(&p) = list.first() {
+            let far = crate::redstone::around(p);
+            if list.starts_with(&far) {
+                for (i, q) in far.into_iter().enumerate() {
+                    let why = match i {
+                        0 => SHAPE | OWN,
+                        1..7 => SHAPE | POWER | SOURCE,
+                        _ => POWER | WIRE | SOURCE,
+                    };
+                    self.push(q, why);
+                }
+                list = &list[25..];
+            } else if list.starts_with(&crate::redstone::beyond(p)) {
+                self.push(p, POWER | SOURCE);
+                self.full(p);
+                for q in crate::redstone::near(p) {
+                    self.push(q, SOURCE);
+                }
+                list = &list[8..];
+            } else if list.starts_with(&crate::redstone::near(p)) {
+                self.full(p);
+                list = &list[7..];
+            } else {
+                self.push(p, SHAPE | POWER | SOURCE);
+                list = &list[1..];
+            }
+        }
+    }
+
+    fn parse(list: &[[i32; 3]]) -> Self {
+        let mut wave = Self::default();
+        wave.extend(list);
+        wave
+    }
+}
+
+/// Блоки, что при установке сами смотрят на сигнал (`onPlace`); остальные
+/// ждут, пока их разбудит сосед.
+fn on_place(name: &str) -> bool {
+    crate::pistons::is_piston(name)
+        || name.ends_with("copper_bulb")
+        || matches!(
+            name,
+            "minecraft:tnt"
+                | "minecraft:hopper"
+                | "minecraft:powered_rail"
+                | "minecraft:activator_rail"
+        )
+}
+
+/// Противоположная сторона света по имени.
+fn opposite_side(side: &str) -> &'static str {
+    match side {
+        "north" => "south",
+        "south" => "north",
+        "west" => "east",
+        _ => "west",
+    }
+}
+
 /// Блок-сущность контейнера по имени блока.
 /// `SUN_ANGLE` из таймлайна `OVERWORLD_DAY`, в градусах.
 ///
@@ -102,13 +213,24 @@ impl PlayPlan {
                 self.mark_work();
                 return;
             }
-            self.redstone_update(&crate::redstone::around(p));
+            self.redstone_update(&crate::redstone::near(p));
         });
         lap!(PH_DEFERRED);
         if !self.sim().redstone_ticks.lock().unwrap().is_empty() {
             // Расписание вдалеке не теряется: тик подождёт, пока чанк тикает.
             let due = self.take_ticking(&self.sim().redstone_ticks, now);
-            self.run_block_regions(due, move |pos| self.scheduled_tick(pos, now));
+            self.sim().redstone_ticks.lock().unwrap().begin(&due);
+            // Со своего последнего движения стоявшие могли исчезнуть (`/kill`).
+            if due.iter().any(|&p| {
+                self.block(p)
+                    .is_some_and(|s| chunkwake_world::has_extra(s, chunkwake_world::extra::PLATE))
+            }) {
+                self.count_plates();
+            }
+            self.run_block_regions(due, move |pos| {
+                self.sim().redstone_ticks.lock().unwrap().ran(pos);
+                self.scheduled_tick(pos, now);
+            });
         }
         lap!(PH_SCHEDULED);
         self.tick_fluids(now);
@@ -184,6 +306,108 @@ impl PlayPlan {
         }
     }
 
+    /// Тик с приоритетом (`TickPriority`), если он ещё не стоит.
+    fn schedule_as(&self, pos: [i32; 3], delay: u64, priority: i8) {
+        let at = self.server_ticks.load(Ordering::Relaxed) + delay;
+        self.sim()
+            .redstone_ticks
+            .lock()
+            .unwrap()
+            .schedule_as(pos, at, priority);
+        self.mark_work();
+    }
+
+    /// `DiodeBlock.shouldPrioritize`: перед диодом другой диод, повёрнутый не
+    /// навстречу.
+    fn diode_leads(&self, front: [i32; 3], facing: Option<&str>) -> bool {
+        let pl = &self.survival.placement;
+        self.block(front).is_some_and(|s| {
+            let name = self.state_name(s);
+            (crate::redstone::is_repeater(name) || crate::redstone::is_comparator(name))
+                && pl.prop(s, "facing") != facing.map(opposite_side)
+        })
+    }
+
+    /// Соседи блока `p` после обычной правки; `old` — что здесь стояло.
+    /// Провод и факел будят и соседей соседей, источник сильного сигнала —
+    /// соседей своей опоры, контейнер — компараторы.
+    pub(super) fn wake(&self, p: [i32; 3], old: u32) {
+        let mut out = Vec::new();
+        self.wake_into(&mut out, p, old);
+        self.redstone_update(&out);
+    }
+
+    /// Блок сменил только состояние, а не вид.
+    pub(super) fn wake_near(&self, p: [i32; 3]) {
+        self.wake(p, self.block(p).unwrap_or(AIR));
+    }
+
+    pub(super) fn wake_into(&self, out: &mut Vec<[i32; 3]>, p: [i32; 3], old: u32) {
+        use crate::redstone as rs;
+        let pl = &self.survival.placement;
+        let now = self.block(p).unwrap_or(AIR);
+        let far = |s: u32| {
+            let name = self.state_name(s);
+            rs::is_wire(name) || rs::is_torch(name)
+        };
+        if far(now) || far(old) {
+            out.extend_from_slice(&rs::around(p));
+            return;
+        }
+        out.extend_from_slice(&rs::near(p));
+        if rs::is_signal_source(self.state_name(now)) || rs::is_signal_source(self.state_name(old))
+        {
+            // Источник сигнала переключает развилки рельсов.
+            out.extend(
+                rs::near(p)
+                    .into_iter()
+                    .skip(1)
+                    .filter(|&q| self.block(q).is_some_and(|s| pl.support.is_rail(s))),
+            );
+        }
+        for s in [old, now] {
+            if let Some(q) = rs::strong_target(pl, s, p) {
+                out.extend_from_slice(&rs::beyond(q));
+            }
+            if old == now {
+                break;
+            }
+        }
+        if self.analog_at(p, 2).is_some() {
+            self.comparators_near(out, p);
+        }
+    }
+
+    /// `Level.updateNeighbourForOutputSignal`: компараторы сбоку и за
+    /// проводником.
+    fn comparators_near(&self, out: &mut Vec<[i32; 3]>, p: [i32; 3]) {
+        use crate::redstone as rs;
+        let comparator = |q: [i32; 3]| {
+            self.block(q)
+                .is_some_and(|s| rs::is_comparator(self.state_name(s)))
+        };
+        for d in 2..6 {
+            let q = rs::step(p, d);
+            if comparator(q) {
+                out.push(q);
+            } else if let Some(s) = self.block(q)
+                && rs::conductor_block(&self.survival.placement, s, self.state_name(s))
+                && comparator(rs::step(q, d))
+            {
+                out.push(rs::step(q, d));
+            }
+        }
+    }
+
+    /// Содержимое блок-сущности в `p` сменилось (`BlockEntity.setChanged`).
+    pub(super) fn contents_changed(&self, p: [i32; 3]) {
+        let mut out = Vec::new();
+        self.comparators_near(&mut out, p);
+        if !out.is_empty() {
+            self.redstone_update(&out);
+        }
+    }
+
     pub(super) fn enqueue_tick(&self, pos: [i32; 3], delay: u64, replace: bool) {
         let at = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed) + delay;
         self.sim()
@@ -242,28 +466,26 @@ impl PlayPlan {
                 })
                 .collect()
         };
-        spots.extend(
-            self.sim()
-                .mobs
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|e| e.mob.alive() && self.mob_is_simulated(&simulated, e.mob.pos))
-                .map(|e| {
-                    [
-                        e.mob.pos[0].floor() as i32,
-                        e.mob.pos[1].floor() as i32,
-                        e.mob.pos[2].floor() as i32,
-                    ]
-                }),
-        );
-        spots.extend(self.sim().dropped.lock().unwrap().values().map(|d| {
-            [
-                d.pos[0].floor() as i32,
-                d.pos[1].floor() as i32,
-                d.pos[2].floor() as i32,
-            ]
-        }));
+        // Нить задевают коробкой, а не только клеткой ног. У мобов её уже
+        // прощупал свой тик: здесь только те, кто её касается.
+        let mut cover = |pos: [f64; 3], (width, height): (f64, f64)| {
+            let r = width / 2.0 - 1e-5;
+            let a = [pos[0] - r, pos[1] + 1e-5, pos[2] - r].map(|v| v.floor() as i32);
+            let b = [pos[0] + r, pos[1] + height - 1e-5, pos[2] + r].map(|v| v.floor() as i32);
+            for x in a[0]..=b[0] {
+                for y in a[1]..=b[1] {
+                    spots.extend((a[2]..=b[2]).map(|z| [x, y, z]));
+                }
+            }
+        };
+        for e in self.sim().mobs.lock().unwrap().values() {
+            if e.trigger && e.mob.alive() && self.mob_is_simulated(&simulated, e.mob.pos) {
+                cover(e.mob.pos, e.mob.size());
+            }
+        }
+        for d in self.sim().dropped.lock().unwrap().values() {
+            cover(d.pos, (0.25, 0.25));
+        }
         // Отбор кандидатов — под одним замком мира: раньше каждая клетка под
         // каждым мобом читалась двумя-тремя `block()` со своим замком, а
         // сортировались все клетки, хотя нить или сенсор есть в единицах.
@@ -310,6 +532,21 @@ impl PlayPlan {
                         self.step_on_dripleaf(p, y, &by);
                     }
                 }
+                let item = self
+                    .sim()
+                    .dropped
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find_map(|(id, i)| {
+                        let near =
+                            |a: usize| i.pos[a] + 0.125 > c[a] && i.pos[a] - 0.125 < c[a] + 1.0;
+                        let rests = i.on_ground && i.pos[1] > leaf[1] && i.pos[1] < c[1] + 1.0;
+                        (rests && near(0) && near(2)).then_some((*id, i.pos[1]))
+                    });
+                if let Some((id, y)) = item {
+                    self.step_on_dripleaf(p, y, &format!("E:{id}"));
+                }
                 continue;
             }
             // Нить занимает ту же клетку, что и ноги сущности.
@@ -352,6 +589,20 @@ impl PlayPlan {
 
     /// Игроки на плитах: нажать свободную (`checkPressed`), счёт для утяжелённых.
     pub(super) fn scan_plates(&self) {
+        for p in self.count_plates() {
+            let Some(state) = self.block(p) else { continue };
+            let pl = &self.survival.placement;
+            let pressed = pl.prop(state, "powered") == Some("true")
+                || pl.prop(state, "power").is_some_and(|v| v != "0");
+            // Нажатая ждёт своего тика, утяжелённая — тоже (`entityInside`).
+            if !pressed {
+                self.update_plate(p);
+            }
+        }
+    }
+
+    /// Пересчитать, кто стоит на каких плитах; занятые плиты.
+    fn count_plates(&self) -> Vec<[i32; 3]> {
         // Некого проверять — плит касаться не нужно. Раньше здесь каждый тик
         // собирались пустые списки, брался замок и `plates` заменялся пустым
         // словарём, то есть простой сервер платил за полный обход.
@@ -364,100 +615,78 @@ impl PlayPlan {
             if !self.sim().plates.lock().unwrap().is_empty() {
                 self.sim().plates.lock().unwrap().clear();
             }
-            return;
+            return Vec::new();
         }
-        let feet: Vec<[i32; 3]> = self
+        // Плиту жмёт коробка сущности, а не её клетка: `TOUCH_AABB` —
+        // 1/16..15/16 на четверть блока вверх. Плиты ищутся флагом состояния.
+        use chunkwake_world::extra as xf;
+        let mut bodies: Vec<([f64; 3], f64, bool)> = self
             .hub
             .players
             .lock()
             .unwrap()
             .values()
             .filter(|p| p.collects)
-            .map(|p| {
-                [
-                    p.pos[0].floor() as i32,
-                    (p.pos[1] + 0.01).floor() as i32,
-                    p.pos[2].floor() as i32,
-                ]
-            })
+            .map(|p| (p.pos, 0.3, true))
             .collect();
-        // Живые мобы жмут все плиты, как игроки.
-        let mut feet = feet;
-        feet.extend(
+        bodies.extend(
             self.sim()
                 .mobs
                 .lock()
                 .unwrap()
                 .values()
                 .filter(|e| e.mob.alive() && self.mob_is_simulated(&simulated, e.mob.pos))
-                .map(|e| {
-                    let p = e.mob.pos;
-                    [
-                        p[0].floor() as i32,
-                        (p[1] + 0.01).floor() as i32,
-                        p[2].floor() as i32,
-                    ]
-                }),
+                .map(|e| (e.mob.pos, e.mob.size().0 / 2.0, true)),
         );
-        // Плиты ищутся флагом состояния: имя блока тут нужно было только для
-        // «это плита ли», а имя — это поиск в таблице и срез строки.
-        use chunkwake_world::extra as xf;
+        // Предметы жмут деревянные и утяжелённые плиты, каменные — только живые.
+        bodies.extend(
+            self.sim()
+                .dropped
+                .lock()
+                .unwrap()
+                .values()
+                .map(|d| (d.pos, 0.125, false)),
+        );
         let mut on: FastMap<[i32; 3], usize> = FastMap::default();
-        // Все клетки под ногами — под одним замком мира, а не `block()` со
-        // своим замком на каждого моба. Пустая клетка (столбца нет)
-        // перечитывается после через `block()`: в плоском мире это шаблон.
-        let mut unsure: Vec<[i32; 3]> = Vec::new();
+        // Все клетки под ногами — под одним замком мира. Пустая клетка
+        // (столбца нет) перечитывается после через `block()`.
+        let mut unsure: Vec<([i32; 3], bool)> = Vec::new();
+        let presses = |s: u32, living: bool| {
+            chunkwake_world::has_extra(s, xf::PLATE)
+                && (living || !chunkwake_world::has_extra(s, xf::LIVING_PLATE))
+        };
+        const EDGE: f64 = 1.0 / 16.0;
         self.with_world(|w| {
-            for f in feet {
-                match w.block(f) {
-                    Some(s) => {
-                        if chunkwake_world::has_extra(s, xf::PLATE) {
-                            *on.entry(f).or_default() += 1;
+            for (pos, half, living) in bodies {
+                let y = pos[1].floor();
+                if pos[1] - y >= 0.25 {
+                    continue;
+                }
+                let span = |v: f64| {
+                    let lo = (v - half - 1.0 + EDGE).floor() as i32 + 1;
+                    let hi = (v + half - EDGE).ceil() as i32 - 1;
+                    lo..=hi
+                };
+                for x in span(pos[0]) {
+                    for z in span(pos[2]) {
+                        let c = [x, y as i32, z];
+                        match w.block(c) {
+                            Some(s) if presses(s, living) => *on.entry(c).or_default() += 1,
+                            Some(_) => {}
+                            None => unsure.push((c, living)),
                         }
                     }
-                    None => unsure.push(f),
                 }
             }
         });
-        for f in unsure {
-            if self
-                .block(f)
-                .is_some_and(|s| chunkwake_world::has_extra(s, xf::PLATE))
-            {
-                *on.entry(f).or_default() += 1;
-            }
-        }
-        // Предметы жмут деревянные и утяжелённые плиты (каменные — только живые).
-        // По клетке — число предметов: блок под стопкой читается один раз, а не на предмет.
-        let mut items: FastMap<[i32; 3], usize> = FastMap::default();
-        for d in self.sim().dropped.lock().unwrap().values() {
-            let f = [
-                d.pos[0].floor() as i32,
-                (d.pos[1] + 0.01).floor() as i32,
-                d.pos[2].floor() as i32,
-            ];
-            *items.entry(f).or_default() += 1;
-        }
-        for (f, n) in items {
-            if self.block(f).is_some_and(|s| {
-                chunkwake_world::has_extra(s, xf::PLATE)
-                    && !chunkwake_world::has_extra(s, xf::LIVING_PLATE)
-            }) {
-                *on.entry(f).or_default() += n;
+        for (c, living) in unsure {
+            if self.block(c).is_some_and(|s| presses(s, living)) {
+                *on.entry(c).or_default() += 1;
             }
         }
         let fresh: Vec<[i32; 3]> = on.keys().copied().collect();
         *self.sim().plates.lock().unwrap() = on;
-        for p in fresh {
-            let Some(state) = self.block(p) else { continue };
-            let pl = &self.survival.placement;
-            let pressed = pl.prop(state, "powered") == Some("true")
-                || pl.prop(state, "power").is_some_and(|v| v != "0");
-            // Утяжелённая плита пересчитывает силу каждый тик, пока на ней кто-то есть.
-            if !pressed || chunkwake_world::has_extra(state, xf::WEIGHTED_PLATE) {
-                self.update_plate(p);
-            }
-        }
+        fresh
     }
 
     /// Пересчитать плиту (`checkPressed`): сила, звук, соседи, повторная проверка.
@@ -549,8 +778,8 @@ impl PlayPlan {
                 },
             );
         }
-        self.redstone_update(&crate::redstone::around(p));
-        self.redstone_update(&crate::redstone::around(crate::redstone::step(p, 0)));
+        self.redstone_update(&crate::redstone::near(p));
+        self.redstone_update(&crate::redstone::near(crate::redstone::step(p, 0)));
     }
 
     /// Отложенный тик блока: кнопка отжимается, факел гаснет или загорается,
@@ -674,6 +903,37 @@ impl PlayPlan {
     /// `6000 → 0°` и `6000 → 360°` (к следующему полудню) с easing
     /// `symmetricCubicBezier(0.362, 0.241)`. После полудня (`π..2π`) угол
     /// тянется к `2π` с весом 0.2, и `power` умножается на косинус.
+    /// `DaylightDetectorBlock.tickEntity`: раз в 20 тиков мира.
+    pub(super) fn tick_daylight(&self) {
+        if self.game_time().rem_euclid(20) != 0 {
+            return;
+        }
+        let list: Vec<[i32; 3]> = self
+            .sim()
+            .daylight
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .collect();
+        if list.is_empty() {
+            return;
+        }
+        let ticking = self.block_ticking_set();
+        for p in list {
+            match self.block(p) {
+                Some(s) if self.state_name(s) == "minecraft:daylight_detector" => {
+                    if ticking.is_empty() || ticking.contains(&(p[0] >> 4, p[2] >> 4)) {
+                        self.update_daylight(p);
+                    }
+                }
+                _ => {
+                    self.sim().daylight.lock().unwrap().remove(&p);
+                }
+            }
+        }
+    }
+
     pub(super) fn update_daylight(&self, pos: [i32; 3]) {
         let Some(state) = self.block(pos) else { return };
         let pl = &self.survival.placement;
@@ -682,7 +942,9 @@ impl PlayPlan {
         }
         let inverted = pl.prop(state, "inverted") == Some("true");
         let sky = self.with_world(|w| w.sky_light_at(pos)).unwrap_or(0) as i32;
-        let mut target = sky;
+        let weather = self.vars.weather();
+        let darken = self.sky_darken_now(self.active_dim(), weather.rain, weather.thunder);
+        let mut target = (sky - darken).max(0);
         if inverted {
             target = 15 - target;
         } else if target > 0 {
@@ -721,6 +983,10 @@ impl PlayPlan {
             return;
         }
         let name = self.state_name(state).to_owned();
+        if name == "minecraft:water" || name == "minecraft:bubble_column" {
+            self.bubble_tick(pos, state);
+            return;
+        }
         if name == "minecraft:frosted_ice" {
             self.frosted_ice_tick(pos, state);
             return;
@@ -848,7 +1114,7 @@ impl PlayPlan {
             // `LecternBlock.tick`: снять сигнал перелистывания.
             if let Some(off) = pl.with_prop(state, "powered", "false") {
                 self.set_block(pos, off);
-                self.redstone_update(&crate::redstone::around(crate::redstone::place(pos, 0, 1)));
+                self.wake_near(pos);
             }
         } else if rs::is_detector_rail(&name) {
             // `DetectorRailBlock.tick`: пока рельс нажат, перепроверять, стоит
@@ -858,7 +1124,7 @@ impl PlayPlan {
             if pl.prop(state, "powered") == Some("true") && !self.detector_rail_pressed(pos) {
                 if let Some(off) = pl.with_prop(state, "powered", "false") {
                     self.set_block(pos, off);
-                    self.redstone_update(&crate::redstone::around(pos));
+                    self.redstone_update(&crate::redstone::near(pos));
                 }
             } else if pl.prop(state, "powered") == Some("true") {
                 self.schedule(pos, crate::redstone::DETECTOR_RAIL_CHECK_PERIOD);
@@ -872,13 +1138,14 @@ impl PlayPlan {
         } else if rs::is_observer(&name) {
             // Импульс: включиться на 2 тика, затем погаснуть.
             let on = pl.prop(state, "powered") != Some("true");
-            if on {
-                self.schedule(pos, 2);
-            }
             if let Some(n) = pl.with_prop(state, "powered", if on { "true" } else { "false" }) {
                 let back = w.observer_back(pos);
                 self.set_block(pos, n);
-                self.redstone_update(&rs::around(back));
+                if on {
+                    // После правки: следующий наблюдатель успевает встать раньше.
+                    self.schedule(pos, 2);
+                }
+                self.redstone_update(&rs::beyond(back));
             }
         } else if name == "minecraft:target" {
             // `TargetBlock.ACTIVATION_TICKS_*`: через свой срок `power`
@@ -910,8 +1177,7 @@ impl PlayPlan {
                     self.set_block(pos, n);
                 }
                 let front = w.repeater_front(pos);
-                self.redstone_update(&rs::around(pos));
-                self.redstone_update(&rs::around(front));
+                self.redstone_update(&rs::beyond(front));
             }
         } else if rs::is_lamp(&name) {
             if pl.prop(state, "lit") == Some("true")
@@ -955,7 +1221,6 @@ impl PlayPlan {
             {
                 self.set_block(pos, n);
                 self.redstone_update(&rs::around(pos));
-                self.redstone_update(&rs::around(rs::step(pos, 1)));
             }
         } else if rs::is_repeater(&name) {
             if w.repeater_locked(pos) {
@@ -963,16 +1228,19 @@ impl PlayPlan {
             }
             let powered = pl.prop(state, "powered") == Some("true");
             let input = w.repeater_input(pos);
-            // К концу задержки вход уже выключен — импульс не проходит.
-            if powered == input {
+            if powered && input {
                 return;
             }
-            let next = if input { "true" } else { "false" };
+            // Выключенный повторитель включается и без входа: короткий импульс
+            // растягивается до своей задержки (`DiodeBlock.tick`).
+            let next = if powered { "false" } else { "true" };
             if let Some(n) = pl.with_prop(state, "powered", next) {
                 let front = w.repeater_front(pos);
                 self.set_block(pos, n);
-                self.redstone_update(&rs::around(pos));
-                self.redstone_update(&rs::around(front));
+                if !powered && !input {
+                    self.schedule_as(pos, rs::repeater_delay(pl, state), VERY_HIGH);
+                }
+                self.redstone_update(&rs::beyond(front));
             }
         } else if command_blocks::is_command_block(&name) {
             self.command_block_tick(pos, state, &w);
@@ -984,7 +1252,7 @@ impl PlayPlan {
     pub(super) fn redstone_update(&self, origins: &[[i32; 3]]) {
         use crate::redstone as rs;
         let pl = &self.survival.placement;
-        let mut pending: Vec<[i32; 3]> = origins.to_vec();
+        let mut pending = Wave::parse(origins);
         // Блоки волны: один лок мира на позицию, а не на каждый запрос сигнала.
         let cache: std::cell::RefCell<FastMap<[i32; 3], Option<u32>>> = Default::default();
         let get = |p: [i32; 3]| *cache.borrow_mut().entry(p).or_insert_with(|| self.block(p));
@@ -995,7 +1263,7 @@ impl PlayPlan {
         // Провода, чья сеть уже решена в этом вызове: повторный `solve` дал бы то же.
         let mut solved: FastSet<[i32; 3]> = FastSet::default();
         for _ in 0..64 {
-            if pending.is_empty() {
+            if pending.list.is_empty() {
                 break;
             }
             let at = |p: [i32; 3]| get(p).unwrap_or(AIR);
@@ -1006,15 +1274,9 @@ impl PlayPlan {
                 analog: &|p, d| self.analog_at(p, d),
                 frame: &|q, d| self.item_frame_signal(q, d),
             };
-            let mut next: Vec<[i32; 3]> = Vec::new();
+            let mut next = Wave::default();
             let mut wires = Vec::new();
-            // Опоры и форма блоков зависят только от прямых соседей, а
-            // `around` отдаёт и дальних (они нужны редстоуну): первые 7
-            // позиций каждой группы — сам блок и его соседи.
-            let grouped = pending
-                .chunks(25)
-                .all(|c| c.len() == 25 && c[24] == [c[0][0] + 2, c[0][1], c[0][2]]);
-            for (i, &p) in pending.iter().enumerate() {
+            for &(p, why) in &pending.list {
                 let s = at(p);
                 if s == AIR {
                     continue;
@@ -1027,23 +1289,25 @@ impl PlayPlan {
                         self.pop_block(p, s);
                         cache.borrow_mut().clear();
                         solved.clear();
-                        next.extend_from_slice(&rs::around(p));
+                        next.full(p);
                         continue;
                     }
-                } else if (!grouped || i % 25 < 7)
+                } else if why & SHAPE != 0
                     && pl.support.reacts(s)
                     && (2..6).all(|d| get(rs::step(p, d)).is_some())
                 {
-                    match self.neighbour_reaction(p, s, grouped && i % 25 == 0, &at) {
+                    match self.neighbour_reaction(p, s, why & OWN != 0, &at) {
                         block_updates::Reaction::Keep => {}
                         block_updates::Reaction::Put(n) => {
                             put(p, n);
-                            next.extend_from_slice(&rs::around(p));
+                            next.shape(p);
                         }
                         block_updates::Reaction::Changed => {
                             cache.borrow_mut().clear();
                             solved.clear();
-                            next.extend_from_slice(&rs::around(p));
+                            let mut list = Vec::new();
+                            self.wake_into(&mut list, p, s);
+                            next.extend(&list);
                             continue;
                         }
                     }
@@ -1061,9 +1325,15 @@ impl PlayPlan {
                 if n != s {
                     solved.clear();
                     put(p, n);
-                    next.extend_from_slice(&rs::around(p));
+                    next.shape(p);
+                    // `updateIndirectNeighbourShapes`: провода по диагонали.
+                    for d in 2..6 {
+                        let q = rs::step(p, d);
+                        next.push(rs::step(q, 0), WIRE);
+                        next.push(rs::step(q, 1), WIRE);
+                    }
                 }
-                if !solved.contains(&p) {
+                if why & (POWER | OWN) != 0 && !solved.contains(&p) {
                     wires.push(p);
                 }
             }
@@ -1090,11 +1360,46 @@ impl PlayPlan {
                     && n != s
                 {
                     put(p, n);
-                    next.extend_from_slice(&rs::around(p));
+                    next.extend(&rs::around(p));
                 }
             }
-            for &p in &pending {
+            for &(p, why) in &pending.list {
                 let s = at(p);
+                // `RailBlock.updateState`: сигнал переключает развилку.
+                if why & SOURCE != 0 && pl.support.is_rail(s) && pl.rail_switches(p, &at) {
+                    for (q, n) in pl.rails(p, w.powered(p), &at) {
+                        if n != at(q) {
+                            put(q, n);
+                            next.full(q);
+                        }
+                    }
+                    continue;
+                }
+                // Нить пересчитывает соединения по соседу.
+                if chunkwake_world::has_rare(s, chunkwake_world::rare::TRIPWIRE) {
+                    self.refresh_tripwire_shape(p);
+                    cache.borrow_mut().remove(&p);
+                    continue;
+                }
+                // Нотный блок: сосед сверху или снизу меняет инструмент.
+                if why & SHAPE != 0 && rs::is_note_block(self.state_name(s)) {
+                    let tuned = self.note_instrument_at(p, s);
+                    if tuned != s {
+                        put(p, tuned);
+                        next.shape(p);
+                    }
+                }
+                if why & POWER == 0 && (why & OWN == 0 || !on_place(self.state_name(s))) {
+                    continue;
+                }
+                // `PistonHeadBlock.neighborChanged`: голова передаёт сигнал
+                // основанию.
+                if self.state_name(s) == "minecraft:piston_head" {
+                    if let Some(f) = pl.prop(s, "facing").and_then(rs::dir_index) {
+                        self.check_piston(rs::step(p, f ^ 1));
+                    }
+                    continue;
+                }
                 // Две самые частые проверки — по флагам состояния: имя
                 // (срез строки из таблицы) нужно только остальным веткам.
                 if rs::openable(self.state_name(s)) {
@@ -1102,21 +1407,10 @@ impl PlayPlan {
                     cache.borrow_mut().clear();
                     continue;
                 }
-                // Нить и крюк пересчитывают соединения и цепь по соседу.
-                if chunkwake_world::has_rare(s, chunkwake_world::rare::TRIPWIRE) {
-                    self.refresh_tripwire_shape(p);
-                    continue;
-                }
-                // Нотный блок: `updateShape` по вертикальному соседу заново
-                // выбирает инструмент (поставили камень под — звук сменился),
-                // а `neighborChanged` играет ноту на фронте сигнала.
+                // `neighborChanged` нотного блока играет ноту на фронте.
                 if rs::is_note_block(self.state_name(s)) {
-                    let tuned = self.note_instrument_at(p, s);
-                    if tuned != s {
-                        put(p, tuned);
-                        next.extend_from_slice(&rs::around(p));
-                    }
                     self.note_signal_update(p);
+                    cache.borrow_mut().remove(&p);
                     continue;
                 }
                 // У крюка в ванили нет `neighborChanged`: цепь считается
@@ -1126,7 +1420,9 @@ impl PlayPlan {
                     continue;
                 }
                 if rs::is_torch(self.state_name(s)) {
-                    if (pl.prop(s, "lit") == Some("true")) == w.torch_off(p) {
+                    if (pl.prop(s, "lit") == Some("true")) == w.torch_off(p)
+                        && !self.sim().redstone_ticks.lock().unwrap().will_tick(p)
+                    {
                         self.schedule(p, 2);
                     }
                     continue;
@@ -1159,10 +1455,10 @@ impl PlayPlan {
                             pl.with_prop(s, "powered", if on { "true" } else { "false" })
                     {
                         put(p, n);
-                        next.extend_from_slice(&rs::around(p));
-                        next.extend_from_slice(&rs::around([p[0], p[1] - 1, p[2]]));
+                        next.full(p);
+                        next.full([p[0], p[1] - 1, p[2]]);
                         if shape.is_slope() {
-                            next.extend_from_slice(&rs::around([p[0], p[1] + 1, p[2]]));
+                            next.full([p[0], p[1] + 1, p[2]]);
                         }
                     }
                 } else if rs::is_lamp(name) {
@@ -1219,12 +1515,12 @@ impl PlayPlan {
                             .with_prop(n, "powered", if powered { "true" } else { "false" })
                             .unwrap_or(n);
                         put(p, n);
-                        next.extend_from_slice(&rs::around(p));
+                        next.full(p);
                     }
                 } else if name == "minecraft:tnt" && w.powered(p) {
                     if self.prime_tnt(p, crate::tnt::FUSE, "REDSTONE", None, None) {
                         cache.borrow_mut().clear();
-                        next.extend_from_slice(&rs::around(p));
+                        next.full(p);
                     }
                 } else if name == crafter::CRAFTER {
                     // `CrafterBlock.neighborChanged`: фронт — крафт через 4
@@ -1261,8 +1557,13 @@ impl PlayPlan {
                         }
                     }
                 } else if rs::is_comparator(name) {
-                    if w.comparator_target(p) != self.comparator_output(p) {
-                        self.reschedule(p, 2);
+                    let target = w.comparator_target(p);
+                    if !self.sim().redstone_ticks.lock().unwrap().will_tick(p)
+                        && (target != self.comparator_output(p)
+                            || (target > 0) != (pl.prop(s, "powered") == Some("true")))
+                    {
+                        let first = self.diode_leads(w.repeater_front(p), pl.prop(s, "facing"));
+                        self.schedule_as(p, 2, if first { HIGH } else { 0 });
                     }
                 } else if rs::is_repeater(name) {
                     let locked = w.repeater_locked(p);
@@ -1272,13 +1573,23 @@ impl PlayPlan {
                     {
                         put(p, n);
                     }
-                    if !locked && (pl.prop(s, "powered") == Some("true")) != w.repeater_input(p) {
-                        self.reschedule(p, crate::redstone::repeater_delay(pl, s));
+                    let powered = pl.prop(s, "powered") == Some("true");
+                    if !locked
+                        && powered != w.repeater_input(p)
+                        && !self.sim().redstone_ticks.lock().unwrap().will_tick(p)
+                    {
+                        let priority =
+                            if self.diode_leads(w.repeater_front(p), pl.prop(s, "facing")) {
+                                EXTREMELY_HIGH
+                            } else if powered {
+                                VERY_HIGH
+                            } else {
+                                HIGH
+                            };
+                        self.schedule_as(p, crate::redstone::repeater_delay(pl, s), priority);
                     }
                 }
             }
-            next.sort();
-            next.dedup();
             pending = next;
         }
     }

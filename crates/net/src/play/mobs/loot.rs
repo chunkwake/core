@@ -44,7 +44,8 @@ impl PlayPlan {
             None => Some("minecraft:generic"),
         };
         // `CopperGolem` antenna: `setGuaranteedDrop` — выпадает всегда.
-        if let Some(antenna) = m.antenna {
+        let drops_on = self.vars.flag("mob_drops");
+        if let Some(antenna) = m.antenna.filter(|_| drops_on) {
             self.drop_item(m.pos, [0.0; 3], antenna, items::BLOCK_DELAY);
         }
         // `WitherBoss.die`: взрыв силой 7 (`ExplosionInteraction.MOB`).
@@ -133,7 +134,9 @@ impl PlayPlan {
         };
         let center = [m.pos[0], m.pos[1] + m.size().1 / 2.0, m.pos[2]];
         let origin = m.pos.map(|v| v.floor() as i32);
-        let mut drops: Vec<Stack> = (!barren)
+        // `shouldDropLoot`: при `mob_drops false` нет ни добычи, ни опыта,
+        // а содержимое вьюков (`dropEquipment`) падает всегда.
+        let mut drops: Vec<Stack> = (!barren && drops_on)
             .then(|| crate::loot::roll(&self.survival.loot, &ctx, &mut rand::thread_rng()))
             .into_iter()
             .flatten()
@@ -145,7 +148,7 @@ impl PlayPlan {
                 Some(stack)
             })
             .collect();
-        let mut xp = if killer.is_some() && !barren {
+        let mut xp = if killer.is_some() && !barren && drops_on {
             m.xp(rand::random())
         } else {
             0
@@ -157,7 +160,7 @@ impl PlayPlan {
         for (slot, _) in mb::EQUIPMENT_SLOTS.iter().enumerate() {
             let Some(stack) = m.item(slot) else { continue };
             let mut chance = m.drop_chance(slot);
-            if chance == 0.0 || self.vanishes(&stack) {
+            if !drops_on || chance == 0.0 || self.vanishes(&stack) {
                 continue;
             }
             let preserve = chance > 1.0;
@@ -211,7 +214,7 @@ impl PlayPlan {
         // `Creeper.killedEntity`: заряженный крипер выбивает голову первого
         // убитого вида из `charged_creeper/*`, если включён `mob_drops`.
         if e.charged_creeper_kill
-            && self.vars.flag("mob_drops")
+            && drops_on
             && let Some(head) = mb::charged_creeper_head(m.species)
             && let Some(item) = self.item_id(head)
         {

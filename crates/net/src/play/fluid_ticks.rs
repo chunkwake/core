@@ -2,11 +2,41 @@
 
 use super::*;
 
+/// Сдвиг `y` на каждый вид жидкости: высоты мира сюда не достают.
+const KEY_STEP: i32 = 1 << 16;
+
+/// Место жидкости в очереди тиков. Ваниль ведёт записи по паре «клетка и вид»
+/// (`LevelChunkTicks`): `water` и `flowing_water` ждут раздельно.
+pub(super) fn fluid_key(p: [i32; 3], f: crate::fluids::Fluid) -> [i32; 3] {
+    let kind = i32::from(!f.source) + 2 * i32::from(f.kind == crate::fluids::Kind::Lava);
+    [p[0], p[1] + kind * KEY_STEP, p[2]]
+}
+
+/// Клетка по записи очереди.
+fn key_cell(k: [i32; 3]) -> [i32; 3] {
+    let half = KEY_STEP / 2;
+    [k[0], (k[1] + half).rem_euclid(KEY_STEP) - half, k[2]]
+}
+
 #[own_unit]
 impl PlayPlan {
+    /// Тик жидкости клетки, если она там есть.
+    pub(super) fn schedule_fluid(&self, p: [i32; 3], at: u64) {
+        let Some(f) = self
+            .block(p)
+            .and_then(|s| crate::fluids::state_fluid(&self.survival.placement, s))
+        else {
+            return;
+        };
+        self.sim()
+            .fluid_ticks
+            .lock()
+            .unwrap()
+            .schedule(fluid_key(p, f), at, false);
+    }
+
     /// Жидкости в `p` и вокруг: лава у воды застывает, остальные — тик через задержку.
     pub(super) fn wake_fluids(&self, p: [i32; 3]) {
-        use crate::fluids as fl;
         // Порядок очереди — как в ванили: сначала сам блок (`onPlace`), затем
         // соседи (`NeighborUpdater.UPDATE_ORDER`).
         for d in [6, 4, 5, 0, 1, 2, 3] {
@@ -15,37 +45,68 @@ impl PlayPlan {
             } else {
                 crate::redstone::step(p, d)
             };
-            let Some(s) = self.block(n) else { continue };
-            let pl = &self.survival.placement;
-            let Some(f) = fl::state_fluid(pl, s) else {
-                continue;
-            };
-            if f.kind == fl::Kind::Lava {
-                let at = |q: [i32; 3]| self.block(q).unwrap_or(AIR);
-                let c = fl::Ctx {
-                    pl,
-                    at: &at,
-                    water_sources: self.vars.flag("water_source_conversion"),
-                    lava_sources: self.lava_sources_form(),
-                    washed: &|s| self.is_kind(s, kinds::WASHED),
-                    own: None,
-                };
-                if let Some(b) = c.lava_meets(n) {
-                    if let Some(&id) = self.survival.block_defaults.get(b) {
-                        self.set_block(n, id);
-                        self.fizz(n);
-                    }
-                    continue;
-                }
-            }
-            let at = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed) + f.kind.delay();
-            self.sim()
-                .fluid_ticks
-                .lock()
-                .unwrap()
-                .schedule(n, at, false);
-            self.mark_work();
+            self.wake_fluid(n, if d == 6 { 6 } else { d ^ 1 });
         }
+    }
+
+    /// Низ `y` не выше поверхности жидкости клетки `p`
+    /// (`Entity.updateFluidHeightAndDoFluidPushing`).
+    pub(super) fn wades(&self, w: &WorldView<'_>, y: f64, p: [i32; 3]) -> bool {
+        use crate::fluids::state_fluid;
+        let pl = &self.survival.placement;
+        let at = |q: [i32; 3]| w.block(q).and_then(|s| state_fluid(pl, s));
+        let Some(f) = at(p) else { return false };
+        if y - f64::from(p[1]) < f64::from(f32::from(f.amount) / 9.0) {
+            return true;
+        }
+        at([p[0], p[1] + 1, p[2]]).is_some_and(|a| a.kind == f.kind)
+    }
+
+    /// Номер первой сущности, созданной в текущей фазе сущностей.
+    pub(super) fn newborn(&self) -> i32 {
+        match self.sim().newborn.load(Ordering::Relaxed) {
+            0 => i32::MAX,
+            id => id,
+        }
+    }
+
+    /// Жидкость одной клетки; `changed` — сторона изменившегося соседа, 6 —
+    /// сменился сам блок (`LiquidBlock.onPlace` и `neighborChanged`).
+    pub(super) fn wake_fluid(&self, n: [i32; 3], changed: usize) {
+        use crate::fluids as fl;
+        let Some(s) = self.block(n) else { return };
+        let pl = &self.survival.placement;
+        let Some(f) = fl::state_fluid(pl, s) else {
+            return;
+        };
+        if f.source && f.kind == fl::Kind::Water {
+            self.wake_bubbles(n, s, changed);
+        }
+        if f.kind == fl::Kind::Lava {
+            let at = |q: [i32; 3]| self.block(q).unwrap_or(AIR);
+            let c = fl::Ctx {
+                pl,
+                at: &at,
+                water_sources: self.vars.flag("water_source_conversion"),
+                lava_sources: self.lava_sources_form(),
+                washed: &|s| self.is_kind(s, kinds::WASHED),
+                own: None,
+            };
+            if let Some(b) = c.lava_meets(n) {
+                if let Some(&id) = self.survival.block_defaults.get(b) {
+                    self.set_block(n, id);
+                    self.fizz(n);
+                }
+                return;
+            }
+        }
+        let at = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed) + f.kind.delay();
+        self.sim()
+            .fluid_ticks
+            .lock()
+            .unwrap()
+            .schedule(fluid_key(n, f), at, false);
+        self.mark_work();
     }
 
     /// Ведро в руке (`BucketItem.use`): пустое черпает источник под взглядом,
@@ -369,6 +430,22 @@ impl PlayPlan {
         }
     }
 
+    /// `Level.setBlock` жидкости: соседние блоки узнают о смене. Воздух и сама
+    /// жидкость на неё не отзываются, поэтому посреди потока волны нет.
+    fn flow_into(&self, pos: [i32; 3], state: u32) {
+        let Some(old) = self.set_block(pos, state) else {
+            return;
+        };
+        let deaf = |d: usize| {
+            self.block(crate::redstone::step(pos, d)).is_none_or(|s| {
+                s == AIR || matches!(self.state_path(s), "water" | "lava" | "stone" | "dirt")
+            })
+        };
+        if old != state && !(0..6).all(deaf) {
+            self.wake(pos, old);
+        }
+    }
+
     pub(super) fn tick_fluids_in(&self, now: u64) {
         use crate::fluids as fl;
         if self.sim().fluid_ticks.lock().unwrap().is_empty() {
@@ -376,7 +453,15 @@ impl PlayPlan {
         }
         // Вне тикающих чанков тик откладывается, а не теряется.
         let due = self.take_ticking(&self.sim().fluid_ticks, now);
-        self.run_block_regions(due, move |p| {
+        self.run_block_regions(due, move |key| {
+            let p = key_cell(key);
+            // `ServerLevel.tickFluid`: вид сменился — запись устарела.
+            let now = self
+                .block(p)
+                .and_then(|s| fl::state_fluid(&self.survival.placement, s));
+            if now.is_none_or(|f| fluid_key(p, f) != key) {
+                return;
+            }
             let changes = {
                 let at = |q: [i32; 3]| self.block(q).unwrap_or(AIR);
                 fl::Ctx {
@@ -427,10 +512,10 @@ impl PlayPlan {
                                 pl.with_prop(s, "waterlogged", "true")
                             })
                         {
-                            self.set_block(pos, wet);
+                            self.flow_into(pos, wet);
                             continue;
                         }
-                        self.set_block(pos, replaced.unwrap_or_else(|| self.fluid_state(fluid)));
+                        self.flow_into(pos, replaced.unwrap_or_else(|| self.fluid_state(fluid)));
                     }
                     fl::Change::Solidify { pos, block } => {
                         if let Some(&id) = self.survival.block_defaults.get(block)

@@ -233,8 +233,8 @@ impl PlayPlan {
 
     /// `TripWireHookBlock.notifyNeighbors`: сам крюк и блок за ним.
     pub(super) fn notify_hook_neighbors(&self, pos: [i32; 3], facing: usize) {
-        self.redstone_update(&crate::redstone::around(pos));
-        self.redstone_update(&crate::redstone::around(crate::redstone::place(
+        self.wake_near(pos);
+        self.redstone_update(&crate::redstone::near(crate::redstone::place(
             pos, facing, 1,
         )));
     }
@@ -267,6 +267,21 @@ impl PlayPlan {
                 ],
                 event,
             );
+        }
+    }
+
+    /// Блок `old` в `pos` заменила команда (`affectNeighborsAfterRemoval`):
+    /// нить и крюк пересчитывают цепь, голова поршня ломает основание.
+    pub(super) fn block_replaced(&self, pos: [i32; 3], old: u32, state: u32) {
+        use chunkwake_world::{has_rare, rare};
+        if has_rare(old, rare::TRIPWIRE) && !has_rare(state, rare::TRIPWIRE) {
+            if let Some(on) = self.survival.placement.with_prop(old, "powered", "true") {
+                self.update_tripwire_source(pos, on);
+            }
+        } else if has_rare(old, rare::TRIPWIRE_HOOK) && !has_rare(state, rare::TRIPWIRE_HOOK) {
+            self.tripwire_hook_removed(old, pos);
+        } else if self.state_name(old) != self.state_name(state) {
+            self.piston_broken(pos, old);
         }
     }
 

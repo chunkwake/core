@@ -250,6 +250,8 @@ impl PlayPlan {
             fb.hurts = true;
             fb.hurt_per_block = per;
         }
+        // `BrushableBlock.tick`: `disableDrop`.
+        fb.cancel_drop = self.state_name(state).starts_with("minecraft:suspicious_");
         // Плагин видит сущность уже в событии, клиент — после него.
         self.sim().falling_blocks.lock().unwrap().insert(id, fb);
         if self.falling_change(id, pos, remains) {
@@ -257,7 +259,7 @@ impl PlayPlan {
             return false;
         }
         self.set_block(pos, remains);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         self.show_falling(id);
         true
     }
@@ -312,10 +314,14 @@ impl PlayPlan {
         let mut ends = Vec::new();
         let mut moves = Vec::new();
         let mut frogspawn = Vec::new();
+        let newborn = self.newborn();
         {
             let mut blocks = self.sim().falling_blocks.lock().unwrap();
             self.with_world(|w| {
                 for (&id, fb) in blocks.iter_mut() {
+                    if id >= newborn {
+                        continue;
+                    }
                     // Незагруженный чанк: сущность не тикает.
                     let c = cell_of(fb.pos);
                     if c[1] >= min_y && c[1] <= max_y && w.block(c).is_none() {
@@ -484,7 +490,7 @@ impl PlayPlan {
         if in_water && let Some(solid) = self.concrete_of(state) {
             self.form_block(cell, solid);
         }
-        self.redstone_update(&crate::redstone::around(cell));
+        self.wake_near(cell);
     }
 
     fn is_liquid(&self, s: u32) -> bool {

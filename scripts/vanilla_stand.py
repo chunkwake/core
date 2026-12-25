@@ -33,6 +33,7 @@ ROW = 8             # площадок в ряду
 BASE = (16, -60, 16)  # точка сценария внутри площадки: угол среднего чанка
 LOW_PRIORITY = 0x4000 if os.name == 'nt' else 0
 EPS = 1e-6
+RANDOM_TICKS = 400  # случайных тиков на секцию во втором проходе
 
 # Случайное, служебное или зависящее от номера запуска.
 SKIP_ENTITY = {'UUID', 'Paper.Origin', 'Paper.OriginWorld', 'Paper.SpawnReason', 'Bukkit.updateLevel',
@@ -263,13 +264,17 @@ class Server:
 
     def world(self):
         for path in ('world/dimensions/minecraft/overworld', 'world'):
-            if (self.work / path / 'region').is_dir():
+            if any((self.work / path / kind).is_dir() for kind in ('region', 'entities')):
                 return self.work / path
-        raise RuntimeError(f'{self.name}: нет каталога region')
+        raise RuntimeError(f'{self.name}: мир не найден')
 
     def snapshot(self):
-        self.packet('save-all flush')
+        reply = self.packet('save-all flush')
+        if 'aved the' not in reply:
+            raise RuntimeError(f'{self.name}: мир не сохранён: {reply}')
         if not hasattr(self, 'blocks'):
+            if not any(self.work.rglob('r.*.mca')):
+                return {}, {}  # Ничего ещё не менялось: сохранять было нечего.
             self.blocks, self.entities = (
                 kind(self.world() / name, ROW * 3, self.rows * 3) for kind, name in ((Blocks, 'region'), (Entities, 'entities')))
         return self.blocks.load(), self.entities.load()
@@ -372,6 +377,25 @@ def compare(vanilla, ours):
     return out
 
 
+def check(scenario, vanilla, ours, i):
+    x, y = area(vanilla, i), area(ours, i)
+    if scenario.get('no_entities'):
+        x, y = (*x[:3], []), (*y[:3], [])
+    noise = scenario.get('random', [])
+    # Случайные поля не должны решать, какая сущность какой соответствует.
+    for mobs in (x[3], y[3]):
+        mobs.sort(key=lambda e: (e['id'], e.get('Tags', []), json.dumps(e.get('Item'), sort_keys=True, default=str),
+                                 [round(v, 2) for v in e['Pos']] if 'Pos' not in noise else [],
+                                 *(e.get(k, 0) for k in ('Age', 'PickupDelay') if k not in noise)))
+    def steady(d):
+        if d[0] == 'блок':  # Случайное свойство блока, например `age` водоросли.
+            a, b = (re.sub(rf"\b({'|'.join(noise)})=\w+", '', str(v)) if noise else v for v in d[2:4])
+            return a != b
+        return d[0] != 'сущность' or not any(f' {k}' in d[1] for k in noise)
+
+    return [d for d in compare(x, y) if steady(d)]
+
+
 def load_scenarios(only):
     out = []
     for file in sorted(SCENARIOS.glob('*.json')):
@@ -442,7 +466,7 @@ def run(servers, scenarios, args):
         return list(pool.map(action, servers))
 
     both(Server.connect)
-    rules = ['random_tick_speed 0', 'spawn_mobs false', 'advance_time false', 'advance_weather false']
+    rules = ['random_tick_speed 0', 'spawn_mobs false', 'advance_time false', 'advance_weather false', 'mob_drops false']
     setup = ['tick freeze', 'tick rate 1000'] + [f'gamerule {r}' for r in rules] + ['time set noon', 'weather clear', 'kill @e']
     rows = (len(scenarios) - 1) // ROW + 1
     for server in servers:
@@ -459,12 +483,14 @@ def run(servers, scenarios, args):
             reply = server.packet(c)
             if 'nknown' in reply or 'ncorrect' in reply:
                 raise RuntimeError(f'{server.name}: {c} → {reply}')
-        last = f'execute if loaded {ROW * AREA - 8} 0 {rows * AREA - 8}'
+        # Чанк тикает, только когда загружены и все его соседи.
         end = time.monotonic() + 60
-        while 'passed' not in server.packet(last):
-            if time.monotonic() > end:
-                raise RuntimeError(f'{server.name}: площадки не загрузились')
-            time.sleep(0.05)
+        for x in range(min(len(scenarios), ROW) * AREA // 16):
+            for z in range(rows * AREA // 16):
+                while 'passed' not in server.packet(f'execute if loaded {x * 16} 0 {z * 16}'):
+                    if time.monotonic() > end:
+                        raise RuntimeError(f'{server.name}: чанк {x} {z} не загрузился')
+                    time.sleep(0.02)
 
     both(prepare)
 
@@ -481,8 +507,8 @@ def run(servers, scenarios, args):
 
     replies = {}
 
-    def issue(tick):
-        batch = commands(tick)
+    def issue(tick, late=False):
+        batch = [(i, c) for i, c in commands(tick) if bool(scenarios[i].get('final')) == late]
         a, b = both(lambda s: [s.packet(prefix(i, c)) for i, c in batch])
         for (i, c), x, y in zip(batch, a, b):
             if x != y:
@@ -490,7 +516,8 @@ def run(servers, scenarios, args):
             if re.search(r'<--\[HERE\]|Unknown|Invalid', x):
                 print(f"! {scenarios[i]['name']}: ваниль не приняла «{c}»: {x[:160]}")
 
-    length = [min(args.ticks or 10 ** 6, s.get('ticks', 40)) for s in scenarios]
+    # `final`: случайные тики, сравнивается только конец — его ждёт второй проход.
+    length = [0 if s.get('final') else min(args.ticks or 10 ** 6, s.get('ticks', 40)) for s in scenarios]
     first, form = {}, {}
     for tick in range(max(length) + 1):
         if tick:
@@ -498,10 +525,8 @@ def run(servers, scenarios, args):
         issue(tick)
         a, b = both(Server.snapshot)
         for i in range(len(scenarios)):
-            if tick <= length[i] and i not in first:
-                diff = compare(area(a, i), area(b, i))
-                noise = scenarios[i].get('random', [])
-                diff = [d for d in diff if d[0] != 'сущность' or not any(f' {k}' in d[1] for k in noise)]
+            if tick <= length[i] and i not in first and not scenarios[i].get('final'):
+                diff = check(scenarios[i], a, b, i)
                 rough = [d for d in diff if is_format(d[0], d[2], d[3])]
                 for d in rough:
                     form.setdefault(i, {}).setdefault((d[0], re.sub(r'^\S+#\d+ |^\(.*?\) ?|\[\d+\]', '', d[1])), (tick, *d))
@@ -510,6 +535,17 @@ def run(servers, scenarios, args):
                 diff = [d for d in diff if d not in rough]
                 if diff and (tick or args.zero):
                     first[i] = (tick, diff)
+    late = [i for i, s in enumerate(scenarios) if s.get('final')]
+    if late:
+        issue(0, True)
+        both(lambda s: s.packet(f'gamerule random_tick_speed {RANDOM_TICKS}'))
+        ticks = max(scenarios[i]['ticks'] for i in late)
+        for tick in range(1, ticks + 1):
+            both(Server.step)
+        a, b = both(Server.snapshot)
+        for i in late:
+            if diff := [d for d in check(scenarios[i], a, b, i) if not is_format(d[0], d[2], d[3])]:
+                first[i] = (ticks, diff)
     known, formats = 0, {}
     report = []
     for found in form.values():

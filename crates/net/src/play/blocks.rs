@@ -268,6 +268,7 @@ impl PlayPlan {
     /// огонь, листва соседей, кровать. Общая часть [`Self::set_block`] и
     /// [`Self::set_blocks`].
     pub(super) fn after_block_change(&self, [x, y, z]: [i32; 3], old: u32, state: u32) {
+        self.sim().edits.fetch_add(1, Ordering::Relaxed);
         // `CarvedPumpkinBlock.onPlace`: тыква/фонарь на блоках железа.
         let pumpkin = matches!(
             self.state_name(state),
@@ -295,6 +296,9 @@ impl PlayPlan {
             );
         } else if fire_old {
             self.sim().redstone_ticks.lock().unwrap().remove([x, y, z]);
+        }
+        if self.state_name(old) != self.state_name(state) {
+            self.track_ticker([x, y, z], old, state);
         }
         // `FrogspawnBlock.onPlace`: случайная задержка вылупления; если опора
         // уже не подходит, тик через 1 проверит и уберёт икру. Снятая икра
@@ -381,6 +385,26 @@ impl PlayPlan {
             })
         {
             self.pop_banner(banner);
+        }
+    }
+
+    /// Блок-сущности, чей порядок или срок тика ведёт сам мир.
+    fn track_ticker(&self, p: [i32; 3], old: u32, state: u32) {
+        let ticks = |s: u32| {
+            chunkwake_world::has_extra(s, chunkwake_world::extra::HOPPER)
+                || furnace_kind(self.state_name(s)).is_some()
+        };
+        if ticks(state) {
+            let mut order = self.sim().ticker_order.lock().unwrap();
+            order.0 += 1;
+            let next = order.0;
+            order.1.insert(p, next);
+        } else if ticks(old) {
+            self.sim().ticker_order.lock().unwrap().1.remove(&p);
+        }
+        if self.state_name(state) == "minecraft:daylight_detector" {
+            self.sim().daylight.lock().unwrap().insert(p);
+            self.mark_work();
         }
     }
 

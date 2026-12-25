@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// `PowderSnowBlock.FALLING_COLLISION_SHAPE`.
+const SNOW_CATCH: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 0.9f32 as f64, 1.0]];
+
 #[own_unit]
 impl PlayPlan {
     pub(in crate::play) fn tick_mobs(&self) {
@@ -299,9 +302,16 @@ impl PlayPlan {
         let fire_damage = self.vars.flag("fire_damage");
         let drowning_damage = self.vars.flag("drowning_damage");
         let freeze_damage = self.vars.flag("freeze_damage");
+        let wither_id = (difficulty > 0)
+            .then(|| self.survival.effects.get("minecraft:wither").copied())
+            .flatten();
         let jump_boost_id = self.survival.effects.get("minecraft:jump_boost").copied();
         let darkness_id = self.survival.effects.get("minecraft:darkness").copied();
-        let server_ticks = self.server_ticks.load(Ordering::Relaxed);
+        let fireproof_id = self
+            .survival
+            .effects
+            .get("minecraft:fire_resistance")
+            .copied();
         let min_y = self.min_y();
         let weather = self.vars.weather();
         let darken = self.sky_darken_now(dim, weather.rain, weather.thunder);
@@ -686,6 +696,7 @@ impl PlayPlan {
                 };
             // `EatBlockGoal.IS_EDIBLE` (`#edible_for_sheep`), вода и среда — таблицей.
             let cells = self.mob_cells();
+            let edits = self.sim().edits.load(Ordering::Relaxed);
             // Транспорт для наездников (`Ravager` + разбойник).
             // Карта строится, только если кто-то едет: обычно не едет никто.
             // `rideTick` пропускает обычный тик смерти. Сначала снимаем погибших.
@@ -1412,7 +1423,17 @@ impl PlayPlan {
                             let monster = species.is_monster();
                             // Замыкания мира — по два указателя, без аллокаций: они лишь
                             // держат ссылку на `WorldView` этой фазы.
-                            let shape = |c: [i32; 3]| self.shape_at(w.block(c), c);
+                            // `PowderSnowBlock.getCollisionShape`: упавшего с высоты
+                            // больше 2.5 блока снег подхватывает на 0.9.
+                            let diving = e.fall > 2.5;
+                            let shape = |c: [i32; 3]| {
+                                let state = w.block(c);
+                                if diving && self.surface(state).grip == mb::Grip::Snow {
+                                    SNOW_CATCH
+                                } else {
+                                    self.shape_at(state, c)
+                                }
+                            };
                             let water = |c: [i32; 3]| self.water_at(w.block(c));
                             let cell = |c: [i32; 3]| self.cell_at(w.block(c), c);
                             // `getWalkTargetValue` и `EatBlockGoal`: дёрн, трава и яркость.
@@ -1505,11 +1526,13 @@ impl PlayPlan {
                                     }),
                                 }
                             };
+                            let surface = |c: [i32; 3]| self.surface(w.block(c));
                             let world = mb::World {
                                 shape: &shape,
                                 water: &water,
                                 cell: Some(&cell),
                                 info: Some(&info),
+                                surface: Some(&surface),
                                 min_y,
                             };
                             if matches!(species, Species::Bat | Species::Parrot | Species::Bee)
@@ -2259,12 +2282,251 @@ impl PlayPlan {
                                     ));
                                 }
                             }
+                            // `Entity.baseTick` и `LivingEntity.baseTick`: огонь, удушье,
+                            // воздух, неуязвимость и эффекты идут до движения.
+                            let look = |m: &Mob| {
+                                use crate::environment as env;
+                                let (width, height) = m.size();
+                                let feet = m.pos[1].floor() as i32;
+                                // `Entity.updateFluidOnEyes`: `getEyeY() - 0.11111111F`.
+                                let eye = m.eye_height() - f64::from(0.111_111_11_f32);
+                                let mut v = env::probe(m.pos, width, height, eye, |p| {
+                                    if inside_ignored.get(&id).is_some_and(|c| c.contains(&p)) {
+                                        return 0;
+                                    }
+                                    let kind = self.environment_kind(w.block(p));
+                                    // Над поверхностью мелкой воды моб сухой.
+                                    if p[1] == feet
+                                        && kind & (env::WATER | env::LAVA) != 0
+                                        && !self.wades(w, m.pos[1], p)
+                                    {
+                                        return kind & !(env::WATER | env::LAVA);
+                                    }
+                                    kind
+                                });
+                                if v.submerged {
+                                    let y = m.pos[1] + eye;
+                                    let cell = [m.pos[0], y, m.pos[2]].map(|v| v.floor() as i32);
+                                    v.submerged = self.wades(w, y, cell);
+                                }
+                                v
+                            };
+                            let before = match e.seen {
+                                Some((at, seen, view)) if at == e.mob.pos && seen == edits => view,
+                                _ => look(&e.mob),
+                            };
+                            e.mob.wet = Some((before.water, before.lava));
+                            e.mob.deep = Some(
+                                (before.water || before.lava) && {
+                                    let p = e.mob.pos;
+                                    let y = p[1] + e.mob.float_threshold();
+                                    let r = e.mob.size().0 / 2.0 - 0.001;
+                                    let span =
+                                        |c: f64| (c - r).floor() as i32..=(c + r).floor() as i32;
+                                    span(p[0]).any(|x| {
+                                        span(p[2])
+                                            .any(|z| self.wades(w, y, [x, y.floor() as i32, z]))
+                                    })
+                                },
+                            );
+                            let old = e.environment;
+                            // `fireImmune` и `LivingEntity.hurtServer`: огонь не ранит
+                            // с Огнестойкостью.
+                            let burns = fire_damage
+                                && !e.mob.species.info().fire_immune
+                                && !e.mob.effects.iter().any(|x| Some(x.id) == fireproof_id);
+                            let inert = species.info().fire_immune;
+                            let dry_out = species == Species::Nautilus
+                                && nautilus_dry_out(&mut e.mob, before.water);
+                            let mut air = before;
+                            air.submerged &= !species.breathes_under_water();
+                            let pulse = e.environment.base(air, inert);
+                            let mut gasps = false;
+                            if species == Species::Nautilus {
+                                e.environment.air = e.mob.nautilus_air;
+                            } else if species.is_water_animal() {
+                                // `WaterAnimal.handleAirSupply`.
+                                e.environment.air = if before.water { 300 } else { old.air - 1 };
+                                if e.environment.air <= -20 {
+                                    e.environment.air = 0;
+                                    gasps = true;
+                                }
+                            }
+                            let in_wall = before.walls
+                                && !matches!(species, Species::Vex | Species::EnderDragon)
+                                && crate::environment::in_wall(
+                                    e.mob.pos,
+                                    e.mob.size().0,
+                                    e.mob.eye_height(),
+                                    |c| self.suffocating(w.block(c), c),
+                                );
+                            for (hit, amount, kind) in [
+                                (pulse.burn && burns, 1.0, "minecraft:on_fire"),
+                                (in_wall, 1.0, "minecraft:in_wall"),
+                                (
+                                    (pulse.drown || gasps) && drowning_damage,
+                                    2.0,
+                                    "minecraft:drown",
+                                ),
+                                (dry_out, 2.0, "minecraft:dry_out"),
+                            ]
+                            .into_iter()
+                            {
+                                if hit
+                                    && let Some(died) =
+                                        mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
+                                {
+                                    packets.push((
+                                        id,
+                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
+                                    ));
+                                    packets.push((
+                                        id,
+                                        play::mob_data(
+                                            self.ids.set_entity_data,
+                                            id,
+                                            e.mob.synced_health(),
+                                            None,
+                                            None,
+                                            None,
+                                        ),
+                                    ));
+                                    sounds.push((
+                                        e.mob.sound(if died { "death" } else { "hurt" }),
+                                        e.mob.pos,
+                                        e.mob.volume(),
+                                        e.mob.is_baby(),
+                                        sound_source(species),
+                                    ));
+                                    vibrations.push((e.mob.pos, "minecraft:entity_damage"));
+                                    if died {
+                                        vibrations.push((e.mob.pos, "minecraft:entity_die"));
+                                    }
+                                }
+                            }
+                            e.mob.invulnerable = e.mob.invulnerable.saturating_sub(1);
+                            // Зелья: регенерация лечит, яд и иссушение бьют раз в
+                            // `25 >> amp` / `40 >> amp` тиков (`LivingEntity.tickEffects`).
+                            let worn = e.mob.worn();
+                            crate::attributes::MobAttrs::refresh(
+                                &mut e.mob.attrs,
+                                worn,
+                                |item| self.survival.items.get(item as usize),
+                                &self.survival.enchanting,
+                            );
+                            let dead_before_fx = !e.mob.alive();
+                            let fx = e.mob.tick_effects(self.effect_kinds());
+                            let effect_meta = if !no_fx_fastpath()
+                                && e.mob.effects.is_empty()
+                                && e.effect_meta.0.is_empty()
+                            {
+                                // Быстрый путь: у моба нет эффектов и кэш пуст —
+                                // не создаём Vec каждый тик.
+                                e.effect_meta.clone()
+                            } else {
+                                self.effect_particles(&e.mob.effects)
+                            };
+                            if effect_meta != e.effect_meta {
+                                e.effect_meta = effect_meta;
+                                let (colors, ambient) = &e.effect_meta;
+                                if let Some(&particle) = self
+                                    .particle_types
+                                    .lock()
+                                    .unwrap()
+                                    .get("minecraft:entity_effect")
+                                {
+                                    packets.push((
+                                        id,
+                                        play::entity_meta(
+                                            self.ids.set_entity_data,
+                                            id,
+                                            &[
+                                                (
+                                                    10,
+                                                    play::Meta::Particles {
+                                                        particle,
+                                                        colors: colors.clone(),
+                                                    },
+                                                ),
+                                                (11, play::Meta::Bool(*ambient)),
+                                            ],
+                                        ),
+                                    ));
+                                }
+                            }
+                            if fx.heal > 0.0 && e.mob.alive() {
+                                e.mob.health = (e.mob.health + fx.heal).min(e.mob.max_health());
+                                packets.push((
+                                    id,
+                                    play::mob_data(
+                                        self.ids.set_entity_data,
+                                        id,
+                                        e.mob.synced_health(),
+                                        None,
+                                        None,
+                                        None,
+                                    ),
+                                ));
+                            }
+                            for (hit, amount, kind) in [
+                                // `PoisonMobEffect`: не добивает, пока здоровье > 1.
+                                (fx.poison && e.mob.health > 1.0, 1.0, "poison"),
+                                (fx.wither, 1.0, "minecraft:wither"),
+                            ]
+                            .into_iter()
+                            {
+                                if hit
+                                    && let Some(died) =
+                                        mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
+                                {
+                                    packets.push((
+                                        id,
+                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
+                                    ));
+                                    packets.push((
+                                        id,
+                                        play::mob_data(
+                                            self.ids.set_entity_data,
+                                            id,
+                                            e.mob.synced_health(),
+                                            None,
+                                            None,
+                                            None,
+                                        ),
+                                    ));
+                                    sounds.push((
+                                        e.mob.sound(if died { "death" } else { "hurt" }),
+                                        e.mob.pos,
+                                        e.mob.volume(),
+                                        e.mob.is_baby(),
+                                        sound_source(species),
+                                    ));
+                                    vibrations.push((e.mob.pos, "minecraft:entity_damage"));
+                                    if died {
+                                        vibrations.push((e.mob.pos, "minecraft:entity_die"));
+                                    }
+                                }
+                            }
+                            if e.mob.levitation.is_some() || e.mob.slow_falling {
+                                e.fall = 0.0;
+                            }
+                            if before.lava {
+                                e.fall *= 0.5;
+                            }
+                            if (before.water || before.lava) && species.pushed_by_fluid() {
+                                self.fluid_push(w, e.mob.pos, e.mob.size(), &mut e.mob.vel);
+                            }
                             let was_grounded = e.mob.on_ground;
+                            // Смерть от эффекта ваниль отсчитывает со следующего
+                            // тика: `tickDeath` в этом уже прошёл.
+                            let late_death = !dead_before_fx && !e.mob.alive();
+                            let moving = !e.mob.no_ai && !e.mob.no_physics;
                             let old_pos = e.mob.pos;
                             let old_y = e.mob.pos[1];
                             e.mob.on_fire = e.environment.burning > 0;
                             let prev_target = e.mob.target;
                             let removed = mb::tick(&mut e.mob, &world, &mut senses);
+                            e.mob.just_died |= late_death;
                             if species == Species::SulfurCube && e.mob.alive() && !e.mob.discard {
                                 mb::sulfur::shove_players(&mut e.mob, &player_pushes);
                                 mb::sulfur::touch_boxes(&mut e.mob, &touch_boxes);
@@ -2710,21 +2972,28 @@ impl PlayPlan {
                                 e.fall = 0.0;
                                 None
                             };
-                            let (width, height) = e.mob.size();
-                            let view = crate::environment::probe(
-                                e.mob.pos,
-                                width,
-                                height,
-                                // `Entity.updateFluidOnEyes`: `getEyeY() - 0.11111111F`.
-                                e.mob.eye_height() - f64::from(0.111_111_11_f32),
-                                |p| {
-                                    if inside_ignored.get(&id).is_some_and(|c| c.contains(&p)) {
-                                        0
-                                    } else {
-                                        self.environment_kind(w.block(p))
-                                    }
-                                },
-                            );
+                            // Стоящий моб видит то же, что до движения.
+                            let view = if e.mob.pos == old_pos {
+                                before
+                            } else {
+                                look(&e.mob)
+                            };
+                            // `LivingEntity.checkFallDamage`: упавшего в воду течение
+                            // подхватывает ещё до трения этого же тика.
+                            if moving && view.water && !before.water && species.pushed_by_fluid() {
+                                let mut flow = [0.0; 3];
+                                self.fluid_push(w, e.mob.pos, e.mob.size(), &mut flow);
+                                let drag = if was_grounded {
+                                    mb::GROUND_FRICTION
+                                } else {
+                                    mb::AIR_FRICTION
+                                };
+                                e.mob.vel[0] += flow[0] * drag;
+                                e.mob.vel[2] += flow[2] * drag;
+                            }
+                            e.seen =
+                                (inside_ignored.is_empty()).then_some((e.mob.pos, edits, view));
+                            e.trigger = view.trigger;
                             // Беда для `ConversionTracker`: глаза в воде, рыхлый снег.
                             e.mob.eye_in_water = view.submerged;
                             e.mob.in_powder_snow = view.powder_snow;
@@ -2748,6 +3017,13 @@ impl PlayPlan {
                                         species,
                                         fall,
                                         mb::safe_fall_distance(e.mob.safe_fall(), jump_boost),
+                                        self.surface(
+                                            w.block(
+                                                [e.mob.pos[0], e.mob.pos[1] - 0.2, e.mob.pos[2]]
+                                                    .map(|v| v.floor() as i32),
+                                            ),
+                                        )
+                                        .fall,
                                     )
                                 };
                                 if damage > 0.0
@@ -2782,7 +3058,6 @@ impl PlayPlan {
                                     }
                                 }
                             }
-                            let old = e.environment;
                             if monster && e.mob.alive() {
                                 // Сырая яркость у глаз: монстр на свету быстрее «скучает»
                                 // (`Monster.updateNoActionTime`), зомби горит на солнце.
@@ -3110,16 +3385,97 @@ impl PlayPlan {
                                     }
                                 }
                             }
-                            // Не подменяем eye_in_water: конверсия смотрит на настоящую воду.
-                            let dry_out = species == Species::Nautilus
-                                && nautilus_dry_out(&mut e.mob, view.water);
-                            let mut exposure = view;
-                            if species.is_nautilus() || species == Species::Drowned {
-                                exposure.submerged = false;
+                            // `applyEffectsFromBlocks` и мороз: после движения.
+                            let grounded_slime = e.mob.on_ground && e.mob.vel[1].abs() < 0.1;
+                            if (view.sticky || view.bubbles || grounded_slime)
+                                && mb::block_contact(&mut e.mob, &world)
+                            {
+                                e.fall = 0.0;
                             }
-                            let pulse = e.environment.step(exposure, server_ticks, false);
-                            if species == Species::Nautilus {
-                                e.environment.air = e.mob.nautilus_air;
+                            if view.trigger
+                                && e.mob.alive()
+                                && let Some(wither) = wither_id
+                                && !matches!(species, Species::Wither | Species::WitherSkeleton)
+                                && self.in_wither_rose(w, e.mob.pos, e.mob.size())
+                            {
+                                // `WitherRoseBlock.entityInside`: иссушение на 2 секунды.
+                                e.mob
+                                    .add_effect(crate::survival::Effect::plain(wither, 0, 40));
+                            }
+                            let mut touch = view;
+                            touch.magma &= e.mob.on_ground;
+                            if e.environment.burning > 0 && weather.rain {
+                                let cell = e.mob.eye().map(|v| v.floor() as i32);
+                                touch.rain = w.sky_light_at(cell) == Some(15)
+                                    && self.raining_in_view(w, cell);
+                            }
+                            let warm = view.powder_snow
+                                && (species.never_freezes()
+                                    || e.mob.equipment.iter().flatten().any(|s| {
+                                        self.item_name(s.item).starts_with("minecraft:leather_")
+                                    }));
+                            // Мёртвых блоки уже не трогают (`isAffectedByBlocks`).
+                            let pulse = if e.mob.alive() {
+                                e.environment.contact(
+                                    touch,
+                                    u64::from(e.mob.tick_count),
+                                    warm,
+                                    inert,
+                                )
+                            } else {
+                                Default::default()
+                            };
+                            let moved = [0, 2]
+                                .iter()
+                                .any(|&i| (e.mob.pos[i] - old_pos[i]).abs() >= f64::from(0.003f32))
+                                && !matches!(species, Species::Fox | Species::Bee);
+                            let frost = if species.hates_frost() { 5.0 } else { 1.0 };
+                            for (hit, amount, kind) in [
+                                (pulse.magma && burns, 1.0, "minecraft:hot_floor"),
+                                (pulse.cactus, 1.0, "minecraft:cactus"),
+                                (pulse.berries && moved, 1.0, "minecraft:sweet_berry_bush"),
+                                (
+                                    pulse.campfire > 0.0 && burns,
+                                    pulse.campfire,
+                                    "minecraft:campfire",
+                                ),
+                                (pulse.fire > 0.0 && burns, pulse.fire, "minecraft:in_fire"),
+                                (pulse.lava && burns, 4.0, "minecraft:lava"),
+                                (pulse.freeze && freeze_damage, frost, "minecraft:freeze"),
+                            ]
+                            .into_iter()
+                            {
+                                if hit
+                                    && let Some(died) =
+                                        mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
+                                {
+                                    packets.push((
+                                        id,
+                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
+                                    ));
+                                    packets.push((
+                                        id,
+                                        play::mob_data(
+                                            self.ids.set_entity_data,
+                                            id,
+                                            e.mob.synced_health(),
+                                            None,
+                                            None,
+                                            None,
+                                        ),
+                                    ));
+                                    sounds.push((
+                                        e.mob.sound(if died { "death" } else { "hurt" }),
+                                        e.mob.pos,
+                                        e.mob.volume(),
+                                        e.mob.is_baby(),
+                                        sound_source(species),
+                                    ));
+                                    vibrations.push((e.mob.pos, "minecraft:entity_damage"));
+                                    if died {
+                                        vibrations.push((e.mob.pos, "minecraft:entity_die"));
+                                    }
+                                }
                             }
                             if old.burning == 0 && e.environment.burning > 0
                                 || old.burning > 0 && e.environment.burning == 0
@@ -3152,133 +3508,6 @@ impl PlayPlan {
                                         e.environment.frozen as i32,
                                     ),
                                 ));
-                            }
-                            let moving = e.mob.vel.iter().any(|v| v.abs() > 0.003);
-                            // Зелья: регенерация лечит, яд и иссушение бьют раз в
-                            // `25 >> amp` / `40 >> amp` тиков (`LivingEntity.tickEffects`).
-                            let worn = e.mob.worn();
-                            crate::attributes::MobAttrs::refresh(
-                                &mut e.mob.attrs,
-                                worn,
-                                |item| self.survival.items.get(item as usize),
-                                &self.survival.enchanting,
-                            );
-                            let fx = e.mob.tick_effects(self.effect_kinds());
-                            let effect_meta = if !no_fx_fastpath()
-                                && e.mob.effects.is_empty()
-                                && e.effect_meta.0.is_empty()
-                            {
-                                // Быстрый путь: у моба нет эффектов и кэш пуст —
-                                // не создаём Vec каждый тик.
-                                e.effect_meta.clone()
-                            } else {
-                                self.effect_particles(&e.mob.effects)
-                            };
-                            if effect_meta != e.effect_meta {
-                                e.effect_meta = effect_meta;
-                                let (colors, ambient) = &e.effect_meta;
-                                if let Some(&particle) = self
-                                    .particle_types
-                                    .lock()
-                                    .unwrap()
-                                    .get("minecraft:entity_effect")
-                                {
-                                    packets.push((
-                                        id,
-                                        play::entity_meta(
-                                            self.ids.set_entity_data,
-                                            id,
-                                            &[
-                                                (
-                                                    10,
-                                                    play::Meta::Particles {
-                                                        particle,
-                                                        colors: colors.clone(),
-                                                    },
-                                                ),
-                                                (11, play::Meta::Bool(*ambient)),
-                                            ],
-                                        ),
-                                    ));
-                                }
-                            }
-                            if fx.heal > 0.0 && e.mob.alive() {
-                                e.mob.health = (e.mob.health + fx.heal).min(e.mob.max_health());
-                                packets.push((
-                                    id,
-                                    play::mob_data(
-                                        self.ids.set_entity_data,
-                                        id,
-                                        e.mob.synced_health(),
-                                        None,
-                                        None,
-                                        None,
-                                    ),
-                                ));
-                            }
-                            // `fireImmune` и `LivingEntity.hurtServer`: огонь не ранит
-                            // с Огнестойкостью.
-                            let burns = fire_damage
-                                && !e.mob.species.info().fire_immune
-                                && !self
-                                    .survival
-                                    .effects
-                                    .get("minecraft:fire_resistance")
-                                    .is_some_and(|id| e.mob.effects.iter().any(|x| x.id == *id));
-                            let in_wall = view.walls
-                                && !matches!(species, Species::Vex | Species::EnderDragon)
-                                && crate::environment::in_wall(
-                                    e.mob.pos,
-                                    width,
-                                    e.mob.eye_height(),
-                                    |c| self.suffocating(w.block(c), c),
-                                );
-                            for (hit, amount, kind) in [
-                                (in_wall, 1.0, "minecraft:in_wall"),
-                                (pulse.drown && drowning_damage, 2.0, "minecraft:drown"),
-                                (dry_out, 2.0, "minecraft:dry_out"),
-                                (pulse.freeze && freeze_damage, 1.0, "minecraft:freeze"),
-                                (pulse.lava && burns, 4.0, "minecraft:lava"),
-                                (pulse.burn && burns && !pulse.lava, 1.0, "minecraft:on_fire"),
-                                (pulse.cactus, 1.0, "minecraft:cactus"),
-                                (pulse.berries && moving, 1.0, "minecraft:sweet_berry_bush"),
-                                (pulse.magma && burns, 1.0, "minecraft:hot_floor"),
-                                (
-                                    pulse.campfire > 0.0 && burns,
-                                    pulse.campfire,
-                                    "minecraft:campfire",
-                                ),
-                            ]
-                            .into_iter()
-                            .chain([
-                                // `PoisonMobEffect`: не добивает, пока здоровье > 1.
-                                (fx.poison && e.mob.health > 1.0, 1.0, "poison"),
-                                (fx.wither, 1.0, "minecraft:wither"),
-                            ]) {
-                                if hit
-                                    && let Some(died) =
-                                        mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
-                                {
-                                    packets.push((
-                                        id,
-                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
-                                    ));
-                                    packets.push((
-                                        id,
-                                        play::mob_data(
-                                            self.ids.set_entity_data,
-                                            id,
-                                            e.mob.synced_health(),
-                                            None,
-                                            None,
-                                            None,
-                                        ),
-                                    ));
-                                    vibrations.push((e.mob.pos, "minecraft:entity_damage"));
-                                    if died {
-                                        vibrations.push((e.mob.pos, "minecraft:entity_die"));
-                                    }
-                                }
                             }
                             if let Some(target) = e.mob.strike.take() {
                                 let damage = if species == Species::IronGolem {
@@ -4224,29 +4453,6 @@ impl PlayPlan {
                     && self.active_dim() == crate::play::Dimension::End
                 {
                     self.dragon_killed();
-                }
-                // `EndCrystal`: смерть лечащего кристалла бьёт дракона на 10.
-                if e.mob.species == Species::EndCrystal {
-                    let mut mobs = self.sim().mobs.lock().unwrap();
-                    let dragon = mobs
-                        .values_mut()
-                        .filter(|d| {
-                            d.mob.species == Species::EnderDragon
-                                && d.mob.alive()
-                                && mb::dist2(d.mob.pos, e.mob.pos) <= 32.0 * 32.0
-                        })
-                        .min_by(|a, b| {
-                            mb::dist2(a.mob.pos, e.mob.pos)
-                                .total_cmp(&mb::dist2(b.mob.pos, e.mob.pos))
-                        });
-                    if let Some(d) = dragon {
-                        crate::mobs::hurt(
-                            &mut d.mob,
-                            10.0,
-                            crate::mobs::Source::at(e.mob.pos, None),
-                            0.0,
-                        );
-                    }
                 }
                 if let Some(&(_, count)) = splits.iter().find(|s| s.0 == id) {
                     self.slime_split(&e.mob, count);

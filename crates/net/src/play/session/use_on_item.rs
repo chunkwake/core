@@ -129,7 +129,7 @@ impl PlayPlan {
                     None,
                 )
             {
-                self.redstone_update(&crate::redstone::around(u.pos));
+                self.wake_near(u.pos);
                 if sess.login.spawn.game_mode != 1 {
                     if item == "minecraft:fire_charge" {
                         state.inv.consume_at(slot);

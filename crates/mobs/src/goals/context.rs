@@ -422,7 +422,10 @@ pub fn swim_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32) -> Option<[f64; 3]> {
 
 /// `isInFluidDeeperThan(WATER, getFluidJumpThreshold)`.
 pub fn deep_water(m: &Mob, w: &World) -> bool {
-    let threshold = if m.eye_height() < 0.4 { 0.0 } else { 0.4 };
+    if let Some(deep) = m.deep {
+        return deep;
+    }
+    let threshold = m.float_threshold();
     (w.water)([
         m.pos[0].floor() as i32,
         (m.pos[1] + threshold).floor() as i32,

@@ -403,7 +403,7 @@ impl PlayPlan {
             return false;
         };
         self.set_block(pos, filled);
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
         self.hub.send(
             None,
             play::level_event(self.ids.level_event, 1503, pos, 0, false),

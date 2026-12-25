@@ -181,7 +181,7 @@ impl PlayPlan {
     pub(super) fn fade_block(&self, pos: [i32; 3], new: u32) -> bool {
         let done = self.set_with_event(Event::BlockFade, pos, new, String::new);
         if done && !self.survival.placement.support.is_empty() {
-            self.redstone_update(&crate::redstone::around(pos));
+            self.wake_near(pos);
         }
         done
     }

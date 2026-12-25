@@ -527,9 +527,9 @@ impl PlayPlan {
         };
         let dir = crate::redstone::hook_reaches(facing);
         let back = crate::redstone::place(pos, crate::redstone::opposite(dir), 1);
-        self.redstone_update(&crate::redstone::around(back));
+        self.wake_near(back);
         // Сам стержень тоже меняет слабый выход — соседи читают его.
-        self.redstone_update(&crate::redstone::around(pos));
+        self.wake_near(pos);
     }
 
     /// Удар молнии в `pos`: если рядом (в радиусе 128) есть молниеотвод, он

@@ -25,6 +25,10 @@ pub struct Dropped {
     pub mob_pickup: bool,
     /// `Entity.isNoGravity`: висит, где оставили.
     pub no_gravity: bool,
+    /// `ItemEntity.health`: на нуле предмет сгорает.
+    pub health: i16,
+    /// `Entity.remainingFireTicks`.
+    pub fire: u32,
 }
 
 #[chunkwake_units::own_unit]
@@ -41,7 +45,16 @@ impl Dropped {
             target: None,
             mob_pickup: true,
             no_gravity: false,
+            health: HEALTH,
+            fire: 0,
         }
+    }
+
+    /// `ItemEntity.hurtServer`: здоровье целое, дробь урона теряется.
+    /// `true` — предмет уничтожен.
+    pub fn hurt(&mut self, amount: f32) -> bool {
+        self.health = (f32::from(self.health) - amount) as i16;
+        self.health <= 0
     }
 
     /// Поднимет ли сейчас моб.
@@ -70,6 +83,8 @@ pub const THROW_DELAY: Duration = Duration::from_millis(2000);
 pub const BLOCK_DELAY: Duration = Duration::from_millis(500);
 /// Предмет исчезает через 6000 тиков своего возраста (5 минут при 20 TPS).
 pub const LIFETIME_TICKS: u32 = 6000;
+/// Здоровье нового предмета.
+pub const HEALTH: i16 = 5;
 /// `INFINITE_LIFETIME`: возраст −32768 стоит, предмет не исчезает.
 pub const NO_AGE: u32 = -32768i32 as u32;
 /// Глаза игрока над ногами и высота выброса под ними.

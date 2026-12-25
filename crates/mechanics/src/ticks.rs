@@ -1,16 +1,21 @@
 //! Очередь отложенных тиков блоков (`LevelTicks`): по позиции — один срок,
 //! наступившие вынимаются по порядку сроков без прохода по всей очереди.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Отложенные тики одного чанка: позиция и срок.
-type Parked = Vec<([i32; 3], u64)>;
+type Parked = Vec<([i32; 3], Due)>;
+
+/// Срок и приоритет (`TickPriority`: меньше — раньше внутри тика).
+type Due = (u64, i8);
 
 #[derive(Default)]
 pub struct TickQueue {
     /// Срок тика по позиции — истина; в `by_time` могут остаться устаревшие записи.
-    at: HashMap<[i32; 3], u64>,
-    by_time: BTreeMap<u64, Vec<[i32; 3]>>,
+    at: HashMap<[i32; 3], Due>,
+    by_time: BTreeMap<Due, Vec<[i32; 3]>>,
+    /// Вынуты на этот тик, но ещё не прошли (`willTickThisTick`).
+    running: HashSet<[i32; 3]>,
     /// Наступившие тики чанков, которые сейчас не тикают (`LevelChunkTicks`
     /// выгруженного или нетикающего чанка у ванили): лежат по чанку и не
     /// перебираются каждый тик, а возвращаются целиком [`Self::unpark`].
@@ -34,12 +39,12 @@ impl TickQueue {
 
     /// Срок тика в `pos`.
     pub fn due(&self, pos: [i32; 3]) -> Option<u64> {
-        self.at.get(&pos).copied()
+        self.at.get(&pos).map(|d| d.0)
     }
 
     /// Все запланированные тики: `(позиция, абсолютный тик)`.
     pub fn iter(&self) -> impl Iterator<Item = ([i32; 3], u64)> + '_ {
-        self.at.iter().map(|(&pos, &at)| (pos, at))
+        self.at.iter().map(|(&pos, &(at, _))| (pos, at))
     }
 
     /// Снимает запланированный тик: блок сломали, воронку убрали. Устаревшая
@@ -52,18 +57,45 @@ impl TickQueue {
     pub fn schedule(&mut self, pos: [i32; 3], at: u64, replace: bool) {
         match self.at.get(&pos) {
             Some(_) if !replace => return,
-            Some(&old) if old == at => return,
+            Some(old) if old.0 == at => return,
             _ => {}
         }
-        self.at.insert(pos, at);
-        self.by_time.entry(at).or_default().push(pos);
+        self.put(pos, (at, 0));
+    }
+
+    /// Тик с приоритетом; уже стоящий остаётся (`LevelChunkTicks.schedule`).
+    pub fn schedule_as(&mut self, pos: [i32; 3], at: u64, priority: i8) {
+        if !self.at.contains_key(&pos) {
+            self.put(pos, (at, priority));
+        }
+    }
+
+    fn put(&mut self, pos: [i32; 3], due: Due) {
+        self.at.insert(pos, due);
+        self.by_time.entry(due).or_default().push(pos);
+    }
+
+    /// Начать тик: `due` ещё предстоит выполнить.
+    pub fn begin(&mut self, due: &[[i32; 3]]) {
+        self.running.clear();
+        self.running.extend(due);
+    }
+
+    /// Тик в `pos` начал выполняться.
+    pub fn ran(&mut self, pos: [i32; 3]) {
+        self.running.remove(&pos);
+    }
+
+    /// `LevelTicks.willTickThisTick`.
+    pub fn will_tick(&self, pos: [i32; 3]) -> bool {
+        self.running.contains(&pos)
     }
 
     /// Наступившие к `now` тики: по сроку, внутри срока — в порядке постановки.
     pub fn take_due(&mut self, now: u64) -> Vec<[i32; 3]> {
         let mut due = Vec::new();
         while let Some(entry) = self.by_time.first_entry() {
-            if *entry.key() > now {
+            if entry.key().0 > now {
                 break;
             }
             let (t, list) = entry.remove_entry();
@@ -88,7 +120,7 @@ impl TickQueue {
     ) -> Vec<[i32; 3]> {
         let mut due = Vec::new();
         while let Some(entry) = self.by_time.first_entry() {
-            if *entry.key() > now {
+            if entry.key().0 > now {
                 break;
             }
             let (t, list) = entry.remove_entry();

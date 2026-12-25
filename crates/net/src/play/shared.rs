@@ -425,6 +425,9 @@ impl PlayPlan {
         if let Some(a) = sim.arrows.lock().unwrap().get(&id) {
             return u8::from(a.on_fire()) * ON_FIRE;
         }
+        if let Some(d) = sim.dropped.lock().unwrap().get(&id) {
+            return u8::from(d.fire > 0) * ON_FIRE;
+        }
         0
     }
 
@@ -731,6 +734,9 @@ impl PlayPlan {
             }
             out.push((chunk_of(t.pos), c));
         }
+        for (&id, cloud) in self.sim().clouds.lock().unwrap().iter() {
+            out.push((chunk_of(cloud.pos), self.cloud_nbt(id, cloud)));
+        }
         for (&id, f) in self.sim().falling_blocks.lock().unwrap().iter() {
             let uuid = entity_uuid(id);
             let mut c = entity_head("minecraft:falling_block", uuid, f.pos, f.vel, (0.0, 0.0));
@@ -806,7 +812,11 @@ impl PlayPlan {
     pub(super) fn dropped_nbt(&self, id: i32, d: &crate::items::Dropped) -> Option<Compound> {
         let item = crate::stack_nbt::to_nbt(d.stack, self.item_name(d.stack.item))?;
         let mut c = entity_head("minecraft:item", entity_uuid(id), d.pos, d.vel, (0.0, 0.0));
-        c.insert("Health".into(), Tag::Short(5));
+        c.insert("Health".into(), Tag::Short(d.health));
+        c.insert(
+            "Fire".into(),
+            Tag::Short(d.fire.min(i16::MAX as u32) as i16),
+        );
         c.insert(
             "Age".into(),
             Tag::Short((d.age as i32).clamp(-32768, 6000) as i16),
@@ -886,6 +896,9 @@ impl PlayPlan {
         if let Some((power, _)) = a.blast {
             c.insert("ExplosionPower".into(), Tag::Byte(power as i8));
         }
+        if a.accelerates() {
+            c.insert("acceleration_power".into(), Tag::Double(a.acceleration()));
+        }
     }
 
     /// Обратное к [`Self::loose_nbt`]: `false` — вид не отсюда.
@@ -918,6 +931,8 @@ impl PlayPlan {
                 if let Some(d) = self.sim().dropped.lock().unwrap().get_mut(&id) {
                     d.age = num("Age").unwrap_or(0) as i32 as u32;
                     d.pickup_delay = num("PickupDelay").unwrap_or(0).max(0) as u32;
+                    d.health = num("Health").map_or(items::HEALTH, |v| v as i16);
+                    d.fire = num("Fire").unwrap_or(0).max(0) as u32;
                     d.owner = entities::nbt_uuid(c.get("Thrower")).map(|u| u.as_u128());
                     d.target = entities::nbt_uuid(c.get("Owner")).map(|u| u.as_u128());
                 }
@@ -972,6 +987,7 @@ impl PlayPlan {
                 id
             }
             "minecraft:falling_block" => self.summon_falling_block(pos, Some(c))?,
+            "minecraft:area_effect_cloud" => self.summon_cloud(pos, Some(c))?,
             _ => match self.build_shot(kind, pos, vel, Some(c)) {
                 Some(mut a) => {
                     a.has_been_shot = num("HasBeenShot") == Some(1);

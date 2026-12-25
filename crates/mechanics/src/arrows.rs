@@ -143,10 +143,67 @@ pub struct Arrow {
     pub rot: Option<(f32, f32)>,
     /// Мощность и огонь взрыва, заданные плагином (`Explosive`); `None` — свои у вида.
     pub blast: Option<(f32, bool)>,
+    /// `AbstractHurtingProjectile.accelerationPower` из NBT; `None` — свой у
+    /// вида: 0.1, у брошенного ветра 0.
+    pub accel: Option<f64>,
 }
+
+/// `AbstractHurtingProjectile.INITAL_ACCELERATION_POWER`.
+pub const ACCEL: f64 = 0.1;
 
 #[chunkwake_units::own_unit]
 impl Arrow {
+    /// Шар или заряд ветра: `AbstractHurtingProjectile`.
+    /// Заряд со своим `onHit`: бьёт и толкает не как стрела.
+    pub fn special(&self) -> bool {
+        matches!(
+            self.thrown_kind,
+            Some(
+                ThrownKind::SmallFireball
+                    | ThrownKind::LargeFireball
+                    | ThrownKind::DragonFireball
+                    | ThrownKind::WindCharge
+                    | ThrownKind::ShulkerBullet
+            )
+        )
+    }
+
+    pub fn accelerates(&self) -> bool {
+        matches!(
+            self.thrown_kind,
+            Some(
+                ThrownKind::SmallFireball
+                    | ThrownKind::LargeFireball
+                    | ThrownKind::DragonFireball
+                    | ThrownKind::WindCharge
+            )
+        )
+    }
+
+    pub fn acceleration(&self) -> f64 {
+        let wind = self.thrown_kind == Some(ThrownKind::WindCharge);
+        self.accel.unwrap_or(if wind { 0.0 } else { ACCEL })
+    }
+
+    /// `AbstractHurtingProjectile.applyInertia`: разгон вдоль полёта и трение
+    /// 0.95 (в воде 0.8). Идёт до движения. Ветер сам не разгоняется
+    /// (`accelerationPower = 0`) и не тормозит.
+    fn apply_inertia(&mut self, liquid: bool) {
+        let wind = self.thrown_kind == Some(ThrownKind::WindCharge);
+        let inertia = match (wind, liquid) {
+            (true, _) => 1.0,
+            (_, true) => f64::from(0.8f32),
+            _ => f64::from(0.95f32),
+        };
+        let l = len(self.vel);
+        let push = if l < 1.0e-5 {
+            0.0
+        } else {
+            self.acceleration() / l
+        };
+        self.vel = self.vel.map(|v| (v + v * push) * inertia);
+    }
+
     /// Тип сущности для `@e[type=…]` и `/summon` (`Projectile.getType`).
     /// У зельевой стрелы своего вида нет: это `minecraft:arrow` с зельем.
     pub fn entity_name(&self) -> &'static str {
@@ -240,6 +297,7 @@ impl Arrow {
             move_axis: 1,
             arrow_effect: None,
             blast: None,
+            accel: None,
             rot: None,
             owner_block: None,
             has_been_shot: false,
@@ -533,6 +591,9 @@ pub fn step_frames(
         }
         return Vec::new();
     }
+    if a.accelerates() {
+        a.apply_inertia(water(a.pos.map(|c| c.floor() as i32)));
+    }
     if a.firework && a.life >= FIREWORK_FUSE && a.lifetime == 0 {
         return vec![Hit::Pop];
     }
@@ -776,19 +837,8 @@ pub fn step_frames(
         return hits;
     }
     let liquid = water(a.pos.map(|c| c.floor() as i32));
-    if matches!(
-        a.thrown_kind,
-        Some(ThrownKind::SmallFireball | ThrownKind::LargeFireball | ThrownKind::DragonFireball)
-    ) {
-        // `AbstractHurtingProjectile.applyInertia`: разгон к текущему
-        // направлению (0.1) и трение 0.95 (в воде 0.8).
-        let l = len(a.vel).max(1e-9);
-        let inertia = if liquid { 0.8 } else { 0.95 };
-        a.vel = a.vel.map(|v| (v + v / l * 0.1) * inertia);
-        return hits;
-    }
-    if a.thrown_kind == Some(ThrownKind::WindCharge) {
-        // `AbstractWindCharge`: `accelerationPower = 0`, инерция 1.0.
+    if a.accelerates() {
+        // Разгон и трение — в начале тика (`apply_inertia`).
         return hits;
     }
     if a.thrown_kind == Some(ThrownKind::ShulkerBullet) && guided {

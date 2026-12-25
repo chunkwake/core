@@ -664,6 +664,17 @@ pub struct Mob {
     pub effect_speed: f64,
     /// Штраф урона от `Weakness`.
     pub effect_weakness: f32,
+    /// Уровень `Levitation` и `Slow Falling` (пересчитываются в тике).
+    pub levitation: Option<u8>,
+    pub slow_falling: bool,
+    /// `Entity.stuckSpeedMultiplier`: вязкий блок замедлит следующий шаг.
+    pub stuck: [f64; 3],
+    /// Умер в этом тике: `deathTime` пойдёт со следующего.
+    pub just_died: bool,
+    /// Рамка в воде и в лаве на начало тика; `None` — смотреть клетку ног.
+    pub wet: Option<(bool, bool)>,
+    /// Жидкость глубже `getFluidJumpThreshold`: пора всплывать.
+    pub deep: Option<bool>,
     /// Крипер: `swell`, `swellDir`, `maxSwell`, `explosionRadius`, заряжен, подожжён.
     pub swell: i32,
     pub swell_dir: i32,
@@ -1111,6 +1122,12 @@ impl Mob {
             drop_chances: [DEFAULT_DROP_CHANCE; 6],
             effect_speed: 1.0,
             effect_weakness: 0.0,
+            levitation: None,
+            slow_falling: false,
+            stuck: [0.0; 3],
+            just_died: false,
+            wet: None,
+            deep: None,
             swell: 0,
             swell_dir: -1,
             max_swell: 30,
@@ -1274,6 +1291,11 @@ impl Mob {
     /// `Phantom.getDefaultDimensions`: `EntityDimensions.scale(1 + 0.15 × size)`.
     pub(super) fn phantom_scale(&self) -> f64 {
         1.0 + 0.15 * f64::from(self.phantom_size)
+    }
+
+    /// `Entity.getFluidJumpThreshold`.
+    pub fn float_threshold(&self) -> f64 {
+        if self.eye_height() < 0.4 { 0.0 } else { 0.4 }
     }
 
     /// Высота глаз над ногами с учётом детёныша.
@@ -1769,6 +1791,10 @@ impl Mob {
         if !gone.is_empty() {
             self.effects.retain(|e| e.duration != 0);
         }
+        // `AbsorptionMobEffect.applyEffectTick`: без жёлтых сердец эффекта нет.
+        if kinds.absorption.is_some() && self.absorption <= 0.0 {
+            self.effects.retain(|e| Some(e.id) != kinds.absorption);
+        }
         match std::mem::take(&mut self.effect_veto) {
             0 => {}
             veto => {
@@ -1783,7 +1809,13 @@ impl Mob {
         // `Weakness` — `add_value` −4 за уровень, `Strength` — +3.
         let mut factor = 1.0;
         let mut weak = 0.0f32;
+        self.levitation = None;
+        self.slow_falling = false;
         for e in &self.effects {
+            if kinds.levitation == Some(e.id) {
+                self.levitation = Some(e.amplifier);
+            }
+            self.slow_falling |= kinds.slow_falling == Some(e.id);
             let level = f64::from(e.amplifier) + 1.0;
             if kinds.speed == Some(e.id) {
                 factor += 0.2 * level;

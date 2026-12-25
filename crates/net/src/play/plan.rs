@@ -103,6 +103,8 @@ pub struct PlayPlan {
     /// Среда, вода и еда овцы по номеру состояния (`kinds::MobCell`): тик мобов
     /// спрашивает их тысячи раз за тик.
     pub(super) mob_cells: std::sync::OnceLock<Vec<kinds::MobCell>>,
+    /// Трение, отскок и вязкость по номеру состояния (`kinds::surfaces`).
+    pub(super) surfaces: std::sync::OnceLock<Vec<crate::mobs::Surface>>,
     /// Состояние блока → имя (`minecraft:stone`), для событий плагинов.
     pub(super) block_names: Arc<Vec<Arc<str>>>,
     /// ID `brigadier:string` в `command_argument_type`.
@@ -166,6 +168,8 @@ pub struct PlayPlan {
     pub(super) using: Mutex<FastMap<Uuid, (usize, i64)>>,
     /// Тики сервера (для редстоуна).
     pub(super) server_ticks: std::sync::atomic::AtomicU64,
+    /// Поток тика сейчас внутри тика мира.
+    pub(super) ticking: std::sync::atomic::AtomicBool,
     pub(super) players_source: std::sync::OnceLock<Arc<dyn PlayerSource>>,
     /// Карты (`data/minecraft/maps`), загруженные и созданные.
     pub(super) maps: Mutex<maps::MapStore>,
@@ -439,6 +443,9 @@ impl PlayPlan {
             slowness: survival.effects.get("minecraft:slowness").copied(),
             weakness: survival.effects.get("minecraft:weakness").copied(),
             strength: survival.effects.get("minecraft:strength").copied(),
+            levitation: survival.effects.get("minecraft:levitation").copied(),
+            slow_falling: survival.effects.get("minecraft:slow_falling").copied(),
+            absorption: survival.effects.get("minecraft:absorption").copied(),
         };
         let sponge = survival
             .item_ids
@@ -718,6 +725,7 @@ impl PlayPlan {
             travelled: AtomicBool::new(false),
             state_kinds: std::sync::OnceLock::new(),
             mob_cells: std::sync::OnceLock::new(),
+            surfaces: std::sync::OnceLock::new(),
             block_names,
             parsers,
             survival,
@@ -731,6 +739,7 @@ impl PlayPlan {
             next_merchant: std::sync::atomic::AtomicI32::new(-1000),
             using: Mutex::new(FastMap::default()),
             server_ticks: std::sync::atomic::AtomicU64::new(0),
+            ticking: std::sync::atomic::AtomicBool::new(false),
             portal_cooldown: Mutex::new(FastMap::default()),
             item_use_cooldown: Mutex::new(FastMap::default()),
             portal_time: Mutex::new(FastMap::default()),
