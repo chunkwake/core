@@ -284,14 +284,8 @@ impl PlayPlan {
                 _ => {}
             }
         }
-        let c = [
-            f64::from(pos[0]) + 0.5,
-            f64::from(pos[1]) + 0.25,
-            f64::from(pos[2]) + 0.5,
-        ];
         for st in drops {
-            let vel = items::pop_velocity(rand::random(), rand::random());
-            self.drop_item(c, vel, st, items::BLOCK_DELAY);
+            self.pop_resource(pos, st);
         }
         self.block_sound(None, sound, pos, 1.0, 0.8 + rand::random::<f32>() * 0.4);
         self.set_block(pos, new);

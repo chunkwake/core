@@ -238,6 +238,29 @@ impl PlayPlan {
         self.drain_force_queue();
         self.tick_game_tests();
         lap(PH_REFRESH, watch);
+        // Порядок `ServerLevel.tick`: функции по расписанию, отложенные тики
+        // блоков и жидкостей, чанки (появление мобов, случайные тики),
+        // события блоков, сущности, блок-сущности. От него зависят задержки
+        // схем: поршень толкает в свой тик, а доезжает после сущностей.
+        let sim = self.sim();
+        sim.handling_tick.store(true, Ordering::Relaxed);
+        self.tick_scheduled_functions();
+        {
+            let _edit = self.world_edit.lock().unwrap();
+            self.tick_blocks(watch);
+        }
+        self.tick_natural_spawn();
+        self.tick_phantom_spawner();
+        lap(PH_ANIMALS, watch);
+        self.tick_random_blocks();
+        self.tick_precipitation();
+        lap(PH_RANDOM, watch);
+        {
+            let _edit = self.world_edit.lock().unwrap();
+            self.run_block_events();
+        }
+        lap(PH_PISTONS, watch);
+        sim.handling_tick.store(false, Ordering::Relaxed);
         self.tick_items();
         lap(PH_ITEMS, watch);
         self.tick_arrows();
@@ -245,6 +268,7 @@ impl PlayPlan {
         lap(PH_ARROWS, watch);
         self.tick_area_clouds();
         self.tick_tnt();
+        self.tick_armor_stands();
         self.tick_falling_blocks();
         self.tick_lightning();
         self.drain_knockbacks();
@@ -266,11 +290,18 @@ impl PlayPlan {
         self.tick_bells();
         lap(PH_MOBS, watch);
         self.tick_animals();
-        self.tick_natural_spawn();
-        self.tick_phantom_spawner();
         lap(PH_ANIMALS, watch);
         self.tick_orbs();
         lap(PH_ORBS, watch);
+        {
+            let _edit = self.world_edit.lock().unwrap();
+            self.scan_steps();
+            lap(PH_PLATES, watch);
+            self.finish_moves(self.server_ticks.load(Ordering::Relaxed));
+            lap(PH_PISTONS, watch);
+            self.tick_hoppers();
+            lap(PH_HOPPERS, watch);
+        }
         self.tick_furnaces();
         lap(PH_FURNACES, watch);
         self.tick_brewing();
@@ -284,18 +315,10 @@ impl PlayPlan {
         self.tick_dragons();
         self.tick_shriekers();
         self.tick_bosses();
-        self.tick_scheduled_functions();
         self.tick_vibrations();
         lap(PH_WORLD, watch);
-        self.tick_random_blocks();
-        self.tick_precipitation();
-        lap(PH_RANDOM, watch);
         self.publish_tracked();
         lap(PH_TRACKING, watch);
-        {
-            let _edit = self.world_edit.lock().unwrap();
-            self.tick_redstone(watch);
-        }
     }
 
     /// Медленный тик: фазы и размеры карт, без замка профиля.

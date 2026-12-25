@@ -291,6 +291,9 @@ impl PlayPlan {
                 None => Some(false),
             }
         };
+        // `FlatLevelSource.spawnOriginalMobs` пуст: в плоском мире начальных
+        // мобов нет.
+        let skip = skip.map(|s| s || self.terrain().is_none());
         let Some(skip) = skip else { return };
         if skip {
             // Кастомный генератор запретил начальных мобов

@@ -313,6 +313,15 @@ impl PlayPlan {
             self.sim().redstone_ticks.lock().unwrap().remove([x, y, z]);
             self.mark_work();
         }
+        // `LeavesBlock.updateShape` нового блока; сменившей расстояние листве
+        // свой тик не нужен.
+        if self.is_kind(state, kinds::LEAVES) && !self.is_kind(old, kinds::LEAVES) {
+            self.schedule([x, y, z], 1);
+        }
+        // `ScaffoldingBlock.onPlace`.
+        if self.is_kind(state, kinds::SCAFFOLD) {
+            self.schedule([x, y, z], 1);
+        }
         for (d, n) in neighbours.iter().enumerate() {
             let Some(n) = *n else { continue };
             let next = crate::redstone::step([x, y, z], d);
@@ -321,6 +330,9 @@ impl PlayPlan {
             }
             if self.is_kind(n, kinds::LEAVES) {
                 self.leaves_shape(next, n, state);
+            }
+            if self.is_kind(n, kinds::SCAFFOLD) {
+                self.schedule(next, 1);
             }
             // `FrogspawnBlock.updateShape`: соседняя икра проверяет опору
             // в ближайшем тике и ломается, если воды больше нет.
@@ -625,14 +637,12 @@ impl PlayPlan {
                 false,
             ),
         );
-        let center = [p[0] as f64 + 0.5, p[1] as f64 + 0.25, p[2] as f64 + 0.5];
         let mut loot = self.block_loot(s, None, be.as_ref().map(|b| &b.nbt));
         if let Some(source) = source {
             loot = self.break_block_block_event(p, source, loot);
         }
         for st in loot.into_iter().filter(|_| drops) {
-            let vel = items::pop_velocity(rand::random(), rand::random());
-            self.drop_item(center, vel, st, items::BLOCK_DELAY);
+            self.pop_resource(p, st);
         }
     }
 

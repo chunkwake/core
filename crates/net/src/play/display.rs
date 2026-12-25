@@ -675,20 +675,7 @@ impl PlayPlan {
             }
             "minecraft:block_display" => {
                 let state = d.block as u32;
-                let mut block = Compound::new();
-                block.insert(
-                    "Name".into(),
-                    Tag::String(self.state_name(state).to_owned()),
-                );
-                let props = self.survival.placement.props(state);
-                if !props.is_empty() {
-                    let props = props
-                        .iter()
-                        .map(|(k, v)| (k.to_string(), Tag::String(v.to_string())))
-                        .collect();
-                    block.insert("Properties".into(), Tag::Compound(props));
-                }
-                put("block_state", Tag::Compound(block));
+                put("block_state", self.state_to_nbt(state));
             }
             _ => {
                 put("text", crate::stack_nbt::json_to_tag(&d.text));
@@ -786,22 +773,7 @@ impl PlayPlan {
                     .unwrap_or(0) as u8;
             }
             "minecraft:block_display" => {
-                let state = c
-                    .get("block_state")
-                    .and_then(Tag::as_compound)
-                    .and_then(|b| {
-                        let name = b.get("Name").and_then(Tag::as_str)?;
-                        let mut state = self.parse_state(name)?;
-                        if let Some(Tag::Compound(props)) = b.get("Properties") {
-                            for (k, v) in props {
-                                state = v
-                                    .as_str()
-                                    .and_then(|v| self.survival.placement.with_prop(state, k, v))
-                                    .unwrap_or(state);
-                            }
-                        }
-                        Some(state)
-                    });
+                let state = c.get("block_state").and_then(|b| self.state_from_nbt(b));
                 d.block = state.or_else(|| self.parse_state("air")).unwrap_or(0) as i32;
             }
             _ => {

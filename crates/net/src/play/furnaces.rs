@@ -35,6 +35,14 @@ impl PlayPlan {
                 if let Some(Tag::Float(x)) = be.nbt.get("chunkwake:experience") {
                     fur.xp = *x;
                 }
+                if let Some(Tag::Compound(used)) = be.nbt.get("RecipesUsed") {
+                    for (id, count) in used {
+                        if let (Some(index), Some(n)) = (self.cook_index(id), count.as_i64()) {
+                            fur.used.insert(index, n.max(0) as u32);
+                        }
+                    }
+                }
+                // Прежний свой формат.
                 if let Some(Tag::List(list)) = be.nbt.get("chunkwake:recipes_used") {
                     for entry in list {
                         let Tag::Compound(entry) = entry else {
@@ -66,6 +74,16 @@ impl PlayPlan {
                 });
         }
         self.sim().furnaces.lock().unwrap().get_mut(&pos).map(f)
+    }
+
+    /// Блок-сущность печи заменили снаружи (`/setblock`, `/data`): прочитать
+    /// заново, сохранив тех, кто смотрит в окно, и поставить в тик.
+    pub(super) fn reload_furnace(&self, pos: [i32; 3]) {
+        let old = self.sim().furnaces.lock().unwrap().remove(&pos);
+        self.with_furnace(pos, |e| {
+            e.viewers = old.map(|e| e.viewers).unwrap_or_default();
+        });
+        self.mark_work();
     }
 
     /// Рецепты, топливо и остатки для печи вида `kind`.
@@ -145,8 +163,47 @@ impl PlayPlan {
     }
 
     /// Записывает печь в блок-сущность (`saveAdditional`).
+    /// Записывает в блок-сущность живое состояние печи или костра в `pos`:
+    /// между событиями счётчики готовки меняются только в памяти.
+    pub(super) fn store_cooking(&self, pos: [i32; 3]) {
+        let furnace = self
+            .sim()
+            .furnaces
+            .lock()
+            .unwrap()
+            .get(&pos)
+            .map(|e| e.f.clone());
+        if let Some(f) = furnace {
+            self.save_furnace(pos, &f);
+        }
+        let campfire = self.sim().campfires.lock().unwrap().get(&pos).cloned();
+        if let Some(c) = campfire
+            && self.campfire_block(pos)
+        {
+            self.save_campfire(pos, &c, false);
+        }
+    }
+
+    /// То же для всех печей и костров измерения — перед записью чанков.
+    pub(super) fn store_all_cooking(&self) {
+        let mut at: Vec<[i32; 3]> = self
+            .sim()
+            .furnaces
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect();
+        at.extend(self.sim().campfires.lock().unwrap().keys().copied());
+        for pos in at {
+            self.store_cooking(pos);
+        }
+    }
+
     pub(super) fn save_furnace(&self, pos: [i32; 3], f: &Furnace) {
-        let mut nbt = Compound::new();
+        // Имя, замок и данные плагинов остаются как были.
+        let mut nbt = self.block_entity(pos).map(|be| be.nbt).unwrap_or_default();
+        nbt.remove("chunkwake:experience");
         nbt.insert("Items".into(), Tag::List(self.items_nbt(&f.slots)));
         nbt.insert("cooking_time_spent".into(), Tag::Short(f.cook as i16));
         nbt.insert("cooking_total_time".into(), Tag::Short(f.cook_total as i16));
@@ -159,18 +216,12 @@ impl PlayPlan {
         if f.xp > 0.0 {
             nbt.insert("chunkwake:experience".into(), Tag::Float(f.xp));
         }
-        let used: Vec<Tag> = f
+        let used: Compound = f
             .used
             .iter()
-            .filter_map(|(&index, &count)| {
-                let id = self.cook_id(index)?;
-                let mut entry = Compound::new();
-                entry.insert("id".into(), Tag::String(id));
-                entry.insert("count".into(), Tag::Int(count as i32));
-                Some(Tag::Compound(entry))
-            })
+            .filter_map(|(&index, &count)| Some((self.cook_id(index)?, Tag::Int(count as i32))))
             .collect();
-        nbt.insert("chunkwake:recipes_used".into(), Tag::List(used));
+        nbt.insert("RecipesUsed".into(), Tag::Compound(used));
         let id = FURNACES[f.kind as usize];
         self.set_block_entity(pos, Some(BlockEntity { id: id.into(), nbt }));
     }

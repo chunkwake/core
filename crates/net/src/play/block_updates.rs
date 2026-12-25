@@ -470,10 +470,8 @@ impl PlayPlan {
                     Some("minecraft:water" | "minecraft:bubble_column")
                 )
             {
-                let c = [p[0] as f64 + 0.5, p[1] as f64 + 0.25, p[2] as f64 + 0.5];
                 for st in self.block_loot(s, None, None) {
-                    let vel = items::pop_velocity(rand::random(), rand::random());
-                    self.drop_item(c, vel, st, items::BLOCK_DELAY);
+                    self.pop_resource(p, st);
                 }
             }
             self.set_block(p, n);

@@ -160,14 +160,9 @@ impl PlayPlan {
         count
     }
 
-    /// `Block.popResource`: в пределах ±0.25 от центра блока, на 0.125 ниже.
-    fn pop_resource(&self, pos: [i32; 3], stack: Stack) {
-        let r: [f64; 3] = rand::random();
-        let at = [
-            pos[0] as f64 + 0.5 + r[0] * 0.5 - 0.25,
-            pos[1] as f64 + 0.5 + r[1] * 0.5 - 0.25 - 0.125,
-            pos[2] as f64 + 0.5 + r[2] * 0.5 - 0.25,
-        ];
+    /// `Block.popResource`.
+    pub(super) fn pop_resource(&self, pos: [i32; 3], stack: Stack) {
+        let at = items::pop_point(pos, rand::random());
         let vel = items::pop_velocity(rand::random(), rand::random());
         self.drop_item(at, vel, stack, items::BLOCK_DELAY);
     }

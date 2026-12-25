@@ -5,7 +5,7 @@ use super::*;
 use world_events::xyz;
 
 const GRAVITY: f64 = 0.04;
-const DRAG: f64 = 0.98;
+const DRAG: f64 = 0.98f32 as f64;
 const LIFETIME: u32 = 600;
 const SIZE: f64 = 0.98;
 /// `EntityType.FALLING_BLOCK.updateInterval`: между пакетами падение
@@ -52,6 +52,21 @@ impl FallingBlock {
         }
     }
 
+    /// `addAdditionalSaveData` без самого блока.
+    pub fn write_nbt(&self, c: &mut Compound) {
+        let flag = |v: bool| Tag::Byte(i8::from(v));
+        c.insert("Time".into(), Tag::Int(self.age as i32));
+        c.insert("DropItem".into(), flag(self.drop_item));
+        c.insert("CancelDrop".into(), flag(self.cancel_drop));
+        c.insert("HurtEntities".into(), flag(self.hurts));
+        c.insert("FallHurtAmount".into(), Tag::Float(self.hurt_per_block));
+        c.insert("FallHurtMax".into(), Tag::Int(self.hurt_max));
+        c.insert("fall_distance".into(), Tag::Double(self.fall));
+        if !self.auto_expire {
+            c.insert("Paper.AutoExpire".into(), flag(false));
+        }
+    }
+
     /// `readAdditionalSaveData`; отсутствующий ключ ничего не меняет.
     pub fn read_nbt(&mut self, n: &Compound) {
         let num = |k: &str| n.get(k).and_then(entities::tag_num);
@@ -62,6 +77,7 @@ impl FallingBlock {
         self.hurts = flag("HurtEntities", self.hurts);
         self.hurt_per_block = num("FallHurtAmount").map_or(self.hurt_per_block, |v| v as f32);
         self.hurt_max = num("FallHurtMax").map_or(self.hurt_max, |v| v as i32);
+        self.fall = num("fall_distance").unwrap_or(self.fall);
         self.auto_expire = flag("Paper.AutoExpire", self.auto_expire);
     }
 }
@@ -85,44 +101,55 @@ fn is_anvil(name: &str) -> bool {
     )
 }
 
-/// `minecraft:furnace[facing=north,lit=true]` → `{Name, Properties}`.
-fn state_text_nbt(text: &str) -> Compound {
-    let (name, props) = text
-        .strip_suffix(']')
-        .and_then(|t| t.split_once('['))
-        .unwrap_or((text, ""));
-    let mut out = Compound::new();
-    out.insert("Name".into(), Tag::String(name.into()));
-    let mut map = Compound::new();
-    for (k, v) in props.split(',').filter_map(|p| p.split_once('=')) {
-        map.insert(k.into(), Tag::String(v.into()));
+/// Имя и свойства состояния в любой из форм NBT.
+pub(super) fn state_parts(tag: &Tag) -> Option<(&str, Option<&Compound>)> {
+    let c = match tag {
+        Tag::String(name) => return Some((name, None)),
+        other => other.as_compound()?,
+    };
+    let name = c.get("id").or_else(|| c.get("Name"))?.as_str()?;
+    let props = c.get("properties").or_else(|| c.get("Properties"));
+    Some((name, props.and_then(Tag::as_compound)))
+}
+
+pub(super) fn state_tag(name: &str, props: Compound) -> Tag {
+    if props.is_empty() {
+        return Tag::String(name.to_owned());
     }
-    if !map.is_empty() {
-        out.insert("Properties".into(), Tag::Compound(map));
-    }
-    out
+    Tag::Compound(Compound::from_iter([
+        ("id".to_owned(), Tag::String(name.to_owned())),
+        ("properties".to_owned(), Tag::Compound(props)),
+    ]))
 }
 
 #[own_unit]
 impl PlayPlan {
-    /// `BlockState.CODEC`: `{Name, Properties}`.
-    pub(super) fn state_from_nbt(&self, b: &Compound) -> Option<u32> {
-        let name = b.get("Name")?.as_str()?;
-        let props = b.get("Properties").and_then(Tag::as_compound);
-        let props: Vec<String> = props
-            .into_iter()
-            .flatten()
-            .filter_map(|(k, v)| Some(format!("{k}={}", v.as_str()?)))
-            .collect();
-        self.parse_state(&if props.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{name}[{}]", props.join(","))
-        })
+    /// `BlockState.CODEC`: строка с именем или `{id, properties}`; прежние
+    /// `{Name, Properties}` тоже читаются. Чего нет — по умолчанию.
+    pub(super) fn state_from_nbt(&self, tag: &Tag) -> Option<u32> {
+        let (name, props) = state_parts(tag)?;
+        let mut state = self.parse_state(name)?;
+        for (key, value) in props.into_iter().flatten() {
+            state = value
+                .as_str()
+                .and_then(|v| self.survival.placement.with_prop(state, key, v))
+                .unwrap_or(state);
+        }
+        Some(state)
     }
 
-    pub(super) fn state_to_nbt(&self, state: u32) -> Compound {
-        state_text_nbt(&self.state_string(state))
+    /// Обратное: свойства с обычными значениями не пишутся.
+    pub(super) fn state_to_nbt(&self, state: u32) -> Tag {
+        let name = self.state_name(state);
+        let pl = &self.survival.placement;
+        let plain = self.survival.block_defaults.get(name).copied();
+        let props: Compound = pl
+            .props(state)
+            .iter()
+            .filter(|(k, v)| plain.and_then(|p| pl.prop(p, k)) != Some(&**v))
+            .map(|(k, v)| (k.to_string(), Tag::String(v.to_string())))
+            .collect();
+        state_tag(name, props)
     }
 
     /// `World.spawnEntity(FALLING_BLOCK)` и `/summon`: блок из `BlockState`,
@@ -134,7 +161,6 @@ impl PlayPlan {
     ) -> Option<i32> {
         let given = nbt
             .and_then(|n| n.get("BlockState"))
-            .and_then(Tag::as_compound)
             .and_then(|b| self.state_from_nbt(b));
         let state = given
             .or_else(|| {
@@ -545,14 +571,18 @@ mod state_nbt_tests {
     use super::*;
 
     #[test]
-    fn properties_are_split_from_the_name() {
-        let c = state_text_nbt("minecraft:furnace[facing=north,lit=true]");
-        assert_eq!(
-            c.get("Name").and_then(Tag::as_str),
-            Some("minecraft:furnace")
-        );
-        let p = c.get("Properties").and_then(Tag::as_compound).unwrap();
-        assert_eq!(p.get("lit").and_then(Tag::as_str), Some("true"));
-        assert!(!state_text_nbt("minecraft:stone").contains_key("Properties"));
+    fn both_state_formats_are_read() {
+        let lit = Compound::from_iter([("lit".to_owned(), Tag::String("true".into()))]);
+        let tag = state_tag("minecraft:furnace", lit.clone());
+        let read = Some(("minecraft:furnace", Some(&lit)));
+        assert_eq!(state_parts(&tag), read);
+        let old = Tag::Compound(Compound::from_iter([
+            ("Name".to_owned(), Tag::String("minecraft:furnace".into())),
+            ("Properties".to_owned(), Tag::Compound(lit.clone())),
+        ]));
+        assert_eq!(state_parts(&old), read);
+        let plain = state_tag("minecraft:stone", Compound::new());
+        assert_eq!(plain, Tag::String("minecraft:stone".into()));
+        assert_eq!(state_parts(&plain), Some(("minecraft:stone", None)));
     }
 }

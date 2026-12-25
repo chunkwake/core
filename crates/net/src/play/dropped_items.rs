@@ -159,6 +159,57 @@ impl PlayPlan {
         Some(self.orb_packets(id, orbs.get(&id)?).to_vec())
     }
 
+    /// Движение сферы за тик (`ExperienceOrb.tick`); `true` — клиенту нужна
+    /// синхронизация.
+    fn orb_physics(
+        &self,
+        o: &mut crate::orbs::Orb,
+        target: Option<[f64; 3]>,
+        w: &WorldView<'_>,
+    ) -> bool {
+        use crate::orbs;
+        let was = (o.on_ground, target.is_some());
+        self.fluid_push(w, o.pos, orbs::SIZE, &mut o.vel);
+        let eye = [o.pos[0], o.pos[1] + orbs::EYE_HEIGHT, o.pos[2]];
+        if self.eye_in_water(w, eye) {
+            orbs::float(&mut o.vel);
+        } else {
+            o.vel[1] -= orbs::GRAVITY;
+        }
+        let cell = o.pos.map(|c| c.floor() as i32);
+        let lava = w.block(cell).is_some_and(|s| {
+            crate::fluids::state_fluid(&self.survival.placement, s)
+                .is_some_and(|f| f.kind == crate::fluids::Kind::Lava)
+        });
+        if lava {
+            let side = || f64::from((rand::random::<f32>() - rand::random::<f32>()) * 0.2);
+            o.vel = [side(), f64::from(0.2f32), side()];
+        }
+        if let Some(target) = target {
+            orbs::pull(o, target);
+        }
+        let fall = o.vel[1];
+        let body = entity_move::Body {
+            size: orbs::SIZE,
+            gravity: orbs::GRAVITY,
+        };
+        let step = self.move_body(w, body, &mut o.pos, &mut o.vel);
+        o.on_ground = step.landed;
+        let mut friction = 0.98f32;
+        if step.landed {
+            friction *= self.ground_friction(step.ground);
+        }
+        o.vel = o.vel.map(|v| v * f64::from(friction));
+        if step.landed && fall < -orbs::GRAVITY {
+            o.vel[1] = -fall * 0.4;
+        }
+        o.age += 1;
+        // Ведомую сферу клиент сам не тянет: синхронизация каждые 2 тика.
+        target.is_some() && o.age.is_multiple_of(2)
+            || o.age.is_multiple_of(20)
+            || was != (o.on_ground, target.is_some())
+    }
+
     /// Тик сфер: тяга к ближайшему игроку в 8 блоках, физика, исчезновение.
     pub(super) fn tick_orbs(&self) {
         let mut orbs = self.sim().orbs.lock().unwrap();
@@ -179,44 +230,47 @@ impl PlayPlan {
             .collect();
         let min_y = self.min_y();
         let simulated = self.simulated_set();
-        let solid = |p: [i32; 3]| p[1] >= min_y && self.block(p).is_none_or(|b| b != AIR);
         let mut syncs = Vec::new();
         let mut gone = Vec::new();
-        for (&id, o) in orbs.iter_mut() {
-            // Сфера вне симуляции висит на месте, пока чанк не начнут тикать.
-            if !simulated.is_empty() && !simulated.contains(&chunk_of(o.pos)) {
-                continue;
-            }
-            let near = players
-                .iter()
-                .map(|p| {
-                    (
-                        p,
-                        (p[0] - o.pos[0]).powi(2)
-                            + (p[1] - o.pos[1]).powi(2)
-                            + (p[2] - o.pos[2]).powi(2),
-                    )
-                })
-                .filter(|(_, d)| *d < crate::orbs::FOLLOW_RANGE.powi(2))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(p, _)| *p);
-            let old_pos = o.pos;
-            let mut sync = crate::orbs::step(o, near, solid);
-            let clipped = border.clip_movement(now, old_pos, o.pos, 0.5);
-            for axis in [0, 2] {
-                if clipped[axis] != o.pos[axis] {
-                    o.pos[axis] = clipped[axis];
-                    o.vel[axis] = 0.0;
-                    sync = true;
+        self.with_world(|w| {
+            for (&id, o) in orbs.iter_mut() {
+                // Сфера вне симуляции висит на месте, пока чанк не начнут тикать.
+                if !simulated.is_empty() && !simulated.contains(&chunk_of(o.pos)) {
+                    continue;
+                }
+                let near = players
+                    .iter()
+                    .map(|p| {
+                        (
+                            p,
+                            (p[0] - o.pos[0]).powi(2)
+                                + (p[1] - o.pos[1]).powi(2)
+                                + (p[2] - o.pos[2]).powi(2),
+                        )
+                    })
+                    .filter(|(_, d)| *d < crate::orbs::FOLLOW_RANGE.powi(2))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(p, _)| *p);
+                let old_pos = o.pos;
+                let mut sync = self.orb_physics(o, near, w);
+                let clipped = border.clip_movement(now, old_pos, o.pos, 0.5);
+                for axis in [0, 2] {
+                    if clipped[axis] != o.pos[axis] {
+                        o.pos[axis] = clipped[axis];
+                        o.vel[axis] = 0.0;
+                        sync = true;
+                    }
+                }
+                if sync {
+                    syncs.push((id, o.pos, o.vel, o.on_ground));
+                }
+                if o.age >= crate::orbs::LIFETIME_TICKS
+                    || o.pos[1] < min_y as f64 - items::VOID_DEPTH
+                {
+                    gone.push(id);
                 }
             }
-            if sync {
-                syncs.push((id, o.pos, o.vel, o.on_ground));
-            }
-            if o.age >= crate::orbs::LIFETIME_TICKS || o.pos[1] < min_y as f64 - items::VOID_DEPTH {
-                gone.push(id);
-            }
-        }
+        });
         for id in &gone {
             orbs.remove(id);
         }
@@ -563,7 +617,7 @@ impl PlayPlan {
         let arrows = self.sim().arrows.lock().unwrap();
         arrows
             .iter()
-            .filter(|(_, a)| a.stuck && !a.creative_only && items::in_reach(feet, a.pos))
+            .filter(|(_, a)| a.stuck && a.pickup() == 1 && items::in_reach(feet, a.pos))
             .map(|(&id, a)| (id, a.pos))
             .collect()
     }
@@ -718,6 +772,68 @@ impl PlayPlan {
 
     /// Тик предметов (`ItemEntity.tick`): физика, слияние стопок, исчезновение.
     /// Клиентам — позиция и скорость при толчках и раз в секунду в полёте.
+    /// Движение предмета за тик (`ItemEntity.tick`): течение, тяжесть или
+    /// всплытие, столкновения с формами блоков, трение. `true` — скорость
+    /// сменилась скачком, клиенту нужна синхронизация.
+    pub(super) fn item_physics(
+        &self,
+        id: i32,
+        d: &mut crate::items::Dropped,
+        w: &WorldView<'_>,
+    ) -> bool {
+        const SIZE: (f64, f64) = (0.25, 0.25);
+        let was_on_ground = d.on_ground;
+        let was_wet = self.fluid_push(w, d.pos, SIZE, &mut d.vel);
+        // Плавучесть: медленно всплывает, теряя скорость.
+        let mut float = |k: f64| {
+            d.vel[0] *= k;
+            d.vel[2] *= k;
+            if d.vel[1] < f64::from(0.06f32) {
+                d.vel[1] += f64::from(5.0e-4f32);
+            }
+        };
+        if was_wet.water > f64::from(0.1f32) {
+            float(f64::from(0.99f32));
+        } else if was_wet.lava > f64::from(0.1f32) {
+            float(f64::from(0.95f32));
+        } else if !d.no_gravity {
+            d.vel[1] -= items::GRAVITY;
+        }
+        // Почти лежащий предмет двигается раз в 4 тика.
+        let slow = d.vel[0] * d.vel[0] + d.vel[2] * d.vel[2] <= f64::from(1.0e-5f32);
+        let mut hit = false;
+        if !d.on_ground || !slow || d.age.wrapping_add(id as u32).is_multiple_of(4) {
+            let body = entity_move::Body {
+                size: SIZE,
+                gravity: items::GRAVITY,
+            };
+            let step = self.move_body(w, body, &mut d.pos, &mut d.vel);
+            hit = step.bumped;
+            d.on_ground = step.landed;
+            let mut friction = 0.98f32;
+            if d.on_ground {
+                friction *= self.ground_friction(step.ground);
+            }
+            let friction = f64::from(friction);
+            d.vel = [
+                d.vel[0] * friction,
+                d.vel[1] * items::DRAG,
+                d.vel[2] * friction,
+            ];
+            if d.on_ground && d.vel[1] < 0.0 {
+                d.vel[1] *= -0.5;
+            }
+        }
+        if d.age != items::NO_AGE {
+            d.age = d.age.wrapping_add(1);
+        }
+        let wet = self.fluid_push(w, d.pos, SIZE, &mut d.vel);
+        if d.resting() && wet.water == 0.0 && wet.lava == 0.0 {
+            d.vel = [0.0; 3];
+        }
+        hit || d.on_ground != was_on_ground || (wet.water > 0.0) != (was_wet.water > 0.0)
+    }
+
     pub(super) fn tick_items(&self) {
         let mut dropped = self.sim().dropped.lock().unwrap();
         if dropped.is_empty() {
@@ -759,8 +875,17 @@ impl PlayPlan {
                 }
                 // `ItemEntity.tick`: задержка подбора убывает каждый тик.
                 d.pickup_delay = d.pickup_delay.saturating_sub(1);
-                if d.resting() {
-                    d.age += 1;
+                let cell = d.pos.map(|c| c.floor() as i32);
+                let dry = |p: [i32; 3]| {
+                    w.block(p).is_none_or(|s| {
+                        crate::fluids::state_fluid(&self.survival.placement, s).is_none()
+                    })
+                };
+                // Вода смывает лежащий предмет сразу.
+                if d.resting() && dry(cell) {
+                    if d.age != items::NO_AGE {
+                        d.age += 1;
+                    }
                     if d.age.is_multiple_of(40) {
                         merging.push(id);
                     }
@@ -779,9 +904,11 @@ impl PlayPlan {
                         continue;
                     }
                     d.on_ground = false;
+                    // Скорость, набранная за три тика без движения.
+                    d.vel[1] = -3.0 * items::GRAVITY;
                 }
                 let old_pos = d.pos;
-                let mut hit = items::step(d, |p| solid(w, p));
+                let mut hit = self.item_physics(id, d, w);
                 let clipped = border.clip_movement(game_time, old_pos, d.pos, 0.25);
                 for axis in [0, 2] {
                     if clipped[axis] != d.pos[axis] {

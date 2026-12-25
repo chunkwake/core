@@ -640,8 +640,7 @@ impl PlayPlan {
             Self::creeper_from_nbt(m, nbt);
         }
         if m.species == Species::Enderman
-            && let Some(Tag::Compound(state)) = nbt.get("carriedBlockState")
-            && let Some(Tag::String(name)) = state.get("Name")
+            && let Some((name, _)) = nbt.get("carriedBlockState").and_then(falling::state_parts)
         {
             m.carried_block = self
                 .survival

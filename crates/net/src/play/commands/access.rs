@@ -218,7 +218,7 @@ impl PlayPlan {
         {
             let arrows = self.sim().arrows.lock().unwrap();
             for (entity_id, arrow) in arrows.iter() {
-                let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
+                let (yaw, pitch) = arrow.facing();
                 let mut target = entity_ref(*entity_id, arrow.pos, arrow.entity_name());
                 target.yaw = yaw;
                 target.pitch = pitch;
@@ -462,7 +462,7 @@ impl PlayPlan {
                     let arrows = self.sim().arrows.lock().unwrap();
                     arrows.iter().find_map(|(&id, arrow)| {
                         (entity_uuid(id) == uuid).then(|| {
-                            let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
+                            let (yaw, pitch) = arrow.facing();
                             let mut target = entity_ref(id, arrow.pos, arrow.entity_name());
                             target.yaw = yaw;
                             target.pitch = pitch;
@@ -1087,7 +1087,11 @@ impl PlayPlan {
         if self.place_lights_portal(pos, state) {
             self.try_light_portal(pos, 0);
         }
-        self.redstone_update(&crate::redstone::around(pos));
+        let mut touched = crate::redstone::around(pos).to_vec();
+        if old != state {
+            touched.extend(self.settle_block(pos));
+        }
+        self.redstone_update(&touched);
         Some(old != state)
     }
 
@@ -1531,11 +1535,16 @@ impl PlayPlan {
 
     /// NBT блок-сущности вместе с `id` и координатами. `None` — блок её не хранит.
     pub(crate) fn block_nbt(&self, pos: [i32; 3]) -> Option<Compound> {
+        self.store_cooking(pos);
         let be = self
             .block_entity(pos)
             .or_else(|| self.ensure_container(pos))
             .or_else(|| self.default_block_entity(pos))?;
         let mut nbt = be.nbt.clone();
+        if be.id == "minecraft:hopper" && nbt.contains_key("Items") {
+            let cooldown = self.hopper_cooldown(pos);
+            nbt.insert("TransferCooldown".into(), Tag::Int(cooldown));
+        }
         nbt.insert("id".into(), Tag::String(be.id));
         nbt.insert("x".into(), Tag::Int(pos[0]));
         nbt.insert("y".into(), Tag::Int(pos[1]));
@@ -1593,10 +1602,43 @@ impl PlayPlan {
         for key in ["id", "x", "y", "z"] {
             nbt.remove(key);
         }
+        // Ваниль разбирает стопки при загрузке: имена становятся полными.
+        if let Some(Tag::List(items)) = nbt.get_mut("Items") {
+            for item in items {
+                if let Tag::Compound(item) = item {
+                    crate::stack_nbt::canonical(item);
+                }
+            }
+        }
+        for key in ["RecordItem", "Book", "item"] {
+            if let Some(Tag::Compound(item)) = nbt.get_mut(key) {
+                crate::stack_nbt::canonical(item);
+            }
+        }
         let be = BlockEntity { id, nbt };
         let tag = chunkwake_world::update_tag(&be);
         let id = be.id.clone();
+        let hopper = (id == "minecraft:hopper").then(|| {
+            let cooldown = be.nbt.get("TransferCooldown").and_then(Tag::as_i64);
+            cooldown.unwrap_or(-1).max(1) as u64
+        });
         self.set_block_entity(pos, Some(be));
+        // Механизмы, которые живут в памяти, перечитывают новые данные.
+        if let Some(cooldown) = hopper {
+            let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
+            let mut queue = self.sim().hopper_ticks.lock().unwrap();
+            queue.schedule(pos, now + cooldown, true);
+            drop(queue);
+            self.mark_work();
+        }
+        if id.ends_with("furnace") || id == "minecraft:smoker" {
+            self.reload_furnace(pos);
+        }
+        if id == "minecraft:campfire" {
+            self.sim().campfires.lock().unwrap().remove(&pos);
+            self.sim().pending_campfires.lock().unwrap().push(pos);
+            self.mark_work();
+        }
         if let Some(tag) = tag {
             self.sync_editor_entity(pos, &id, &tag);
         }
@@ -2177,7 +2219,7 @@ impl PlayPlan {
         {
             let arrows = self.sim().arrows.lock().unwrap();
             if let Some(a) = arrows.get(&target.entity_id) {
-                let (yaw, pitch) = crate::arrows::rotation(a.vel);
+                let (yaw, pitch) = a.facing();
                 insert_pos_rot(&mut root, a.pos, yaw, pitch);
                 if a.trident {
                     if let Some(stack) = a.trident_item
@@ -2702,7 +2744,7 @@ impl PlayPlan {
                 if let Some(p) = pos {
                     arrow.pos = p;
                 }
-                let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
+                let (yaw, pitch) = arrow.facing();
                 return Some((arrow.pos, yaw, pitch));
             }
         }
@@ -3133,8 +3175,8 @@ impl PlayPlan {
         // свет и последствия — после записи всей области. По одному блоку
         // жидкость или огонь успевали среагировать посреди заливки.
         let mut list = Vec::new();
-        for y in y1..=y2 {
-            for z in z1..=z2 {
+        for z in z1..=z2 {
+            for y in y1..=y2 {
                 for x in x1..=x2 {
                     let position = [x, y, z];
                     let current = self.block(position);
@@ -3180,6 +3222,9 @@ impl PlayPlan {
             if old.is_some_and(|old| old != target) {
                 changed += 1;
                 origins.extend(crate::redstone::around(position));
+                if mode != FillMode::Strict && self.settles(target) {
+                    origins.extend(self.settle_block(position));
+                }
             }
         }
         dedup_positions(&mut origins);

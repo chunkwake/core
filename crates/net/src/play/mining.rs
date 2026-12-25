@@ -870,8 +870,7 @@ impl PlayPlan {
             }
             if self.vars.flag("block_drops") && !self.state_name(old).ends_with("shulker_box") {
                 for s in self.container_items(pos).into_iter().flatten() {
-                    let vel = items::pop_velocity(rand::random(), rand::random());
-                    self.drop_item(center, vel, s, items::BLOCK_DELAY);
+                    self.drop_contents(pos, s);
                 }
             }
             self.set_block_entity(pos, None);
@@ -880,11 +879,6 @@ impl PlayPlan {
             }
         }
         if let Some(held) = drops.filter(|_| !unstable_tnt) {
-            let center = [
-                pos[0] as f64 + 0.5,
-                pos[1] as f64 + 0.25,
-                pos[2] as f64 + 0.5,
-            ];
             let loot = self.dress_container_loot(
                 be.as_ref(),
                 self.state_name(old),
@@ -892,8 +886,7 @@ impl PlayPlan {
             );
             let loot = self.dress_banner_loot(be.as_ref(), loot);
             for s in self.drop_item_event(uuid, pos, old, loot).await {
-                let vel = items::pop_velocity(rand::random(), rand::random());
-                self.drop_item(center, vel, s, items::BLOCK_DELAY);
+                self.pop_resource(pos, s);
             }
         }
         Ok(true)
@@ -931,15 +924,13 @@ impl PlayPlan {
             }
             self.set_block_entity(pos, None);
         }
-        let drop_at = [center[0], pos[1] as f64 + 0.25, center[2]];
         let loot = self.dress_container_loot(
             be.as_ref(),
             self.state_name(old),
             self.block_loot(old, None, be.as_ref().map(|b| &b.nbt)),
         );
         for stack in self.dress_banner_loot(be.as_ref(), loot) {
-            let vel = items::pop_velocity(rand::random(), rand::random());
-            self.drop_item(drop_at, vel, stack, items::BLOCK_DELAY);
+            self.pop_resource(pos, stack);
         }
     }
 

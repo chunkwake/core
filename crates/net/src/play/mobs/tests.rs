@@ -529,12 +529,8 @@ fn enderman_carried_block_round_trips_nbt() {
         .map(Arc::from)
         .collect();
     let nbt = mob_to_nbt_with_blocks(&m, &std::collections::HashMap::new(), &[], &names);
-    let state = nbt
-        .get("carriedBlockState")
-        .and_then(Tag::as_compound)
-        .unwrap();
     assert_eq!(
-        state.get("Name"),
+        nbt.get("carriedBlockState"),
         Some(&Tag::String("minecraft:grass_block".into()))
     );
     let blocks = std::collections::HashMap::from([("minecraft:grass_block".to_owned(), 2u32)]);

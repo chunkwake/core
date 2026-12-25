@@ -54,12 +54,12 @@ pub(super) fn particle(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut speed = 0.0f32;
     let mut count = 0i32;
     if peek_coord(&input) {
-        let Some(at) = read_vec(&mut input, origin, basis) else {
+        let Some(at) = read_vec(&mut input, origin, basis, args::vec3) else {
             return usage("/particle <name> <pos>");
         };
         pos = at;
         if peek_coord(&input) {
-            let Some(spread) = read_vec(&mut input, origin, basis) else {
+            let Some(spread) = read_vec(&mut input, origin, basis, args::coords3) else {
                 return usage("/particle <name> <pos> <delta> <speed> <count>");
             };
             delta = [spread[0] as f32, spread[1] as f32, spread[2] as f32];
@@ -576,11 +576,16 @@ fn peek_coord(input: &args::Input<'_>) -> bool {
         .is_some_and(args::is_coord)
 }
 
-fn read_vec(input: &mut args::Input<'_>, base: [f64; 3], basis: Basis) -> Option<[f64; 3]> {
+fn read_vec(
+    input: &mut args::Input<'_>,
+    base: [f64; 3],
+    basis: Basis,
+    parse: fn(&str, &str, &str) -> Option<[args::Coord; 3]>,
+) -> Option<[f64; 3]> {
     let x = input.word()?;
     let y = input.word()?;
     let z = input.word()?;
-    let coords = args::coords3(x, y, z)?;
+    let coords = parse(x, y, z)?;
     Some(basis.resolve(coords, base))
 }
 

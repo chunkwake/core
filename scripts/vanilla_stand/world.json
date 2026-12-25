@@ -1,0 +1,14 @@
+[
+ {"name": "water_spread", "ticks": 60, "setup": ["setblock ~ ~3 ~ stone", "setblock ~ ~4 ~ water"]},
+ {"name": "water_drain", "ticks": 80, "setup": ["setblock ~ ~ ~ water"], "at": {"40": ["setblock ~ ~ ~ air"]}},
+ {"name": "lava_spread", "ticks": 130, "setup": ["setblock ~ ~1 ~ lava"]},
+ {"name": "lava_water", "ticks": 60, "setup": ["setblock ~ ~ ~ lava", "setblock ~4 ~ ~ water"]},
+ {"name": "water_wall", "ticks": 60, "setup": ["fill ~-2 ~ ~-2 ~2 ~ ~2 stone", "fill ~-1 ~ ~-1 ~1 ~ ~1 air", "setblock ~-1 ~ ~-1 water", "setblock ~1 ~ ~1 water"]},
+ {"name": "sand_fall", "ticks": 30, "setup": ["setblock ~ ~8 ~ sand", "summon falling_block ~2 ~5 ~ {BlockState:{id:\"minecraft:anvil\"},Time:1,HurtEntities:0b}", "setblock ~4 ~6 ~ red_concrete_powder", "setblock ~4 ~ ~ water"]},
+ {"name": "supports", "random": ["Pos", "Motion", "Rotation", "OnGround", "fall_distance"], "ticks": 8, "setup": ["setblock ~ ~ ~ stone", "setblock ~ ~1 ~ torch", "setblock ~1 ~ ~ wall_torch[facing=east]", "setblock ~ ~ ~1 ladder[facing=south]", "setblock ~4 ~ ~ cactus", "setblock ~4 ~-1 ~ sand"], "at": {"2": ["setblock ~ ~ ~ air", "setblock ~5 ~ ~ stone"]}},
+ {"name": "furnace", "touch": true, "ticks": 230, "setup": ["setblock ~ ~ ~ furnace{Items:[{Slot:0b,id:\"iron_ore\",count:2},{Slot:1b,id:\"coal\",count:1}]}", "setblock ~2 ~ ~ blast_furnace{Items:[{Slot:0b,id:\"iron_ore\",count:2},{Slot:1b,id:\"stick\",count:3}]}", "setblock ~4 ~ ~ smoker{Items:[{Slot:0b,id:\"beef\",count:1},{Slot:1b,id:\"lava_bucket\",count:1}]}"]},
+ {"name": "hopper_chain", "touch": true, "ticks": 60, "setup": ["setblock ~ ~2 ~ chest{Items:[{Slot:0b,id:\"stone\",count:5},{Slot:3b,id:\"dirt\",count:2}]}", "setblock ~1 ~ ~ chest", "setblock ~ ~1 ~ hopper[facing=down]", "setblock ~ ~ ~ hopper[facing=east]"]},
+ {"name": "brewing", "touch": true, "ticks": 420, "setup": ["setblock ~ ~ ~ brewing_stand{Fuel:5b,Items:[{Slot:0b,id:\"potion\",count:1,components:{potion_contents:{potion:\"water\"}}},{Slot:3b,id:\"nether_wart\",count:1}]}"]},
+ {"name": "campfire", "touch": true, "random": ["Pos", "Motion", "Rotation", "OnGround", "fall_distance"], "ticks": 40, "setup": ["setblock ~ ~ ~ campfire{Items:[{Slot:0b,id:\"beef\",count:1}],CookingTimes:[I;570,0,0,0],CookingTotalTimes:[I;600,600,600,600]}"]},
+ {"name": "scaffold_leaves", "ticks": 20, "setup": ["setblock ~ ~ ~ scaffolding", "fill ~1 ~1 ~ ~3 ~1 ~ scaffolding", "setblock ~6 ~ ~ oak_log", "fill ~7 ~ ~ ~9 ~ ~ oak_leaves"], "at": {"5": ["setblock ~6 ~ ~ air"]}}
+]

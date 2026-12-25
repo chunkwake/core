@@ -84,7 +84,7 @@ impl PlayPlan {
     }
 
     pub(super) fn save_campfire(&self, pos: [i32; 3], c: &crate::campfire::Campfire, sync: bool) {
-        let mut nbt = Compound::new();
+        let mut nbt = self.block_entity(pos).map(|be| be.nbt).unwrap_or_default();
         nbt.insert("Items".into(), Tag::List(self.items_nbt(&c.slots)));
         nbt.insert("CookingTimes".into(), Tag::IntArray(c.progress.to_vec()));
         nbt.insert("CookingTotalTimes".into(), Tag::IntArray(c.total.to_vec()));
@@ -192,35 +192,32 @@ impl PlayPlan {
         self.campfire_place(pos, held, time)
     }
 
-    /// `RandomSource.triangle(0, 0.11485000171139836)` по X/Z, Y = 0.2.
+    /// `RandomSource.triangle(0, 0.11485000171139836)` вокруг 0 по X/Z и 0.2 по Y.
     pub(super) fn campfire_velocity() -> [f64; 3] {
         const SPREAD: f64 = 0.11485000171139836;
         let tri = || {
             let (a, b): (f64, f64) = (rand::random(), rand::random());
             (a - b) * SPREAD
         };
-        [tri(), 0.2, tri()]
+        [tri(), 0.2 + tri(), tri()]
     }
 
-    pub(super) fn drop_campfire_result(&self, pos: [i32; 3], stack: Stack) {
-        let center = [
-            pos[0] as f64 + 0.5,
-            pos[1] as f64 + 0.5,
-            pos[2] as f64 + 0.5,
-        ];
+    pub(super) fn drop_contents(&self, pos: [i32; 3], stack: Stack) {
         let mut rng = rand::thread_rng();
-        let single = stack.count <= 1;
         for n in
             crate::campfire::split_counts(stack.count, || rand::Rng::gen_range(&mut rng, 10..31))
         {
-            // Одна штука — подброс сундука. Стопка режется, и у кусков
-            // `triangle` как у `ItemEntity` в патче Paper.
-            let vel = if single {
-                items::pop_velocity(rand::random(), rand::random())
-            } else {
-                Self::campfire_velocity()
-            };
-            self.drop_item(center, vel, Stack { count: n, ..stack }, items::BLOCK_DELAY);
+            // `Containers.dropItemStack`: случайная точка блока, `triangle` по
+            // скорости, подбирается сразу.
+            let at = [0.125, 0.0, 0.125];
+            let at =
+                std::array::from_fn(|i| f64::from(pos[i]) + at[i] + rand::random::<f64>() * 0.75);
+            self.drop_item(
+                at,
+                Self::campfire_velocity(),
+                Stack { count: n, ..stack },
+                std::time::Duration::ZERO,
+            );
         }
     }
 
@@ -364,7 +361,7 @@ impl PlayPlan {
             {
                 if let Some(stack) = c.finish(slot, done) {
                     drop(map);
-                    self.drop_campfire_result(pos, stack);
+                    self.drop_contents(pos, stack);
                     changed = true;
                 } else if !cancel {
                     changed = true;

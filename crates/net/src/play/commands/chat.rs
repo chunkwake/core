@@ -300,7 +300,7 @@ pub(super) fn playsound(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     {
         let (x, y, z) = (input.word(), input.word(), input.word());
         match (x, y, z) {
-            (Some(x), Some(y), Some(z)) => match args::coords3(x, y, z) {
+            (Some(x), Some(y), Some(z)) => match args::vec3(x, y, z) {
                 Some(coords) => {
                     Some(args::Basis::from_rotation(yaw, pitch_look).resolve(coords, origin))
                 }

@@ -1,0 +1,14 @@
+[
+ {"name": "piston", "touch": true, "ticks": 12, "setup": ["setblock ~ ~ ~ piston[facing=east]", "setblock ~1 ~ ~ stone", "setblock ~ ~ ~1 redstone_block"]},
+ {"name": "sticky_pull", "touch": true, "ticks": 24, "setup": ["setblock ~ ~ ~ sticky_piston[facing=up]", "setblock ~ ~1 ~ stone", "setblock ~ ~ ~1 redstone_block"], "at": {"10": ["setblock ~ ~ ~1 air"]}},
+ {"name": "slime_push", "touch": true, "ticks": 14, "setup": ["setblock ~ ~2 ~ sticky_piston[facing=east]", "setblock ~1 ~2 ~ slime_block", "setblock ~1 ~3 ~ stone", "setblock ~1 ~2 ~1 honey_block", "setblock ~ ~2 ~-1 redstone_block"]},
+ {"name": "wire_line", "ticks": 6, "setup": ["fill ~ ~ ~ ~10 ~ ~ redstone_wire", "setblock ~11 ~ ~ redstone_lamp", "setblock ~-1 ~ ~ redstone_block"], "at": {"3": ["setblock ~-1 ~ ~ air"]}},
+ {"name": "repeater_chain", "ticks": 40, "setup": ["setblock ~1 ~ ~ repeater[facing=west,delay=1]", "setblock ~2 ~ ~ repeater[facing=west,delay=2]", "setblock ~3 ~ ~ repeater[facing=west,delay=4]", "setblock ~4 ~ ~ redstone_lamp", "setblock ~ ~ ~ redstone_block"], "at": {"20": ["setblock ~ ~ ~ air"]}},
+ {"name": "torch_clock", "ticks": 40, "setup": ["setblock ~ ~ ~ stone", "setblock ~1 ~ ~ redstone_wall_torch[facing=east]", "setblock ~2 ~ ~ redstone_wire", "setblock ~2 ~ ~1 redstone_wire", "setblock ~1 ~ ~1 redstone_wire", "setblock ~ ~ ~1 redstone_wire"]},
+ {"name": "comparator_chest", "ticks": 10, "setup": ["setblock ~ ~ ~ chest{Items:[{Slot:0b,id:\"stone\",count:64},{Slot:1b,id:\"stone\",count:64},{Slot:2b,id:\"stone\",count:64}]}", "setblock ~1 ~ ~ comparator[facing=west]", "setblock ~2 ~ ~ redstone_wire"]},
+ {"name": "observer", "ticks": 14, "setup": ["setblock ~ ~ ~ observer[facing=up]", "setblock ~1 ~ ~ redstone_lamp"], "at": {"3": ["setblock ~ ~1 ~ stone"]}},
+ {"name": "dropper", "ticks": 14, "setup": ["setblock ~ ~ ~ dropper[facing=east]{Items:[{Slot:4b,id:\"stone\",count:3}]}", "setblock ~1 ~ ~ chest", "setblock ~ ~1 ~ redstone_block"]},
+ {"name": "powered_rail", "ticks": 6, "setup": ["fill ~ ~ ~ ~12 ~ ~ powered_rail[shape=east_west]", "setblock ~ ~ ~1 redstone_block"]},
+ {"name": "doors", "ticks": 6, "setup": ["setblock ~ ~ ~ iron_door[half=lower]", "setblock ~ ~1 ~ iron_door[half=upper]", "setblock ~4 ~ ~ iron_trapdoor", "setblock ~6 ~ ~ oak_fence_gate", "setblock ~ ~ ~1 redstone_block", "setblock ~4 ~ ~1 redstone_block", "setblock ~6 ~ ~1 redstone_block"]},
+ {"name": "note_tnt_bulb", "ticks": 6, "setup": ["setblock ~ ~ ~ note_block", "setblock ~2 ~ ~ copper_bulb", "setblock ~ ~ ~1 redstone_block", "setblock ~2 ~ ~1 redstone_block"], "at": {"3": ["setblock ~2 ~ ~1 air"], "5": ["setblock ~2 ~ ~1 redstone_block"]}}
+]

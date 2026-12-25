@@ -377,7 +377,8 @@ fn tp_moves_a_mob_and_keeps_rotation() {
     );
     assert!(out.contains("commands.teleport.success"), "{out}");
     let pos = run(&plan, "data get entity @e[type=minecraft:cow,limit=1] Pos");
-    assert!(pos.contains("12.0d"), "{pos}");
+    // Целые координаты `Vec3Argument` ставит в центр блока.
+    assert!(pos.contains("12.5d"), "{pos}");
     let rot = run(
         &plan,
         "data get entity @e[type=minecraft:cow,limit=1] Rotation",
@@ -409,7 +410,7 @@ fn execute_as_mob_teleports_itself() {
     );
     assert!(out.contains("commands.teleport.success"), "{out}");
     let pos = run(&plan, "data get entity @e[type=minecraft:cow,limit=1] Pos");
-    assert!(pos.contains("10.0"), "{pos}");
+    assert!(pos.contains("10.5d"), "{pos}");
 }
 
 #[test]

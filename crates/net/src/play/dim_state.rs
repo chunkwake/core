@@ -37,8 +37,8 @@ pub(crate) struct DimSim {
     /// Индекс `dropped_by_chunk` устарел: предмет забрали или он перешёл
     /// в другой чанк. Пересобираем только тогда, а не каждый тик.
     pub(super) drops_dirty: std::sync::atomic::AtomicBool,
-    /// Чередование задержки observer при `finalTick`: 1/2 тика.
-    pub(super) land_toggle: AtomicBool,
+    /// Идёт первая половина тика, до сущностей (`ServerLevel.handlingTick`).
+    pub(super) handling_tick: AtomicBool,
     /// Сферы опыта.
     pub(super) orbs: Mutex<FastMap<i32, crate::orbs::Orb>>,
     /// Работающие и открытые печи.
@@ -69,10 +69,15 @@ pub(crate) struct DimSim {
     pub(super) plates: Mutex<FastMap<[i32; 3], usize>>,
     /// Воронки мира и их пауза в тиках.
     pub(super) hopper_ticks: Mutex<crate::ticks::TickQueue>,
+    /// Воронки без дела и номера правок их чанков на прошлой попытке: пока
+    /// вокруг ничего не изменилось, пробовать снова незачем.
+    pub(super) idle_hoppers: Mutex<Vec<([i32; 3], [u64; 2])>>,
     /// Блоки, поставленные плагинами с физикой: соседей обновит тик.
     pub(super) deferred_updates: Mutex<Vec<[i32; 3]>>,
-    /// Блоки в движении от поршней: тик сервера и что поставить на место.
-    pub(super) piston_moves: Mutex<Vec<(u64, Moves)>>,
+    /// Блоки в движении от поршней.
+    pub(super) piston_moves: Mutex<Vec<Moving>>,
+    /// Поршни, которым пора двигаться (`ServerLevel.blockEvents`).
+    pub(super) block_events: Mutex<std::collections::VecDeque<PistonEvent>>,
     /// Выходы компараторов (`OutputSignal`), загружаются из блок-сущности.
     pub(super) comparators: Mutex<FastMap<[i32; 3], i32>>,
     /// Печи из загруженных с диска чанков — подхватит тик.
@@ -463,6 +468,12 @@ impl DimSim {
         !self.forced.lock().unwrap().is_empty()
             || !self.mobs.lock().unwrap().is_empty()
             || !self.minecarts.lock().unwrap().is_empty()
+            || self
+                .armor_stands
+                .lock()
+                .unwrap()
+                .values()
+                .any(|st| !st.at_rest())
             || !self.mobs_loaded.lock().unwrap().is_empty()
             || !self.structure_entities.lock().unwrap().is_empty()
             || !self.falling_blocks.lock().unwrap().is_empty()
@@ -483,10 +494,12 @@ impl DimSim {
             || !self.crafters.lock().unwrap().is_empty()
             || !self.trials.lock().unwrap().is_empty()
             || !self.hopper_ticks.lock().unwrap().is_empty()
+            || !self.idle_hoppers.lock().unwrap().is_empty()
             || !self.redstone_ticks.lock().unwrap().is_empty()
             || !self.fluid_ticks.lock().unwrap().is_empty()
             || !self.deferred_updates.lock().unwrap().is_empty()
             || !self.piston_moves.lock().unwrap().is_empty()
+            || !self.block_events.lock().unwrap().is_empty()
             || !self.plates.lock().unwrap().is_empty()
             || !self.torch_toggles.lock().unwrap().is_empty()
             || !self.game_tests.lock().unwrap().is_empty()

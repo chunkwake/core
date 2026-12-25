@@ -1941,10 +1941,7 @@ impl PlayPlan {
         if let Some(Tag::String(n)) = c.get("CustomName") {
             e.custom_name = Some(n.clone());
         }
-        e.display = c
-            .get("DisplayState")
-            .and_then(Tag::as_compound)
-            .and_then(|b| self.state_from_nbt(b));
+        e.display = c.get("DisplayState").and_then(|b| self.state_from_nbt(b));
         e.display_offset = c
             .get("DisplayOffset")
             .and_then(Tag::as_i64)
@@ -2228,10 +2225,7 @@ impl PlayPlan {
             c.insert("LootTableSeed".into(), Tag::Long(e.loot_seed));
         }
         if let Some(state) = e.display {
-            c.insert(
-                "DisplayState".into(),
-                Tag::Compound(self.state_to_nbt(state)),
-            );
+            c.insert("DisplayState".into(), self.state_to_nbt(state));
         }
         if let Some(offset) = e.display_offset {
             c.insert("DisplayOffset".into(), Tag::Int(offset));

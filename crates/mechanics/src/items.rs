@@ -80,8 +80,9 @@ pub const VOID_DEPTH: f64 = 64.0;
 /// Синхронизация летящего предмета (`EntityType.ITEM.updateInterval` = 20).
 pub const SYNC_TICKS: u32 = 20;
 
-const GRAVITY: f64 = 0.04;
-const DRAG: f64 = 0.98;
+pub const GRAVITY: f64 = 0.04;
+/// `getAirDrag`: число одинарной точности, как у ванили.
+pub const DRAG: f64 = 0.98f32 as f64;
 /// Трение о землю (`Block.friction` 0.6 у обычных блоков).
 const GROUND_FRICTION: f64 = 0.6;
 const REST: f64 = 1e-3;
@@ -201,6 +202,13 @@ pub fn throw_origin(feet: [f64; 3]) -> [f64; 3] {
 pub fn scatter_velocity(angle: f64, power: f64) -> [f64; 3] {
     let (a, f) = (angle * std::f64::consts::TAU, power * 0.5);
     [-a.sin() * f, 0.2, a.cos() * f]
+}
+
+/// Где появляется предмет, выпавший из блока (`Block.popResource`): до 0.25
+/// от центра по осям, ниже на половину своей высоты.
+pub fn pop_point(block: [i32; 3], r: [f64; 3]) -> [f64; 3] {
+    let at = |i: usize| f64::from(block[i]) + 0.25 + r[i] * 0.5;
+    [at(0), at(1) - 0.125, at(2)]
 }
 
 /// Скорость предмета, выпавшего из блока (`Block.popResource`).
@@ -351,5 +359,11 @@ mod tests {
         assert_eq!(d.pos[1], 0.0);
         // Одна синхронизация — при приземлении.
         assert_eq!(synced, 1);
+    }
+
+    #[test]
+    fn popped_items_start_inside_the_block() {
+        assert_eq!(pop_point([1, 2, 3], [0.0; 3]), [1.25, 2.125, 3.25]);
+        assert_eq!(pop_point([1, 2, 3], [1.0; 3]), [1.75, 2.625, 3.75]);
     }
 }

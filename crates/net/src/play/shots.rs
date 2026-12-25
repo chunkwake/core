@@ -293,6 +293,10 @@ impl PlayPlan {
             _ => None,
         }?;
         shot.owner = nbt.and_then(|n| entities::nbt_uuid(n.get("Owner")));
+        // `AbstractArrow.pickup` без стрелка — `DISALLOWED`.
+        if shot.trident || shot.entity.is_some() {
+            shot.unclaimed = shot.owner.is_none();
+        }
         Some(shot)
     }
 

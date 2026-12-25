@@ -98,19 +98,28 @@ impl PlayPlan {
                 .or_else(|| self.load_item_frame(&c))
                 .or_else(|| self.load_painting(&c));
         }
+        // Остальное читается с NBT ровно как из файла мира.
+        if let Some(c) = nbt
+            && (matches!(
+                kind,
+                "minecraft:item"
+                    | "minecraft:experience_orb"
+                    | "minecraft:tnt"
+                    | "minecraft:falling_block"
+            ) || self.build_shot(kind, pos, [0.0; 3], None).is_some())
+        {
+            let mut c = c.clone();
+            c.insert("id".into(), Tag::String(kind.to_owned()));
+            c.insert("Pos".into(), Tag::List(pos.map(Tag::Double).to_vec()));
+            return self.load_loose_id(&c);
+        }
         let vel = nbt.map_or([0.0; 3], nbt_motion);
         if let Some(shot) = self.build_shot(kind, pos, vel, nbt) {
             return Some(self.summon_shot(shot));
         }
         match kind {
             "minecraft:armor_stand" => Some(self.summon_armor_stand(pos, yaw)),
-            "minecraft:item" => {
-                if nbt.is_some() {
-                    self.summon_item_nbt(pos, nbt)
-                } else {
-                    self.summon_item(pos)
-                }
-            }
+            "minecraft:item" => self.summon_item(pos),
             "minecraft:falling_block" => self.summon_falling_block(pos, nbt),
             "minecraft:lightning_bolt" => Some(self.summon_lightning(pos)),
             "minecraft:end_crystal" => self.summon_end_crystal(pos),
@@ -424,7 +433,7 @@ impl PlayPlan {
             let arrows = self.sim().arrows.lock().unwrap();
             for (&id, arrow) in arrows.iter() {
                 let kind = arrow.plugin_kind();
-                let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
+                let (yaw, pitch) = arrow.facing();
                 out.push(PluginEntity {
                     id,
                     kind: kind.to_owned(),
@@ -697,7 +706,7 @@ impl PlayPlan {
         }
         if let Some(arrow) = self.sim().arrows.lock().unwrap().get(&id) {
             let kind = arrow.plugin_kind();
-            let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
+            let (yaw, pitch) = arrow.facing();
             return Some(PluginEntity {
                 id,
                 kind: kind.to_owned(),
@@ -1313,7 +1322,7 @@ impl PlayPlan {
             put("cw.punch", Tag::Int(a.punch));
             put("life", Tag::Int(i32::from(a.life)));
             put("inGround", Tag::Byte(i8::from(a.stuck)));
-            put("pickup", Tag::Byte(if a.creative_only { 2 } else { 1 }));
+            put("pickup", Tag::Byte(a.pickup()));
             put("HasBeenShot", Tag::Byte(i8::from(a.has_been_shot)));
             put("DealtDamage", Tag::Byte(i8::from(a.dealt_damage)));
             put("cw.loyalty", Tag::Int(i32::from(a.loyalty)));
@@ -1581,7 +1590,9 @@ impl PlayPlan {
             a.pierce = num("PierceLevel").map_or(a.pierce, |v| v as i32);
             a.punch = num("cw.punch").map_or(a.punch, |v| v as i32);
             a.life = num("life").map_or(a.life, |v| v as u16);
-            a.creative_only = num("pickup").map_or(a.creative_only, |v| v == 2.0);
+            if let Some(v) = num("pickup") {
+                a.set_pickup(v as i64);
+            }
             a.has_been_shot = flag("HasBeenShot").unwrap_or(a.has_been_shot);
             a.dealt_damage = flag("DealtDamage").unwrap_or(a.dealt_damage);
             a.loyalty = num("cw.loyalty").map_or(a.loyalty, |v| v as u8);

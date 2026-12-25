@@ -225,7 +225,7 @@ fn read_location(words: &[&str]) -> Result<LocationArg, &'static str> {
     if words.len() < 3 {
         return Err(USAGE);
     }
-    let Some(coords) = args::coords3(words[0], words[1], words[2]) else {
+    let Some(coords) = args::vec3(words[0], words[1], words[2]) else {
         return Err(USAGE);
     };
     let local = coords
@@ -264,7 +264,7 @@ fn read_location(words: &[&str]) -> Result<LocationArg, &'static str> {
         if tail.len() != 4 {
             return Err(USAGE);
         }
-        let Some(at) = args::coords3(tail[1], tail[2], tail[3]) else {
+        let Some(at) = args::vec3(tail[1], tail[2], tail[3]) else {
             return Err(USAGE);
         };
         return Ok((coords, Facing::Pos(at), None));
@@ -689,7 +689,7 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             let (Some(x), Some(y), Some(z)) = (input.word(), input.word(), input.word()) else {
                 return usage("/damage <target> <amount> [type] [at <pos> | by <entity>]");
             };
-            let Some(coords) = super::args::coords3(x, y, z) else {
+            let Some(coords) = super::args::vec3(x, y, z) else {
                 return usage("/damage <target> <amount> [type] [at <pos> | by <entity>]");
             };
             let (base, yaw, pitch) = call.source.uuid.and_then(|u| ctx.pose(u)).unwrap_or((

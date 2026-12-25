@@ -32,6 +32,11 @@ impl TickQueue {
         self.at.contains_key(&pos)
     }
 
+    /// Срок тика в `pos`.
+    pub fn due(&self, pos: [i32; 3]) -> Option<u64> {
+        self.at.get(&pos).copied()
+    }
+
     /// Все запланированные тики: `(позиция, абсолютный тик)`.
     pub fn iter(&self) -> impl Iterator<Item = ([i32; 3], u64)> + '_ {
         self.at.iter().map(|(&pos, &at)| (pos, at))

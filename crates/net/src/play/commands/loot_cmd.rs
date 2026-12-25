@@ -327,7 +327,7 @@ fn spawn(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>) -> Out
     let Some(z) = input.word() else {
         return usage("/loot spawn <pos> loot <table>");
     };
-    let Some(coords) = args::coords3(x, y, z) else {
+    let Some(coords) = args::vec3(x, y, z) else {
         return Outcome::Feedback(json!({
             "text": format!("cannot read the position \"{x} {y} {z}\": use numbers or ~"),
             "color": "red",

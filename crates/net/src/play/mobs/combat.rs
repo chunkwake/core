@@ -69,20 +69,6 @@ pub(in crate::play) struct SweepHit {
 
 #[own_unit]
 impl PlayPlan {
-    /// `/summon minecraft:item <pos> {Item:{...}}`: `ItemEntity` с готовой
-    /// стопкой, как `SummonCommand.createEntity`.
-    pub(in crate::play) fn summon_item_nbt(
-        &self,
-        pos: [f64; 3],
-        nbt: Option<&Compound>,
-    ) -> Option<i32> {
-        let stack = nbt
-            .and_then(|n| n.get("Item").and_then(Tag::as_compound))
-            .and_then(|c| crate::stack_nbt::from_nbt(c, |name| self.item_id(name)))
-            .or_else(|| self.item_id("minecraft:stone").map(|i| Stack::new(i, 1)))?;
-        Some(self.drop_item(pos, [0.0; 3], stack, std::time::Duration::ZERO))
-    }
-
     /// Пометить убийцу для добычи/статистики (стрелы, трезубец, riptide).
     pub(in crate::play) fn set_mob_killer(
         &self,

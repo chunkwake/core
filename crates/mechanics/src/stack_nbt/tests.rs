@@ -1374,3 +1374,24 @@ fn round_trip_with_components() {
         Some(Stack::new(1, 3))
     );
 }
+
+#[test]
+fn canonical_completes_short_names() {
+    let s = |v: &str| Tag::String(v.into());
+    let parts = Compound::from_iter([("potion_contents".to_owned(), s("water"))]);
+    let mut c = Compound::from_iter([
+        ("id".to_owned(), s("potion")),
+        ("components".to_owned(), Tag::Compound(parts)),
+    ]);
+    canonical(&mut c);
+    assert_eq!(c.get("id"), Some(&s("minecraft:potion")));
+    assert_eq!(c.get("count"), Some(&Tag::Int(1)));
+    let Some(Tag::Compound(parts)) = c.get("components") else {
+        panic!("{c:?}");
+    };
+    let water = Compound::from_iter([("potion".to_owned(), s("minecraft:water"))]);
+    assert_eq!(
+        parts.get("minecraft:potion_contents"),
+        Some(&Tag::Compound(water))
+    );
+}

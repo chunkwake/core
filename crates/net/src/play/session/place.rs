@@ -242,6 +242,10 @@ impl PlayPlan {
                 if crate::redstone::is_note_block(&name) {
                     place = self.note_instrument_at(target, place);
                 }
+                if self.is_kind(place, kinds::SCAFFOLD) {
+                    let distance = self.scaffolding_distance(target);
+                    place = self.scaffolding_state(target, place, distance);
+                }
                 // Одна правка: тик не разошлёт промежуточные состояния.
                 let edit = self.world_edit.lock().unwrap();
                 self.set_block(target, place);

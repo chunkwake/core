@@ -418,7 +418,7 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let name = args::resource_name(name);
     let coords = match (input.word(), input.word(), input.word()) {
         (Some(x), Some(y), Some(z)) => {
-            let Some(c) = args::coords3(x, y, z) else {
+            let Some(c) = args::vec3(x, y, z) else {
                 return bad_pos(&[x, y, z], 3, false);
             };
             args::Basis::from_rotation(0.0, 0.0).resolve(c, call.position(ctx))
@@ -454,18 +454,8 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         }
     };
     // `/summon` в ванили принимает и не-живых: стрелу, лодку, вагонетку.
-    let number = |key: &str| {
-        nbt.as_ref()
-            .and_then(|n| n.get(key).and_then(super::snbt::number))
-    };
     let spawned = match name.as_str() {
         "minecraft:wandering_trader" => ctx.plan.summon_wandering_trader(coords, nbt.as_ref()),
-        "minecraft:tnt" => ctx
-            .plan
-            .summon_tnt(coords, number("fuse").map_or(80, |f| f as i32)),
-        "minecraft:experience_orb" => ctx
-            .plan
-            .summon_orb(coords, number("Value").map_or(1, |v| v as i32)),
         _ => ctx.plan.summon_object(&name, coords, 0.0, nbt.as_ref()),
     };
     // Остальной NBT (`Tags`, `CustomName`, …) хранится как после `/data merge`.
@@ -477,10 +467,7 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if let Some(id) = spawned {
         return Outcome::Feedback(translate(
             "commands.summon.success",
-            vec![
-                json!({"translate": format!("entity.{}", name.replace(':', "."))}),
-                Value::from(id),
-            ],
+            vec![ctx.plan.summoned_name(id, &name), Value::from(id)],
         ));
     }
     let Some(species) = crate::mobs::Species::from_name(&name) else {

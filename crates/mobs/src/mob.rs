@@ -872,7 +872,7 @@ impl Mob {
             vindicator_johnny: false,
             silverfish_wake: 0,
             silverfish_wake_ready: false,
-            husk_water_time: 0,
+            husk_water_time: -1,
             husk_conversion_time: -1,
             // `Zombie.randomizeReinforcementsChance`: `nextDouble() * 0.1`.
             reinforcement_chance: if matches!(

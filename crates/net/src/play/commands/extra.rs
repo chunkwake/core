@@ -88,7 +88,7 @@ impl PlayPlan {
                 // `TeleportCommand.performTeleport`: вертикальная скорость
                 // сбрасывается, горизонтальная сохраняется.
                 a.vel[1] = 0.0;
-                let (y, p) = crate::arrows::rotation(a.vel);
+                let (y, p) = a.facing();
                 (a.pos, y, p)
             } else if let Some(b) = self.sim().boats.lock().unwrap().get_mut(&id) {
                 b.pos = pos;
@@ -1359,7 +1359,7 @@ fn unit(seed: &mut u64) -> f64 {
 }
 
 fn column_xz(x: &str, z: &str, call: &Call<'_>, ctx: &Context<'_>) -> Option<(f64, f64)> {
-    let coords = [args::Coord::parse(x)?, args::Coord::parse(z)?];
+    let coords = [args::centered(x)?, args::centered(z)?];
     let base = call.position(ctx);
     let (yaw, pitch) = call
         .source

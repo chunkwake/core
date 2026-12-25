@@ -1140,7 +1140,7 @@ impl PlayPlan {
                 if !player_controlled {
                     // `Entity.baseTick` → `updateFluidInteraction`: течение
                     // добавляется к скорости до `floatBoat`.
-                    self.apply_fluid_current(b, w);
+                    self.fluid_push(w, b.pos, (WIDTH, HEIGHT), &mut b.vel);
                     self.float_boat(b, w);
                     let moved = self.move_boat(b, w, now);
                     // `checkFallDamage`: `lastYd` — фактический сдвиг по Y.
@@ -1483,99 +1483,6 @@ impl PlayPlan {
             Some(f) if f.kind == crate::fluids::Kind::Water => f.amount as f32 / 9.0,
             _ => 0.0,
         }
-    }
-
-    /// `EntityFluidInteraction` + `CurrentAccumulator`: сумма течений воды
-    /// под коробкой, нормированная, с силой 0.014 (и минимумом 0.0045, если
-    /// лодка стоит).
-    fn apply_fluid_current(&self, b: &mut Boat, w: &WorldView<'_>) {
-        let (lo, hi) = b.bounds();
-        let x0 = lo[0].floor() as i32;
-        let y0 = lo[1].floor() as i32;
-        let z0 = lo[2].floor() as i32;
-        let x1 = hi[0].ceil() as i32 - 1;
-        let y1 = hi[1].ceil() as i32 - 1;
-        let z1 = hi[2].ceil() as i32 - 1;
-        let mut height = 0.0f64;
-        let mut acc = [0.0; 3];
-        let mut any = false;
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                for z in z0..=z1 {
-                    let Some(state) = w.block([x, y, z]) else {
-                        continue;
-                    };
-                    let Some(f) = crate::fluids::state_fluid(&self.survival.placement, state)
-                    else {
-                        continue;
-                    };
-                    if f.kind != crate::fluids::Kind::Water {
-                        continue;
-                    }
-                    let top = y as f64 + f.amount as f64 / 9.0;
-                    if top < lo[1] {
-                        continue;
-                    }
-                    any = true;
-                    height = height.max(top - lo[1]);
-                    let mut flow = self.fluid_flow(w, [x, y, z]);
-                    if height < 0.4 {
-                        for v in &mut flow {
-                            *v *= height;
-                        }
-                    }
-                    for (a, v) in acc.iter_mut().zip(flow) {
-                        *a += v;
-                    }
-                }
-            }
-        }
-        let len = (acc[0] * acc[0] + acc[2] * acc[2]).sqrt();
-        if !any || len * len < 1.0e-5 {
-            return;
-        }
-        let mut impulse = [acc[0] / len * 0.014, 0.0, acc[2] / len * 0.014];
-        if b.vel[0].abs() < 0.003 && b.vel[2].abs() < 0.003 {
-            let l = (impulse[0] * impulse[0] + impulse[2] * impulse[2]).sqrt();
-            if l < 0.004_5 {
-                impulse = [impulse[0] / l * 0.0045, 0.0, impulse[2] / l * 0.0045];
-            }
-        }
-        b.vel[0] += impulse[0];
-        b.vel[1] += impulse[1];
-        b.vel[2] += impulse[2];
-    }
-
-    /// `FlowingFluid.getFlow`: разница высот воды с соседями (в том числе
-    /// с водой под пустой клеткой).
-    fn fluid_flow(&self, w: &WorldView<'_>, p: [i32; 3]) -> [f64; 3] {
-        let own = self.water_height(w, p);
-        if own <= 0.0 {
-            return [0.0; 3];
-        }
-        let mut flow = [0.0f64; 3];
-        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            let n = [p[0] + dx, p[1], p[2] + dz];
-            let nh = self.water_height(w, n);
-            let distance = if nh > 0.0 {
-                own - nh
-            } else {
-                let below = self.water_height(w, [n[0], n[1] - 1, n[2]]);
-                if below > 0.0 {
-                    own - (below - 0.888_888_9)
-                } else {
-                    0.0
-                }
-            };
-            flow[0] += dx as f64 * distance as f64;
-            flow[2] += dz as f64 * distance as f64;
-        }
-        let len = (flow[0] * flow[0] + flow[2] * flow[2]).sqrt();
-        if len > 0.0 {
-            flow[0] /= len;
-            flow[2] /= len;
-        }
-        flow
     }
 
     /// `AbstractBoat.getWaterLevelAbove`: верх воды над коробкой (или
@@ -1940,7 +1847,7 @@ fn push_boats(a: &mut Boat, b: &mut Boat) {
 }
 
 /// `Block.getFriction`: лёд и слизь скользят, остальное — 0.6.
-fn block_friction(name: &str) -> f32 {
+pub(super) fn block_friction(name: &str) -> f32 {
     if name.ends_with(":blue_ice") {
         0.989
     } else if name.ends_with(":ice")

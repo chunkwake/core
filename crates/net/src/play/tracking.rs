@@ -190,12 +190,12 @@ impl PlayPlan {
 
     /// `ServerEntity.sendPairingData` снаряда: `add_entity` и данные ракеты.
     pub(super) fn arrow_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
-        let (pos, vel, name, firework, tipped, on_fire) = {
+        let (pos, motion, name, firework, tipped, on_fire) = {
             let arrows = self.sim().arrows.lock().unwrap();
             let a = arrows.get(&id).filter(|a| !a.held)?;
             (
                 a.pos,
-                a.vel,
+                (a.vel, a.facing()),
                 a.entity_name(),
                 a.firework_item,
                 a.plugin_kind() == "minecraft:tipped_arrow",
@@ -204,7 +204,7 @@ impl PlayPlan {
         };
         // У зельевой стрелы нет своего вида сущности: это `arrow` с цветом зелья.
         let ty = *self.survival.entity_types.get(name)?;
-        let (yaw, pitch) = crate::arrows::rotation(vel);
+        let (vel, (yaw, pitch)) = motion;
         let mut packets = vec![play::add_entity_moving(
             self.ids.add_entity,
             id,

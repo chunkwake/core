@@ -68,60 +68,34 @@ pub fn spawn_velocity(r: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// Один тик (`ExperienceOrb.tick`): гравитация, тяга к игроку (`target` — ноги),
-/// движение со столкновениями, трение. `true` — нужна синхронизация с клиентом.
-pub fn step(o: &mut Orb, target: Option<[f64; 3]>, solid: impl Fn([i32; 3]) -> bool) -> bool {
-    let block = |p: [f64; 3]| p.map(|c| c.floor() as i32);
-    let was = (o.on_ground, target.is_some());
-    o.vel[1] -= 0.03;
-    if let Some(t) = target {
-        // К середине игрока (глаза / 2).
-        let d = [
-            (t[0] - o.pos[0]) / FOLLOW_RANGE,
-            (t[1] + 0.81 - o.pos[1]) / FOLLOW_RANGE,
-            (t[2] - o.pos[2]) / FOLLOW_RANGE,
-        ];
-        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let e = 1.0 - len;
-        if e > 0.0 && len > 1e-6 {
-            let e = e * e;
-            for (v, d) in o.vel.iter_mut().zip(d) {
-                *v += d / len * e * 0.1;
-            }
+/// Рамка сферы (`EntityType.EXPERIENCE_ORB.sized`) и высота глаз.
+pub const SIZE: (f64, f64) = (0.5, 0.5);
+pub const EYE_HEIGHT: f64 = 0.425;
+/// `ExperienceOrb.getDefaultGravity`.
+pub const GRAVITY: f64 = 0.03;
+
+/// `ExperienceOrb.setUnderwaterMovement`: под водой сфера медленно всплывает.
+pub fn float(vel: &mut [f64; 3]) {
+    let drag = f64::from(0.99f32);
+    vel[0] *= drag;
+    vel[1] = (vel[1] + f64::from(5.0e-4f32)).min(f64::from(0.06f32));
+    vel[2] *= drag;
+}
+
+/// `ExperienceOrb.followNearbyPlayer`: тяга к середине игрока, чьи ноги в `target`.
+pub fn pull(o: &mut Orb, target: [f64; 3]) {
+    let d = [
+        (target[0] - o.pos[0]) / FOLLOW_RANGE,
+        (target[1] + 0.81 - o.pos[1]) / FOLLOW_RANGE,
+        (target[2] - o.pos[2]) / FOLLOW_RANGE,
+    ];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let e = 1.0 - len;
+    if e > 0.0 && len > 1e-6 {
+        for (v, d) in o.vel.iter_mut().zip(d) {
+            *v += d / len * (e * e) * 0.1;
         }
     }
-    for axis in [0, 2] {
-        let mut next = o.pos;
-        next[axis] += o.vel[axis];
-        if solid(block(next)) {
-            o.vel[axis] = 0.0;
-        } else {
-            o.pos = next;
-        }
-    }
-    let mut next = o.pos;
-    next[1] += o.vel[1];
-    o.on_ground = false;
-    if o.vel[1] < 0.0 && solid(block(next)) {
-        o.pos[1] = next[1].floor() + 1.0;
-        o.on_ground = true;
-        // Подскок: `vel.y * -0.9` у ванилы.
-        o.vel[1] *= -0.9;
-        if o.vel[1].abs() < 0.05 {
-            o.vel[1] = 0.0;
-        }
-    } else if o.vel[1] > 0.0 && solid(block(next)) {
-        o.vel[1] = 0.0;
-    } else {
-        o.pos = next;
-    }
-    let f = if o.on_ground { 0.6 * 0.98 } else { 0.98 };
-    o.vel = [o.vel[0] * f, o.vel[1] * 0.98, o.vel[2] * f];
-    o.age += 1;
-    // Ведомую сферу клиент сам не тянет: синхронизация каждые 2 тика.
-    target.is_some() && o.age.is_multiple_of(2)
-        || o.age.is_multiple_of(20)
-        || was != (o.on_ground, target.is_some())
 }
 
 /// Пересекаются ли рамки сфер (0.5 блока) с запасом `slack` по каждой оси.
@@ -204,11 +178,20 @@ mod tests {
     }
 
     #[test]
-    fn falls_and_rests() {
+    fn floats_up_no_faster_than_the_limit() {
+        let mut v = [1.0, 0.0, -1.0];
+        for _ in 0..200 {
+            float(&mut v);
+        }
+        assert!((v[1] - 0.06).abs() < 1e-6 && v[0] < 0.2 && v[2] > -0.2);
+    }
+
+    #[test]
+    fn pulls_towards_the_player_only_in_range() {
         let mut o = Orb {
-            pos: [0.5, 5.0, 0.5],
+            pos: [0.0; 3],
             vel: [0.0; 3],
-            on_ground: false,
+            on_ground: true,
             value: 1,
             count: 1,
             age: 0,
@@ -216,9 +199,9 @@ mod tests {
             trigger: None,
             source: None,
         };
-        for _ in 0..200 {
-            step(&mut o, None, |p| p[1] < 0);
-        }
-        assert!(o.on_ground && (o.pos[1] - 0.0).abs() < 1e-9);
+        pull(&mut o, [9.0, 0.0, 0.0]);
+        assert_eq!(o.vel, [0.0; 3]);
+        pull(&mut o, [2.0, 0.0, 0.0]);
+        assert!(o.vel[0] > 0.04 && o.vel[1] > 0.0 && o.vel[2] == 0.0);
     }
 }

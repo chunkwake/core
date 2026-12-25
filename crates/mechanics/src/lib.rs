@@ -27,6 +27,7 @@ pub mod live;
 pub mod loot;
 pub mod maps;
 pub mod minecart;
+pub mod mth;
 pub mod orbs;
 pub mod par;
 pub mod payload;

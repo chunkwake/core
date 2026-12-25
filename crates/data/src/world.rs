@@ -1237,9 +1237,31 @@ impl Blocks {
     }
 
     /// ID состояния по имени и свойствам (порядок свойств не важен).
-    /// Недостающие свойства не подставляются: нужен полный набор.
+    /// Чего нет в списке или что блоку не подходит, остаётся по умолчанию:
+    /// 26.3 не пишет в файл свойства с обычным значением (`BlockState.CODEC`).
     pub fn state_id(&self, name: &str, props: &[(String, String)]) -> Option<u32> {
-        let mut props: Vec<(&str, &str)> = props.iter().map(|(k, v)| (&**k, &**v)).collect();
+        let given: Vec<(&str, &str)> = props.iter().map(|(k, v)| (&**k, &**v)).collect();
+        if let Some(id) = self.exact_state(name, given.clone()) {
+            return Some(id);
+        }
+        let default = *self.defaults.get(name)? as u32;
+        let mut full = self.state(default)?.1.to_vec();
+        // Состояния одного блока идут подряд: дальше его границ не ходим.
+        let own = |id: &u32| self.state(*id).is_some_and(|(n, _)| n == name);
+        for (key, value) in given {
+            let fits = (default..)
+                .take_while(own)
+                .chain((0..default).rev().take_while(own))
+                .filter_map(|id| self.state(id))
+                .any(|(_, p)| p.contains(&(key, value)));
+            if let Some(slot) = full.iter_mut().find(|(k, _)| fits && *k == key) {
+                slot.1 = intern(value);
+            }
+        }
+        self.exact_state(name, full).or(Some(default))
+    }
+
+    fn exact_state(&self, name: &str, mut props: Vec<(&str, &str)>) -> Option<u32> {
         props.sort_unstable();
         let index = self.by_key();
         let hash = state_hash(name, &props);
@@ -2208,6 +2230,38 @@ mod tests {
         assert_eq!(rows.sturdy, vec![0, 63]);
         assert_eq!(rows.requires_tool, vec![false, true]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Ваниль 26.3 пишет `{id: furnace, properties: {lit: "true"}}`: без
+    /// дополнения умолчаниями такой блок загрузился бы воздухом.
+    #[test]
+    fn partial_properties_take_defaults() {
+        let b = Blocks::parse(&serde_json::json!({
+            "minecraft:furnace": { "states": [
+                { "id": 1, "properties": { "facing": "north", "lit": "true" } },
+                { "default": true, "id": 2, "properties": { "facing": "north", "lit": "false" } },
+                { "id": 3, "properties": { "facing": "south", "lit": "true" } },
+                { "id": 4, "properties": { "facing": "south", "lit": "false" } }
+            ] }
+        }))
+        .unwrap();
+        let id = |p: &[(&str, &str)]| {
+            let p: Vec<_> = p
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            b.state_id("minecraft:furnace", &p)
+        };
+        assert_eq!(id(&[]), Some(2));
+        assert_eq!(id(&[("lit", "true")]), Some(1));
+        assert_eq!(id(&[("facing", "south")]), Some(4));
+        assert_eq!(id(&[("lit", "true"), ("facing", "south")]), Some(3));
+        // Чужое свойство или значение не портит остальные.
+        assert_eq!(
+            id(&[("facing", "up"), ("lit", "true"), ("x", "1")]),
+            Some(1)
+        );
+        assert_eq!(b.state_id("minecraft:nope", &[]), None);
     }
 
     #[test]

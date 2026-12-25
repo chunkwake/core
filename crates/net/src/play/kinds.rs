@@ -26,6 +26,11 @@ pub(super) const WEATHERING: u16 = 1 << 5;
 pub(super) const LAVA: u16 = 1 << 6;
 /// Воздух любого вида (`minecraft:air`, `cave_air`, `void_air`).
 pub(super) const AIR: u16 = 1 << 7;
+/// Строительные леса.
+pub(super) const SCAFFOLD: u16 = 1 << 8;
+
+/// `#washed_away_by_fluids`: блок, на место которого течёт жидкость.
+pub(super) const WASHED: u16 = 1 << 9;
 
 /// Что тик мобов спрашивает о состоянии блока: вид среды
 /// (`environment::block_kind`), вода (`fluids::state_fluid`) и
@@ -69,10 +74,17 @@ impl PlayPlan {
                 .block_tags
                 .get("minecraft:prevents_nearby_leaf_decay")
                 .or_else(|| self.survival.block_tags.get("minecraft:logs"));
+            let washed = self
+                .survival
+                .block_tags
+                .get("minecraft:washed_away_by_fluids");
             (0..self.survival.block_names.len() as u32)
                 .map(|state| {
                     let name = self.state_name(state);
                     let mut k = 0;
+                    if washed.is_some_and(|set| set.contains(name)) {
+                        k |= WASHED;
+                    }
                     if crate::fire::is_fire(name) {
                         k |= FIRE;
                     }
@@ -98,6 +110,9 @@ impl PlayPlan {
                     }
                     if name.ends_with(":air") {
                         k |= AIR;
+                    }
+                    if name == "minecraft:scaffolding" {
+                        k |= SCAFFOLD;
                     }
                     k
                 })
@@ -157,6 +172,58 @@ impl PlayPlan {
         }
     }
 
+    /// `ScaffoldingBlock.getDistance`: сколько блоков лесов до опоры, 7 — её нет.
+    pub(super) fn scaffolding_distance(&self, pos: [i32; 3]) -> u8 {
+        let pl = &self.survival.placement;
+        let of = |s: u32| {
+            pl.prop(s, "distance")
+                .and_then(|d| d.parse().ok())
+                .unwrap_or(7u8)
+        };
+        let below = self.block(crate::redstone::step(pos, 0)).unwrap_or(0);
+        let mut d = 7;
+        if self.is_kind(below, SCAFFOLD) {
+            d = of(below);
+        } else if pl.sturdy(below, 1) {
+            return 0;
+        }
+        for dir in 2..6 {
+            let n = self.block(crate::redstone::step(pos, dir)).unwrap_or(0);
+            if self.is_kind(n, SCAFFOLD) {
+                d = d.min(of(n) + 1);
+            }
+        }
+        d
+    }
+
+    /// Состояние лесов в `pos` на расстоянии `distance` от опоры.
+    pub(super) fn scaffolding_state(&self, pos: [i32; 3], state: u32, distance: u8) -> u32 {
+        let pl = &self.survival.placement;
+        let below = self.block(crate::redstone::step(pos, 0)).unwrap_or(0);
+        let bottom = distance > 0 && !self.is_kind(below, SCAFFOLD);
+        pl.with_prop(state, "distance", &distance.to_string())
+            .and_then(|s| pl.with_prop(s, "bottom", if bottom { "true" } else { "false" }))
+            .unwrap_or(state)
+    }
+
+    /// `ScaffoldingBlock.tick`: леса без опоры ломаются, а поставленные без
+    /// неё сразу — падают.
+    pub(super) fn scaffolding_tick(&self, pos: [i32; 3], state: u32) {
+        let distance = self.scaffolding_distance(pos);
+        let next = self.scaffolding_state(pos, state, distance);
+        if distance < 7 {
+            if next != state {
+                self.set_block(pos, next);
+                self.redstone_update(&crate::redstone::around(pos));
+            }
+        } else if self.survival.placement.prop(state, "distance") == Some("7") {
+            self.drop_block(pos, next, None);
+        } else {
+            self.pop_block(pos, state);
+            self.redstone_update(&crate::redstone::around(pos));
+        }
+    }
+
     /// `LeavesBlock.randomTick`: распадающаяся листва роняет добычу и
     /// исчезает (`removeBlock` — без частиц разрушения).
     pub(super) fn leaves_decay(&self, pos: [i32; 3], state: u32) {
@@ -169,17 +236,11 @@ impl PlayPlan {
         {
             return;
         }
-        let at = [
-            pos[0] as f64 + 0.5,
-            pos[1] as f64 + 0.25,
-            pos[2] as f64 + 0.5,
-        ];
         self.set_block(pos, 0);
         // `removeBlock` будит соседей: снег и лианы на листве осыпаются.
         self.redstone_update(&crate::redstone::around(pos));
         for st in self.block_loot(state, None, None) {
-            let vel = crate::items::pop_velocity(rand::random(), rand::random());
-            self.drop_item(at, vel, st, crate::items::BLOCK_DELAY);
+            self.pop_resource(pos, st);
         }
     }
 }

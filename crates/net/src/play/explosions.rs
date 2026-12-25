@@ -94,6 +94,29 @@ impl PlayPlan {
         self.emit_vibration(origin, "minecraft:prime_fuse");
     }
 
+    /// `PrimedTnt.tick`: падение, отскок, фитиль; `true` — пора взрываться.
+    fn tnt_physics(&self, t: &mut crate::tnt::Primed, w: &WorldView<'_>) -> bool {
+        use crate::tnt;
+        const SIZE: (f64, f64) = (tnt::WIDTH, tnt::WIDTH);
+        if !t.no_gravity {
+            t.vel[1] -= tnt::GRAVITY;
+        }
+        let body = entity_move::Body {
+            size: SIZE,
+            gravity: tnt::GRAVITY,
+        };
+        let step = self.move_body(w, body, &mut t.pos, &mut t.vel);
+        t.vel = t.vel.map(|v| v * items::DRAG);
+        if step.landed {
+            t.vel = [t.vel[0] * 0.7, t.vel[1] * -0.5, t.vel[2] * 0.7];
+        }
+        let expired = t.burn();
+        if !expired {
+            self.fluid_push(w, t.pos, SIZE, &mut t.vel);
+        }
+        expired
+    }
+
     pub(super) fn tick_tnt(&self) {
         if self.sim().tnt.lock().unwrap().is_empty() {
             return;
@@ -105,32 +128,30 @@ impl PlayPlan {
         let mut due = Vec::new();
         {
             let mut entities = self.sim().tnt.lock().unwrap();
-            for (&id, entity) in entities.iter_mut() {
-                let chunk = (
-                    entity.pos[0].floor() as i32 >> 4,
-                    entity.pos[2].floor() as i32 >> 4,
-                );
-                if !simulated.is_empty() && !simulated.contains(&chunk) {
-                    continue;
-                }
-                let old_pos = entity.pos;
-                let expired = entity.step(|p| {
-                    self.block(p).is_some_and(|s| {
-                        chunkwake_world::has_flag(s, chunkwake_world::flags::SOLID)
-                    })
-                });
-                let clipped = border.clip_movement(now, old_pos, entity.pos, crate::tnt::WIDTH);
-                for axis in [0, 2] {
-                    if clipped[axis] != entity.pos[axis] {
-                        entity.pos[axis] = clipped[axis];
-                        entity.vel[axis] = 0.0;
+            self.with_world(|w| {
+                for (&id, entity) in entities.iter_mut() {
+                    let chunk = (
+                        entity.pos[0].floor() as i32 >> 4,
+                        entity.pos[2].floor() as i32 >> 4,
+                    );
+                    if !simulated.is_empty() && !simulated.contains(&chunk) {
+                        continue;
+                    }
+                    let old_pos = entity.pos;
+                    let expired = self.tnt_physics(entity, w);
+                    let clipped = border.clip_movement(now, old_pos, entity.pos, crate::tnt::WIDTH);
+                    for axis in [0, 2] {
+                        if clipped[axis] != entity.pos[axis] {
+                            entity.pos[axis] = clipped[axis];
+                            entity.vel[axis] = 0.0;
+                        }
+                    }
+                    moved.push((id, entity.pos, entity.vel));
+                    if expired {
+                        due.push((id, entity.pos));
                     }
                 }
-                moved.push((id, entity.pos, entity.vel));
-                if expired {
-                    due.push((id, entity.pos));
-                }
-            }
+            });
         }
         let gone: FastSet<i32> = due.iter().map(|(id, _)| *id).collect();
         self.hub.send_many_about(
@@ -866,20 +887,10 @@ impl PlayPlan {
             let be = self.block_entity(block);
             if be.is_some() {
                 self.jukebox_removed(block, state);
-                let from = [
-                    block[0] as f64 + 0.5,
-                    block[1] as f64 + 0.5,
-                    block[2] as f64 + 0.5,
-                ];
                 if self.vars.flag("block_drops") && !self.state_name(state).ends_with("shulker_box")
                 {
                     for stack in self.container_items(block).into_iter().flatten() {
-                        self.drop_item(
-                            from,
-                            items::pop_velocity(rand::random(), rand::random()),
-                            stack,
-                            items::BLOCK_DELAY,
-                        );
+                        self.drop_contents(block, stack);
                     }
                 }
                 self.set_block_entity(block, None);
@@ -890,23 +901,13 @@ impl PlayPlan {
             touched.extend(self.update_connections(block));
             touched.extend_from_slice(&crate::redstone::around(block));
             if rand::random::<f32>() < drop_chance {
-                let from = [
-                    block[0] as f64 + 0.5,
-                    block[1] as f64 + 0.5,
-                    block[2] as f64 + 0.5,
-                ];
                 let loot = self.dress_container_loot(
                     be.as_ref(),
                     self.state_name(state),
                     self.block_loot(state, None, be.as_ref().map(|b| &b.nbt)),
                 );
                 for stack in self.dress_banner_loot(be.as_ref(), loot) {
-                    self.drop_item(
-                        from,
-                        items::pop_velocity(rand::random(), rand::random()),
-                        stack,
-                        items::BLOCK_DELAY,
-                    );
+                    self.pop_resource(block, stack);
                 }
             }
         }

@@ -712,9 +712,31 @@ impl PlayPlan {
             out.push((chunk_of(o.pos), c));
         }
         for (&id, a) in self.sim().arrows.lock().unwrap().iter() {
-            if !a.held && !a.thrown && !a.firework && !a.stopped {
+            // Клыки заклинателя живут секунду и своего полёта не имеют.
+            let fangs = a.thrown_kind == Some(crate::arrows::ThrownKind::Fangs);
+            if !a.held && !a.stopped && !fangs {
                 out.push((chunk_of(a.pos), self.shot_nbt(id, a)));
             }
+        }
+        for (&id, t) in self.sim().tnt.lock().unwrap().iter() {
+            let uuid = entity_uuid(id);
+            let mut c = entity_head("minecraft:tnt", uuid, t.pos, t.vel, (0.0, 0.0));
+            c.insert("fuse".into(), Tag::Short(t.fuse as i16));
+            c.insert("block_state".into(), Tag::String("minecraft:tnt".into()));
+            if t.power != crate::tnt::POWER {
+                c.insert("explosion_power".into(), Tag::Float(t.power));
+            }
+            if let Some(owner) = t.source {
+                c.insert("owner".into(), uuid_tag(Uuid::from_u128(owner)));
+            }
+            out.push((chunk_of(t.pos), c));
+        }
+        for (&id, f) in self.sim().falling_blocks.lock().unwrap().iter() {
+            let uuid = entity_uuid(id);
+            let mut c = entity_head("minecraft:falling_block", uuid, f.pos, f.vel, (0.0, 0.0));
+            f.write_nbt(&mut c);
+            c.insert("BlockState".into(), self.state_to_nbt(f.state));
+            out.push((chunk_of(f.pos), c));
         }
         out
     }
@@ -805,14 +827,19 @@ impl PlayPlan {
     }
 
     fn shot_nbt(&self, id: i32, a: &crate::arrows::Arrow) -> Compound {
-        let (yaw, pitch) = crate::arrows::rotation(a.vel);
+        let (yaw, pitch) = a.facing();
         let mut c = entity_head(a.plugin_kind(), entity_uuid(id), a.pos, a.vel, (yaw, pitch));
+        if let Some(owner) = a.owner {
+            c.insert("Owner".into(), uuid_tag(owner));
+        }
+        c.insert("HasBeenShot".into(), Tag::Byte(i8::from(a.has_been_shot)));
+        if a.firework || a.thrown_kind.is_some() {
+            self.thrown_nbt(a, &mut c);
+            return c;
+        }
         c.insert("life".into(), Tag::Short(a.life as i16));
         c.insert("inGround".into(), Tag::Byte(i8::from(a.stuck)));
-        c.insert(
-            "pickup".into(),
-            Tag::Byte(if a.creative_only { 2 } else { 1 }),
-        );
+        c.insert("pickup".into(), Tag::Byte(a.pickup()));
         c.insert("damage".into(), Tag::Double(a.base_damage));
         c.insert("crit".into(), Tag::Byte(i8::from(a.crit)));
         c.insert("PierceLevel".into(), Tag::Byte(a.pierce as i8));
@@ -822,9 +849,6 @@ impl PlayPlan {
         );
         if a.trident {
             c.insert("DealtDamage".into(), Tag::Byte(i8::from(a.dealt_damage)));
-        }
-        if let Some(owner) = a.owner {
-            c.insert("Owner".into(), uuid_tag(owner));
         }
         for (key, stack) in [
             ("item", a.trident_item.or(a.pickup_item)),
@@ -839,19 +863,49 @@ impl PlayPlan {
         c
     }
 
+    /// Ракета, снежок и прочие снаряды без `AbstractArrow`.
+    fn thrown_nbt(&self, a: &crate::arrows::Arrow, c: &mut Compound) {
+        let item = |s: Stack| crate::stack_nbt::to_nbt(s, self.item_name(s.item));
+        if a.firework {
+            c.insert("Life".into(), Tag::Int(i32::from(a.life)));
+            c.insert("LifeTime".into(), Tag::Int(i32::from(a.lifetime)));
+            if let Some(stack) = a.firework_item.and_then(item) {
+                c.insert("FireworksItem".into(), Tag::Compound(stack));
+            }
+        } else if a.thrown
+            && let Some(id) = self.item_id(a.entity_name())
+        {
+            let stack = Stack {
+                extra: a.potion_extra,
+                ..Stack::new(id, 1)
+            };
+            if let Some(stack) = item(stack) {
+                c.insert("Item".into(), Tag::Compound(stack));
+            }
+        }
+        if let Some((power, _)) = a.blast {
+            c.insert("ExplosionPower".into(), Tag::Byte(power as i8));
+        }
+    }
+
     /// Обратное к [`Self::loose_nbt`]: `false` — вид не отсюда.
     pub(super) fn load_loose(&self, c: &Compound) -> bool {
-        let Some(kind) = c.get("id").and_then(Tag::as_str) else {
-            return false;
-        };
-        let Ok(pos) = <[f64; 3]>::try_from(mobs::list_f64(c.get("Pos"))) else {
-            return false;
-        };
+        self.load_loose_id(c).is_some()
+    }
+
+    pub(super) fn load_loose_id(&self, c: &Compound) -> Option<i32> {
+        let kind = c.get("id").and_then(Tag::as_str)?;
+        let pos = <[f64; 3]>::try_from(mobs::list_f64(c.get("Pos"))).ok()?;
         if !pos.iter().all(|v| v.is_finite()) {
-            return false;
+            return None;
         }
         let vel = entities::nbt_motion(c);
         let num = |key: &str| c.get(key).and_then(Tag::as_i64);
+        let facing = {
+            let angles = mobs::list_f64(c.get("Rotation"));
+            let angle = |i: usize| angles.get(i).copied().unwrap_or(0.0) as f32;
+            (angle(0), angle(1))
+        };
         let stack = |key: &str| {
             c.get(key)
                 .and_then(Tag::as_compound)
@@ -859,9 +913,7 @@ impl PlayPlan {
         };
         let id = match kind {
             "minecraft:item" => {
-                let Some(item) = stack("Item") else {
-                    return false;
-                };
+                let item = stack("Item")?;
                 let id = self.drop_item(pos, vel, item, Duration::ZERO);
                 if let Some(d) = self.sim().dropped.lock().unwrap().get_mut(&id) {
                     d.age = num("Age").unwrap_or(0) as i32 as u32;
@@ -872,9 +924,7 @@ impl PlayPlan {
                 id
             }
             "minecraft:experience_orb" => {
-                let Some(id) = self.summon_orb(pos, num("Value").unwrap_or(1) as i32) else {
-                    return false;
-                };
+                let id = self.summon_orb(pos, num("Value").unwrap_or(1) as i32)?;
                 if let Some(o) = self.sim().orbs.lock().unwrap().get_mut(&id) {
                     o.age = num("Age").unwrap_or(0).max(0) as u32;
                     o.count = num("Count").unwrap_or(1).max(1) as u32;
@@ -886,12 +936,14 @@ impl PlayPlan {
             | "minecraft:spectral_arrow"
             | "minecraft:tipped_arrow"
             | "minecraft:trident" => {
-                let Some(mut a) = self.build_shot(kind, pos, vel, Some(c)) else {
-                    return false;
-                };
+                let mut a = self.build_shot(kind, pos, vel, Some(c))?;
                 a.stuck = num("inGround") == Some(1);
                 a.life = num("life").unwrap_or(0) as u16;
-                a.creative_only = num("pickup") == Some(2);
+                a.age = u32::from(a.life);
+                if let Some(v) = num("pickup") {
+                    a.set_pickup(v);
+                }
+                a.has_been_shot = num("HasBeenShot") == Some(1);
                 a.crit = num("crit") == Some(1);
                 a.pierce = num("PierceLevel").unwrap_or(0) as i32;
                 a.fire_ticks = num("Fire").unwrap_or(0).max(0) as u32;
@@ -904,27 +956,76 @@ impl PlayPlan {
                 {
                     a.pickup_item = Some(item);
                 }
-                let ty = a.entity_name();
-                let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-                self.sim().arrows.lock().unwrap().insert(id, a);
-                self.mark_work();
-                if let Some(packets) = self.arrow_spawn(id) {
-                    let range = self
-                        .survival
-                        .entity_types
-                        .get(ty)
-                        .map_or(DEFAULT_TRACKING_RANGE, |&t| self.tracking_range(t));
-                    self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+                a.rot = Some(facing);
+                self.add_shot(a)
+            }
+            "minecraft:tnt" => {
+                let id = self.summon_tnt(pos, num("fuse").unwrap_or(80) as i32)?;
+                if let Some(t) = self.sim().tnt.lock().unwrap().get_mut(&id) {
+                    t.vel = vel;
+                    t.no_gravity = num("NoGravity") == Some(1);
+                    t.source = entities::nbt_uuid(c.get("owner")).map(|u| u.as_u128());
+                    if let Some(power) = c.get("explosion_power").and_then(entities::tag_num) {
+                        t.power = (power as f32).clamp(0.0, 128.0);
+                    }
                 }
                 id
             }
-            _ => match self.load_display(kind, pos, c) {
-                Some(id) => id,
-                None => return false,
+            "minecraft:falling_block" => self.summon_falling_block(pos, Some(c))?,
+            _ => match self.build_shot(kind, pos, vel, Some(c)) {
+                Some(mut a) => {
+                    a.has_been_shot = num("HasBeenShot") == Some(1);
+                    a.life = num("Life").unwrap_or(0) as u16;
+                    a.rot = Some(facing);
+                    if let Some(v) = num("ExplosionPower") {
+                        a.blast = Some((v as f32, a.blast.is_none_or(|b| b.1)));
+                    }
+                    self.add_shot(a)
+                }
+                None => self.load_display(kind, pos, c)?,
             },
         };
         self.restore_extras(id, c);
-        true
+        Some(id)
+    }
+
+    /// Снаряд из файла: уже в полёте, поэтому без события выстрела.
+    fn add_shot(&self, a: crate::arrows::Arrow) -> i32 {
+        let (ty, pos) = (a.entity_name(), a.pos);
+        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        self.sim().arrows.lock().unwrap().insert(id, a);
+        self.mark_work();
+        if let Some(packets) = self.arrow_spawn(id) {
+            let range = self
+                .survival
+                .entity_types
+                .get(ty)
+                .map_or(DEFAULT_TRACKING_RANGE, |&t| self.tracking_range(t));
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
+        id
+    }
+
+    /// `Entity.getDisplayName` для ответа `/summon`: предмет называется по
+    /// стопке, падающий блок — по блоку.
+    pub(crate) fn summoned_name(&self, id: i32, kind: &str) -> serde_json::Value {
+        let key = |prefix: &str, name: &str| format!("{prefix}.{}", name.replace(':', "."));
+        if let Some(name) = self.shared_of(id).name.as_ref() {
+            return crate::stack_nbt::tag_to_json(name);
+        }
+        if let Some(d) = self.sim().dropped.lock().unwrap().get(&id) {
+            let name = self.item_name(d.stack.item);
+            let block = self.survival.block_defaults.contains_key(name);
+            let prefix = if block { "block" } else { "item" };
+            return serde_json::json!({"translate": key(prefix, name)});
+        }
+        if let Some(f) = self.sim().falling_blocks.lock().unwrap().get(&id) {
+            return serde_json::json!({
+                "translate": "entity.minecraft.falling_block_type",
+                "with": [{"translate": key("block", self.state_name(f.state))}],
+            });
+        }
+        serde_json::json!({"translate": key("entity", kind)})
     }
 }
 

@@ -135,6 +135,7 @@ pub enum Change {
     Solidify { pos: [i32; 3], block: &'static str },
 }
 
+#[derive(Clone, Copy)]
 pub struct Ctx<'a> {
     pub pl: &'a Placement,
     pub at: &'a dyn Fn([i32; 3]) -> u32,
@@ -142,16 +143,27 @@ pub struct Ctx<'a> {
     pub water_sources: bool,
     /// `lavaSourceConversion` и только в ультратёплом измерении.
     pub lava_sources: bool,
+    /// `#washed_away_by_fluids`: воздух, жидкости, растения, факелы…
+    pub washed: &'a dyn Fn(u32) -> bool,
+    /// Уже пересчитанная жидкость своей клетки: в мир она ещё не записана, а
+    /// растекание смотрит на неё (`FlowingFluid.tick` ставит блок раньше).
+    pub own: Option<([i32; 3], Fluid)>,
 }
 
 impl<'a> Ctx<'a> {
     /// Верхний мир: вода собирается в источник, лава — нет.
-    pub fn playing(pl: &'a Placement, at: &'a dyn Fn([i32; 3]) -> u32) -> Self {
+    pub fn playing(
+        pl: &'a Placement,
+        at: &'a dyn Fn([i32; 3]) -> u32,
+        washed: &'a dyn Fn(u32) -> bool,
+    ) -> Self {
         Self {
             pl,
             at,
             water_sources: true,
             lava_sources: false,
+            washed,
+            own: None,
         }
     }
 }
@@ -169,6 +181,9 @@ impl Ctx<'_> {
     }
 
     pub fn fluid(&self, p: [i32; 3]) -> Option<Fluid> {
+        if let Some((_, f)) = self.own.filter(|(at, _)| *at == p) {
+            return Some(f);
+        }
         state_fluid(self.pl, (self.at)(p))
     }
 
@@ -179,60 +194,24 @@ impl Ctx<'_> {
         )
     }
 
-    /// `canHoldAnyFluid`: воздух, жидкость или блок без коллизии, кроме
-    /// дверей, табличек, лестниц, тростника, порталов.
+    /// `canHoldAnyFluid`: блок смывается либо принимает воду в себя.
     fn holds(&self, s: u32) -> bool {
-        if self.air(s) || fluid_of(self.name(s), None).is_some() {
-            return true;
+        self.container(s) || (self.washed)(s)
+    }
+
+    /// `LiquidBlockContainer`: заводняемый блок (ступени, сундук, фонарь…).
+    fn container(&self, s: u32) -> bool {
+        self.pl.prop(s, "waterlogged").is_some()
+    }
+
+    /// `canHoldSpecificFluid`: в заводняемый блок входит только источник воды,
+    /// и не в двойную плиту.
+    fn accepts(&self, s: u32, f: Fluid) -> bool {
+        if self.container(s) {
+            f.kind == Kind::Water && f.source && self.pl.prop(s, "type") != Some("double")
+        } else {
+            (self.washed)(s)
         }
-        // Заводняемые блоки (сундуки, ступени, фонари…) жидкость не смывает.
-        if self.pl.prop(s, "waterlogged").is_some() {
-            return false;
-        }
-        let n = self.name(s);
-        let path = n.strip_prefix("minecraft:").unwrap_or(n);
-        let solidish = path.ends_with("_door")
-            || path.contains("sign")
-            || path.ends_with("_fence")
-            || path.ends_with("_wall")
-            || path.ends_with("_pane")
-            || path.ends_with("_trapdoor")
-            || path.ends_with("_fence_gate")
-            || path.ends_with("_carpet")
-            || path.ends_with("_pressure_plate")
-            || path.ends_with("_bed")
-            || path.ends_with("_slab")
-            || path.ends_with("_stairs")
-            || matches!(
-                path,
-                "ladder"
-                    | "sugar_cane"
-                    | "nether_portal"
-                    | "end_portal"
-                    | "structure_void"
-                    | "iron_bars"
-                    | "chain"
-                    | "snow"
-                    | "scaffolding"
-                    | "cobweb"
-                    | "piston_head"
-                    | "moving_piston"
-                    | "lectern"
-                    | "hopper"
-                    | "repeater"
-                    | "comparator"
-                    | "daylight_detector"
-                    | "cake"
-                    | "flower_pot"
-                    | "lantern"
-                    | "soul_lantern"
-                    | "end_rod"
-                    | "lightning_rod"
-                    | "bell"
-                    | "anvil"
-                    | "enchanting_table"
-            );
-        !solidish && (0..6).all(|f| !self.pl.sturdy(s, f))
     }
 
     /// `canPassThroughWall`: грань между `p` и соседом по `d` не закрыта
@@ -268,9 +247,19 @@ impl Ctx<'_> {
         !self.own_source(to, kind) && self.holds((self.at)(to))
     }
 
+    /// Впускает ли блок текущую жидкость: заводняемым нужен источник.
+    fn floods(&self, s: u32) -> bool {
+        !self.container(s) && (self.washed)(s)
+    }
+
+    /// `canPassThrough` для поиска спуска.
+    fn flows(&self, to: [i32; 3], kind: Kind) -> bool {
+        !self.own_source(to, kind) && self.floods((self.at)(to))
+    }
+
     /// `isWaterHole`: снизу та же жидкость или место для неё.
     fn hole(&self, below: [i32; 3], kind: Kind) -> bool {
-        self.fluid(below).is_some_and(|f| f.kind == kind) || self.holds((self.at)(below))
+        self.fluid(below).is_some_and(|f| f.kind == kind) || self.floods((self.at)(below))
     }
 
     /// `canBeReplacedWith`: чем можно заменить жидкость в `to`, приходя по `dir`.
@@ -327,7 +316,7 @@ impl Ctx<'_> {
                 continue;
             }
             let rel = add(p, d);
-            if self.wall_open(p, d) && self.passes(rel, kind) {
+            if self.wall_open(p, d) && self.flows(rel, kind) {
                 if self.wall_open(rel, 0) && self.hole(add(rel, 0), kind) {
                     return depth;
                 }
@@ -348,7 +337,10 @@ impl Ctx<'_> {
             if !self.wall_open(p, d) || !self.passes(rel, kind) {
                 continue;
             }
-            let Some(nf) = self.new_liquid(rel, kind) else {
+            let Some(nf) = self
+                .new_liquid(rel, kind)
+                .filter(|&f| self.accepts((self.at)(rel), f))
+            else {
                 continue;
             };
             let dist = if self.wall_open(rel, 0) && self.hole(add(rel, 0), kind) {
@@ -394,7 +386,7 @@ impl Ctx<'_> {
             });
             return;
         }
-        let wash = !self.air(s) && fluid_of(self.name(s), None).is_none();
+        let wash = !self.air(s) && !self.container(s) && fluid_of(self.name(s), None).is_none();
         out.push(Change::Set {
             pos: to,
             fluid: Some(f),
@@ -429,11 +421,25 @@ impl Ctx<'_> {
                 _ => {}
             }
         }
-        // `spread`: сперва вниз, потом в стороны.
+        Ctx {
+            own: Some((p, f)),
+            ..*self
+        }
+        .spread(out, p, f)
+    }
+
+    /// `FlowingFluid.spread`: сперва вниз, потом в стороны.
+    fn spread(&self, mut out: Vec<Change>, p: [i32; 3], f: Fluid) -> Vec<Change> {
         let below = add(p, 0);
-        if self.wall_open(p, 0) && self.passes(below, f.kind) && self.replaceable(below, f.kind, 0)
+        // Под потоком между двумя источниками сразу встаёт источник.
+        let falling = self
+            .new_liquid(below, f.kind)
+            .unwrap_or(Fluid::flowing(f.kind, 8, true));
+        if self.wall_open(p, 0)
+            && self.passes(below, f.kind)
+            && self.replaceable(below, f.kind, 0)
+            && self.accepts((self.at)(below), falling)
         {
-            let falling = Fluid::flowing(f.kind, 8, true);
             self.spread_to(&mut out, below, 0, falling);
             let sources = SIDES
                 .iter()
@@ -554,6 +560,11 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// Воздух и сами жидкости: их состояния в таблице — 0 и 2..34.
+    fn washed(s: u32) -> bool {
+        s == 0 || (2..34).contains(&s)
+    }
+
     fn table() -> (Placement, HashMap<String, u32>) {
         let mut states = vec![
             Some(("minecraft:air".to_owned(), Vec::new())),
@@ -612,7 +623,7 @@ mod tests {
         }
         w.insert([0, 0, 0], id["water0"]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let c = Ctx::playing(&pl, &at);
+        let c = Ctx::playing(&pl, &at, &washed);
         let ch = c.tick([0, 0, 0]);
         // Ровный пол: во все четыре стороны уровнем 7.
         assert_eq!(ch.len(), 4);
@@ -635,7 +646,7 @@ mod tests {
         w.remove(&[2, -1, 0]);
         w.insert([0, 0, 0], id["water0"]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let c = Ctx::playing(&pl, &at);
+        let c = Ctx::playing(&pl, &at, &washed);
         let ch = c.tick([0, 0, 0]);
         assert_eq!(
             ch,
@@ -648,7 +659,7 @@ mod tests {
         // Над пустотой — падает.
         let w2 = HashMap::from([([0, 5, 0], id["water0"])]);
         let at2 = |p: [i32; 3]| w2.get(&p).copied().unwrap_or(0);
-        let c2 = Ctx::playing(&pl, &at2);
+        let c2 = Ctx::playing(&pl, &at2, &washed);
         assert_eq!(
             c2.tick([0, 5, 0]),
             vec![Change::Set {
@@ -674,7 +685,7 @@ mod tests {
             let mut all = Vec::new();
             for p in std::mem::take(&mut due) {
                 let at = |q: [i32; 3]| w.get(&q).copied().unwrap_or(0);
-                all.extend(Ctx::playing(&pl, &at).tick(p));
+                all.extend(Ctx::playing(&pl, &at, &washed).tick(p));
             }
             for c in all {
                 if let Change::Set { pos, fluid, .. } = c {
@@ -707,7 +718,7 @@ mod tests {
         let (pl, id) = table();
         let w = HashMap::from([([0, 0, 0], id["back"])]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let ch = Ctx::playing(&pl, &at).tick([0, 0, 0]);
+        let ch = Ctx::playing(&pl, &at, &washed).tick([0, 0, 0]);
         let to: Vec<[i32; 3]> = ch
             .iter()
             .filter_map(|c| match c {
@@ -733,7 +744,7 @@ mod tests {
             ([1, 0, 0], id["high"]),
         ]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let ctx = Ctx::playing(&pl, &at);
+        let ctx = Ctx::playing(&pl, &at, &washed);
         assert!(!ctx.wall_open([0, 0, 0], 5));
         assert!(ctx.wall_open([0, 0, 0], 4));
     }
@@ -747,7 +758,7 @@ mod tests {
             ([0, 0, 0], id["logged"]),
         ]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let ch = Ctx::playing(&pl, &at).tick([0, 0, 0]);
+        let ch = Ctx::playing(&pl, &at, &washed).tick([0, 0, 0]);
         assert!(
             ch.contains(&Change::Set {
                 pos: [0, 0, 1],
@@ -782,7 +793,7 @@ mod tests {
             ([5, 0, 4], id["water0"]),
         ]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let c = Ctx::playing(&pl, &at);
+        let c = Ctx::playing(&pl, &at, &washed);
         assert_eq!(
             c.new_liquid([0, 0, 0], Kind::Water),
             Some(Fluid::source(Kind::Water))
@@ -805,7 +816,7 @@ mod tests {
             ([3, 0, -1], id["stone"]),
         ]);
         let at = |p: [i32; 3]| into.get(&p).copied().unwrap_or(0);
-        let c = Ctx::playing(&pl, &at);
+        let c = Ctx::playing(&pl, &at, &washed);
         let spread = c.tick([0, 0, 0]);
         assert!(spread.iter().any(|c| matches!(
             c,
@@ -829,7 +840,7 @@ mod tests {
             ([1, 0, 0], id["water0"]),
         ]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let c = Ctx::playing(&pl, &at);
+        let c = Ctx::playing(&pl, &at, &washed);
         assert_eq!(
             c.new_liquid([0, 0, 0], Kind::Water),
             Some(Fluid::source(Kind::Water))
@@ -848,13 +859,13 @@ mod tests {
             ([1, 0, 4], id["lava0"]),
         ]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let mut off = Ctx::playing(&pl, &at);
+        let mut off = Ctx::playing(&pl, &at, &washed);
         off.water_sources = false;
         assert_eq!(
             off.new_liquid([0, 0, 0], Kind::Water),
             Some(Fluid::flowing(Kind::Water, 7, false))
         );
-        let mut lava = Ctx::playing(&pl, &at);
+        let mut lava = Ctx::playing(&pl, &at, &washed);
         // Без правила два источника лавы дают поток, не новый источник.
         assert_eq!(
             lava.new_liquid([0, 0, 4], Kind::Lava),
@@ -864,6 +875,44 @@ mod tests {
         assert_eq!(
             lava.new_liquid([0, 0, 4], Kind::Lava),
             Some(Fluid::source(Kind::Lava))
+        );
+    }
+
+    #[test]
+    fn spreads_with_the_freshly_computed_level() {
+        // Лава ослабла до 4 долей и под потоком сверху снова стала полной:
+        // соседям достаётся уже от новой.
+        let (pl, ids) = table();
+        let at = |p: [i32; 3]| match p {
+            [_, -1, _] => ids["stone"],
+            [0, 0, 0] => ids["lava4"],
+            [0, 1, 0] => ids["lava8"],
+            _ => 0,
+        };
+        let changes = Ctx::playing(&pl, &at, &washed).tick([0, 0, 0]);
+        assert_eq!(changes.len(), 5);
+        assert!(changes[1..].iter().all(|c| matches!(
+            c,
+            Change::Set { fluid: Some(f), .. } if f.level() == 2
+        )));
+    }
+
+    #[test]
+    fn unwashable_blocks_stop_the_flow() {
+        // Плита без `waterlogged` стоит за наковальню: не целая, но не смывается.
+        let (pl, ids) = table();
+        let at = |p: [i32; 3]| match p {
+            [_, -1, _] => ids["stone"],
+            [0, 0, 0] => ids["water0"],
+            [1, 0, 0] => ids["top"],
+            _ => 0,
+        };
+        let changes = Ctx::playing(&pl, &at, &washed).tick([0, 0, 0]);
+        assert_eq!(changes.len(), 3);
+        assert!(
+            !changes
+                .iter()
+                .any(|c| matches!(c, Change::Set { pos: [1, 0, 0], .. }))
         );
     }
 }

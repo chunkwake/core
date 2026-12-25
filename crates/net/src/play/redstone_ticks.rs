@@ -77,9 +77,9 @@ pub(super) fn dominant_axis(vel: [f64; 3]) -> usize {
 
 #[own_unit]
 impl PlayPlan {
-    /// Тик редстоуна: плиты под игроками и отложенные тики (кнопки, факелы,
-    /// повторители, лампы, плиты).
-    pub(super) fn tick_redstone(
+    /// Первая половина тика блоков: отложенные тики (кнопки, факелы,
+    /// повторители, лампы, плиты), затем жидкости.
+    pub(super) fn tick_blocks(
         &self,
         watch: &mut Option<&mut chunkwake_metrics::profile::Stopwatch>,
     ) {
@@ -105,26 +105,23 @@ impl PlayPlan {
             self.redstone_update(&crate::redstone::around(p));
         });
         lap!(PH_DEFERRED);
+        if !self.sim().redstone_ticks.lock().unwrap().is_empty() {
+            // Расписание вдалеке не теряется: тик подождёт, пока чанк тикает.
+            let due = self.take_ticking(&self.sim().redstone_ticks, now);
+            self.run_block_regions(due, move |pos| self.scheduled_tick(pos, now));
+        }
+        lap!(PH_SCHEDULED);
+        self.tick_fluids(now);
+        lap!(PH_FLUIDS);
+    }
+
+    /// На чём стоят сущности после своего движения: нити, порталы, плиты
+    /// (`entityInside`).
+    pub(super) fn scan_steps(&self) {
         self.scan_tripwires();
         self.scan_portals();
         self.scan_entity_portals();
-        lap!(PH_PLATES);
         self.scan_plates();
-        lap!(PH_PLATES);
-        self.tick_fluids(now);
-        lap!(PH_FLUIDS);
-        self.finish_moves(now);
-        lap!(PH_PISTONS);
-        self.tick_hoppers();
-        lap!(PH_HOPPERS);
-        if self.sim().redstone_ticks.lock().unwrap().is_empty() {
-            lap!(PH_SCHEDULED);
-            return;
-        }
-        // Расписание вдалеке не теряется: тик подождёт, пока чанк тикает.
-        let due = self.take_ticking(&self.sim().redstone_ticks, now);
-        self.run_block_regions(due, move |pos| self.scheduled_tick(pos, now));
-        lap!(PH_SCHEDULED);
     }
 
     /// Отложить тик блока в `pos` через `delay` тиков, если ещё не отложен.
@@ -716,6 +713,10 @@ impl PlayPlan {
             self.leaves_tick(pos, state);
             return;
         }
+        if self.is_kind(state, kinds::SCAFFOLD) {
+            self.scaffolding_tick(pos, state);
+            return;
+        }
         if self.support_tick(pos, state) {
             return;
         }
@@ -1197,8 +1198,29 @@ impl PlayPlan {
                         .hopper_ticks
                         .lock()
                         .unwrap()
-                        .schedule(p, now, true);
+                        .schedule(p, now, false);
                     self.mark_work();
+                } else if name.ends_with("copper_bulb") {
+                    // `CopperBulbBlock.checkAndFlip`: фронт сигнала
+                    // переключает свет, спад только снимает `powered`.
+                    let powered = w.powered(p);
+                    if powered != (pl.prop(s, "powered") == Some("true")) {
+                        let lit = pl.prop(s, "lit") == Some("true");
+                        let mut n = s;
+                        if powered {
+                            let sound = if lit { "turn_off" } else { "turn_on" };
+                            let sound = format!("minecraft:block.copper_bulb.{sound}");
+                            self.block_sound(None, &sound, p, 1.0, 1.0);
+                            n = pl
+                                .with_prop(n, "lit", if lit { "false" } else { "true" })
+                                .unwrap_or(n);
+                        }
+                        n = pl
+                            .with_prop(n, "powered", if powered { "true" } else { "false" })
+                            .unwrap_or(n);
+                        put(p, n);
+                        next.extend_from_slice(&rs::around(p));
+                    }
                 } else if name == "minecraft:tnt" && w.powered(p) {
                     if self.prime_tnt(p, crate::tnt::FUSE, "REDSTONE", None, None) {
                         cache.borrow_mut().clear();

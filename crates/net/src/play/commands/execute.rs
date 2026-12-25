@@ -864,7 +864,7 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                 }
                 let (y, tail3) = split(tail2);
                 let (z, next) = split(tail3);
-                let Some(c) = args::coords3(head, y, z) else {
+                let Some(c) = args::vec3(head, y, z) else {
                     return Outcome::Feedback(error_component("/execute positioned <x> <y> <z> …"));
                 };
                 exec.pos =
@@ -942,7 +942,7 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                 } else {
                     let (y, tail3) = split(tail2);
                     let (z, rest3) = split(tail3);
-                    let Some(c) = args::coords3(head, y, z) else {
+                    let Some(c) = args::vec3(head, y, z) else {
                         return Outcome::Feedback(error_component("/execute facing <x> <y> <z> …"));
                     };
                     (

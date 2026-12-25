@@ -7,7 +7,9 @@ impl PlayPlan {
     /// Жидкости в `p` и вокруг: лава у воды застывает, остальные — тик через задержку.
     pub(super) fn wake_fluids(&self, p: [i32; 3]) {
         use crate::fluids as fl;
-        for d in 0..7 {
+        // Порядок очереди — как в ванили: сначала сам блок (`onPlace`), затем
+        // соседи (`NeighborUpdater.UPDATE_ORDER`).
+        for d in [6, 4, 5, 0, 1, 2, 3] {
             let n = if d == 6 {
                 p
             } else {
@@ -25,6 +27,8 @@ impl PlayPlan {
                     at: &at,
                     water_sources: self.vars.flag("water_source_conversion"),
                     lava_sources: self.lava_sources_form(),
+                    washed: &|s| self.is_kind(s, kinds::WASHED),
+                    own: None,
                 };
                 if let Some(b) = c.lava_meets(n) {
                     if let Some(&id) = self.survival.block_defaults.get(b) {
@@ -380,6 +384,8 @@ impl PlayPlan {
                     at: &at,
                     water_sources: self.vars.flag("water_source_conversion"),
                     lava_sources: self.lava_sources_form(),
+                    washed: &|s| self.is_kind(s, kinds::WASHED),
+                    own: None,
                 }
                 .tick(p)
             };
@@ -411,6 +417,18 @@ impl PlayPlan {
                             } else {
                                 self.pop_block_by(pos, s, Some(p));
                             }
+                        }
+                        // `SimpleWaterloggedBlock.placeLiquid`.
+                        if pos != p
+                            && fluid.is_some_and(|f| f.source)
+                            && let Some(wet) = self.block(pos).and_then(|s| {
+                                let pl = &self.survival.placement;
+                                pl.prop(s, "waterlogged")?;
+                                pl.with_prop(s, "waterlogged", "true")
+                            })
+                        {
+                            self.set_block(pos, wet);
+                            continue;
                         }
                         self.set_block(pos, replaced.unwrap_or_else(|| self.fluid_state(fluid)));
                     }

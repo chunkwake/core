@@ -389,8 +389,19 @@ impl Cart {
         }
     }
 
-    /// Упрощённый `Entity.move`: по осям, стены и пол — целые клетки.
+    /// `Entity.move`: почти весь шаг съело столкновение — стоит на месте.
     fn travel(&mut self, t: &impl Track, v: [f64; 3]) {
+        let from = self.pos;
+        self.slide(t, v);
+        let sqr = |v: [f64; 3]| v.iter().map(|c| c * c).sum::<f64>();
+        let got = sqr(std::array::from_fn(|i| self.pos[i] - from[i]));
+        if got <= 1.0e-7 && sqr(v) - got >= 1.0e-7 {
+            self.pos = from;
+        }
+    }
+
+    /// Шаг по осям: стены и пол — целые клетки.
+    fn slide(&mut self, t: &impl Track, v: [f64; 3]) {
         let half = WIDTH / 2.0;
         let blocked = |p: [f64; 3]| {
             let y = floor(p[1] + 0.01);

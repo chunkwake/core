@@ -520,9 +520,73 @@ pub fn named_nbt(
 pub fn from_nbt(c: &Compound, item_id: impl Fn(&str) -> Option<i32>) -> Option<Stack> {
     from_nbt_ref(c, &item_id, 0)
 }
+/// Дописывает `minecraft:` к имени предмета, ключам компонентов и зелью:
+/// `Identifier.parse` в ванили понимает их и без пространства имён, а в файл
+/// всегда уходит полное. Недостающий `count` — 1.
+pub fn canonical(c: &mut Compound) {
+    fn full(tag: &mut Tag) {
+        if let Tag::String(name) = tag
+            && !name.contains(':')
+        {
+            *name = format!("minecraft:{name}");
+        }
+    }
+    fn full_keys(c: &mut Compound) {
+        let short: Vec<String> = c
+            .keys()
+            .filter(|k| !k.contains(':') && !k.starts_with('!'))
+            .cloned()
+            .collect();
+        for key in short {
+            if let Some(value) = c.remove(&key) {
+                c.entry(format!("minecraft:{key}")).or_insert(value);
+            }
+        }
+    }
+    let Some(id) = c.get_mut("id") else { return };
+    full(id);
+    c.entry("count".into()).or_insert(Tag::Int(1));
+    let Some(Tag::Compound(parts)) = c.get_mut("components") else {
+        return;
+    };
+    full_keys(parts);
+    for key in ["minecraft:enchantments", "minecraft:stored_enchantments"] {
+        if let Some(Tag::Compound(levels)) = parts.get_mut(key) {
+            full_keys(levels);
+        }
+    }
+    match parts.get_mut("minecraft:potion_contents") {
+        // `PotionContents.CODEC`: одна строка — это само зелье.
+        Some(tag @ Tag::String(_)) => {
+            full(tag);
+            let potion = std::mem::replace(tag, Tag::Byte(0));
+            *tag = Tag::Compound(Compound::from_iter([("potion".to_owned(), potion)]));
+        }
+        Some(Tag::Compound(contents)) => {
+            if let Some(potion) = contents.get_mut("potion") {
+                full(potion);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_short(c: &Compound) -> bool {
+    let id = c.get("id").and_then(Tag::as_str);
+    id.is_some_and(|id| !id.contains(':'))
+        || matches!(c.get("components"), Some(Tag::Compound(m)) if m.iter().any(|(k, v)| {
+            (!k.contains(':') && !k.starts_with('!')) || (k == "minecraft:potion_contents" && v.as_str().is_some())
+        }))
+}
+
 fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32) -> Option<Stack> {
     if depth > 4 {
         return None;
+    }
+    if is_short(c) {
+        let mut full = c.clone();
+        canonical(&mut full);
+        return from_nbt_ref(&full, item_id, depth + 1);
     }
     let item = item_id(c.get("id")?.as_str()?)?;
     let count = c.get("count").and_then(Tag::as_i64).unwrap_or(1) as i32;

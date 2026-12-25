@@ -54,9 +54,9 @@ impl Campfire {
         }
     }
 
-    /// Есть еда или недоостывший прогресс — костёр ещё тикать.
+    /// Есть еда — костёр ещё тикать; счётчик пустой ячейки ни на что не влияет.
     pub fn active(&self) -> bool {
-        self.slots.iter().any(|s| s.is_some()) || self.progress.iter().any(|&p| p > 0)
+        self.slots.iter().any(|s| s.is_some())
     }
 
     pub fn has_room(&self) -> bool {
@@ -110,8 +110,7 @@ impl Campfire {
             Finish::Drop(stack) => {
                 if slot < SLOTS {
                     self.slots[slot] = None;
-                    self.progress[slot] = 0;
-                    self.total[slot] = 0;
+                    // `cookingProgress` ваниль не обнуляет: это сделает новая еда.
                     self.stopped[slot] = false;
                 }
                 stack

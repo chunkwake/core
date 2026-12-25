@@ -6,8 +6,10 @@ use chunkwake_protocol::inventory::Stack;
 /// Гравитация за тик (`getDefaultGravity`).
 pub const GRAVITY: f64 = 0.05;
 /// Сопротивление воздуха и воды (`getWaterInertia`).
-pub const DRAG: f64 = 0.99;
-pub const WATER_DRAG: f64 = 0.6;
+pub const DRAG: f64 = 0.99f32 as f64;
+pub const WATER_DRAG: f64 = 0.6f32 as f64;
+/// `ThrownTrident.getWaterInertia`.
+pub const TRIDENT_WATER_DRAG: f64 = 0.99f32 as f64;
 /// Воткнутая стрела исчезает через минуту (`tickDespawn`).
 pub const DESPAWN: u32 = 1200;
 /// Базовый урон (`baseDamage`).
@@ -94,6 +96,8 @@ pub struct Arrow {
     pub stopped: bool,
     /// `PickupStatus.CREATIVE_ONLY`: стрела Бесконечности или креатива — не подбирается.
     pub creative_only: bool,
+    /// `PickupStatus.DISALLOWED`: стрела без стрелка-игрока.
+    pub unclaimed: bool,
     /// `firedFromWeapon`: оружие, из которого выпущена стрела (для
     /// `killed_by_arrow.fired_from_weapon`).
     pub weapon: Option<Stack>,
@@ -134,6 +138,9 @@ pub struct Arrow {
     pub fire_ticks: u32,
     /// `Entity.isNoGravity`.
     pub no_gravity: bool,
+    /// `yRot` и `xRot`: снаряд доворачивается к скорости постепенно.
+    /// `None` — ещё не летел, смотрит ровно вдоль скорости.
+    pub rot: Option<(f32, f32)>,
     /// Мощность и огонь взрыва, заданные плагином (`Explosive`); `None` — свои у вида.
     pub blast: Option<(f32, bool)>,
 }
@@ -178,6 +185,20 @@ impl Arrow {
         self.entity.unwrap_or_else(|| self.entity_name())
     }
 
+    /// `AbstractArrow.pickup` числом, как в NBT.
+    pub fn pickup(&self) -> i8 {
+        match (self.creative_only, self.unclaimed) {
+            (true, _) => 2,
+            (_, true) => 0,
+            _ => 1,
+        }
+    }
+
+    pub fn set_pickup(&mut self, status: i64) {
+        self.creative_only = status == 2;
+        self.unclaimed = status == 0;
+    }
+
     pub fn flight(pos: [f64; 3], vel: [f64; 3], thrown: bool) -> Self {
         Self {
             pos,
@@ -202,6 +223,7 @@ impl Arrow {
             pierced_n: 0,
             stopped: false,
             creative_only: false,
+            unclaimed: false,
             weapon: None,
             killed: [None; 8],
             killed_n: 0,
@@ -218,11 +240,41 @@ impl Arrow {
             move_axis: 1,
             arrow_effect: None,
             blast: None,
+            rot: None,
             owner_block: None,
             has_been_shot: false,
             held: false,
             fire_ticks: 0,
             no_gravity: false,
+        }
+    }
+
+    /// Куда повёрнут снаряд: рысканье и тангаж в градусах.
+    pub fn facing(&self) -> (f32, f32) {
+        self.rot.unwrap_or_else(|| rotation(self.vel))
+    }
+
+    /// Шар огня, заряд ветра и пуля шалкера: свои правила движения.
+    fn own_motion(&self) -> bool {
+        matches!(
+            self.thrown_kind,
+            Some(
+                ThrownKind::SmallFireball
+                    | ThrownKind::LargeFireball
+                    | ThrownKind::DragonFireball
+                    | ThrownKind::ShulkerBullet
+                    | ThrownKind::WindCharge
+                    | ThrownKind::LlamaSpit
+            )
+        )
+    }
+
+    /// `getDefaultGravity` брошенного предмета.
+    fn thrown_gravity(&self) -> f64 {
+        match self.thrown_kind {
+            Some(ThrownKind::Potion | ThrownKind::Lingering) => 0.05,
+            Some(ThrownKind::Experience) => 0.07,
+            _ => THROWN_GRAVITY,
         }
     }
 
@@ -239,7 +291,7 @@ pub const HIT_FIRE_TICKS: u32 = 5 * 20;
 
 /// Гравитация и сопротивление воды брошенного (`ThrowableItemProjectile`).
 pub const THROWN_GRAVITY: f64 = 0.03;
-pub const THROWN_WATER_DRAG: f64 = 0.8;
+pub const THROWN_WATER_DRAG: f64 = 0.8f32 as f64;
 /// `EntityEvent`: снежок или яйцо разбились — частицы предмета.
 pub const EVENT_BREAK: u8 = 3;
 /// `LevelEvent.DISPENSER_LAUNCH`: звук запуска снаряда раздатчиком.
@@ -311,11 +363,35 @@ pub fn shoot(dir: [f64; 3], power: f64, spread: f64, r: [f64; 3]) -> [f64; 3] {
     v
 }
 
+/// Где луч из `from` по `dir` входит в клетку `cell`; уже внутри — сам `from`.
+fn enter(from: [f64; 3], dir: [f64; 3], cell: [i32; 3]) -> [f64; 3] {
+    let t = (0..3)
+        .filter(|&i| dir[i] != 0.0)
+        .map(|i| {
+            let face = f64::from(cell[i]) + if dir[i] < 0.0 { 1.0 } else { 0.0 };
+            (face - from[i]) / dir[i]
+        })
+        .fold(0.0, f64::max);
+    std::array::from_fn(|i| from[i] + dir[i] * t)
+}
+
+/// `Projectile.lerpRotation`: на пятую часть к цели, кратчайшей дугой.
+fn lerp_rotation(from: f32, to: f32) -> f32 {
+    let mut from = from;
+    while to - from < -180.0 {
+        from -= 360.0;
+    }
+    while to - from >= 180.0 {
+        from += 360.0;
+    }
+    from + 0.2 * (to - from)
+}
+
 /// Поворот сущности по скорости (`yRot`, `xRot` в градусах) для спавна у клиента.
 pub fn rotation(v: [f64; 3]) -> (f32, f32) {
     let h = (v[0] * v[0] + v[2] * v[2]).sqrt();
-    let yaw = (v[0].atan2(v[2])).to_degrees() as f32;
-    let pitch = (v[1].atan2(h)).to_degrees() as f32;
+    let yaw = (crate::mth::atan2(v[0], v[2]) * crate::mth::DEGREES) as f32;
+    let pitch = (crate::mth::atan2(v[1], h) * crate::mth::DEGREES) as f32;
     (yaw, pitch)
 }
 
@@ -450,6 +526,8 @@ pub fn step_frames(
     }
     if a.stuck {
         a.age += 1;
+        // `AbstractArrow.tickDespawn`.
+        a.life = a.life.saturating_add(1);
         if a.trident && a.age > 4 {
             a.dealt_damage = true;
         }
@@ -506,6 +584,31 @@ pub fn step_frames(
                 a.vel[2] + (a.target_delta[2] - a.vel[2]) * 0.2,
             ];
         }
+    }
+    a.has_been_shot = true;
+    // `isInWater` считает прошлый тик, то есть место до движения.
+    let wet = water(a.pos.map(|c| c.floor() as i32));
+    let ballistic = !a.firework && !a.own_motion();
+    if ballistic && a.thrown {
+        // `ThrowableProjectile.tick`: тяжесть и трение раньше движения.
+        if !a.no_gravity {
+            a.vel[1] -= a.thrown_gravity();
+        }
+        let drag = if wet { THROWN_WATER_DRAG } else { DRAG };
+        a.vel = a.vel.map(|v| v * drag);
+    } else if ballistic && wet {
+        // `AbstractArrow.tick`: в воде трение тоже раньше.
+        let drag = if a.trident {
+            TRIDENT_WATER_DRAG
+        } else {
+            WATER_DRAG
+        };
+        a.vel = a.vel.map(|v| v * drag);
+    }
+    if ballistic {
+        let (yaw, pitch) = a.facing();
+        let to = rotation(a.vel);
+        a.rot = Some((lerp_rotation(yaw, to.0), lerp_rotation(pitch, to.1)));
     }
     let speed = len(a.vel);
     let n = (speed / 0.1).ceil().max(1.0) as usize;
@@ -628,6 +731,17 @@ pub fn step_frames(
             } else if a.thrown {
                 hits.push(Hit::Block(Some(cell), speed));
             } else {
+                // `AbstractArrow.onHitBlock`: от точки входа в блок назад на
+                // 0.05 по каждой оси.
+                let hit = enter(prev, a.vel, cell);
+                a.pos = std::array::from_fn(|i| {
+                    let back = if a.vel[i] == 0.0 {
+                        0.0
+                    } else {
+                        a.vel[i].signum()
+                    };
+                    hit[i] - back * f64::from(0.05f32)
+                });
                 a.vel = [0.0; 3];
                 a.stuck = true;
                 hits.push(Hit::Block(Some(cell), speed));
@@ -691,18 +805,14 @@ pub fn step_frames(
         a.vel[1] -= 0.06;
         return hits;
     }
-    let drag = if liquid {
-        if a.thrown {
-            THROWN_WATER_DRAG
-        } else {
-            WATER_DRAG
-        }
-    } else {
-        DRAG
-    };
-    a.vel = a.vel.map(|v| v * drag);
+    if a.thrown {
+        return hits;
+    }
+    if !wet {
+        a.vel = a.vel.map(|v| v * DRAG);
+    }
     if !a.no_gravity {
-        a.vel[1] -= if a.thrown { THROWN_GRAVITY } else { GRAVITY };
+        a.vel[1] -= GRAVITY;
     }
     hits
 }
@@ -907,9 +1017,9 @@ mod tests {
                 |_| false,
                 clip
             ),
-            vec![Hit::Block(None, 3.0)]
+            vec![Hit::Block(None, len([3.0 * DRAG, -0.03 * DRAG, 0.0]))]
         );
-        assert_eq!(snowball.pos, [edge, 64.0, 0.0]);
+        assert_eq!(snowball.pos[0], edge);
     }
 
     #[test]
@@ -1017,7 +1127,7 @@ mod tests {
                 |_| false,
                 |_, to| to
             ),
-            vec![Hit::Mob(0, 0.0, [1.1, 0.0, 0.0])]
+            vec![Hit::Mob(0, 0.0, [1.1 * DRAG, -0.03 * DRAG, 0.0])]
         );
     }
 
@@ -1229,5 +1339,15 @@ mod tests {
             "у ветряного заряда нет ни трения, ни гравитации"
         );
         assert_eq!(a.pos[1], 64.0);
+    }
+
+    #[test]
+    fn ray_enters_the_cell_on_its_near_face() {
+        let up = enter([0.5, 0.5, 0.5], [2.0, 1.0, 0.0], [1, 0, 0]);
+        assert_eq!(up, [1.0, 0.75, 0.5]);
+        let down = enter([0.5, 1.5, 0.5], [0.0, -1.0, 0.0], [0, 0, 0]);
+        assert_eq!(down, [0.5, 1.0, 0.5]);
+        let inside = enter([0.5; 3], [1.0, 0.0, 0.0], [0, 0, 0]);
+        assert_eq!(inside, [0.5; 3]);
     }
 }

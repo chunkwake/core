@@ -28,6 +28,8 @@ const OFFHAND: usize = 5;
 /// `EntityType.Builder.sized(0.5, 1.975)`.
 const WIDTH: f64 = 0.5;
 const HEIGHT: f64 = 1.975;
+/// `Attributes.GRAVITY` по умолчанию.
+const GRAVITY: f64 = 0.08;
 /// `BABY_DIMENSIONS = ARMOR_STAND.getDimensions().scale(0.5)`.
 const SMALL_HEIGHT: f64 = HEIGHT / 2.0;
 
@@ -69,6 +71,10 @@ pub(crate) struct ArmorStand {
     pub disabled_slots: i32,
     pub pose: [[f32; 3]; 6],
     pub(super) custom_name: Option<Tag>,
+    /// Скорость и опора: стойка падает и плывёт, как живое существо.
+    pub vel: [f64; 3],
+    pub on_ground: bool,
+    pub no_gravity: bool,
     /// `lastHit`: тик последнего удара для «двух ударов подряд».
     last_hit: i64,
 }
@@ -89,8 +95,16 @@ impl ArmorStand {
             disabled_slots: 0,
             pose: DEFAULT_POSE,
             custom_name: None,
+            vel: [0.0; 3],
+            on_ground: false,
+            no_gravity: false,
             last_hit: -1000,
         }
+    }
+
+    /// Лежит на опоре и сам по себе больше не сдвинется.
+    pub(super) fn at_rest(&self) -> bool {
+        self.marker || self.no_gravity || self.on_ground && self.vel[0] == 0.0 && self.vel[2] == 0.0
     }
 
     fn height(&self) -> f64 {
@@ -298,6 +312,7 @@ impl PlayPlan {
         let tracked = self.armor_stand_tracked(id, &st);
         let (uuid, named) = (st.uuid, st.custom_name.is_some());
         self.sim().armor_stands.lock().unwrap().insert(id, st);
+        self.mark_work();
         self.hub.spawn_tracked(tracked, packets);
         self.note_spawned(id, uuid, named);
         id
@@ -771,6 +786,19 @@ impl PlayPlan {
         st.marker = flag(c, "Marker");
         st.disabled_slots = c.get("DisabledSlots").and_then(Tag::as_i64).unwrap_or(0) as i32;
         st.custom_name = c.get("CustomName").cloned();
+        st.no_gravity = flag(c, "NoGravity");
+        st.on_ground = flag(c, "OnGround");
+        if let Some(Tag::List(m)) = c.get("Motion")
+            && m.len() == 3
+        {
+            for (v, t) in st.vel.iter_mut().zip(m) {
+                if let Tag::Double(d) = t
+                    && d.abs() <= 10.0
+                {
+                    *v = *d;
+                }
+            }
+        }
         if let Some(Tag::Compound(pose)) = c.get("Pose") {
             for (i, key) in POSE_KEYS.iter().enumerate() {
                 if let Some(Tag::List(r)) = pose.get(*key)
@@ -809,6 +837,100 @@ impl PlayPlan {
         Some(self.add_armor_stand(st))
     }
 
+    /// Движение стоек (`ArmorStand.travel`): тяжесть, вода, течение. Метки и
+    /// стойки без тяжести стоят.
+    pub(super) fn tick_armor_stands(&self) {
+        let mut stands = self.sim().armor_stands.lock().unwrap();
+        if stands.is_empty() {
+            return;
+        }
+        let simulated = self.simulated_set();
+        let mut moved = Vec::new();
+        self.with_world(|w| {
+            for (&id, st) in stands.iter_mut() {
+                if st.marker
+                    || st.no_gravity
+                    || !simulated.is_empty() && !simulated.contains(&chunk_of(st.pos))
+                {
+                    continue;
+                }
+                let was = (st.pos, st.on_ground);
+                self.stand_physics(st, w);
+                if was != (st.pos, st.on_ground) {
+                    moved.push((id, st.pos, st.vel, st.yaw, st.on_ground));
+                }
+            }
+        });
+        drop(stands);
+        self.hub
+            .send_many_about(moved.into_iter().flat_map(|(id, pos, vel, yaw, ground)| {
+                [
+                    (
+                        id,
+                        play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, 0.0, ground),
+                    ),
+                    (
+                        id,
+                        play::set_entity_motion(self.ids.set_entity_motion, id, vel),
+                    ),
+                ]
+            }));
+    }
+
+    fn stand_physics(&self, st: &mut ArmorStand, w: &WorldView<'_>) {
+        let k = if st.small { 0.5 } else { 1.0 };
+        let size = (WIDTH * k, HEIGHT * k);
+        let wet = self.fluid_push(w, st.pos, size, &mut st.vel);
+        // `LivingEntity.aiStep`: ничтожная скорость гаснет.
+        if st.vel[0] * st.vel[0] + st.vel[2] * st.vel[2] < 9.0e-6 {
+            (st.vel[0], st.vel[2]) = (0.0, 0.0);
+        }
+        if st.vel[1].abs() < 0.003 {
+            st.vel[1] = 0.0;
+        }
+        let falling = st.vel[1] <= 0.0;
+        let friction = if st.on_ground {
+            let below = [st.pos[0], st.pos[1] - 0.500001, st.pos[2]].map(|c| c.floor() as i32);
+            self.ground_friction(w.block(below).unwrap_or(AIR)) * 0.91
+        } else {
+            0.91
+        };
+        let body = entity_move::Body {
+            size,
+            gravity: GRAVITY,
+        };
+        let step = self.move_body(w, body, &mut st.pos, &mut st.vel);
+        st.on_ground = step.landed;
+        let v = &mut st.vel;
+        // `getFluidFallingAdjustedMovement`.
+        let sink = |y: f64| {
+            if falling && (y - 0.005).abs() >= 0.003 && (y - GRAVITY / 16.0).abs() < 0.003 {
+                -0.003
+            } else {
+                y - GRAVITY / 16.0
+            }
+        };
+        let slow = f64::from(0.8f32);
+        if wet.water > 0.0 {
+            *v = [v[0] * slow, sink(v[1] * slow), v[2] * slow];
+        } else if wet.lava > 0.0 {
+            // `isInShallowFluid`: ниже порога прыжка из жидкости.
+            *v = if wet.lava <= 0.4 {
+                [v[0] * 0.5, sink(v[1] * slow), v[2] * 0.5]
+            } else {
+                v.map(|c| c * 0.5)
+            };
+            v[1] -= GRAVITY / 4.0;
+        } else {
+            let side = f64::from(friction);
+            *v = [
+                v[0] * side,
+                (v[1] - GRAVITY) * f64::from(0.98f32),
+                v[2] * side,
+            ];
+        }
+    }
+
     pub(super) fn armor_stands_nbt(&self) -> Vec<((i32, i32), Compound)> {
         self.sim()
             .armor_stands
@@ -822,7 +944,11 @@ impl PlayPlan {
                     "Pos".into(),
                     Tag::List(st.pos.iter().map(|v| Tag::Double(*v)).collect()),
                 );
-                c.insert("Motion".into(), Tag::List(vec![Tag::Double(0.0); 3]));
+                c.insert("Motion".into(), Tag::List(st.vel.map(Tag::Double).to_vec()));
+                c.insert("OnGround".into(), Tag::Byte(i8::from(st.on_ground)));
+                if st.no_gravity {
+                    c.insert("NoGravity".into(), Tag::Byte(1));
+                }
                 c.insert(
                     "Rotation".into(),
                     Tag::List(vec![Tag::Float(st.yaw), Tag::Float(0.0)]),

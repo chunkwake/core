@@ -405,6 +405,19 @@ pub fn coords3(a: &str, b: &str, c: &str) -> Option<[Coord; 3]> {
     Some([Coord::parse(a)?, Coord::parse(b)?, Coord::parse(c)?])
 }
 
+/// `Vec3Argument`: целые X и Z без точки — середина блока (`16` это 16.5).
+pub fn vec3(a: &str, b: &str, c: &str) -> Option<[Coord; 3]> {
+    Some([centered(a)?, Coord::parse(b)?, centered(c)?])
+}
+
+/// Координата `Vec3Argument`/`Vec2Argument` по X или Z.
+pub fn centered(token: &str) -> Option<Coord> {
+    Some(match Coord::parse(token)? {
+        Coord::Abs(v) if !token.contains('.') => Coord::Abs(v + 0.5),
+        coord => coord,
+    })
+}
+
 /// Похоже ли слово на координату: так `/tp` отличает цель от позиции.
 pub fn is_coord(token: &str) -> bool {
     // UUID цели часто начинается с цифры.
@@ -708,6 +721,17 @@ mod tests {
         // Взгляд на юг (yaw 0): «влево» — это +X.
         let out = basis.resolve(pos, [0.0, 0.0, 0.0]);
         assert!((out[0] - 1.0).abs() < 1e-9 && out[2].abs() < 1e-9);
+    }
+
+    #[test]
+    fn whole_vec3_points_at_the_middle() {
+        let at = |a, b, c| {
+            let basis = Basis::from_rotation(0.0, 0.0);
+            basis.resolve(vec3(a, b, c).unwrap(), [10.0, 20.0, 30.0])
+        };
+        assert_eq!(at("16", "-60", "-3"), [16.5, -60.0, -2.5]);
+        assert_eq!(at("16.0", "5", "7."), [16.0, 5.0, 7.0]);
+        assert_eq!(at("~", "~", "~2"), [10.0, 20.0, 32.0]);
     }
 
     #[test]

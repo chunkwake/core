@@ -131,10 +131,10 @@ impl PlayPlan {
         let mut world = self.dim_state().edited.write().unwrap();
         let mut cache = self.dim_state().chunk_frames.lock().unwrap();
         let mut found = Vec::new();
-        let mut hoppers = Vec::new();
+        let mut hoppers: Vec<([i32; 3], u64)> = Vec::new();
         // `PistonMovingBlockEntity`: восстановить недоехавшие поршни после
         // загрузки чанка (в т. ч. после крэша), как ванильный block entity tick.
-        let mut piston_restore: Moves = Vec::new();
+        let mut piston_restore: Vec<Moving> = Vec::new();
         // `LevelChunkTicks`: тики, сохранённые в чанке (observer/repeater).
         let mut saved_ticks: Vec<([i32; 3], u64)> = Vec::new();
         // Сохранённые чанки уже сгенерированы: мобов при генерации им не положено.
@@ -156,7 +156,10 @@ impl PlayPlan {
                 c.block_entities
                     .iter()
                     .filter(|(_, be)| be.id == "minecraft:hopper")
-                    .map(|(p, _)| *p),
+                    .map(|(p, be)| {
+                        let cooldown = be.nbt.get("TransferCooldown").and_then(Tag::as_i64);
+                        (*p, cooldown.unwrap_or(0).max(1) as u64)
+                    }),
             );
             found.extend(
                 c.block_entities
@@ -216,23 +219,7 @@ impl PlayPlan {
                 if self.state_name(local) != "minecraft:moving_piston" {
                     continue;
                 }
-                let Some(Tag::String(spec)) = be.nbt.get("chunkwake:state") else {
-                    continue;
-                };
-                let Some(state) = self.parse_state(spec) else {
-                    continue;
-                };
-                let carried = match (
-                    be.nbt.get("chunkwake:carried_id"),
-                    be.nbt.get("chunkwake:carried"),
-                ) {
-                    (Some(Tag::String(id)), Some(Tag::Compound(nbt))) => Some(BlockEntity {
-                        id: id.clone(),
-                        nbt: nbt.clone(),
-                    }),
-                    _ => None,
-                };
-                piston_restore.push((*p, state, carried));
+                piston_restore.extend(self.moving_from_nbt(*p, &be.nbt));
             }
             saved_ticks.extend(std::mem::take(&mut c.saved_ticks));
             // Пока мир закрыт для правок: иначе запись затёрла бы точку,
@@ -246,12 +233,11 @@ impl PlayPlan {
         drop(world);
         drop(cache);
         if !piston_restore.is_empty() {
-            let due = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed) + 1;
             self.sim()
                 .piston_moves
                 .lock()
                 .unwrap()
-                .push((due, piston_restore));
+                .extend(piston_restore);
             self.mark_work();
         }
         for (pos, delay) in saved_ticks {
@@ -265,8 +251,8 @@ impl PlayPlan {
         {
             let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
             let mut queue = self.sim().hopper_ticks.lock().unwrap();
-            for p in hoppers {
-                queue.schedule(p, now, true);
+            for (p, cooldown) in hoppers {
+                queue.schedule(p, now + cooldown, true);
             }
         }
     }
@@ -575,7 +561,10 @@ impl PlayPlan {
         let Some(state) = self.dims.get(&dim) else {
             return Vec::new();
         };
-        with_dim(dim, || self.flush_light());
+        with_dim(dim, || {
+            self.flush_light();
+            self.store_all_cooking();
+        });
         // Снимок очереди block ticks до блокировок чанков (без инверсии).
         let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
         let ticks: Vec<([i32; 3], u64)> = state
@@ -586,6 +575,10 @@ impl PlayPlan {
             .iter()
             .filter(|(_, at)| *at > now)
             .collect();
+        let hoppers: Vec<([i32; 3], u64)> = {
+            let queue = state.sim.hopper_ticks.lock().unwrap();
+            queue.iter().filter(|(_, at)| *at > now).collect()
+        };
         let world = state.edited.read().unwrap();
         let saved = state.saved.lock().unwrap();
         let dirty = state.dirty.lock().unwrap();
@@ -600,6 +593,19 @@ impl PlayPlan {
                 for &(p, at) in &ticks {
                     if (p[0] >> 4, p[2] >> 4) == *pos {
                         c.saved_ticks.push((p, at - now));
+                    }
+                }
+                for be in c.block_entities.values_mut() {
+                    if be.id == "minecraft:hopper" {
+                        be.nbt.insert("TransferCooldown".into(), Tag::Int(0));
+                    }
+                }
+                for (p, at) in &hoppers {
+                    if (p[0] >> 4, p[2] >> 4) == *pos
+                        && let Some(be) = c.block_entities.get_mut(p)
+                    {
+                        let left = Tag::Int((at - now) as i32);
+                        be.nbt.insert("TransferCooldown".into(), left);
                     }
                 }
                 jukebox::stamp_ticks(&mut c, &playing);

@@ -6,6 +6,8 @@ pub const FUSE: i32 = 80;
 pub const POWER: f32 = 4.0;
 /// `EntityType.TNT`: ширина коробки столкновения.
 pub const WIDTH: f64 = 0.98;
+/// `Entity.getDefaultGravity` динамита.
+pub const GRAVITY: f64 = 0.04;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Primed {
@@ -35,26 +37,8 @@ impl Primed {
         }
     }
 
-    /// Движение и обратный отсчёт. `true` — фитиль истёк.
-    pub fn step(&mut self, solid: impl Fn([i32; 3]) -> bool) -> bool {
-        if !self.no_gravity {
-            self.vel[1] -= 0.04;
-        }
-        for axis in 0..3 {
-            self.pos[axis] += self.vel[axis];
-        }
-        self.vel.iter_mut().for_each(|v| *v *= 0.98);
-        let below = [
-            self.pos[0].floor() as i32,
-            (self.pos[1] - 0.05).floor() as i32,
-            self.pos[2].floor() as i32,
-        ];
-        if solid(below) && self.vel[1] < 0.0 {
-            self.pos[1] = below[1] as f64 + 1.0;
-            self.vel[0] *= 0.7;
-            self.vel[2] *= 0.7;
-            self.vel[1] *= -0.5;
-        }
+    /// Обратный отсчёт. `true` — фитиль истёк.
+    pub fn burn(&mut self) -> bool {
         self.fuse -= 1;
         self.fuse <= 0
     }
@@ -122,14 +106,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fuse_and_gravity() {
+    fn fuse_burns_down() {
         let mut t = Primed::new([0.5, 2.0, 0.5], 0.0, FUSE);
-        assert!(!t.step(|_| false));
-        assert!(t.pos[1] > 2.0);
-        for _ in 1..FUSE - 1 {
-            assert!(!t.step(|_| false));
+        for _ in 1..FUSE {
+            assert!(!t.burn());
         }
-        assert!(t.step(|_| false));
+        assert!(t.burn());
     }
 
     #[test]

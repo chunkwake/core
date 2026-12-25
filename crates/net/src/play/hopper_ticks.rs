@@ -168,40 +168,115 @@ impl PlayPlan {
         .unwrap_or(0)
     }
 
-    /// Тик воронок: срабатывают только те, чей срок пришёл (`TickQueue`).
+    /// Тик воронок (`HopperBlockEntity.pushItemsTick`).
     ///
-    /// Раньше здесь был полный проход по карте воронок ради декремента
-    /// счётчика: O(всех воронок) каждый тик, хотя перенос идёт 1 раз в 8
-    /// тиков. Карта не чистилась при выгрузке чанков, поэтому счётчик рос
-    /// вместе с исследованным миром.
+    /// Перенос удался — пауза 8 тиков, срок держит `TickQueue`. Не удался —
+    /// ваниль пробует снова каждый тик; здесь такая воронка засыпает и
+    /// пробует, только когда рядом что-то изменилось: ответ был бы тем же.
     pub(super) fn tick_hoppers(&self) {
-        let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
-        if self.sim().hopper_ticks.lock().unwrap().is_empty() {
+        let now = self.server_ticks.load(Ordering::Relaxed);
+        let sim = self.sim();
+        let mut idle = std::mem::take(&mut *sim.idle_hoppers.lock().unwrap());
+        if idle.is_empty() && sim.hopper_ticks.lock().unwrap().is_empty() {
             return;
         }
         // Воронка вне симуляции не переносит: срок остаётся на месте.
-        let ready = self.take_ticking(&self.sim().hopper_ticks, now);
+        let mut ready = self.take_ticking(&sim.hopper_ticks, now);
+        if !idle.is_empty() {
+            self.wake_hoppers(&mut idle, &mut ready);
+        }
         for p in ready {
-            match self.hopper_step(p) {
-                Some(moved) => {
-                    let enabled = self.block(p).is_some_and(|s| {
-                        self.survival.placement.prop(s, "enabled") != Some("false")
-                    });
-                    // Включённая воронка ждёт 8 тиков и после неудачной попытки.
-                    if moved || enabled {
-                        self.sim().hopper_ticks.lock().unwrap().schedule(
-                            p,
-                            now + u64::from(crate::hoppers::COOLDOWN),
-                            true,
-                        );
-                        self.mark_work();
-                    }
-                }
-                None => {
-                    // Воронки здесь больше нет: срок не возвращаем.
-                }
+            // `None` — воронки здесь больше нет: срок не возвращаем.
+            let Some(moved) = self.hopper_step(p) else {
+                continue;
+            };
+            if moved {
+                sim.hopper_ticks.lock().unwrap().schedule(
+                    p,
+                    now + u64::from(crate::hoppers::COOLDOWN),
+                    true,
+                );
+            } else if self
+                .block(p)
+                .is_some_and(|s| self.survival.placement.prop(s, "enabled") != Some("false"))
+            {
+                let stamp = {
+                    let world = self.dim_state().edited.read().unwrap();
+                    self.hopper_stamp(&world, p)
+                };
+                idle.push((p, stamp));
             }
         }
+        if !idle.is_empty() || !sim.hopper_ticks.lock().unwrap().is_empty() {
+            self.mark_work();
+        }
+        sim.idle_hoppers.lock().unwrap().append(&mut idle);
+    }
+
+    /// Номера правок чанка воронки и чанка, в который она смотрит.
+    fn hopper_stamp(&self, world: &Columns, p: [i32; 3]) -> [u64; 2] {
+        let rev = |q: [i32; 3]| world.get(&(q[0] >> 4, q[2] >> 4)).map_or(0, |c| c.1);
+        // Воронка не на краю чанка смотрит в него же.
+        let inner = |v: i32| (1..15).contains(&(v & 15));
+        if inner(p[0]) && inner(p[2]) {
+            return [rev(p); 2];
+        }
+        let to = self
+            .block(p)
+            .and_then(|s| self.survival.placement.prop(s, "facing"))
+            .and_then(|v| crate::redstone::DIRS.iter().position(|d| *d == v))
+            .unwrap_or(0);
+        [rev(p), rev(crate::redstone::step(p, to))]
+    }
+
+    /// Переносит из `idle` в `ready` воронки, вокруг которых что-то
+    /// изменилось: блок или контейнер в чанке, предмет сверху, вагонетка.
+    fn wake_hoppers(&self, idle: &mut Vec<([i32; 3], [u64; 2])>, ready: &mut Vec<[i32; 3]>) {
+        let sim = self.sim();
+        // Вагонетки и лодки с сундуком ездят, а плагин ждёт событие поиска
+        // каждый тик.
+        let always = !sim.minecarts.lock().unwrap().is_empty()
+            || !sim.boats.lock().unwrap().is_empty()
+            || self.wants(Event::HopperInventorySearch);
+        let simulated = self.block_ticking_set();
+        let drops: FastSet<(i32, i32)> = {
+            let by_chunk = sim.dropped_by_chunk.lock().unwrap();
+            by_chunk
+                .iter()
+                .filter(|(_, ids)| !ids.is_empty())
+                .map(|(c, _)| *c)
+                .collect()
+        };
+        let world = self.dim_state().edited.read().unwrap();
+        let queue = sim.hopper_ticks.lock().unwrap();
+        let due: FastSet<[i32; 3]> = ready.iter().copied().collect();
+        idle.retain(|&(p, stamp)| {
+            // Её уже поставили в очередь: сигнал или соседняя воронка.
+            if due.contains(&p) || queue.contains(p) {
+                return false;
+            }
+            let c = (p[0] >> 4, p[2] >> 4);
+            if !simulated.is_empty() && !simulated.contains(&c) {
+                return true;
+            }
+            // Предмет достаёт до воронки и из-за края чанка.
+            let item = !drops.is_empty()
+                && [(-1, -1), (-1, 1), (1, -1), (1, 1)]
+                    .iter()
+                    .any(|(dx, dz)| drops.contains(&((p[0] + dx) >> 4, (p[2] + dz) >> 4)));
+            if !always && !item && self.hopper_stamp(&world, p) == stamp {
+                return true;
+            }
+            ready.push(p);
+            false
+        });
+    }
+
+    /// `TransferCooldown` воронки сейчас: в блок-сущности он не обновляется.
+    pub(super) fn hopper_cooldown(&self, p: [i32; 3]) -> i32 {
+        let now = self.server_ticks.load(Ordering::Relaxed);
+        let due = self.sim().hopper_ticks.lock().unwrap().due(p);
+        due.map_or(0, |at| at.saturating_sub(now) as i32)
     }
 
     /// Куда в контейнер `t` с грани `face` можно положить `st`
@@ -308,10 +383,12 @@ impl PlayPlan {
                 }
                 hp::take_one(&mut me.slots, i);
                 if t.name == "minecraft:hopper" && t.slots.iter().flatten().count() == 1 {
-                    let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
+                    // Пустая воронка, получив предмет, ждёт 8 тиков, считая
+                    // этот: 8, если свой тик ещё впереди, иначе 7.
+                    let now = self.server_ticks.load(Ordering::Relaxed);
                     self.sim().hopper_ticks.lock().unwrap().schedule(
                         t.parts[0],
-                        now + u64::from(hp::COOLDOWN),
+                        now + u64::from(hp::COOLDOWN) - 1,
                         true,
                     );
                     self.mark_work();

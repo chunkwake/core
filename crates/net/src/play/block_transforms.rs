@@ -209,7 +209,7 @@ impl PlayPlan {
                         crate::transform::pop_from_face(pos, face, rand::random())
                     } else {
                         (
-                            [center[0], pos[1] as f64 + 0.25, center[2]],
+                            items::pop_point(pos, rand::random()),
                             items::pop_velocity(rand::random(), rand::random()),
                         )
                     };

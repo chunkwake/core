@@ -7,6 +7,7 @@
 //! повторяют байткод: от них зависит, какой из равных по цене путей выберет A*,
 //! а значит и по каким клеткам моб пойдёт.
 
+pub use chunkwake_mechanics::mth::atan2;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{Mob, World, any_collider, wrap};
@@ -2177,60 +2178,6 @@ fn target_next_in_direction(path: &Path, temp: [f64; 3]) -> bool {
         return b[0] * a[0] + b[1] * a[1] + b[2] * a[2] < 0.0;
     }
     false
-}
-
-/// `Mth.atan2`: табличное приближение ванили, не `f64::atan2`. Расходится с
-/// точным в последних знаках, и за сотню тиков это сдвигает моба на сотые блока.
-pub fn atan2(mut y: f64, mut x: f64) -> f64 {
-    static TABS: std::sync::OnceLock<(Vec<f64>, Vec<f64>)> = std::sync::OnceLock::new();
-    let (asin_tab, cos_tab) = TABS.get_or_init(|| {
-        (0..257)
-            .map(|i| {
-                let a = (f64::from(i) / 256.0).asin();
-                (a, a.cos())
-            })
-            .unzip()
-    });
-    let len2 = x * x + y * y;
-    if len2.is_nan() {
-        return f64::NAN;
-    }
-    let neg_y = y < 0.0;
-    if neg_y {
-        y = -y;
-    }
-    let neg_x = x < 0.0;
-    if neg_x {
-        x = -x;
-    }
-    let swap = y > x;
-    if swap {
-        std::mem::swap(&mut x, &mut y);
-    }
-    // `fastInvSqrt`.
-    let inv = {
-        let half = 0.5 * len2;
-        let v = f64::from_bits(6910469410427058090u64.wrapping_sub(len2.to_bits() >> 1));
-        v * (1.5 - half * v * v)
-    };
-    x *= inv;
-    y *= inv;
-    let frac_bias = f64::from_bits(4805340802404319232);
-    let biased = frac_bias + y;
-    let i = biased.to_bits() as i32 as usize;
-    let d5 = biased - frac_bias;
-    let d6 = y * cos_tab[i] - x * d5;
-    let mut r = asin_tab[i] + (6.0 + d6 * d6) * d6 * 0.16666666666666666;
-    if swap {
-        r = std::f64::consts::FRAC_PI_2 - r;
-    }
-    if neg_x {
-        r = std::f64::consts::PI - r;
-    }
-    if neg_y {
-        r = -r;
-    }
-    r
 }
 
 /// `PathNavigation.getGroundY`.

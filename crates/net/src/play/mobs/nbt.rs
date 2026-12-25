@@ -840,7 +840,7 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         c.insert("drop_chances".into(), tag);
     }
     // `Enderman.addAdditionalSaveData`: `carriedBlockState` как
-    // `{Name: "minecraft:..."}`; Properties не пишем — состояние берём
+    // строка; свойства не пишем — состояние берём
     // из палитры (у holdable-блоков нет значимых свойств).
     if m.species == Species::Enderman
         && let Some(state) = m.carried_block
@@ -848,9 +848,7 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         let name = block_names
             .get(state as usize)
             .map_or("minecraft:air", |n| &**n);
-        let mut state_nbt = Compound::new();
-        state_nbt.insert("Name".into(), Tag::String(name.to_owned()));
-        c.insert("carriedBlockState".into(), Tag::Compound(state_nbt));
+        c.insert("carriedBlockState".into(), Tag::String(name.to_owned()));
     }
     c
 }
@@ -1202,7 +1200,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         _ => None,
     };
     if let Some((affliction, conversion)) = tracker {
-        m.husk_water_time = int(affliction).unwrap_or(0);
+        m.husk_water_time = int(affliction).unwrap_or(-1);
         m.husk_conversion_time = int(conversion).unwrap_or(-1).max(-1);
     }
     if let Some(t) = int("EggLayTime") {
@@ -1472,8 +1470,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     }
     // `Enderman.readAdditionalSaveData`.
     if species == Species::Enderman
-        && let Some(Tag::Compound(state)) = c.get("carriedBlockState")
-        && let Some(Tag::String(name)) = state.get("Name")
+        && let Some((name, _)) = c.get("carriedBlockState").and_then(falling::state_parts)
     {
         m.carried_block = blocks.get(name).map(|state| *state as i32);
     }
