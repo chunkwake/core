@@ -42,6 +42,22 @@ impl PlayPlan {
         mb::sky_darken(day, f32::from(u8::from(rain)), f32::from(u8::from(thunder)))
     }
 
+    /// `Monster.isDarkEnoughToSpawn` в клетке.
+    pub(in crate::play) fn dark_for_monsters(&self, pos: [i32; 3]) -> bool {
+        let weather = self.vars.weather();
+        let darken = self.sky_darken_now(self.active_dim(), weather.rain, weather.thunder);
+        self.with_world(|w| {
+            mb::dark_enough(
+                w.sky_light_at(pos).unwrap_or(0),
+                w.block_light_at(pos).unwrap_or(0),
+                darken,
+                weather.thunder,
+                mb::MonsterLight::OVERWORLD,
+                &mut || rand::random::<f64>(),
+            )
+        })
+    }
+
     /// Лимиты и периоды спавна мира: свои, затем сервера, затем ванильные.
     /// `None` — только серверные (`Bukkit.getSpawnLimit`).
     pub(super) fn spawn_rules(
@@ -179,13 +195,6 @@ impl PlayPlan {
         let mut counts = [0usize; mb::Category::ALL.len()];
         // `NaturalSpawner.createState`: не считаются `isPersistenceRequired`
         // и `requiresCustomPersistence` (наездник, поводок, рейд, эндермен с блоком).
-        let raiders: FastSet<u128> = self
-            .raids
-            .lock()
-            .unwrap()
-            .iter()
-            .flat_map(|r| r.raiders.iter().copied())
-            .collect();
         for e in self.sim().mobs.lock().unwrap().values() {
             let m = &e.mob;
             let chunk = (
@@ -198,7 +207,7 @@ impl PlayPlan {
             }
             let ctx = mb::DespawnCtx {
                 passenger: e.vehicle.is_some(),
-                in_raid: raiders.contains(&m.uuid),
+                in_raid: m.raider_raid_id.is_some(),
             };
             if m.alive()
                 && !m.persistent

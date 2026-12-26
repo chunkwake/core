@@ -1,4 +1,4 @@
-//! Рейд: знамя капитана у лидера волны, Bad Omen при его убийстве и
+//! Рейд: знамя капитана у лидера волны (без Bad Omen за убийство) и
 //! лечение ведьмой раненого союзного разбойника.
 //!
 //! `raid_captain_probe <addr> <packets.json> <registries.json>`
@@ -325,11 +325,15 @@ async fn main() {
         p.cmd(&line).await;
     }
     p.c.confirm_loaded().await.unwrap();
-    p.cmd("effect give @s minecraft:bad_omen 600 0").await;
+    for (line, wait) in chunkwake_bots::raid_start([X, 100, Z]) {
+        p.cmd(&line).await;
+        p.pump(wait).await;
+    }
 
     // Первая волна Hard (4+ пиллагера) и её лидер со знаменем. Ждём и
     // `add_entity`, и пакет экипировки со знаменем.
     for _ in 0..160 {
+        p.cmd(&chunkwake_bots::raid_gather([X + 6, Y, Z + 6])).await;
         p.pump(250).await;
         if p.leader.is_some_and(|id| p.mobs.contains_key(&id)) {
             break;
@@ -341,8 +345,7 @@ async fn main() {
     // stripe_middle/black, half_horizontal/light_gray, circle/light_gray,
     // border/black. Проверяем по выпавшему знамени (серверный NBT):
     // клиент бота не инициализирует таблицу компонентов предметов.
-    // Убираем старый Bad Omen (мог остаться с прошлой сессии), чтобы
-    // пакет от убийства капитана был новым.
+    // Капитан рейда бутылку не роняет и знамения не даёт (с 1.21).
     p.cmd("effect clear @s").await;
     p.bad_omen = None;
     // Иначе знамя тут же подберёт другой разбойник волны
@@ -350,24 +353,9 @@ async fn main() {
     p.cmd("execute as @e[type=!minecraft:player,distance=..96] run data merge entity @s {NoAI:1b}")
         .await;
     p.kill(leader).await;
-    for _ in 0..40 {
-        p.pump(100).await;
-        if p.bad_omen.is_some() {
-            break;
-        }
-    }
-    let Some((amplifier, duration)) = p.bad_omen else {
-        panic!(
-            "за убийство капитана не выдан Bad Omen: leader={leader} mobs={:?}",
-            p.mobs.get(&leader)
-        );
-    };
-    assert_eq!(amplifier, 0, "у Bad Omen капитана должно быть усиление 0");
-    assert!(
-        duration > 119_000,
-        "длительность Bad Omen не 120000: {duration}"
-    );
-    println!("raid captain bad omen ok (duration {duration})");
+    p.pump(1500).await;
+    assert_eq!(p.bad_omen, None, "капитан рейда дал Bad Omen");
+    println!("raid captain gives no bad omen ok");
 
     // Знамя капитана падает всегда (`drop_chances[head] = 2.0`); в его NBT
     // 8 слоёв `minecraft:banner_patterns`.

@@ -289,7 +289,7 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         c.insert("Patrolling".into(), Tag::Byte(i8::from(m.patrolling)));
         c.insert("Wave".into(), Tag::Int(m.raider_wave));
         c.insert("CanJoinRaid".into(), Tag::Byte(i8::from(m.raider_can_join)));
-        if let Some(raid_id) = m.raider_raid_id {
+        if let Some(raid_id) = m.raider_raid_id.filter(|_| m.alive()) {
             c.insert("RaidId".into(), Tag::Int(raid_id));
         }
         if m.species == Species::Vindicator && m.vindicator_johnny {

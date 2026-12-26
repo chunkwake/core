@@ -482,8 +482,8 @@ impl PlayPlan {
         // разбойник с шансом 6% становится капитаном; спавн `PATROL` ставит
         // `patrolling`. Капитан носит зловещее знамя (шанс дропа 2.0).
         if finalize && species.is_raider() {
-            // `Pillager`/`Vindicator`/... `finalizeSpawn`: `setCanJoinRaid(true)`.
-            m.raider_can_join = true;
+            // `Raider.finalizeSpawn`: ведьма из обычного спавна в рейд не идёт.
+            m.raider_can_join = species != Species::Witch || reason != Some("NATURAL");
             if !matches!(reason, Some("PATROL" | "RAID" | "STRUCTURE"))
                 && mb::can_be_patrol_leader(species)
                 && rand::random::<f32>() < 0.06
@@ -590,7 +590,6 @@ impl PlayPlan {
             m.add_effect(crate::survival::Effect::plain(effect, 0, -1));
         }
         if finalize && m.patrol_leader && species.is_raider() && m.equipment[5].is_none() {
-            m.raid_leader = true;
             m.equipment[5] = self.ominous_banner();
             m.drop_chances[5] = 2.0;
         }

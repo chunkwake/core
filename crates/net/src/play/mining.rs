@@ -205,9 +205,6 @@ impl PlayPlan {
     /// `ServerPlayer.tick` → `CriteriaTriggers.LOCATION`: раз в
     /// 20 тиков (`tickCount % 20`), у каждого игрока в свой тик.
     pub(super) fn tick_player_triggers(&self) {
-        self.siege_tick();
-        self.raid_tick();
-        self.patrol_tick();
         let now = self.server_ticks.load(Ordering::Relaxed);
         let players: Vec<(Uuid, [f64; 3], Dimension, bool)> = self
             .hub

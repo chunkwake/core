@@ -246,10 +246,16 @@ async fn main() {
         p.cmd(&line).await;
     }
     p.c.confirm_loaded().await.unwrap();
-    p.cmd("effect give @s minecraft:bad_omen 600 0").await;
+    for (line, wait) in chunkwake_bots::raid_start([X, 100, Z]) {
+        p.cmd(&line).await;
+        p.pump(wait).await;
+    }
 
     for _ in 0..300 {
-        p.cmd("kill @e[type=!minecraft:player,distance=..96]").await;
+        p.cmd("kill @e[type=#minecraft:raiders,distance=..64]")
+            .await;
+        p.cmd(&chunkwake_bots::raid_gather([X + 6, 100, Z + 6]))
+            .await;
         if p.saw_pillager && p.saw_evoker && p.saw_vindicator {
             break;
         }

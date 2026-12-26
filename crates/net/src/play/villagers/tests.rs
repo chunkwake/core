@@ -1854,16 +1854,6 @@ fn crop_ages_match_vanilla() {
 }
 
 #[test]
-fn raid_phase_follows_raid_state() {
-    assert_eq!(raid_phase(0, 0, 300, 0), RaidPhase::PreRaid);
-    assert_eq!(raid_phase(1, 3, 0, 0), RaidPhase::Raid);
-    assert_eq!(raid_phase(1, 0, 300, 0), RaidPhase::PreRaid);
-    assert_eq!(raid_phase(2, 0, 0, 0), RaidPhase::Raid);
-    assert_eq!(raid_phase(2, 1, 0, 5), RaidPhase::Victory);
-    assert_eq!(raid_phase(3, 2, 0, 0), RaidPhase::Raid);
-}
-
-#[test]
 fn baby_schedule_matches_timeline() {
     use Activity::*;
     assert_eq!(Activity::at_baby(0), Rest);

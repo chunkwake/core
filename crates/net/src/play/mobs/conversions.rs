@@ -420,7 +420,8 @@ impl PlayPlan {
             .lock()
             .unwrap()
             .iter()
-            .map(|r| r.center)
+            .filter(|r| r.active())
+            .map(raids::Raid::middle)
             .collect();
         if raids.is_empty() {
             return;

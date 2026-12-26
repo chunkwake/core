@@ -6,28 +6,8 @@ use super::*;
 impl PlayPlan {
     /// `Raids.getNearbyRaid` (96 блоков) и фаза `SetRaidStatus`.
     pub(super) fn raid_phase_at(&self, pos: [f64; 3]) -> RaidPhase {
-        let dim = self.active_dim();
-        let alive: std::collections::HashSet<u128> = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| e.mob.alive())
-            .map(|e| e.mob.uuid)
-            .collect();
-        let raids = self.raids.lock().unwrap();
-        let Some(raid) = raids
-            .iter()
-            .filter(|r| r.dim == dim && crate::mobs::dist2(r.center, pos) < 96.0 * 96.0)
-            .min_by(|a, b| {
-                crate::mobs::dist2(a.center, pos).total_cmp(&crate::mobs::dist2(b.center, pos))
-            })
-        else {
-            return RaidPhase::None;
-        };
-        let alive_count = raid.raiders.iter().filter(|u| alive.contains(u)).count() as i32;
-        raid_phase(raid.groups, alive_count, raid.cooldown, raid.celebration)
+        self.raid_status(pos.map(|v| v.floor() as i32))
+            .map_or(RaidPhase::None, raid_phase)
     }
 
     /// `Heightmap.Types.MOTION_BLOCKING`: блок с коллизией, жидкость или

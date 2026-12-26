@@ -314,6 +314,9 @@ impl WorldStorage {
         if let Err(e) = plan.save_clocks(self.format.data_version) {
             errors.push(format!("save world clocks: {e}"));
         }
+        if let Err(e) = plan.save_raids(self.format.data_version) {
+            errors.push(format!("save raids: {e}"));
+        }
         let mut saved = 0;
         for (dim, _, _) in plan.dimension_layouts() {
             let unsaved = plan.unsaved_in(dim);

@@ -931,6 +931,7 @@ impl PlayPlan {
         self.load_scoreboard(world_dir);
         self.load_dragon_fight(world_dir);
         self.load_clocks(world_dir);
+        self.load_raids(world_dir);
         // Миры `WorldCreator` из прошлого запуска должны быть видны плагинам
         // уже в `onEnable`, как миры из `bukkit.yml` у CraftBukkit.
         self.restore_dynamic_worlds(world_dir);

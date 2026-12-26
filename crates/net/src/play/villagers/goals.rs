@@ -1,5 +1,7 @@
 //! Активности и выбор поведения.
 
+use crate::play::raids::RaidStage;
+
 /// `timeline/villager_schedule.json` 26.3 (взрослый житель).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
@@ -72,15 +74,13 @@ pub enum RaidPhase {
     Victory,
 }
 
-/// `SetRaidStatus`: фаза по состоянию рейда.
-pub(super) fn raid_phase(groups: i32, alive: i32, cooldown: i64, celebration: i32) -> RaidPhase {
-    if celebration > 0 {
-        return RaidPhase::Victory;
-    }
-    if groups == 0 || (alive == 0 && cooldown > 0) {
-        RaidPhase::PreRaid
-    } else {
-        RaidPhase::Raid
+/// `SetRaidStatus`: проигранный рейд возвращает жителя к распорядку.
+pub(super) fn raid_phase(raid: RaidStage) -> RaidPhase {
+    match raid {
+        RaidStage::Between => RaidPhase::PreRaid,
+        RaidStage::Wave => RaidPhase::Raid,
+        RaidStage::Won => RaidPhase::Victory,
+        RaidStage::Lost => RaidPhase::None,
     }
 }
 

@@ -1727,7 +1727,10 @@ async fn main() {
     p.cmd("difficulty easy").await;
     p.cmd("effect clear @s").await;
     p.saw_raid_42 = false;
-    p.cmd("effect give @s minecraft:bad_omen 600 0").await;
+    for (line, wait) in chunkwake_bots::raid_omen() {
+        p.cmd(&line).await;
+        p.pump(wait).await;
+    }
     // Новый житель (не рейдер) — объект проверки.
     let mut raider_v = None;
     let start = tokio::time::Instant::now();
@@ -1788,6 +1791,12 @@ async fn main() {
             wave = true;
             break;
         }
+        p.cmd(&chunkwake_bots::raid_gather([
+            bx.floor() as i32 + 20,
+            Y,
+            bz.floor() as i32 + 20,
+        ]))
+        .await;
         p.pump(300).await;
     }
     assert!(wave, "первая волна рейда не появилась");

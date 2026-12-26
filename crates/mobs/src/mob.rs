@@ -631,8 +631,6 @@ pub struct Mob {
     pub dragon_clockwise: bool,
     /// Живых кристаллов Края: шанс посадки `1/(кристаллы + 3)`.
     pub dragon_crystals: i32,
-    /// `Raider.isCaptain`: лидер волны со знаменем.
-    pub raid_leader: bool,
     /// `PatrollingMonster.patrolling`: идёт в патруле (спавн `PATROL`).
     pub patrolling: bool,
     /// `PatrollingMonster.patrolLeader`: ведёт патруль.
@@ -1080,7 +1078,6 @@ impl Mob {
             dragon_node: 0,
             dragon_clockwise: true,
             dragon_crystals: 0,
-            raid_leader: false,
             patrolling: false,
             patrol_leader: false,
             patrol_target: None,

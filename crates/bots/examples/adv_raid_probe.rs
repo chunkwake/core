@@ -243,11 +243,17 @@ async fn main() {
     p.win0 = p.win;
     // Bad Omen даём после снятия базовых значений, иначе рейд успевает
     // начаться прямо во время `pump` предыдущей команды.
-    p.cmd("effect give @s minecraft:bad_omen 600 0").await;
+    for (line, wait) in chunkwake_bots::raid_start([X, 100, Z]) {
+        p.cmd(&line).await;
+        p.pump(wait).await;
+    }
 
+    p.cmd("effect give @s minecraft:resistance 600 4 true")
+        .await;
     // Ждём старт рейда: статистика `raid_trigger` и первый разбойник.
     for _ in 0..120 {
         p.pump(250).await;
+        p.cmd(&chunkwake_bots::raid_gather([X, 100, 7])).await;
         if p.trigger > p.trigger0 && !p.mobs.is_empty() {
             break;
         }
@@ -258,6 +264,11 @@ async fn main() {
     // Герой: игрок лично добивает разбойника (`Raider.die`).
     let victim = *p.mobs.keys().next().expect("разбойник не появился");
     for _ in 0..8 {
+        p.cmd(&chunkwake_bots::raid_gather([X, 100, 9])).await;
+        // Бот считает место моба по шагам, а телепорт пришёл отдельным пакетом.
+        p.mobs
+            .entry(victim)
+            .and_modify(|pos| *pos = [f64::from(X) + 0.5, 100.0, 9.5]);
         p.hit(victim).await;
         if !p.mobs.contains_key(&victim) {
             break;
@@ -277,7 +288,8 @@ async fn main() {
         p.pump(250).await;
         // `kill` пустой селектор безопасен; считаем фактические убийства.
         let before = p.win;
-        p.cmd("kill @e[type=!minecraft:player,distance=..64]").await;
+        p.cmd("kill @e[type=#minecraft:raiders,distance=..250]")
+            .await;
         if p.win == before {
             waves += 1;
         }

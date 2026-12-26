@@ -256,11 +256,15 @@ async fn main() {
     p.track_patrol = false;
     p.cmd("kill @e[type=!minecraft:player]").await;
     p.raider_spawned = false;
-    p.cmd("effect give @s minecraft:bad_omen 600 0").await;
+    for (line, wait) in chunkwake_bots::raid_start([X, Y, Z]) {
+        p.cmd(&line).await;
+        p.pump(wait).await;
+    }
     for _ in 0..80 {
         if p.raider_spawned {
             break;
         }
+        p.cmd(&chunkwake_bots::raid_gather([X + 6, Y, Z + 6])).await;
         p.pump(250).await;
     }
     assert!(p.raider_spawned, "волна рейда не появилась");

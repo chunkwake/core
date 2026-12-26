@@ -937,6 +937,27 @@ impl PlayPlan {
                 );
             }
         }
+        let (spent, omen) =
+            self.player_omens(uuid, sess.login.spawn.game_mode == 3, &state.vitals.effects);
+        if let Some(id) = spent {
+            self.push_control(
+                uuid,
+                Control::ClearEffect {
+                    id: Some(id),
+                    command: false,
+                },
+            );
+        }
+        if let Some(effect) = omen {
+            self.push_control(
+                uuid,
+                Control::Effect {
+                    effect,
+                    force: false,
+                    command: false,
+                },
+            );
+        }
         let mut pulsed = state.vitals.tick_effects(self.effect_kinds());
         self.player_effect_tick(uuid, &state.vitals.effects, &mut pulsed);
         let effects_changed = !pulsed.expired.is_empty();

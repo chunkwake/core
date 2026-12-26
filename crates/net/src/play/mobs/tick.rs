@@ -15,6 +15,16 @@ const SHULKER_FACES: [[i32; 3]; 6] = [
     [1, 0, 0],
 ];
 
+/// Рейд глазами разбойника.
+#[derive(Clone, Copy)]
+struct RaidSnap {
+    /// `Raider.hasActiveRaid`.
+    active: bool,
+    ongoing: bool,
+    lost: bool,
+    center: [f64; 3],
+}
+
 #[own_unit]
 impl PlayPlan {
     pub(in crate::play) fn tick_mobs(&self) {
@@ -275,21 +285,27 @@ impl PlayPlan {
         let lookers: Vec<(u128, [f64; 3], f32, f32, bool)> =
             hands.iter().map(|h| (h.2, h.0, h.4, h.5, h.6)).collect();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
-        // `Raider.getCurrentRaid`: разбойники идущих рейдов не исчезают.
-        // Снимок рейдов: активен/не окончен, поражение и центр для целей.
-        let raiders: FastSet<u128>;
-        let raid_snaps: FastMap<i32, (bool, bool, [f64; 3])>;
-        {
-            let raids = self.raids.lock().unwrap();
-            let mut all = FastSet::default();
-            let mut snaps = FastMap::default();
-            for r in raids.iter() {
-                all.extend(r.raiders.iter().copied());
-                snaps.insert(r.id, (r.celebration == 0 && !r.loss, r.loss, r.center));
-            }
-            raiders = all;
-            raid_snaps = snaps;
+        // Снимок рейдов: идёт ли, проигран ли и центр для целей; капитаны
+        // волн — для `ObtainRaidLeaderBannerGoal`.
+        let mut raid_snaps: FastMap<i32, RaidSnap> = FastMap::default();
+        let mut raid_leaders: FastSet<(i32, i32)> = FastSet::default();
+        for r in self.raids.lock().unwrap().iter().filter(|r| r.dim == dim) {
+            raid_snaps.insert(
+                r.id,
+                RaidSnap {
+                    active: r.active(),
+                    ongoing: r.ongoing(),
+                    lost: r.active() && r.over() && r.status == raids::Status::Loss,
+                    center: r.middle(),
+                },
+            );
+            raid_leaders.extend(r.leaders().map(|wave| (r.id, wave)));
         }
+        let raid_village = if raid_snaps.is_empty() {
+            raids::Village::default()
+        } else {
+            self.village()
+        };
         // Домашние POI деревни для `RaiderMoveThroughVillageGoal`.
         let raid_homes: Vec<[i32; 3]> = if raid_snaps.is_empty() {
             Vec::new()
@@ -578,7 +594,13 @@ impl PlayPlan {
                 // (там фильтр по виду).
                 if species.is_animal() || species.is_undead() {
                     kin.push(e.mob.kin(id));
-                } else if species.is_raider() && !raiders.contains(&e.mob.uuid) {
+                } else if species.is_raider()
+                    && !e
+                        .mob
+                        .raider_raid_id
+                        .and_then(|r| raid_snaps.get(&r))
+                        .is_some_and(|r| r.active)
+                {
                     patrollers.push(e.mob.kin(id));
                 }
                 if species == Species::Creaking {
@@ -1155,15 +1177,6 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
-            // Живые капитаны текущих волн: `ObtainRaidLeaderBannerGoal`.
-            let raid_leaders: FastSet<(i32, i32)> = if raid_snaps.is_empty() {
-                FastSet::default()
-            } else {
-                mobs.values()
-                    .filter(|e| e.mob.alive() && e.mob.raid_leader)
-                    .filter_map(|e| Some((e.mob.raider_raid_id?, e.mob.raider_wave)))
-                    .collect()
-            };
             // `Parrot.imitateNearby`: цели из `MOB_SOUND_MAP` в этом мире.
             let parrot_targets: Vec<([f64; 3], (f64, f64), &'static str)> = mobs
                 .values()
@@ -1295,22 +1308,22 @@ impl PlayPlan {
                                     .mob
                                     .raider_raid_id
                                     .and_then(|id| raid_snaps.get(&id).copied());
-                                if let Some((ongoing, lost, center)) = raid {
+                                if let Some(raid) = raid {
                                     let raid_id = e.mob.raider_raid_id.unwrap_or(0);
                                     let block = [
                                         e.mob.pos[0].floor() as i32,
                                         e.mob.pos[1].floor() as i32,
                                         e.mob.pos[2].floor() as i32,
                                     ];
-                                    let in_village = mb::raid_home_near(&raid_homes, block, 32);
-                                    e.mob.raider_raid_ongoing = ongoing;
-                                    e.mob.raider_raid_lost = lost;
-                                    e.mob.raider_raid_calling = ongoing && !in_village;
-                                    e.mob.raider_raid_center = Some(center);
+                                    let in_village = raid_village.has(block);
+                                    e.mob.raider_raid_ongoing = raid.ongoing;
+                                    e.mob.raider_raid_lost = raid.lost;
+                                    e.mob.raider_raid_calling = raid.ongoing && !in_village;
+                                    e.mob.raider_raid_center = Some(raid.center);
                                     e.mob.raider_raid_has_leader =
                                         raid_leaders.contains(&(raid_id, e.mob.raider_wave));
                                     e.mob.raid_homes.clear();
-                                    if ongoing {
+                                    if raid.ongoing {
                                         e.mob.raid_homes.extend_from_slice(&raid_homes);
                                     }
                                 } else {
@@ -2620,7 +2633,10 @@ impl PlayPlan {
                             // `Raider.updateNoActionTime`: в активном рейде с целью
                             // игрок/железный голем таймер простоя сбрасывается.
                             if species.is_raider()
-                                && raiders.contains(&e.mob.uuid)
+                                && e.mob
+                                    .raider_raid_id
+                                    .and_then(|r| raid_snaps.get(&r))
+                                    .is_some_and(|r| r.active)
                                 && e.mob.target.is_some_and(|t| {
                                     watchers.iter().any(|p| p.uuid == t)
                                         || iron_golem_uuids.contains(&t)
@@ -3716,7 +3732,7 @@ impl PlayPlan {
                                 .min_by(f64::total_cmp);
                             let ctx = mb::DespawnCtx {
                                 passenger: e.vehicle.is_some(),
-                                in_raid: raiders.contains(&e.mob.uuid),
+                                in_raid: e.mob.raider_raid_id.is_some(),
                             };
                             if e.mob.alive()
                                 && mb::check_despawn(&mut e.mob, ctx, nearest, peaceful, rand())

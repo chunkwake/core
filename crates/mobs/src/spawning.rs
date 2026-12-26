@@ -34,15 +34,14 @@ pub fn can_be_patrol_leader(s: Species) -> bool {
     s.is_raider() && !matches!(s, Species::Witch | Species::Ravager)
 }
 
-/// Есть ли домашний POI (`minecraft:home`) в радиусе `radius` от точки.
-pub fn raid_home_near(homes: &[[i32; 3]], pos: [i32; 3], radius: i32) -> bool {
-    let r2 = i64::from(radius) * i64::from(radius);
-    homes.iter().any(|h| {
-        let dx = i64::from(h[0] - pos[0]);
-        let dy = i64::from(h[1] - pos[1]);
-        let dz = i64::from(h[2] - pos[2]);
-        dx * dx + dy * dy + dz * dz <= r2
-    })
+/// Зловещее знамя: имя `block.minecraft.ominous_banner` в `item_name`
+/// (у старых миров — в `custom_name`).
+pub fn ominous_banner_stack(stack: &crate::Stack) -> bool {
+    let extra = chunkwake_protocol::components::get(stack.extra);
+    [&extra.item_name, &extra.custom_name]
+        .into_iter()
+        .flatten()
+        .any(|name| name.contains("block.minecraft.ominous_banner"))
 }
 
 /// `CreakingHeartBlockEntity.updateCreakingState`: без брёвен и без защитника

@@ -676,6 +676,7 @@ impl PlayPlan {
         };
         let mut save = st.save(pos, yaw, pitch);
         save.last_death = self.last_deaths.lock().unwrap().get(&uuid).cloned();
+        save.raid_omen_position = self.raid_omen_pos.lock().unwrap().get(&uuid).copied();
         save.seen_credits = self.seen_credits.lock().unwrap().contains(&uuid);
         save.bukkit_values = self
             .bukkit_values

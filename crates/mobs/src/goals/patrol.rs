@@ -192,21 +192,14 @@ pub(super) fn patrol_tick(
     }
 }
 
-/// `Raider.ALLOWED_ITEMS` / `is_ominous_banner`: белое знамя с именем
-/// `block.minecraft.ominous_banner` и без задержки подбора.
-pub(super) fn is_ominous_banner_stack(stack: &crate::Stack) -> bool {
-    chunkwake_protocol::components::get(stack.extra)
-        .custom_name
-        .as_deref()
-        .is_some_and(|name| name.contains("block.minecraft.ominous_banner"))
-}
-
 /// `Raider.ObtainRaidLeaderBannerGoal.cannotPickUpBanner`.
 pub(super) fn cannot_pick_up_banner(m: &Mob) -> bool {
     !crate::can_be_patrol_leader(m.species)
         || !m.raider_raid_ongoing
         || m.raider_raid_has_leader
-        || m.equipment[5].as_ref().is_some_and(is_ominous_banner_stack)
+        || m.equipment[5]
+            .as_ref()
+            .is_some_and(crate::ominous_banner_stack)
 }
 
 /// `ObtainRaidLeaderBannerGoal.canUse`: ближайшее доступное знамя в

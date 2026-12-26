@@ -281,6 +281,10 @@ pub struct PlayPlan {
     pub(crate) map_claims: Mutex<HashSet<(Dimension, [i32; 3])>>,
     /// Активные рейды (`Raid`): волны разбойников и `raid_win`.
     pub(super) raids: Mutex<Vec<raids::Raid>>,
+    /// `Raids.nextId` и `Raids.tick` миров с рейдами.
+    pub(super) raid_clocks: Mutex<FastMap<Dimension, raids::RaidClock>>,
+    /// `ServerPlayer.raidOmenPosition`.
+    pub(super) raid_omen_pos: Mutex<FastMap<Uuid, [i32; 3]>>,
     /// `VillageSiege`: ночная осада деревни.
     pub(super) siege: Mutex<raids::SiegeState>,
     /// `PatrolSpawner`: таймер патрулей пиллагеров.
@@ -696,6 +700,8 @@ impl PlayPlan {
             command_storage: Mutex::new(HashMap::new()),
             map_claims: Mutex::new(HashSet::new()),
             raids: Mutex::new(Vec::new()),
+            raid_clocks: Mutex::default(),
+            raid_omen_pos: Mutex::default(),
             siege: Mutex::new(raids::SiegeState::default()),
             patrol: Mutex::new(raids::PatrolState::default()),
             trees,

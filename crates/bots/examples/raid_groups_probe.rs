@@ -288,11 +288,17 @@ async fn main() {
     p.trigger0 = p.trigger;
     p.win0 = p.win;
     p.chat.clear();
-    p.cmd("effect give @s minecraft:bad_omen 600 0").await;
+    for (line, wait) in chunkwake_bots::raid_start([X, 100, Z]) {
+        p.cmd(&line).await;
+        p.pump(wait).await;
+    }
 
+    p.cmd("effect give @s minecraft:resistance 600 4 true")
+        .await;
     // Старт рейда: ждём `raid_trigger` и первого разбойника.
     for _ in 0..120 {
         p.pump(250).await;
+        p.cmd(&chunkwake_bots::raid_gather([X, 100, 7])).await;
         if p.trigger > p.trigger0 && !p.mobs.is_empty() {
             break;
         }
@@ -303,6 +309,11 @@ async fn main() {
     // Герой: игрок должен лично добить хотя бы одного разбойника.
     let victim = *p.mobs.keys().next().expect("разбойник не появился");
     for _ in 0..8 {
+        p.cmd(&chunkwake_bots::raid_gather([X, 100, 9])).await;
+        // Бот считает место моба по шагам, а телепорт пришёл отдельным пакетом.
+        p.mobs
+            .entry(victim)
+            .and_modify(|pos| *pos = [f64::from(X) + 0.5, 100.0, 9.5]);
         p.hit(victim).await;
         if !p.mobs.contains_key(&victim) {
             break;
@@ -319,6 +330,7 @@ async fn main() {
         if p.win > p.win0 {
             break;
         }
+        p.cmd(&chunkwake_bots::raid_gather([X, 100, 7])).await;
         for kind in RAIDERS {
             p.cmd(&format!("kill @e[type={kind},distance=..96]")).await;
         }

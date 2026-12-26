@@ -145,6 +145,8 @@ pub struct AdvancementCriterion {
     pub victim_distance: Option<(f64, f64)>,
     /// В предикате жертвы есть неподдержанные поля.
     pub victim_unsupported: bool,
+    /// Жертва в зловещем знамени (`equipment.head` у `voluntary_exile`).
+    pub victim_captain: bool,
     /// `conditions.killing_blow.tags` (id без `#`, только `expected: true`).
     pub killing_blow_tags: Vec<String>,
     /// `conditions.killing_blow` содержит неподдержанные поля.
@@ -721,6 +723,7 @@ fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDe
             // `player_killed_entity`: предикат жертвы и `killing_blow`.
             let mut victim_distance = None;
             let mut victim_unsupported = false;
+            let mut victim_captain = false;
             let mut killing_blow_tags = Vec::new();
             let mut killing_blow_unsupported = false;
             if let Some(pred) = c
@@ -741,12 +744,16 @@ fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDe
                         victim_unsupported = true;
                     }
                 }
+                victim_captain = pred
+                    .pointer("/minecraft:equipment/head/components/minecraft:item_name/translate")
+                    .is_some_and(|name| name == "block.minecraft.ominous_banner");
                 if pred.as_object().is_some_and(|o| {
                     o.keys().any(|k| {
-                        !matches!(
-                            k.as_str(),
-                            "minecraft:entity_type" | "minecraft:flags" | "minecraft:distance"
-                        )
+                        !(victim_captain && k == "minecraft:equipment")
+                            && !matches!(
+                                k.as_str(),
+                                "minecraft:entity_type" | "minecraft:flags" | "minecraft:distance"
+                            )
                     })
                 }) {
                     victim_unsupported = true;
@@ -1241,6 +1248,7 @@ fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDe
                 entity_baby,
                 victim_distance,
                 victim_unsupported,
+                victim_captain,
                 killing_blow_tags,
                 killing_blow_unsupported,
                 item_location_unsupported,
@@ -1616,6 +1624,11 @@ impl PlayPlan {
     /// разбойника, и рейд закончился победой.
     pub(crate) fn advancement_hero_of_the_village(&self, uuid: Uuid) {
         self.advancement_run(uuid, "minecraft:hero_of_the_village", |_| true);
+    }
+
+    /// `voluntary_exile` (`CriteriaTriggers.RAID_OMEN`): игрок начал рейд.
+    pub(crate) fn advancement_raid_omen(&self, uuid: Uuid) {
+        self.advancement_run(uuid, "minecraft:voluntary_exile", |_| true);
     }
 
     /// `placed_block` (`PlayerTrigger`): блок поставлен в мир; свойства блока
@@ -2202,9 +2215,11 @@ impl PlayPlan {
         victim_pos: [f64; 3],
         killer_pos: Option<[f64; 3]>,
         damage: Option<&str>,
+        captain: bool,
     ) {
         self.advancement_run(uuid, "minecraft:player_killed_entity", |c| {
-            if c.victim_unsupported || c.killing_blow_unsupported {
+            if c.victim_unsupported || c.killing_blow_unsupported || (c.victim_captain && !captain)
+            {
                 return false;
             }
             let entity_ok =

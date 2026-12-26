@@ -117,6 +117,9 @@ impl PlayPlan {
         if let Some(at) = loaded.as_ref().and_then(|s| s.last_death.clone()) {
             self.last_deaths.lock().unwrap().insert(player.uuid, at);
         }
+        if let Some(at) = loaded.as_ref().and_then(|s| s.raid_omen_position) {
+            self.raid_omen_pos.lock().unwrap().insert(player.uuid, at);
+        }
         if loaded.as_ref().is_some_and(|s| s.seen_credits) {
             self.seen_credits.lock().unwrap().insert(player.uuid);
         }

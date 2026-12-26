@@ -335,6 +335,14 @@ impl Eval<'_> {
                             this("sheared").as_deref() == Some(if w { "true" } else { "false" })
                         })
                     }
+                    // `RaiderPredicate`: оба поля без значения — `false`.
+                    ("this", "minecraft:type_specific/raider") => {
+                        let is = |key: &str, prop: &str| {
+                            let want = v.get(key).and_then(Value::as_bool).unwrap_or(false);
+                            this(prop).as_deref() == Some(if want { "true" } else { "false" })
+                        };
+                        is("is_captain", "captain") && is("has_raid", "raid")
+                    }
                     // Слизень: размер (`size` — число или `{min, max}`).
                     ("this", "minecraft:type_specific/cube_mob") => {
                         let have: Option<i64> = this("size").and_then(|s| s.parse().ok());
@@ -526,6 +534,20 @@ impl Eval<'_> {
                         .unwrap_or(true),
                 });
                 count
+            }
+            "minecraft:set_ominous_bottle_amplifier" => {
+                let level = match f.get("amplifier") {
+                    Some(v) if kind(v) == "minecraft:uniform" => {
+                        let lo = v.get("min").map_or(0.0, |x| self.number(x, rng)) as i32;
+                        let hi = v.get("max").map_or(0.0, |x| self.number(x, rng)) as i32;
+                        rng.gen_range(lo..=hi.max(lo))
+                    }
+                    Some(v) => self.number(v, rng) as i32,
+                    None => 0,
+                };
+                let mut own = (*chunkwake_protocol::components::get(extra)).clone();
+                own.ominous_amplifier = Some(level.clamp(0, 4));
+                return (count, damage, chunkwake_protocol::components::intern(own));
             }
             _ => {
                 let (next_name, count, damage, extra) = item(f, name, count, damage, extra);
@@ -823,5 +845,54 @@ mod tests {
         assert_eq!(hooked[0].count, 4);
         assert_eq!(hooked[0].damage, 2);
         assert_eq!(hooked[0].extra, 9);
+    }
+
+    /// Бутылка падает с капитана патруля, но не с капитана рейда.
+    #[test]
+    fn only_a_captain_outside_a_raid_drops_the_bottle() {
+        let mut l = BlockLoot::default();
+        l.tables.insert(
+            "minecraft:entities/pillager".into(),
+            json!({"pools": [{
+                "condition": {"type": "minecraft:entity_properties", "entity": "this",
+                    "predicate": {"minecraft:type_specific/raider": {"is_captain": true}}},
+                "entries": [{"type": "minecraft:item", "name": "minecraft:ominous_bottle",
+                    "modifier": [{"type": "minecraft:set_ominous_bottle_amplifier",
+                        "amplifier": {"type": "minecraft:uniform", "min": 0, "max": 4}}]}],
+                "rolls": 1}]}),
+        );
+        let mut rng = rand::rngs::StdRng::seed_from_u64(3);
+        let mut run = |captain: bool, raid: bool| {
+            let props = |k: &str| match k {
+                "captain" => Some(captain.to_string()),
+                "raid" => Some(raid.to_string()),
+                _ => None,
+            };
+            roll(
+                &l,
+                &Ctx {
+                    prop: &|_| None,
+                    table: "minecraft:entities/pillager",
+                    block: "",
+                    tool: None,
+                    level: &|_| 0,
+                    entity: Some(&props),
+                    killed_by_player: true,
+                    smelt: &|_| None,
+                },
+                &mut rng,
+            )
+        };
+        assert!(run(false, false).is_empty());
+        assert!(run(true, true).is_empty());
+        let levels: std::collections::BTreeSet<i32> = (0..200)
+            .map(|_| {
+                let drops = run(true, false);
+                chunkwake_protocol::components::get(drops[0].extra)
+                    .ominous_amplifier
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(levels.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
     }
 }

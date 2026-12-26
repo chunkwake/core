@@ -362,6 +362,9 @@ pub fn to_nbt(s: &PlayerSave, data_version: i32, names: &[String]) -> Compound {
             ])),
         );
     }
+    if let Some(pos) = s.raid_omen_position {
+        root.insert("raid_omen_position".into(), Tag::IntArray(pos.to_vec()));
+    }
     root.insert(
         "seenCredits".into(),
         Tag::Byte(u8::from(s.seen_credits) as i8),
@@ -595,6 +598,10 @@ pub fn from_nbt(root: &Compound, ids: &HashMap<String, i32>) -> Option<PlayerSav
                 }
                 _ => None,
             }),
+        raid_omen_position: match root.get("raid_omen_position") {
+            Some(Tag::IntArray(pos)) => pos[..].try_into().ok(),
+            _ => None,
+        },
         seen_credits: root
             .get("seenCredits")
             .and_then(Tag::as_i64)
@@ -681,6 +688,7 @@ mod tests {
             spawn_angle: [90.0, 0.0],
             last_death: Some(("minecraft:the_end".into(), [-3, 60, 9])),
             seen_credits: true,
+            raid_omen_position: Some([10, 64, -20]),
             bukkit_values: Some(Compound::from([("myplugin:coins".into(), Tag::Int(42))])),
             root_vehicle: Some(Compound::from([(
                 "Attach".into(),

@@ -252,9 +252,13 @@ async fn main() {
 
     // Start a raid via Bad Omen near the beds (300-tick pre-raid cooldown).
     p.pillager_spawns = 0;
-    p.cmd("effect give @s minecraft:bad_omen 600 0").await;
+    for (line, wait) in chunkwake_bots::raid_start([X, Y, Z]) {
+        p.cmd(&line).await;
+        p.pump(wait).await;
+    }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
     while p.pillager_spawns == 0 && tokio::time::Instant::now() < deadline {
+        p.cmd(&chunkwake_bots::raid_gather([X + 6, Y, Z + 6])).await;
         p.pump(250).await;
     }
     assert!(p.pillager_spawns > 0, "волна рейда не появилась");
@@ -306,7 +310,10 @@ async fn main() {
     p.cmd(&format!("setblock {X} {Y} {Z} minecraft:air")).await;
     p.cmd(&format!("setblock {X} {Y} {} minecraft:air", Z + 1))
         .await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    // Праздник не начнётся, пока есть цель, а житель-приманка бессмертен.
+    p.cmd("kill @e[type=minecraft:villager,distance=..96]")
+        .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !p.saw_celebration && tokio::time::Instant::now() < deadline {
         p.pump(100).await;
     }

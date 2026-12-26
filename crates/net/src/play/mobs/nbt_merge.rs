@@ -460,6 +460,7 @@ impl PlayPlan {
             }
             if let Some(Tag::Int(raid_id)) = nbt.get("RaidId") {
                 m.raider_raid_id = Some(*raid_id);
+                self.keep_known_raid(m);
             }
             if let Some(Tag::Byte(patrolling)) = nbt.get("Patrolling") {
                 m.patrolling = *patrolling != 0;

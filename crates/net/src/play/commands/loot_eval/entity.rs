@@ -289,12 +289,11 @@ pub(super) fn matches(
                 }
             }
             "type_specific/raider" => {
+                // `RaiderPredicate`: оба поля без значения — `false`.
+                let want = |key| value.get(key).and_then(Value::as_bool).unwrap_or(false);
                 view.nbt.contains_key("Wave")
-                    && flag_is(view, value.get("is_captain"), "PatrolLeader")
-                    && value
-                        .get("has_raid")
-                        .and_then(Value::as_bool)
-                        .is_none_or(|want| want == view.nbt.contains_key("RaidId"))
+                    && want("is_captain") == captain(&view.nbt)
+                    && want("has_raid") == view.nbt.contains_key("RaidId")
             }
             "type_specific/fishing_hook" => {
                 view.kind == "minecraft:fishing_bobber"
@@ -311,6 +310,16 @@ pub(super) fn matches(
         }
     }
     Ok(true)
+}
+
+/// `Raider.isCaptain`: глава патруля в зловещем знамени.
+fn captain(nbt: &Compound) -> bool {
+    let banner = nbt
+        .get("equipment")
+        .and_then(Tag::as_compound)
+        .and_then(|e| e.get("head"))
+        .is_some_and(|head| format!("{head:?}").contains("block.minecraft.ominous_banner"));
+    banner && matches!(nbt.get("PatrolLeader"), Some(Tag::Byte(v)) if *v != 0)
 }
 
 fn flag_is(view: &View, want: Option<&Value>, key: &str) -> bool {

@@ -11,6 +11,7 @@
 """
 
 import argparse
+import gzip
 import json
 import math
 import os
@@ -180,6 +181,62 @@ class Blocks(Regions):
         return cells, tiles, {k: sorted(v) for k, v in ticks.items()}
 
 
+def write_nbt(value):
+    """Тип тега и его тело; числа и списки задаются классами ниже."""
+    def text(s):
+        return struct.pack('>H', len(s.encode())) + s.encode()
+    if isinstance(value, bool):
+        return 1, struct.pack('>b', value)
+    if isinstance(value, Long):
+        return 4, struct.pack('>q', value)
+    if isinstance(value, int):
+        return 3, struct.pack('>i', value)
+    if isinstance(value, float):
+        return 5, struct.pack('>f', value)
+    if isinstance(value, str):
+        return 8, text(value)
+    if isinstance(value, tuple):
+        return 11, struct.pack(f'>i{len(value)}i', len(value), *value)
+    if isinstance(value, list):
+        items = [write_nbt(v) for v in value]
+        return 9, struct.pack('>bi', items[0][0] if items else 0, len(items)) + b''.join(b for _, b in items)
+    out = b''
+    for k, v in value.items():
+        kind, body = write_nbt(v)
+        out += bytes([kind]) + text(k) + body
+    return 10, out + b'\0'
+
+
+class Long(int):
+    pass
+
+
+RAIDS = 'world/dimensions/minecraft/overworld/data/minecraft/raids.dat'
+
+
+def write_raids(work, scenarios, sites):
+    """Рейды сценариев: номер рейда — номер сценария плюс один.
+
+    Центр стоит в трёх чанках к северу от площадки и не загружен: рейд спит,
+    пока сценарий не загрузит его чанк, а жители тем временем занимают точки.
+    """
+    raids = []
+    for i, s in enumerate(scenarios):
+        if 'raid' in s:
+            x, z = sites[i] % ROW * AREA, sites[i] // ROW * AREA
+            raid = {'id': i + 1, 'started': False, 'active': False, 'ticks_active': 0, 'raid_omen_level': 1,
+                    'groups_spawned': 0, 'cooldown_ticks': 300, 'post_raid_ticks': 0, 'total_health': 0.0,
+                    'group_count': 5, 'status': 'ongoing', 'center': (x + 24, -56, z - 40),
+                    'heroes_of_the_village': [], **s['raid']}
+            raid['ticks_active'], raid['center'] = Long(raid['ticks_active']), tuple(raid['center'])
+            raids.append(raid)
+    if raids:
+        path = work / RAIDS
+        path.parent.mkdir(parents=True, exist_ok=True)
+        root = {'data': {'tick': 0, 'next_id': 1000, 'raids': raids}, 'DataVersion': 5023}
+        path.write_bytes(gzip.compress(b'\x0a\0\0' + write_nbt(root)[1]))
+
+
 def clean(nbt, skip):
     if isinstance(nbt, dict):
         return {k: clean(v, skip) for k, v in nbt.items() if k not in skip}
@@ -290,6 +347,12 @@ class Server:
             self.entities.start = self.start
         return self.blocks.load(), self.entities.load()
 
+    def raids(self):
+        """Записанные рейды по номеру."""
+        path = self.work / RAIDS
+        root = read_nbt(gzip.decompress(path.read_bytes())) if path.exists() else {}
+        return {r['id']: r for r in root.get('data', {}).get('raids', [])}
+
     def stop(self):
         if self.proc.poll() is None:
             try:
@@ -336,14 +399,14 @@ def differ(a, b, path=''):
         yield path, a, b
 
 
-def area(snapshot, index):
+def area(snapshot, index, north=0):
     """Состояние площадки в координатах сценария."""
     blocks, entities = snapshot
     ax, az = index % ROW * AREA, index // ROW * AREA
     ox, oy, oz = ax + BASE[0], BASE[1], az + BASE[2]
     cells, tiles, ticks, mobs = {}, {}, {}, []
     for cx in range(ax // 16, ax // 16 + 3):
-        for cz in range(az // 16, az // 16 + 3):
+        for cz in range((az - north) // 16, az // 16 + 3):
             if chunk := blocks.get((cx, cz)):
                 for source, target in zip(chunk, (cells, tiles, ticks)):
                     for (x, y, z), v in source.items():
@@ -412,6 +475,51 @@ def check(scenario, vanilla, ours, i):
     return [d for d in compare(x, y) if steady(d)]
 
 
+RAIDERS = ('pillager', 'vindicator', 'witch', 'evoker', 'ravager')
+
+
+def check_raid(scenario, vanilla, ours, x, y):
+    """Рейд сценария и то, что общего у разбойников каждого вида.
+
+    Состав волны случаен, поэтому сами сущности не сравниваются.
+    """
+    noise = scenario.get('random', [])
+    if (x is None) != (y is None):
+        return [('рейд', 'есть', x is not None, y is not None)]
+    out = [('рейд', p, u, v) for p, u, v in differ(x or {}, y or {}) if not any(p.startswith(n) for n in noise)]
+    for kind in RAIDERS:
+        a, b = ([e for e in side[3] if e['id'] == f'minecraft:{kind}'] for side in (vanilla, ours))
+        if a and b:
+            for key in ('Wave', 'RaidId', 'CanJoinRaid', 'HandDropChances', 'OnGround'):
+                u, v = (sorted({repr(e.get(key)) for e in side}) for side in (a, b))
+                if u != v and key not in noise:
+                    out.append(('разбойники', f'{kind} {key}', u, v))
+    if x or y:
+        u, v = (sum(bool(e.get('PatrolLeader')) for e in side[3]) for side in (vanilla, ours))
+        if u != v:
+            out.append(('разбойники', 'капитанов', u, v))
+    exact = scenario.get('raiders')
+    if exact:
+        u, v = (sum(e['id'][10:] in RAIDERS for e in side[3]) for side in (vanilla, ours))
+        if u != v:
+            out.append(('разбойники', 'число', u, v))
+    return out
+
+
+def layout(scenarios):
+    """Площадка каждого сценария: рейд действует в 96 блоках, ему нужен простор."""
+    plain = sum('raid' not in s for s in scenarios)
+    row, k, n, out = (plain + ROW - 1) // ROW, 0, 0, []
+    for s in scenarios:
+        if 'raid' in s:
+            out.append((row + 3 + k // 2 * 5) * ROW + k % 2 * 5)
+            k += 1
+        else:
+            out.append(n)
+            n += 1
+    return out
+
+
 def load_scenarios(only):
     out = []
     for file in sorted(SCENARIOS.glob('*.json')):
@@ -451,14 +559,34 @@ def main():
         sys.exit('нет подходящих сценариев')
     load_defaults(args.generated / '26.3/reports/blocks.json')
     work = args.work or Path(tempfile.mkdtemp(prefix='cw-stand-'))
+    started = time.monotonic()
+    report = []
+    try:
+        # `solo`: сценарий меняет правило или сложность всего мира.
+        for group in [[s for s in scenarios if not s.get('solo')]] + [[s] for s in scenarios if s.get('solo')]:
+            if group:
+                report += session(work, group, args)
+    finally:
+        if not args.work:
+            shutil.rmtree(work, ignore_errors=True)
+    if args.out:
+        args.out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding='utf8')
+    bad, known = (sum(r['status'] == status for r in report) for status in ('ОТЛИЧИЕ', 'известно'))
+    print(f'сценариев {len(report)}: совпало {len(report) - bad - known}, отличается {bad}, известно {known}')
+    print(f'время: {time.monotonic() - started:.0f} с')
+    sys.exit(1 if bad else 0)
+
+
+def session(work, scenarios, args):
+    """Запустить оба сервера в новых мирах и прогнать сценарии."""
     for name in ('vanilla', 'ours'):
         shutil.rmtree(work / name / 'world', ignore_errors=True)
         (work / name).mkdir(parents=True, exist_ok=True)
+        write_raids(work / name, scenarios, layout(scenarios))
     (work / 'vanilla/eula.txt').write_text('eula=true\n')
     exe = work / 'ours' / args.exe.name
     shutil.copy2(args.exe, exe)  # работающий exe мешал бы сборке
     servers = []
-    started = time.monotonic()
     try:
         servers.append(Server('ваниль', [args.java, '-XX:ActiveProcessorCount=2', '-Xmx1G',
                                f'-Djdk.net.unixdomain.tmpdir={work}',  # путь TEMP бывает слишком длинным
@@ -466,14 +594,10 @@ def main():
                               work / 'vanilla'))
         servers.append(Server('chunkwake', [str(exe), 'run', '--dir', str(work / 'ours')], work / 'ours',
                               'metrics-port={metrics}\n' + f'generated-dir={args.generated.resolve().as_posix()}\n'))
-        failures = run(servers, scenarios, args)
+        return run(servers, scenarios, args)
     finally:
         with ThreadPoolExecutor() as pool:
             list(pool.map(Server.stop, servers))
-        if not args.work:
-            shutil.rmtree(work, ignore_errors=True)
-    print(f'время: {time.monotonic() - started:.0f} с')
-    sys.exit(1 if failures else 0)
 
 
 def run(servers, scenarios, args):
@@ -485,14 +609,20 @@ def run(servers, scenarios, args):
     both(Server.connect)
     rules = ['random_tick_speed 0', 'spawn_mobs false', 'advance_time false', 'advance_weather false', 'mob_drops false']
     setup = ['tick freeze', 'tick rate 1000'] + [f'gamerule {r}' for r in rules] + ['time set noon', 'weather clear', 'kill @e']
-    rows = (len(scenarios) - 1) // ROW + 1
+    sites = layout(scenarios)
+    rows = max(sites) // ROW + 1
     for server in servers:
         server.rows = rows
-    for row in range(rows):
+    full = (sum('raid' not in s for s in scenarios) + ROW - 1) // ROW
+    for row in range(full):
         setup.append(f'forceload add 0 {row * AREA} {ROW * AREA - 1} {row * AREA + AREA - 1}')
+    corners = [(site % ROW * AREA, site // ROW * AREA) for site in sites]
+    for x, z in corners:
+        if z >= full * AREA:
+            setup.append(f'forceload add {x} {z} {x + AREA - 1} {z + AREA - 1}')
 
     def prefix(i, command):
-        x, y, z = i % ROW * AREA + BASE[0], BASE[1], i // ROW * AREA + BASE[2]
+        x, y, z = corners[i][0] + BASE[0], BASE[1], corners[i][1] + BASE[2]
         return f'execute positioned {x} {y} {z} run {command}'
 
     def prepare(server):
@@ -501,14 +631,23 @@ def run(servers, scenarios, args):
             if 'nknown' in reply or 'ncorrect' in reply:
                 raise RuntimeError(f'{server.name}: {c} → {reply}')
         # Чанк тикает, только когда загружены и все его соседи.
+        for x, z in corners:
+            loaded(server, x, z, x + AREA - 1, z + AREA - 1)
+        # Часть правил ванили смотрит на остаток игрового времени от 20.
+        if raids:
+            while server.time() % 20:
+                server.step()
+
+    def loaded(server, x0, z0, x1, z1):
         end = time.monotonic() + 60
-        for x in range(min(len(scenarios), ROW) * AREA // 16):
-            for z in range(rows * AREA // 16):
+        for x in range(x0 // 16, x1 // 16 + 1):
+            for z in range(z0 // 16, z1 // 16 + 1):
                 while 'passed' not in server.packet(f'execute if loaded {x * 16} 0 {z * 16}'):
                     if time.monotonic() > end:
                         raise RuntimeError(f'{server.name}: чанк {x} {z} не загрузился')
                     time.sleep(0.02)
 
+    raids = any('raid' in s for s in scenarios)
     both(prepare)
 
     def commands(tick):
@@ -529,6 +668,12 @@ def run(servers, scenarios, args):
     def issue(tick, late=False):
         batch = [(i, c) for i, c in commands(tick) if bool(scenarios[i].get('final')) == late]
         a, b = both(lambda s: [s.packet(prefix(i, c)) for i, c in batch])
+        # `wake`: загрузить чанки к северу от площадки, где стоит центр рейда.
+        for i, s in enumerate(scenarios):
+            if not late and tick == s.get('wake', -1):
+                x, z = corners[i]
+                both(lambda server: (server.packet(f'forceload add {x} {z - 80} {x + AREA - 1} {z - 1}'),
+                                     loaded(server, x, z - 80, x + AREA - 1, z - 1)))
         for (i, c), x, y in zip(batch, a, b):
             if x != y:
                 replies.setdefault(i, []).append(('ответ', f'{tick}: {c}', x, y))
@@ -543,9 +688,14 @@ def run(servers, scenarios, args):
             both(Server.step)
         issue(tick)
         a, b = both(Server.snapshot)
+        seen = both(Server.raids) if raids else ({}, {})
         for i in range(len(scenarios)):
             if tick <= length[i] and (args.all or i not in first) and not scenarios[i].get('final'):
-                diff = check(scenarios[i], a, b, i)
+                if 'raid' in scenarios[i]:
+                    x, y = (area(side, sites[i], 80) for side in (a, b))
+                    diff = check_raid(scenarios[i], x, y, *(side.get(i + 1) for side in seen))
+                else:
+                    diff = check(scenarios[i], a, b, sites[i])
                 rough = [d for d in diff if is_format(*d)]
                 for d in rough:
                     form.setdefault(i, {}).setdefault((d[0], re.sub(r'^\S+#\d+ |^\(.*?\) ?|\[\d+\]', '', d[1])), (tick, *d))
@@ -567,11 +717,11 @@ def run(servers, scenarios, args):
             both(Server.step)
         a, b = both(Server.snapshot)
         for i in late:
-            if diff := [d for d in check(scenarios[i], a, b, i) if not is_format(*d)]:
+            if diff := [d for d in check(scenarios[i], a, b, sites[i]) if not is_format(*d)]:
                 first[i] = (ticks, diff)
     for i, fields in every.items():
         first[i] = (first[i][0], list(fields.values()))
-    known, formats = 0, {}
+    formats = {}
     report = []
     for found in form.values():
         for key, row in found.items():
@@ -580,7 +730,6 @@ def run(servers, scenarios, args):
         tick, diff = first.get(i, (None, []))
         diff = replies.get(i, []) + diff
         status = 'ok' if not diff else 'известно' if s.get('known') else 'ОТЛИЧИЕ'
-        known += status == 'известно'
         report.append(dict(name=s['name'], status=status, tick=tick, known=s.get('known'),
                            diff=[list(map(repr, d)) for d in diff], form=[list(map(repr, d)) for d in form.get(i, {}).values()]))
         print(f"{status:9} {s['name']}" + (f' — тик {tick}' if tick is not None else ''))
@@ -593,11 +742,7 @@ def run(servers, scenarios, args):
         print('Разница записи (сценариев: где, ваниль | наше):')
         for (kind, path), rows in sorted(formats.items(), key=lambda v: -len(v[1])):
             print(f'  {len(rows):3} {kind} {path}: {str(rows[0][3])[:70]} | {str(rows[0][4])[:70]}')
-    if args.out:
-        args.out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding='utf8')
-    bad = sum(r['status'] == 'ОТЛИЧИЕ' for r in report)
-    print(f'сценариев {len(report)}: совпало {len(report) - bad - known}, отличается {bad}, известно {known}')
-    return bad
+    return report
 
 
 if __name__ == '__main__':

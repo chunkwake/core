@@ -152,7 +152,7 @@ impl PlayPlan {
         if self.load_loose(c) {
             return true;
         }
-        let Some(m) = mob_from_nbt_with_blocks(
+        let Some(mut m) = mob_from_nbt_with_blocks(
             c,
             &self.survival.effects,
             &self.survival.item_ids,
@@ -163,6 +163,7 @@ impl PlayPlan {
         if !known.insert(m.uuid) {
             return false;
         }
+        self.keep_known_raid(&mut m);
         let riders = saved_jockeys(
             m.species,
             c,

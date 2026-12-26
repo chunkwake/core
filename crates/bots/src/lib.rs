@@ -937,3 +937,36 @@ fn read_recipe_display(r: &mut Reader) -> Result<(), String> {
 fn err(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
 }
+
+/// Команды, которые поднимают рейд у кровати, и пауза после каждой в мс.
+///
+/// Деревней место делает занятая кровать, поэтому сперва нужен житель;
+/// `bad_omen` в деревне становится `raid_omen`, а его полминуты ожидания
+/// сокращает повторная выдача на секунду: точка рейда уже запомнена.
+pub fn raid_start(bed: [i32; 3]) -> Vec<(String, u64)> {
+    let [x, y, z] = bed;
+    let mut lines = vec![(
+        format!(
+            "summon minecraft:villager {}.5 {y} {z}.5 {{Invulnerable:1b,PersistenceRequired:1b}}",
+            x + 1
+        ),
+        6000,
+    )];
+    lines.extend(raid_omen());
+    lines
+}
+
+/// Рейд в уже готовой деревне: первая волна выйдет через 15 секунд.
+pub fn raid_omen() -> Vec<(String, u64)> {
+    vec![
+        ("effect give @s minecraft:bad_omen 600 0".into(), 1500),
+        ("effect clear @s minecraft:raid_omen".into(), 300),
+        ("effect give @s minecraft:raid_omen 1 0".into(), 1500),
+    ]
+}
+
+/// Волна выходит за сотню блоков от деревни: переносим её к точке.
+pub fn raid_gather(to: [i32; 3]) -> String {
+    let [x, y, z] = to;
+    format!("execute as @e[type=#minecraft:raiders,distance=..250] run tp @s {x}.5 {y} {z}.5")
+}

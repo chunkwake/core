@@ -250,8 +250,13 @@ impl PlayPlan {
             let _edit = self.world_edit.lock().unwrap();
             self.tick_blocks(watch);
         }
+        self.raid_tick();
         self.tick_natural_spawn();
         self.tick_phantom_spawner();
+        if self.active_dim() == Dimension::Overworld {
+            self.patrol_tick();
+            self.siege_tick();
+        }
         lap(PH_ANIMALS, watch);
         self.tick_random_blocks();
         self.tick_precipitation();
@@ -274,6 +279,7 @@ impl PlayPlan {
         self.drain_wounds();
         self.drop_deaths();
         self.tick_mobs();
+        self.raid_joins();
         self.tick_villagers();
         lap(PH_MOBS, watch);
         self.tick_items();

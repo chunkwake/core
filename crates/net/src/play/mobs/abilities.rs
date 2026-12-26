@@ -2190,90 +2190,6 @@ impl PlayPlan {
         }
     }
 
-    /// `PathfindToRaidGoal.tick`: зов соседних разбойников в текущую волну
-    /// (`getBoundingBox().inflate(16)`), если они ещё не в активном рейде.
-    pub(super) fn raid_recruit(&self, id: i32) {
-        let Some((pos, (w, h), raid_id)) = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|e| (e.mob.pos, e.mob.size(), e.mob.raider_raid_id))
-        else {
-            return;
-        };
-        let Some(raid_id) = raid_id else { return };
-        let (wave, active) = {
-            let raids = self.raids.lock().unwrap();
-            let Some(raid) = raids.iter().find(|r| r.id == raid_id) else {
-                return;
-            };
-            if raid.celebration != 0 || raid.loss {
-                return;
-            }
-            (
-                raid.groups,
-                raids.iter().map(|r| r.id).collect::<FastSet<i32>>(),
-            )
-        };
-        let candidates: Vec<(i32, u128, f32)> = {
-            let mobs = self.sim().mobs.lock().unwrap();
-            mobs.iter()
-                .filter_map(|(&cid, e)| {
-                    let m = &e.mob;
-                    if cid == id
-                        || !m.alive()
-                        || !m.species.is_raider()
-                        || !m.raider_can_join
-                        || m.raider_raid_id.is_some_and(|r| active.contains(&r))
-                    {
-                        return None;
-                    }
-                    let (cw, ch) = m.size();
-                    let p = m.pos;
-                    ((p[0] - pos[0]).abs() <= 16.0 + (w + cw) / 2.0
-                        && (p[2] - pos[2]).abs() <= 16.0 + (w + cw) / 2.0
-                        && p[1] <= pos[1] + h + 16.0
-                        && p[1] + ch >= pos[1] - 16.0)
-                        .then_some((cid, m.uuid, m.health))
-                })
-                .collect()
-        };
-        if candidates.is_empty() {
-            return;
-        }
-        let mut joined = Vec::new();
-        {
-            let mut raids = self.raids.lock().unwrap();
-            if let Some(raid) = raids
-                .iter_mut()
-                .find(|r| r.id == raid_id && r.celebration == 0 && !r.loss)
-            {
-                for (cid, uuid, health) in candidates {
-                    if raid.raiders.contains(&uuid) {
-                        continue;
-                    }
-                    raid.raiders.push(uuid);
-                    raid.wave_health += health;
-                    raid.ticks_outside.remove(&uuid);
-                    joined.push((cid, uuid));
-                }
-            }
-        }
-        if joined.is_empty() {
-            return;
-        }
-        let mut mobs = self.sim().mobs.lock().unwrap();
-        for (cid, _uuid) in joined {
-            if let Some(e) = mobs.get_mut(&cid) {
-                e.mob.raider_raid_id = Some(raid_id);
-                e.mob.raider_wave = wave;
-                e.mob.raider_can_join = true;
-            }
-        }
-    }
-
     /// `Raider.pickUpItem`: поднять знамя капитана рейда, надеть на голову и
     /// стать капитаном текущей волны, если его ещё нет.
     pub(super) fn raid_banner_pickup(&self, id: i32, item_id: i32) {
@@ -2303,24 +2219,14 @@ impl PlayPlan {
             let Some(raid_id) = m.raider_raid_id else {
                 return;
             };
-            let wave = m.raider_wave;
-            if mobs.values().any(|o| {
-                o.mob.uuid != m.uuid
-                    && o.mob.alive()
-                    && o.mob.raid_leader
-                    && o.mob.raider_raid_id == Some(raid_id)
-                    && o.mob.raider_wave == wave
-            }) {
-                return;
-            }
-            (raid_id, m.drop_chances[5])
+            (raid_id, m.raider_wave, m.uuid, m.drop_chances[5])
         };
         let ongoing = self
             .raids
             .lock()
             .unwrap()
             .iter()
-            .any(|r| r.id == info.0 && r.celebration == 0 && !r.loss);
+            .any(|r| r.id == info.0 && r.active() && !r.has_leader(info.1));
         if !ongoing {
             return;
         }
@@ -2350,14 +2256,14 @@ impl PlayPlan {
             let Some(e) = mobs.get_mut(&id) else { return };
             let old = e.mob.equipment[5].replace(stack);
             e.mob.drop_chances[5] = 2.0;
-            e.mob.raid_leader = true;
             e.mob.patrol_leader = true;
             e.mob.patrolling = true;
             e.mob.nav.stop();
             (old, e.mob.pos)
         };
+        self.raid_set_leader(info.0, info.1, info.2);
         if let Some(old) = old_head
-            && (rand::random::<f32>() - 0.1).max(0.0) < info.1
+            && (rand::random::<f32>() - 0.1).max(0.0) < info.3
         {
             let vel = [
                 (rand::random::<f64>() - 0.5) * 0.2,

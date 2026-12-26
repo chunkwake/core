@@ -61,24 +61,12 @@ impl PlayPlan {
                 });
             }
         }
+        // `Raider.die`: из рейда выходят раньше всего остального.
+        self.raid_death(id, m, killer.map(|(uuid, _)| uuid));
+        let captain = m.patrol_leader && m.equipment[5].as_ref().is_some_and(ominous_banner_stack);
+        let raid = m.species.is_raider() && self.raid_near(m.pos);
         // Детёныши животных ничего не роняют; детёныш зомби — как взрослый.
         if let Some((uuid, _)) = killer {
-            // Убийство капитана рейда (`Raider.isCaptain`): Bad Omen I на
-            // 100 минут, затем у деревни он станет Raid Omen.
-            if m.raid_leader
-                && let Some(&bad_omen) = self.survival.effects.get("minecraft:bad_omen")
-            {
-                self.push_control(
-                    uuid,
-                    Control::Effect {
-                        effect: survival::Effect::plain(bad_omen, 0, 120_000),
-                        force: false,
-                        command: false,
-                    },
-                );
-            }
-            // `Raider.die` → `Raid.addHeroOfTheVillage`.
-            self.raid_hero(uuid, m.uuid);
             self.award_stat(uuid, "minecraft:killed", m.species.name(), 1);
             self.award_stat(uuid, "minecraft:custom", "minecraft:mob_kills", 1);
             let killer_pos = self.live.lock().unwrap().get(&uuid).map(|l| l.pos);
@@ -88,6 +76,7 @@ impl PlayPlan {
                 m.pos,
                 killer_pos,
                 killer_damage,
+                m.equipment[5].as_ref().is_some_and(ominous_banner_stack),
             );
         }
         // `shouldDropLoot`/`shouldDropExperience`: событие смерти приходит и
@@ -114,6 +103,8 @@ impl PlayPlan {
             "sheared" => Some(sheared.to_string()),
             "on_fire" => Some(on_fire.to_string()),
             "size" => Some(size.to_string()),
+            "captain" => Some(captain.to_string()),
+            "raid" => Some(raid.to_string()),
             _ => None,
         };
         let smelt = |name: &str| {
@@ -144,7 +135,7 @@ impl PlayPlan {
                 let item = self.item_id(&drop.name)?;
                 let extra = self.loot_extra(&drop, Some(origin))?;
                 let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-                stack.extra = extra;
+                stack.extra = if extra != 0 { extra } else { drop.extra };
                 Some(stack)
             })
             .collect();

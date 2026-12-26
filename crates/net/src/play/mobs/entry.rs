@@ -218,12 +218,7 @@ pub(super) const MAX_SLIME_SPLIT: i32 = 128;
 
 /// `Raid.getOminousBannerInstance`: белое знамя с именем
 /// `block.minecraft.ominous_banner` (сравнение по компоненту имени).
-pub(super) fn ominous_banner_stack(stack: &Stack) -> bool {
-    chunkwake_protocol::components::get(stack.extra)
-        .custom_name
-        .as_deref()
-        .is_some_and(|name| name.contains("block.minecraft.ominous_banner"))
-}
+pub(super) use crate::mobs::ominous_banner_stack;
 
 /// `ConversionType.convertCommon` (`SINGLE`): что новый моб берёт у старого —
 /// имя, `persistenceRequired`, `NoAI`, `NoGravity`, скорость и эффекты.

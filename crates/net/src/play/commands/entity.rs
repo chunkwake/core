@@ -121,9 +121,10 @@ pub(super) fn teleport(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 &moved,
                 vec![
                     name_of(&moved),
-                    Value::from(pos[0]),
-                    Value::from(pos[1]),
-                    Value::from(pos[2]),
+                    // `TeleportCommand.formatDouble`: `%f`.
+                    Value::from(format!("{:.6}", pos[0])),
+                    Value::from(format!("{:.6}", pos[1])),
+                    Value::from(format!("{:.6}", pos[2])),
                 ],
             )
         }
