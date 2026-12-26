@@ -208,6 +208,16 @@ pub fn panda_inherit_genes(child: &mut Mob, mother: (u8, u8), father: (u8, u8)) 
     });
 }
 
+/// `Panda.Gene.getVariantFromGenes`: слабый и бурый гены рецессивны —
+/// проявляются только парой, иначе панда обычная.
+pub fn panda_variant(main: u8, hidden: u8) -> u8 {
+    if matches!(main, PANDA_WEAK | PANDA_BROWN) && main != hidden {
+        PANDA_NORMAL
+    } else {
+        main
+    }
+}
+
 /// `Panda.Gene.getRandom`.
 pub fn panda_random_gene(roll: u8) -> u8 {
     match roll % 16 {

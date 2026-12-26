@@ -9,15 +9,10 @@ impl PlayPlan {
     /// Звук запуска — первый тик ракеты (`life == 0`), всем вокруг.
     pub(super) fn boost_rocket(&self, uuid: Uuid, entity_id: i32, stack: Stack) -> Option<i32> {
         let (feet, _, _) = self.player_at(uuid)?;
-        let (flight, explosions) =
-            chunkwake_protocol::components::fireworks(stack.extra).unwrap_or((1, 0));
-        let mut rocket = crate::arrows::Arrow::flight(feet, [0.0; 3], false);
-        rocket.firework = true;
+        let mut rocket = self.new_rocket(stack, feet);
+        rocket.vel = [0.0; 3];
         rocket.owner = Some(uuid);
         rocket.attached = Some(uuid);
-        rocket.explosions = explosions.min(u8::MAX as usize) as u8;
-        rocket.firework_item = Some(stack);
-        rocket.lifetime = crate::arrows::rocket_lifetime(flight, rand::random(), rand::random());
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.sim().arrows.lock().unwrap().insert(id, rocket);
         self.mark_work();
@@ -448,6 +443,21 @@ impl PlayPlan {
         shot
     }
 
+    /// `new FireworkRocketEntity(level, x, y, z, stack)`: взлетает почти
+    /// отвесно, срок и взрывы берёт из предмета.
+    pub(super) fn new_rocket(&self, stack: Stack, pos: [f64; 3]) -> crate::arrows::Arrow {
+        let (flight, explosions) =
+            chunkwake_protocol::components::fireworks(stack.extra).unwrap_or((1, 0));
+        let sway = || (rand::random::<f64>() - rand::random::<f64>()) * 0.002297;
+        let mut rocket = crate::arrows::Arrow::flight(pos, [sway(), 0.05, sway()], false);
+        rocket.firework = true;
+        rocket.creative_only = true;
+        rocket.firework_item = Some(Stack { count: 1, ..stack });
+        rocket.explosions = explosions.min(u8::MAX as usize) as u8;
+        rocket.lifetime = crate::arrows::rocket_lifetime(flight, rand::random(), rand::random());
+        rocket
+    }
+
     /// `FireworkRocketEntity`: `FireworksItem` даёт заряд, `LifeTime` — срок.
     pub(super) fn rocket_shot(
         &self,
@@ -459,6 +469,7 @@ impl PlayPlan {
             Some(Tag::Compound(c)) => crate::stack_nbt::from_nbt(c, |n| self.item_id(n)),
             _ => None,
         };
+        let int = |key: &str| nbt.and_then(|n| n.get(key).and_then(Tag::as_i64));
         let (flight, explosions) = item
             .and_then(|s| chunkwake_protocol::components::fireworks(s.extra))
             .unwrap_or((1, 0));
@@ -467,12 +478,12 @@ impl PlayPlan {
         rocket.creative_only = true;
         rocket.firework_item = item;
         rocket.explosions = explosions.min(u8::MAX as usize) as u8;
-        rocket.lifetime = nbt
-            .and_then(|n| n.get("LifeTime").and_then(Tag::as_i64))
-            .map_or_else(
-                || crate::arrows::rocket_lifetime(flight, rand::random(), rand::random()),
-                |v| v.clamp(0, i64::from(u16::MAX)) as u16,
-            );
+        rocket.angled = int("ShotAtAngle").is_some_and(|v| v != 0);
+        rocket.life = int("Life").map_or(0, |v| v.clamp(0, i64::from(u16::MAX)) as u16);
+        rocket.lifetime = int("LifeTime").map_or_else(
+            || crate::arrows::rocket_lifetime(flight, rand::random(), rand::random()),
+            |v| v.clamp(0, i64::from(u16::MAX)) as u16,
+        );
         rocket
     }
 }

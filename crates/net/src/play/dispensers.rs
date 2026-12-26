@@ -304,33 +304,28 @@ impl PlayPlan {
                 }
             }
             "minecraft:bone_meal" => {
-                if !world_events::bonemealing(Uuid::nil(), || self.bonemeal_at(front)) {
+                let grown = world_events::bonemealing(Uuid::nil(), || {
+                    self.bonemeal_at(front) || self.bonemeal_water(front, None)
+                });
+                if !grown {
                     return Some(false);
                 }
                 crate::hoppers::take_one(&mut me.slots, i);
                 self.hub.send(
                     None,
-                    play::level_event(self.ids.level_event, 1505, front, 0, false),
+                    play::level_event(self.ids.level_event, 1505, front, 15, false),
                 );
                 Some(true)
             }
             "minecraft:firework_rocket" => {
-                let d = crate::placement::step(facing);
-                let at = [
-                    front[0] as f64 + 0.5,
-                    front[1] as f64 + 0.5,
-                    front[2] as f64 + 0.5,
-                ];
-                let vel = [
-                    d[0] as f64 * 0.5,
-                    d[1] as f64 * 0.5 + 0.1,
-                    d[2] as f64 * 0.5,
-                ];
-                let mut rocket = crate::arrows::Arrow::flight(at, vel, false);
-                rocket.firework = true;
-                rocket.firework_item = Some(Stack { count: 1, ..st });
+                // `getEntityJustOutsideOfBlock`: чуть за гранью раздатчика.
+                let d = crate::placement::step(facing).map(f64::from);
+                let from = dispenser.map(|v| f64::from(v) + 0.5);
+                let at = std::array::from_fn(|a| from[a] + d[a] * 0.500_009_999_999_747_4);
+                let mut rocket = self.new_rocket(st, at);
+                rocket.vel = crate::arrows::shoot(d, 0.5, 1.0, rand::random());
+                rocket.angled = true;
                 self.launch(self.survival.firework_entity_type, rocket);
-                let dispenser = crate::redstone::step(front, facing ^ 1);
                 self.hub.send(
                     None,
                     play::level_event(
@@ -348,7 +343,8 @@ impl PlayPlan {
                 if !open {
                     return None;
                 }
-                self.spawn_primed_tnt(front.map(|v| v as f64 + 0.5), crate::tnt::FUSE, None);
+                let [x, y, z] = front.map(f64::from);
+                self.spawn_primed_tnt([x + 0.5, y, z + 0.5], crate::tnt::FUSE, None);
                 crate::hoppers::take_one(&mut me.slots, i);
                 Some(true)
             }
@@ -384,23 +380,11 @@ impl PlayPlan {
             }
             // Пустое ведро и ведро снега — в `dispense_extra`.
             // Огненный и ветряной заряд (`ProjectileItem.DispenseConfig`):
-            // из центра блока на 1 блок вперёд, скорость 1.0, разброс
-            // `triangle(0, 0.11485)` по каждой оси.
+            // из центра блока впереди, сила 1, разброс 6.6666665.
             "minecraft:fire_charge" | "minecraft:wind_charge" => {
                 let d = crate::placement::step(facing);
-                let center = [
-                    front[0] as f64 + 0.5 + d[0] as f64,
-                    front[1] as f64 + 0.5 + d[1] as f64,
-                    front[2] as f64 + 0.5 + d[2] as f64,
-                ];
-                let triangle = |step: i32| {
-                    (rand::random::<f64>() - rand::random::<f64>()) * 0.114_85 + f64::from(step)
-                };
-                let dir = [triangle(d[0]), triangle(d[1]), triangle(d[2])];
-                let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
-                    .sqrt()
-                    .max(1e-9);
-                let vel = [dir[0] / len, dir[1] / len, dir[2] / len];
+                let center = front.map(|v| f64::from(v) + 0.5);
+                let vel = crate::arrows::shoot(d.map(f64::from), 1.0, 6.666_666_5, rand::random());
                 let kind = if name == "minecraft:fire_charge" {
                     crate::arrows::ThrownKind::SmallFireball
                 } else {
@@ -434,28 +418,33 @@ impl PlayPlan {
                     ),
                 );
                 self.launch(ty, shot);
+                crate::hoppers::take_one(&mut me.slots, i);
                 Some(true)
             }
-            // Стрела (`ProjectileDispenseBehavior`): из центра грани, сила 1.1, разброс 6.
+            // `ProjectileDispenseBehavior`: сила 1.1, разброс 6; у зелий и
+            // пузырька опыта — 1.375 и 3.
             "minecraft:arrow"
             | "minecraft:snowball"
             | "minecraft:egg"
             | "minecraft:splash_potion"
             | "minecraft:lingering_potion"
             | "minecraft:experience_bottle" => {
-                let d = crate::placement::step(facing);
+                let d = crate::placement::step(facing).map(f64::from);
+                let from = dispenser.map(|v| f64::from(v) + 0.5);
                 let at = [
-                    front[0] as f64 + 0.5 - 0.3 * d[0] as f64,
-                    front[1] as f64 + 0.5 - 0.3 * d[1] as f64,
-                    front[2] as f64 + 0.5 - 0.3 * d[2] as f64,
+                    from[0] + 0.7 * d[0],
+                    from[1] + 0.7 * d[1] + 0.1,
+                    from[2] + 0.7 * d[2],
                 ];
-                let dir = [d[0] as f64, d[1] as f64 + 0.1, d[2] as f64];
-                let vel = crate::arrows::shoot(
-                    dir,
+                let (mut power, mut spread) = (
                     crate::arrows::DISPENSE_POWER,
                     crate::arrows::DISPENSE_SPREAD,
-                    rand::random(),
                 );
+                if name.ends_with("potion") || name.ends_with("experience_bottle") {
+                    power *= 1.25;
+                    spread *= 0.5;
+                }
+                let vel = crate::arrows::shoot(d, power, spread, rand::random());
                 let (ty, kind) = match name.as_str() {
                     "minecraft:snowball" => (
                         self.survival.snowball_entity_type,
@@ -493,13 +482,12 @@ impl PlayPlan {
                 }
                 self.launch(ty, shot);
                 // `ProjectileDispenseBehavior.playSound`: свой звук запуска вместо щелчка.
-                let disp = crate::redstone::step(front, facing ^ 1);
                 self.hub.send(
                     None,
                     play::level_event(
                         self.ids.level_event,
                         crate::arrows::EVENT_LAUNCH,
-                        disp,
+                        dispenser,
                         0,
                         false,
                     ),
@@ -509,7 +497,7 @@ impl PlayPlan {
                     play::level_event(
                         self.ids.level_event,
                         crate::hoppers::EVENT_SMOKE,
-                        disp,
+                        dispenser,
                         facing as i32,
                         false,
                     ),

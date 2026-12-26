@@ -73,6 +73,7 @@ pub fn random_equipment(
             | Species::Skeleton
             | Species::Stray
             | Species::Bogged
+            | Species::Parched
     );
     if armored && rng() < 0.15 * special {
         let mut armor_type = (rng() * 3.0) as usize % 3;
@@ -106,7 +107,9 @@ pub fn random_equipment(
                 out.push((0, name));
             }
         }
-        Species::Skeleton | Species::Stray | Species::Bogged => out.push((0, "minecraft:bow")),
+        Species::Skeleton | Species::Stray | Species::Bogged | Species::Parched => {
+            out.push((0, "minecraft:bow"))
+        }
         // `Drowned.populateDefaultEquipmentSlots`: `nextFloat() > 0.9`, затем
         // `nextInt(16) < 10` — трезубец, иначе удочка.
         Species::Drowned => {
@@ -127,6 +130,34 @@ pub fn random_equipment(
                 "minecraft:golden_sword"
             };
             out.push((0, name));
+        }
+        Species::PiglinBrute => out.push((0, "minecraft:golden_axe")),
+        Species::Vex => out.push((0, "minecraft:iron_sword")),
+        // `Fox.populateDefaultEquipmentSlots`: добыча во рту у каждой пятой.
+        Species::Fox => {
+            if rng() < 0.2 {
+                let roll = rng();
+                out.push((
+                    0,
+                    if roll < 0.05 {
+                        "minecraft:emerald"
+                    } else if roll < 0.2 {
+                        "minecraft:egg"
+                    } else if roll < 0.4 {
+                        if rng() < 0.5 {
+                            "minecraft:rabbit_foot"
+                        } else {
+                            "minecraft:rabbit_hide"
+                        }
+                    } else if roll < 0.6 {
+                        "minecraft:wheat"
+                    } else if roll < 0.8 {
+                        "minecraft:leather"
+                    } else {
+                        "minecraft:feather"
+                    },
+                ));
+            }
         }
         Species::WitherSkeleton => out.push((0, "minecraft:stone_sword")),
         _ => {}

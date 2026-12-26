@@ -1350,10 +1350,12 @@ pub fn stack_level(extra: u32, name: &str) -> i32 {
 }
 
 pub fn enchantment_id(name: &str) -> Option<i32> {
+    // Имя без пространства — `minecraft:` (`enchantments={fortune:3}`).
+    let bare = name.strip_prefix("minecraft:").unwrap_or(name);
     ENCHANTMENT_NAMES
         .get()?
         .iter()
-        .position(|n| n == name)
+        .position(|n| n.strip_prefix("minecraft:").unwrap_or(n) == bare)
         .map(|i| i as i32)
 }
 

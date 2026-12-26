@@ -659,8 +659,11 @@ pub fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 /// `TropicalFish.packVariant`: `Pattern | baseColor << 16 | patternColor << 24`.
+/// Узор 0..=11 — порядок `Pattern`; его номер — форма тела в младшем байте
+/// (первые шесть малые, дальше крупные) и номер узора формы во втором.
 pub fn tropical_variant(pattern: u8, base_color: u8, pattern_color: u8) -> i32 {
-    i32::from(pattern) | (i32::from(base_color) << 16) | (i32::from(pattern_color) << 24)
+    let pattern = i32::from(pattern / 6) | (i32::from(pattern % 6) << 8);
+    pattern | (i32::from(base_color) << 16) | (i32::from(pattern_color) << 24)
 }
 
 /// `Mob.createNavigation`: рыбы и светящийся спрут ходят

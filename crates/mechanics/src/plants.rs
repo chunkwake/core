@@ -7,10 +7,8 @@ pub fn age_limit(name: &str) -> Option<u8> {
         | "minecraft:potatoes"
         | "minecraft:pumpkin_stem"
         | "minecraft:melon_stem" => Some(7),
-        "minecraft:beetroots"
-        | "minecraft:nether_wart"
-        | "minecraft:sweet_berry_bush"
-        | "minecraft:cocoa" => Some(3),
+        "minecraft:beetroots" | "minecraft:nether_wart" | "minecraft:sweet_berry_bush" => Some(3),
+        "minecraft:cocoa" => Some(2),
         "minecraft:cactus" | "minecraft:sugar_cane" => Some(15),
         "minecraft:torchflower_crop" => Some(2),
         _ => None,
@@ -28,7 +26,9 @@ pub fn random_tick_candidate(name: &str) -> bool {
                 | "minecraft:bamboo_sapling"
                 | "minecraft:brown_mushroom"
                 | "minecraft:red_mushroom"
-                | "minecraft:cave_vines_plant"
+                | "minecraft:pitcher_crop"
+                | "minecraft:potted_open_eyeblossom"
+                | "minecraft:potted_closed_eyeblossom"
                 | "minecraft:farmland"
                 | "minecraft:grass_block"
                 | "minecraft:mycelium"
@@ -48,6 +48,16 @@ pub fn random_tick_candidate(name: &str) -> bool {
 /// и `23401 → false`, булево значение держится до следующего кадра.
 pub fn eyeblossom_open_at(day_time: i64) -> bool {
     (12600..23401).contains(&day_time.rem_euclid(24000))
+}
+
+/// `gameplay/turtle_egg_hatch_chance` таймлайна `day`: перед рассветом
+/// (21062–21904) яйцо трескается каждым случайным тиком, иначе в 0.002.
+pub fn turtle_hatch_chance(day_time: i64) -> f32 {
+    if (21062..21905).contains(&day_time.rem_euclid(24000)) {
+        1.0
+    } else {
+        0.002
+    }
 }
 
 pub fn tree_wood(name: &str) -> Option<&str> {
@@ -86,11 +96,20 @@ mod tests {
         for name in ["wheat", "carrots", "potatoes", "melon_stem", "pumpkin_stem"] {
             assert_eq!(age_limit(&format!("minecraft:{name}")), Some(7));
         }
-        for name in ["beetroots", "nether_wart", "sweet_berry_bush", "cocoa"] {
+        for name in ["beetroots", "nether_wart", "sweet_berry_bush"] {
             assert_eq!(age_limit(&format!("minecraft:{name}")), Some(3));
         }
+        assert_eq!(age_limit("minecraft:cocoa"), Some(2));
         assert_eq!(age_limit("minecraft:cactus"), Some(15));
         assert_eq!(age_limit("minecraft:sugar_cane"), Some(15));
+    }
+
+    #[test]
+    fn turtle_eggs_crack_before_dawn() {
+        assert_eq!(turtle_hatch_chance(21061), 0.002);
+        assert_eq!(turtle_hatch_chance(21062), 1.0);
+        assert_eq!(turtle_hatch_chance(24000 * 2 + 21904), 1.0);
+        assert_eq!(turtle_hatch_chance(21905), 0.002);
     }
 
     #[test]
@@ -113,7 +132,9 @@ mod tests {
         );
         assert!(climbing_tip("minecraft:vine").is_none());
         assert!(random_tick_candidate("minecraft:vine"));
-        assert!(random_tick_candidate("minecraft:cave_vines_plant"));
+        // Ягоды зреют только на новой верхушке, стебель не тикает.
+        assert!(!random_tick_candidate("minecraft:cave_vines_plant"));
+        assert!(random_tick_candidate("minecraft:pitcher_crop"));
         assert!(random_tick_candidate("minecraft:bamboo_sapling"));
         assert!(random_tick_candidate("minecraft:brown_mushroom"));
         assert!(random_tick_candidate("minecraft:closed_eyeblossom"));

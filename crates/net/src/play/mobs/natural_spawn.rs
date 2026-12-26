@@ -289,27 +289,21 @@ impl PlayPlan {
                 }
             }
         });
-        // `ZombieGroupData`: 5 % на всю группу; `AgeableMobGroupData(0.05)`:
-        // у животных 5 % только у членов группы после первого.
+        // `ZombieGroupData`: 5 % на всю группу; доля детёнышей у животных —
+        // `AgeableMobGroupData` вида. Кролики и рыбы группы одного вида.
+        let mut member = 0;
+        let mut kin: Option<(Species, i32)> = None;
         let mut zombie_baby = false;
         let mut tried_camel = false;
         for (species, at, first) in plan {
             let zombie = species.is_zombie_like();
+            member = if first { 0 } else { member + 1 };
             if first {
+                kin = None;
                 tried_camel = false;
                 zombie_baby = zombie && rng.r#gen::<f64>() < 0.05;
             }
-            let animal = matches!(
-                species,
-                Species::Cow
-                    | Species::Pig
-                    | Species::Sheep
-                    | Species::Chicken
-                    | Species::Wolf
-                    | Species::Cat
-                    | Species::Parrot
-            );
-            let baby = zombie_baby || (!first && animal && rng.r#gen::<f64>() < 0.05);
+            let baby = zombie_baby || rng.r#gen::<f32>() < mb::group_baby_chance(species, member);
             let pos = [
                 f64::from(at[0]) + 0.5,
                 f64::from(at[1]),
@@ -353,7 +347,34 @@ impl PlayPlan {
                     self.seat_riders(mount, &riders);
                 }
             } else {
-                self.spawn_mob(species, pos, yaw, baby, Some("NATURAL"));
+                let mut own = None;
+                self.spawn_mob_with(species, pos, yaw, baby, Some("NATURAL"), |m| {
+                    let shared = kin.filter(|k| k.0 == species).map(|k| k.1);
+                    match species {
+                        Species::Rabbit => {
+                            m.rabbit_variant = shared.map_or(m.rabbit_variant, |v| v as u8);
+                            own = Some(m.rabbit_variant.into());
+                        }
+                        // Стая обычной расцветки; редкая рыба стаю не задаёт.
+                        Species::TropicalFish => {
+                            m.tropical_variant = shared.unwrap_or(m.tropical_variant);
+                            own = mb::tropical_is_common(m.tropical_variant)
+                                .then_some(m.tropical_variant);
+                        }
+                        // `AxolotlGroupData`: два цвета на группу.
+                        Species::Axolotl => {
+                            let pair = shared.unwrap_or_else(|| {
+                                i32::from(m.axolotl_variant)
+                                    | ((rand::random::<u8>() & 3) as i32) << 2
+                            });
+                            let half = i32::from(rand::random::<bool>()) * 2;
+                            m.axolotl_variant = ((pair >> half) & 3) as u8;
+                            own = Some(pair);
+                        }
+                        _ => {}
+                    }
+                });
+                kin = own.map(|v| (species, v)).or(kin);
             }
         }
     }

@@ -789,7 +789,10 @@ fn panda_gene_attributes_and_sounds() {
     let mut m = Mob::new(Species::Panda, [0.5, 64.0, 0.5], 1);
     assert_eq!(m.max_health(), 20.0);
     assert!((m.speed() - 0.15).abs() < 1e-9);
+    // Слабый ген рецессивен: один он ничего не меняет.
     m.panda_main_gene = PANDA_WEAK;
+    assert_eq!(m.max_health(), 20.0);
+    m.panda_hidden_gene = PANDA_WEAK;
     assert_eq!(m.max_health(), 10.0);
     m.panda_main_gene = PANDA_LAZY;
     assert!((m.speed() - 0.07).abs() < 1e-9);
@@ -3546,8 +3549,10 @@ fn tropical_fish_species_data_and_water_navigation() {
         m.nav.kind,
         path::NavKind::Water { breaching: false }
     ));
-    assert_eq!(tropical_variant(3, 4, 5), 3 | (4 << 16) | (5 << 24));
+    assert_eq!(tropical_variant(3, 4, 5), 0x0300 | (4 << 16) | (5 << 24));
     assert_eq!(tropical_variant(0, 0, 0), 0);
+    // `Pattern.STRIPEY`: крупная форма, второй узор.
+    assert_eq!(tropical_variant(7, 0, 0), 0x0101);
 }
 
 /// Иглобрюх: данные вида, водная навигация и имя для ведра/спавна.
@@ -5353,4 +5358,105 @@ fn support_is_the_block_nearest_to_the_feet() {
     let air = [1.5, 70.0, 0.5];
     assert_eq!(support(air, 0.6, &w), None);
     assert_eq!(on_cell(air, 0.6, 0.2, &w), [1, 69, 0]);
+}
+
+/// `Panda.Gene.getVariantFromGenes`: рецессивный ген проявляется только парой.
+#[test]
+fn recessive_panda_genes_need_a_pair() {
+    assert_eq!(panda_variant(PANDA_WEAK, PANDA_LAZY), PANDA_NORMAL);
+    assert_eq!(panda_variant(PANDA_BROWN, PANDA_BROWN), PANDA_BROWN);
+    assert_eq!(panda_variant(PANDA_LAZY, PANDA_WEAK), PANDA_LAZY);
+}
+
+/// Прибавка `finalizeSpawn` множит дальность и видна как модификатор, а
+/// круг «в NBT и обратно» её не удваивает.
+#[test]
+fn spawn_bonus_round_trips_through_attribute_states() {
+    let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    let base = m.follow_range();
+    m.follow_bonus = 0.1;
+    m.knock_bonus = 0.04;
+    m.reinforcement_chance = 0.07;
+    assert!((m.follow_range() - base * 1.1).abs() < 1e-9);
+    let states = m.attr_states();
+    let mut copy = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 2);
+    copy.set_attr_states(states);
+    assert!((copy.follow_range() - m.follow_range()).abs() < 1e-9);
+    assert!((copy.knockback_resistance() - m.knockback_resistance()).abs() < 1e-9);
+    assert_eq!(copy.reinforcement_chance, 0.07);
+    assert_eq!(copy.attr_states().len(), m.attr_states().len());
+    // Правка атрибута не теряет прибавку.
+    copy.edit_attr("minecraft:follow_range", |s| s.base = Some(20.0));
+    assert!((copy.follow_range() - 22.0).abs() < 1e-9);
+}
+
+/// `ZombieHorse.randomizeAttributes`: прыжок и скорость случайны и хранятся.
+#[test]
+fn zombie_horse_rolls_its_speed_and_jump() {
+    for id in 0..50 {
+        let m = Mob::new(Species::ZombieHorse, [0.5, 64.0, 0.5], id);
+        assert!((0.5..=0.7).contains(&m.horse_jump), "{}", m.horse_jump);
+        assert!(
+            (0.213..=0.285).contains(&m.horse_speed),
+            "{}",
+            m.horse_speed
+        );
+        let mut copy = Mob::new(Species::ZombieHorse, [0.5, 64.0, 0.5], 99);
+        copy.set_attr_states(m.attr_states());
+        assert_eq!(
+            (copy.horse_speed, copy.horse_jump),
+            (m.horse_speed, m.horse_jump)
+        );
+    }
+}
+
+/// `AgeableMobGroupData.babySpawnChance` по видам; первый всегда взрослый.
+#[test]
+fn natural_groups_have_the_vanilla_share_of_babies() {
+    for (species, chance) in [
+        (Species::Cow, 0.05),
+        (Species::Rabbit, 1.0),
+        (Species::Panda, 0.2),
+        (Species::Wolf, 0.0),
+        (Species::Zombie, 0.0),
+    ] {
+        assert_eq!(group_baby_chance(species, 0), 0.0);
+        assert_eq!(group_baby_chance(species, 1), chance, "{species:?}");
+    }
+    assert_eq!(group_baby_chance(Species::Fox, 1), 0.0);
+    assert_eq!(group_baby_chance(Species::Fox, 2), 1.0);
+}
+
+/// Варианты появления: доли по биому, обычные рыбы — из списка ванили.
+#[test]
+fn spawn_variants_follow_the_vanilla_shares() {
+    let count = |white, gold, id| {
+        (0..100)
+            .filter(|&r| rabbit_variant_for_spawn(r, white, gold) == id)
+            .count()
+    };
+    assert_eq!([0, 2, 5].map(|id| count(false, false, id)), [50, 10, 40]);
+    assert_eq!([1, 3].map(|id| count(true, false, id)), [80, 20]);
+    assert_eq!(count(false, true, 4), 100);
+    let salmon = |size| {
+        (0..95)
+            .filter(|&r| salmon_size_for_spawn(r) == size)
+            .count()
+    };
+    assert_eq!(
+        [SALMON_SMALL, SALMON_MEDIUM, SALMON_LARGE].map(salmon),
+        [30, 50, 15]
+    );
+    let (fish, common) = tropical_for_spawn(0.5, 7);
+    assert!(common && tropical_is_common(fish));
+    assert!(!tropical_for_spawn(0.95, 7).1);
+}
+
+/// Луна входит в особую сложность: полнолуние опаснее новолуния.
+#[test]
+fn moon_raises_the_special_multiplier() {
+    let day = |n: i64| cube::special_multiplier(3, 24_000 * n);
+    assert!(day(64) > day(68));
+    assert!((day(68) - (3.0f32 * 1.0 - 2.0) / 2.0).abs() < 0.02);
+    assert_eq!(cube::special_multiplier(0, 24_000 * 64), 0.0);
 }

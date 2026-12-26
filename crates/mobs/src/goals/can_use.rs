@@ -877,7 +877,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         // `Panda.PandaSneezeGoal.canUse`: только младенец; слабый чихает
         // в 500 раз чаще (1/500 против 1/6000 за тик).
         Goal::PandaSneeze => {
-            let chance = if m.panda_main_gene == crate::PANDA_WEAK {
+            let chance = if m.panda_variant() == crate::PANDA_WEAK {
                 500
             } else {
                 6000

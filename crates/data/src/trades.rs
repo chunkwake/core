@@ -369,7 +369,11 @@ fn option_list(value: Option<&Value>, tags: &HashMap<String, Vec<String>>) -> Ve
 fn merchant_variants(predicate: Option<&Value>) -> Option<Vec<String>> {
     let predicate = predicate?;
     let predicates = predicate.get("predicate")?.get("minecraft:predicates")?;
-    let list = predicates.get("minecraft:villager/variant")?.as_array()?;
+    // Одиночный вид ванильный генератор пишет строкой, а не списком.
+    let list = match predicates.get("minecraft:villager/variant")? {
+        Value::Array(list) => list.as_slice(),
+        one => std::slice::from_ref(one),
+    };
     Some(
         list.iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
@@ -699,6 +703,13 @@ mod tests {
         assert_eq!(
             merchant_variants(Some(&predicate)).unwrap(),
             vec!["minecraft:desert".to_owned()]
+        );
+        let single = serde_json::json!({
+            "predicate": {"minecraft:predicates": {"minecraft:villager/variant": "minecraft:plains"}}
+        });
+        assert_eq!(
+            merchant_variants(Some(&single)).unwrap(),
+            vec!["minecraft:plains".to_owned()]
         );
         assert!(merchant_variants(None).is_none());
     }

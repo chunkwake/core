@@ -1844,9 +1844,14 @@ impl PlayPlan {
     pub(super) fn raw_brightness_at(&self, pos: [i32; 3]) -> Option<i32> {
         let (sky, block) =
             self.with_world(|w| Some((w.sky_light_at(pos)?, w.block_light_at(pos)?)))?;
-        let weather = self.vars.weather();
-        let darken = self.sky_darken_now(self.active_dim(), weather.rain, weather.thunder);
+        let darken = self.sky_dimming();
         Some(i32::from(crate::mobs::raw_brightness(sky, block, darken)))
+    }
+
+    /// `Level.getSkyDarken` сейчас: ночь, дождь и гроза.
+    pub(super) fn sky_dimming(&self) -> i32 {
+        let weather = self.vars.weather();
+        self.sky_darken_now(self.active_dim(), weather.rain, weather.thunder)
     }
 
     /// `conditions.location` для `item_used_on_block`/`placed_block`:

@@ -192,17 +192,13 @@ impl PlayPlan {
             entity: None,
             killed_by_player: false,
             smelt: &|_| None,
+            tagged: &|_| false,
+            location: &|_| false,
         };
-        for drop in crate::loot::roll(&self.survival.loot, &ctx, &mut rand::thread_rng()) {
-            let Some(id) = self.item_id(&drop.name) else {
-                continue;
-            };
-            let Some(extra) = self.loot_extra(&drop, Some(pos)) else {
-                continue;
-            };
-            let mut stack = Stack::new(id, drop.count.min(self.max_stack(id).max(1)));
-            stack.extra = extra;
-            self.pop_resource(pos, stack);
+        for drop in self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng()) {
+            for stack in self.drop_stacks(&drop, Some(pos)) {
+                self.pop_resource(pos, stack);
+            }
         }
         self.reset_honey(pos, s);
         self.release_hive_bees(pos, s, by);

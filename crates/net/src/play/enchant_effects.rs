@@ -598,7 +598,6 @@ impl PlayPlan {
                 continue;
             }
             if self.form_block_by(pos, ice, &format!("P:{uuid}")) {
-                self.schedule(pos, rand::Rng::gen_range(&mut rand::thread_rng(), 60..=120));
                 self.emit_vibration_from(
                     pos.map(|c| f64::from(c) + 0.5),
                     "minecraft:block_place",

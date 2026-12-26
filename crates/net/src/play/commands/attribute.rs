@@ -246,6 +246,8 @@ impl PlayPlan {
 
     /// Атрибуты моба новому наблюдателю (`ServerEntity.sendPairingData`).
     pub(crate) fn mob_attribute_packets(&self, id: i32, mob: &crate::mobs::Mob) -> Vec<Vec<u8>> {
+        // Случайная прибавка `finalizeSpawn` сюда не входит: `follow_range` и
+        // `knockback_resistance` клиенту не шлют.
         let Some(attrs) = &mob.attrs else {
             return Vec::new();
         };
@@ -604,7 +606,7 @@ fn with_state<R>(
     if target.game_mode.is_none()
         && let Some(e) = plan.sim().mobs.lock().unwrap().get(&target.entity_id)
     {
-        return read(e.mob.attrs.as_ref().and_then(|a| a.state(name)));
+        return read(e.mob.attr_state(name).as_ref());
     }
     let map = plan.entity_attributes.lock().unwrap();
     read(map.get(&target.uuid).and_then(|map| map.get(name)))

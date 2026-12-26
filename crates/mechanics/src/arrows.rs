@@ -23,8 +23,6 @@ pub const BOW_SPREAD: f64 = 1.0;
 /// Арбалет: стрела 3.15, ракета 1.6.
 pub const CROSSBOW_ARROW: f64 = 3.15;
 pub const CROSSBOW_ROCKET: f64 = 1.6;
-/// Ракета без взрыва живёт секунду.
-pub const FIREWORK_FUSE: u16 = 20;
 /// Тройной выстрел: центр и ±10°.
 /// `FireworkRocketEntity(Level, x, y, z, ItemStack)`: `10 × (1 + полёт) +
 /// nextInt(6) + nextInt(7)` тиков.
@@ -81,9 +79,11 @@ pub struct Arrow {
     /// Ракета на элитрах (`DATA_ATTACHED_TO_TARGET`): держится у игрока, а
     /// разгон считает клиент этого игрока.
     pub attached: Option<uuid::Uuid>,
-    /// Срок ракеты в тиках (`FireworkRocketEntity.lifetime`); 0 — запал
-    /// [`FIREWORK_FUSE`] прежних ракет арбалета и раздатчика.
+    /// Срок ракеты в тиках (`FireworkRocketEntity.lifetime`).
     pub lifetime: u16,
+    /// `ShotAtAngle`: ракета арбалета или раздатчика летит ровно, остальные
+    /// разгоняются вверх.
+    pub angled: bool,
     /// Взрывов в компоненте `fireworks`: без них ракета гаснет молча и не ранит.
     pub explosions: u8,
     pub owner: Option<uuid::Uuid>,
@@ -280,6 +280,7 @@ impl Arrow {
             life: 0,
             attached: None,
             lifetime: 0,
+            angled: false,
             explosions: 0,
             owner: None,
             left_owner: true,
@@ -685,9 +686,6 @@ pub fn step_frames(
         a.apply_inertia(water(a.pos.map(|c| c.floor() as i32)));
         a.turn(0.2);
     }
-    if a.firework && a.life >= FIREWORK_FUSE && a.lifetime == 0 {
-        return vec![Hit::Pop];
-    }
     // `FireworkRocketEntity.tick` с `attachedToEntity`: ракета стоит на месте
     // игрока, столкновений своих не ищет, а `life > lifetime` — взрыв.
     if let Some(owner) = a.attached {
@@ -738,6 +736,10 @@ pub fn step_frames(
         }
     }
     a.has_been_shot = true;
+    if a.firework && !a.angled {
+        // `FireworkRocketEntity.tick`: разгон до движения.
+        a.vel = [a.vel[0] * 1.15, a.vel[1] + 0.04, a.vel[2] * 1.15];
+    }
     // `isInWater` считает прошлый тик, то есть место до движения.
     let wet = water(a.pos.map(|c| c.floor() as i32));
     let ballistic = !a.firework && !a.own_motion();
@@ -764,7 +766,7 @@ pub fn step_frames(
     }
     // Встречи с телами на пути этого тика, ближайшие первыми.
     let mut meets: Vec<(f64, Body)> = Vec::new();
-    if !a.firework && !(a.trident && a.dealt_damage) {
+    if !(a.trident && a.dealt_damage) {
         let mut add = |body, lo, hi| {
             if let Some(t) = a.meets(lo, hi) {
                 meets.push((t, body));
@@ -832,6 +834,12 @@ pub fn step_frames(
             if matches!(body, Body::Player(_)) && a.owner.is_some_and(|owner| !can_harm(owner, id))
             {
                 continue;
+            }
+            if a.firework {
+                a.pos = std::array::from_fn(|i| start[i] + a.vel[i] * at);
+                a.stopped = true;
+                hits.push(Hit::Pop);
+                return hits;
             }
             let roll = a.crit.then(rand::random::<u32>);
             let dmg = if a.trident {
@@ -927,7 +935,7 @@ pub fn step_frames(
     a.pos = prev;
     if a.firework {
         a.life = a.life.saturating_add(1);
-        if a.life >= FIREWORK_FUSE {
+        if a.life > a.lifetime {
             hits.push(Hit::Pop);
         }
         return hits;
@@ -1340,6 +1348,34 @@ mod tests {
         assert_eq!(rocket_lifetime(1, 0, 0), 20);
         assert_eq!(rocket_lifetime(1, 5, 6), 31);
         assert_eq!(rocket_lifetime(3, 11, 13), 40 + 5 + 6);
+    }
+
+    #[test]
+    fn only_upright_rockets_speed_up() {
+        let flown = |angled: bool| {
+            let mut r = Arrow::flight([0.0, 64.0, 0.0], [0.1, 0.05, 0.0], false);
+            r.firework = true;
+            r.angled = angled;
+            r.lifetime = 20;
+            for _ in 0..3 {
+                step(
+                    &mut r,
+                    &[],
+                    &[],
+                    |_, _| false,
+                    |_| true,
+                    |_| false,
+                    |_, to| to,
+                );
+            }
+            r.vel
+        };
+        let (up, shot) = (flown(false), flown(true));
+        assert!(up[0] > 0.14 && up[1] > 0.16, "{up:?}");
+        assert!(
+            (shot[0] - 0.1).abs() < 1e-9 && (shot[1] - 0.05).abs() < 1e-9,
+            "{shot:?}"
+        );
     }
 
     #[test]

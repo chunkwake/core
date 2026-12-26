@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// `Mob.DATA_MOB_FLAGS_ID`: без ИИ, левша, в атаке.
+pub(super) fn mob_flags(m: &Mob, aggressive: bool) -> u8 {
+    u8::from(m.no_ai) | (u8::from(m.left_handed) * 2) | (u8::from(aggressive) * 4)
+}
+
 #[own_unit]
 impl PlayPlan {
     pub(super) fn mob_type(&self, s: Species) -> i32 {
@@ -167,7 +172,7 @@ impl PlayPlan {
         let mobs = self.sim().mobs.lock().unwrap();
         let e = mobs.get(&id)?;
         let mut out = self.mob_packets(id, &e.mob);
-        let flags = (u8::from(e.aggressive) * 4) | u8::from(e.mob.no_ai);
+        let flags = mob_flags(&e.mob, e.aggressive);
         if flags != 0 {
             out.push(play::mob_flags(self.ids.set_entity_data, id, flags));
         }

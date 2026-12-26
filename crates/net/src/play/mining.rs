@@ -879,7 +879,13 @@ impl PlayPlan {
             let loot = self.dress_container_loot(
                 be.as_ref(),
                 self.state_name(old),
-                self.block_loot(loot_state, held, be.as_ref().map(|b| &b.nbt)),
+                self.block_loot_at(
+                    loot_state,
+                    held,
+                    be.as_ref().map(|b| &b.nbt),
+                    None,
+                    partner.is_some(),
+                ),
             );
             let loot = self.dress_banner_loot(be.as_ref(), loot);
             for s in self.drop_item_event(uuid, pos, old, loot).await {
@@ -924,7 +930,7 @@ impl PlayPlan {
         let loot = self.dress_container_loot(
             be.as_ref(),
             self.state_name(old),
-            self.block_loot(old, None, be.as_ref().map(|b| &b.nbt)),
+            self.block_loot_at(old, None, be.as_ref().map(|b| &b.nbt), Some(pos), false),
         );
         for stack in self.dress_banner_loot(be.as_ref(), loot) {
             self.pop_resource(pos, stack);
@@ -970,6 +976,8 @@ impl PlayPlan {
                             entity: None,
                             killed_by_player: true,
                             smelt: &|_| None,
+                            tagged: &|_| false,
+                            location: &|_| false,
                         };
                         let state_id = Some(state);
                         let rolled = if seed != 0 {
@@ -985,17 +993,9 @@ impl PlayPlan {
                             )
                         };
                         for drop in rolled {
-                            let Some(item) = self.item_id(&drop.name) else {
-                                continue;
-                            };
-                            let Some(map) = self.loot_extra(&drop, Some(pos)) else {
-                                continue;
-                            };
-                            let mut stack =
-                                Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-                            stack.damage = drop.damage;
-                            stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
-                            drops.push(stack);
+                            for stack in self.drop_stacks(&drop, Some(pos)) {
+                                drops.push(stack);
+                            }
                         }
                     }
                 }

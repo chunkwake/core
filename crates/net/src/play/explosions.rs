@@ -873,7 +873,13 @@ impl PlayPlan {
                 let loot = self.dress_container_loot(
                     be.as_ref(),
                     self.state_name(state),
-                    self.block_loot(state, None, be.as_ref().map(|b| &b.nbt)),
+                    self.block_loot_at(
+                        state,
+                        None,
+                        be.as_ref().map(|b| &b.nbt),
+                        Some(block),
+                        false,
+                    ),
                 );
                 for stack in self.dress_banner_loot(be.as_ref(), loot) {
                     self.pop_resource(block, stack);

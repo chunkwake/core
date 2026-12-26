@@ -1353,6 +1353,7 @@ impl PlayPlan {
             put("cw.loyalty", Tag::Int(i32::from(a.loyalty)));
             put("Fire", Tag::Int(a.fire_ticks as i32));
             put("LifeTime", Tag::Int(i32::from(a.lifetime)));
+            put("ShotAtAngle", Tag::Byte(i8::from(a.angled)));
             put("cw.explosions", Tag::Int(i32::from(a.explosions)));
             put("cw.firework", Tag::Byte(i8::from(a.firework)));
             put("cw.attached", Field::tag(&a.attached.map(|u| u.as_u128())));
@@ -1625,6 +1626,7 @@ impl PlayPlan {
             a.loyalty = num("cw.loyalty").map_or(a.loyalty, |v| v as u8);
             a.fire_ticks = num("Fire").map_or(a.fire_ticks, |v| v.max(0.0) as u32);
             a.lifetime = num("LifeTime").map_or(a.lifetime, |v| v as u16);
+            a.angled = flag("ShotAtAngle").unwrap_or(a.angled);
             a.explosions = num("cw.explosions").map_or(a.explosions, |v| v as u8);
             if let Some(s) = stack("cw.item") {
                 if a.trident {

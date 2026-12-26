@@ -128,17 +128,13 @@ impl<'a> Scene<'a> {
         } else {
             (None, None, None)
         };
-        let seed = ctx.plan.game_time()
-            ^ (pos[0].floor() as i64).wrapping_mul(0x9E37)
-            ^ (pos[1].floor() as i64).wrapping_mul(0x85EB)
-            ^ pos[2].floor() as i64;
         Self {
             plan: Some(ctx.plan),
             pos,
             name,
             tool,
             offhand,
-            rng: JavaRandom::new(seed),
+            rng: JavaRandom::new(rand::random()),
             block_entity_param: false,
             block_nbt: None,
             block_state_param: false,
@@ -160,7 +156,7 @@ impl<'a> Scene<'a> {
             name: None,
             tool: None,
             offhand: None,
-            rng: JavaRandom::new(plan.game_time()),
+            rng: JavaRandom::new(rand::random()),
             block_entity_param: true,
             block_nbt: nbt,
             block_state_param: true,
@@ -213,6 +209,37 @@ pub(super) fn number(scene: &mut Scene<'_>, value: &Value) -> Result<f64, EvalEr
 }
 
 /// Форма провайдера, без ролла.
+/// `ContextIntProvider.getInt`: `uniform` равномерен по целым с обоими краями,
+/// остальное округляется.
+pub(super) fn int(scene: &mut Scene<'_>, value: &Value) -> Result<i32, EvalError> {
+    if bare(kind(value)) == "uniform" {
+        let min = int(scene, field(value, "min")?)?;
+        let max = int(scene, field(value, "max")?)?;
+        let span = i64::from(max) - i64::from(min) + 1;
+        return match i32::try_from(span) {
+            Ok(span) if span > 0 => Ok(min + scene.rng.below(span)),
+            _ if span <= 0 => Ok(min),
+            _ => Err(EvalError::Message("uniform range is too wide".into())),
+        };
+    }
+    let number = number(scene, value)?.round();
+    if number < f64::from(i32::MIN) || number > f64::from(i32::MAX) {
+        return Err(EvalError::Message("count is out of range".into()));
+    }
+    Ok(number as i32)
+}
+
+/// `location_check` вне команды: условие против места `at`.
+pub(in crate::play) fn location_holds(plan: &PlayPlan, at: [i32; 3], condition: &Value) -> bool {
+    let Ok([dx, dy, dz]) = offsets(condition) else {
+        return false;
+    };
+    let at = [at[0] + dx, at[1] + dy, at[2] + dz];
+    condition
+        .get("predicate")
+        .is_some_and(|p| location_at(plan, at, p).unwrap_or(false))
+}
+
 pub(super) fn check_number(value: &Value) -> Result<(), EvalError> {
     inspect_number(value, 0)
 }

@@ -529,6 +529,8 @@ pub(super) struct MobMeta {
     pub(super) puff: i32,
     /// `TropicalFish.DATA_ID_TYPE_VARIANT`.
     pub(super) tropical: i32,
+    /// Кролик, аксолотль, лосось: номер варианта.
+    pub(super) breed: u8,
     /// `EnderDragon.DATA_PHASE` (индекс 16).
     pub(super) dragon_phase: u8,
     /// `Axolotl.DATA_PLAYING_DEAD` (индекс 19).
@@ -673,6 +675,7 @@ impl Default for MobMeta {
             golem: 0,
             puff: 0,
             tropical: 0,
+            breed: 0,
             dragon_phase: crate::mobs::DRAGON_HOVERING,
             bat_resting: false,
             axolotl_dead: false,
@@ -773,6 +776,12 @@ impl MobMeta {
             golem: i32::from(m.golem_state),
             puff: i32::from(m.puff_state),
             tropical: m.tropical_variant,
+            breed: match m.species {
+                Species::Rabbit => m.rabbit_variant,
+                Species::Axolotl => m.axolotl_variant,
+                Species::Salmon => m.salmon_size,
+                _ => 0,
+            },
             dragon_phase: m.dragon_phase,
             bat_resting: m.bat_resting,
             axolotl_dead: m.axolotl_play_dead > 0,
@@ -998,10 +1007,22 @@ impl MobMeta {
             Species::EnderDragon if old.is_none_or(|m| m.dragon_phase != self.dragon_phase) => {
                 out.push((16, Meta::Int(i32::from(self.dragon_phase))));
             }
-            // `Axolotl.DATA_PLAYING_DEAD`: 19 после `AgeableMob` (16–17) и
-            // `DATA_VARIANT` (18).
-            Species::Axolotl if old.is_none_or(|m| m.axolotl_dead != self.axolotl_dead) => {
-                out.push((19, Meta::Bool(self.axolotl_dead)));
+            // `Salmon.DATA_TYPE`: тоже 17.
+            Species::Salmon if old.is_none_or(|m| m.breed != self.breed) => {
+                out.push((17, Meta::Int(self.breed.into())));
+            }
+            // `Rabbit.DATA_TYPE_ID`: 18 после `AgeableMob` (16–17).
+            Species::Rabbit if old.is_none_or(|m| m.breed != self.breed) => {
+                out.push((18, Meta::Int(self.breed.into())));
+            }
+            // `Axolotl`: `DATA_VARIANT` (18) и `DATA_PLAYING_DEAD` (19).
+            Species::Axolotl => {
+                if old.is_none_or(|m| m.breed != self.breed) {
+                    out.push((18, Meta::Int(self.breed.into())));
+                }
+                if old.is_none_or(|m| m.axolotl_dead != self.axolotl_dead) {
+                    out.push((19, Meta::Bool(self.axolotl_dead)));
+                }
             }
             // `Blaze.DATA_FLAGS_ID`: 16, байт 1 — `isCharged`.
             Species::Blaze if old.is_none_or(|m| m.blaze_charged != self.blaze_charged) => {

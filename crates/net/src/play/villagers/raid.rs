@@ -98,7 +98,8 @@ impl PlayPlan {
     pub(super) fn spawn_celebration_firework(&self, pos: [f64; 3]) {
         let eye = [pos[0], pos[1] + 1.62, pos[2]];
         let flight = rand::random::<u32>() % 3;
-        let mut rocket = crate::arrows::Arrow::flight(eye, [0.0; 3], false);
+        let sway = || (rand::random::<f64>() - rand::random::<f64>()) * 0.002297;
+        let mut rocket = crate::arrows::Arrow::flight(eye, [sway(), 0.05, sway()], false);
         rocket.firework = true;
         rocket.explosions = 1;
         rocket.lifetime =

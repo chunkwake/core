@@ -555,6 +555,8 @@ impl Support {
     /// `updateShape` вернул бы воздух: нет опоры или второй половины.
     pub fn holds(&self, pl: &Placement, s: u32, p: [i32; 3], at: &dyn Fn([i32; 3]) -> u32) -> bool {
         let halves = match self.rule(s) {
+            // `PitcherCropBlock.isDouble`: до третьей стадии верха нет.
+            Rule::Double(_) if matches!(pl.prop(s, "age"), Some("0" | "1" | "2")) => false,
             Rule::Door | Rule::Double(_) | Rule::TallSeagrass | Rule::SmallDripleaf => {
                 pl.prop(s, "half") == Some("lower")
             }
@@ -619,6 +621,7 @@ impl Support {
                 Rule::Speleothem => {
                     self.thickness(pl, s, p, pl.prop(s, "thickness") == Some("tip_merge"), at)?
                 }
+                Rule::MossyCarpet => self.carpet_sides(pl, s, p, at)?,
                 Rule::HangingMoss => {
                     let tip = !self.same(side(DOWN), s);
                     pl.with_prop(s, "tip", if tip { "true" } else { "false" })?
@@ -630,6 +633,45 @@ impl Support {
             }
         };
         (n != s).then_some(n)
+    }
+
+    /// `MossyCarpetBlock.getUpdatedState`: мох лезет на полные грани вокруг;
+    /// верхний ярус без единой стороны исчезает.
+    fn carpet_sides(
+        &self,
+        pl: &Placement,
+        s: u32,
+        p: [i32; 3],
+        at: &dyn Fn([i32; 3]) -> u32,
+    ) -> Option<u32> {
+        let bottom = |q: u32| pl.prop(q, "bottom") == Some("true");
+        let base = bottom(s);
+        let (over, under) = (at(add(p, UP)), at(add(p, DOWN)));
+        let mut n = s;
+        let mut any = base;
+        for (d, side) in DIRS.iter().enumerate().skip(2) {
+            let mut value = match pl.sturdy(at(add(p, d)), opposite(d)) {
+                false => "none",
+                true if base => "low",
+                true => pl.prop(s, side)?,
+            };
+            if value == "low" {
+                let climbs = |q: u32| self.same(q, s) && pl.prop(q, side) != Some("none");
+                if climbs(over) && !bottom(over) {
+                    value = "tall";
+                }
+                if !base && self.same(under, s) && !climbs(under) {
+                    value = "none";
+                }
+            }
+            any |= value != "none";
+            n = pl.with_prop(n, side, value)?;
+        }
+        if any {
+            Some(n)
+        } else {
+            pl.default_state("minecraft:air")
+        }
     }
 
     /// `StairBlock.getStairsShape`.
@@ -1393,6 +1435,27 @@ mod tests {
         add("sugar_cane", &[], 0);
         add("water", &[("level", &["0"])], 0);
         add("snow", &[("layers", &["1", "2", "8"])], 0);
+        const MOSS: &[&str] = &["none", "low", "tall"];
+        add(
+            "pale_moss_carpet",
+            &[
+                ("bottom", &["true", "false"]),
+                ("north", MOSS),
+                ("south", MOSS),
+                ("west", MOSS),
+                ("east", MOSS),
+            ],
+            0,
+        );
+        add(
+            "pitcher_crop",
+            &[
+                ("age", &["0", "1", "2", "3", "4"]),
+                ("half", &["lower", "upper"]),
+            ],
+            0,
+        );
+        add("farmland", &[], 0);
         let n = states.len();
         let boxes = vec![
             vec![],
@@ -1424,6 +1487,7 @@ mod tests {
         let tags: TagMap = [
             ("minecraft:supports_vegetation".to_owned(), set(&["dirt"])),
             ("minecraft:supports_sugar_cane".to_owned(), set(&["dirt"])),
+            ("minecraft:supports_crops".to_owned(), set(&["farmland"])),
             (
                 "minecraft:replaceable".to_owned(),
                 set(&["air", "short_grass", "snow", "water", "vine"]),
@@ -1557,6 +1621,42 @@ mod tests {
             put("candle", ctx(UP, 0.0, 60.0), &[([0; 3], w.id("candle"))]),
             Some(w.with("candle", "candles", "2"))
         );
+    }
+
+    #[test]
+    fn moss_carpet_climbs_walls() {
+        let w = world();
+        let carpet = w.id("pale_moss_carpet");
+        let wall = ([0, 0, -1], w.id("stone"));
+        let shape = |s: u32, blocks: &[([i32; 3], u32)]| {
+            w.sup.reshape(&w.pl, s, [0; 3], &|p| {
+                blocks.iter().find(|b| b.0 == p).map_or(0, |b| b.1)
+            })
+        };
+        let low = w.with("pale_moss_carpet", "north", "low");
+        assert_eq!(shape(carpet, &[]), None);
+        assert_eq!(shape(carpet, &[wall]), Some(low));
+        // Под верхним ярусом та же сторона становится высокой.
+        let top = w.pl.with_prop(low, "bottom", "false").unwrap();
+        assert_eq!(
+            shape(low, &[wall, ([0, 1, 0], top)]),
+            Some(w.with("pale_moss_carpet", "north", "tall"))
+        );
+        // Верхний ярус без стены исчезает.
+        assert_eq!(shape(top, &[(BELOW, low)]), Some(w.id("air")));
+    }
+
+    #[test]
+    fn young_pitcher_crop_has_no_upper_half() {
+        let w = world();
+        let holds = |age: &str| {
+            let s = w.with("pitcher_crop", "age", age);
+            w.sup.holds(&w.pl, s, [0; 3], &|p| {
+                if p == BELOW { w.id("farmland") } else { 0 }
+            })
+        };
+        assert!(holds("0") && holds("2"));
+        assert!(!holds("3"), "с третьей стадии нужны обе половины");
     }
 
     #[test]

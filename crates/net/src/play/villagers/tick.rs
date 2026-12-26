@@ -685,24 +685,20 @@ impl PlayPlan {
                 entity: None,
                 killed_by_player: false,
                 smelt: &smelt,
+                tagged: &|_| false,
+                location: &|_| false,
             };
             let mut rng = rand::thread_rng();
-            for drop in crate::loot::roll(&self.survival.loot, &ctx, &mut rng) {
-                let Some(item) = self.item_id(&drop.name) else {
-                    continue;
-                };
+            for drop in self.roll_with_modifiers(&ctx, None, None, &mut rng) {
                 let origin = vpos.map(|v| v.floor() as i32);
-                let Some(extra) = self.loot_extra(&drop, Some(origin)) else {
-                    continue;
-                };
-                let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-                stack.extra = extra;
-                self.drop_item(
-                    thrown_item_origin(vpos),
-                    throw_item_velocity(vpos, ppos),
-                    stack,
-                    items::BLOCK_DELAY,
-                );
+                for stack in self.drop_stacks(&drop, Some(origin)) {
+                    self.drop_item(
+                        thrown_item_origin(vpos),
+                        throw_item_velocity(vpos, ppos),
+                        stack,
+                        items::BLOCK_DELAY,
+                    );
+                }
             }
         }
         if !gone.is_empty() {

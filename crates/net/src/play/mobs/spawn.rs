@@ -9,8 +9,7 @@ impl PlayPlan {
     /// `populateDefaultEquipmentEnchantments`: чары из `mob_spawn_equipment`.
     pub(super) fn populate_equipment(&self, m: &mut Mob) {
         let difficulty = self.difficulty().id();
-        let special =
-            mb::cube::special_multiplier(difficulty, self.day_time.load(Ordering::Relaxed));
+        let special = self.special_multiplier();
         let mut rng = || rand::random::<f32>();
         let mut gear = mb::random_equipment(m.species, difficulty, special, &mut rng);
         match m.species {
@@ -53,6 +52,13 @@ impl PlayPlan {
                 m.set_item(slot, Some(Stack::new(item, 1)));
             }
         }
+        // `populateDefaultEquipmentEnchantments` зовут не все.
+        if matches!(
+            m.species,
+            Species::Illusioner | Species::Fox | Species::PiglinBrute | Species::WitherSkeleton
+        ) {
+            return;
+        }
         // `Mob.enchantSpawnedEquipment`: оружие — `0.25 × special`, броня —
         // `0.5 × special`; стоимость `EnchantmentsByCostWithDifficulty`
         // (`min_cost 5`, `max_cost_span 17`) и чары тега
@@ -83,6 +89,98 @@ impl PlayPlan {
                     ..stack
                 }),
             );
+        }
+    }
+
+    /// `getCurrentDifficultyAt(pos).getSpecialMultiplier()`.
+    fn special_multiplier(&self) -> f32 {
+        mb::cube::special_multiplier(
+            self.difficulty().id(),
+            self.day_time.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Случайное из `finalizeSpawn`, что не требует места в мире: прибавки к
+    /// атрибутам, «левша», возраст, вариант, подбор предметов.
+    fn finalize_common(&self, m: &mut Mob, reason: Option<&str>) {
+        use rand::Rng;
+        let mut r = rand::thread_rng();
+        let special = self.special_multiplier();
+        // `Mob.finalizeSpawn`: `triangle(0, 0.11485)`. Кристалл — не `Mob`.
+        // `CaveSpider.finalizeSpawn` родителя не зовёт.
+        if !matches!(m.species, Species::EndCrystal | Species::CaveSpider) {
+            m.follow_bonus = 0.114_850_000_000_000_01 * (r.r#gen::<f64>() - r.r#gen::<f64>());
+            m.left_handed = r.r#gen::<f32>() < 0.05;
+        }
+        let tag = |name: &str| self.spawn_biome_tag(m.pos, name);
+        match m.species {
+            Species::Hoglin | Species::Zoglin if r.r#gen::<f32>() < 0.2 => m.age = mb::BABY_AGE,
+            Species::Piglin if reason != Some("STRUCTURE") && r.r#gen::<f32>() < 0.2 => {
+                m.age = mb::BABY_AGE;
+            }
+            Species::Rabbit => {
+                m.rabbit_variant = mb::rabbit_variant_for_spawn(
+                    r.gen_range(0..100),
+                    tag("minecraft:spawns_white_rabbits"),
+                    tag("minecraft:spawns_gold_rabbits"),
+                );
+            }
+            // `ZombieHorse.randomizeAttributes`.
+            Species::ZombieHorse => {
+                let mut three = || r.r#gen::<f64>() + r.r#gen::<f64>() + r.r#gen::<f64>();
+                m.horse_jump = 0.5 + three() / 15.0;
+                m.horse_speed = (9.0 + three()) / f64::from(42.16f32);
+            }
+            // `Axolotl`: четыре обычных цвета; из ведра цвет хранит ведро.
+            Species::Axolotl if reason != Some("BUCKET") => {
+                m.axolotl_variant = r.gen_range(0..4);
+            }
+            Species::Salmon => m.salmon_size = mb::salmon_size_for_spawn(r.gen_range(0..95)),
+            Species::Turtle => m.turtle_home = Some(m.pos.map(|v| v.floor() as i32)),
+            // `/summon` читает `BatFlags` из пустого NBT: мышь не висит.
+            Species::Bat if reason == Some("COMMAND") => m.bat_resting = false,
+            // `initializeZombieVillagerData`: любая профессия реестра.
+            Species::ZombieVillager if m.villager_profession == "minecraft:none" => {
+                let all = &self.survival.villager_professions;
+                if let Some(name) = all.keys().nth(r.gen_range(0..all.len().max(1))) {
+                    m.villager_profession.clone_from(name);
+                }
+            }
+            s if s.is_skeleton_like() => {
+                m.can_pick_up_loot = r.r#gen::<f32>() < 0.55 * special;
+            }
+            _ => {}
+        }
+        if !m.species.is_zombie_like() {
+            return;
+        }
+        // `Zombie.handleAttributes`.
+        // `randomizeReinforcementsChance`: свинозомби подмогу так не зовёт.
+        if m.species == Species::ZombifiedPiglin {
+            m.edit_attr("minecraft:spawn_reinforcements", |s| s.base = Some(0.0));
+        } else {
+            m.reinforcement_chance = r.r#gen::<f64>() * f64::from(0.1f32);
+        }
+        m.knock_bonus = r.r#gen::<f64>() * f64::from(0.05f32);
+        let far = r.r#gen::<f64>() * 1.5 * f64::from(special);
+        let modifier = |id: &str, amount: f64, op: i32| crate::attributes::AttrMod {
+            id: id.into(),
+            amount,
+            op,
+            transient: false,
+        };
+        if far > 1.0 {
+            let bonus = modifier("minecraft:zombie_random_spawn_bonus", far, 2);
+            m.edit_attr("minecraft:follow_range", |s| s.modifiers.push(bonus));
+        }
+        if r.r#gen::<f32>() < special * 0.05 {
+            const LEADER: &str = "minecraft:leader_zombie_bonus";
+            let more = modifier(LEADER, r.r#gen::<f64>() * 0.25 + 0.5, 0);
+            m.edit_attr("minecraft:spawn_reinforcements", |s| s.modifiers.push(more));
+            let health = modifier(LEADER, r.r#gen::<f64>() * 3.0 + 1.0, 2);
+            m.edit_attr("minecraft:max_health", |s| s.modifiers.push(health));
+            m.health = m.max_health();
+            m.can_break_doors = true;
         }
     }
 
@@ -311,12 +409,7 @@ impl PlayPlan {
         // `ZombieGroupData` с `getSpawnAsBabyOdds` (5%). Для `NATURAL` группу
         // считает вызывающий (`NaturalSpawner` делит детёныша на всю группу).
         let zombie_finalize = finalize && species.is_zombie_like() && reason != Some("CONVERSION");
-        let zombie_special = zombie_finalize.then(|| {
-            mb::cube::special_multiplier(
-                self.difficulty().id(),
-                self.day_time.load(Ordering::Relaxed),
-            )
-        });
+        let zombie_special = zombie_finalize.then(|| self.special_multiplier());
         let mut baby_now = baby;
         if zombie_finalize {
             if reason != Some("NATURAL") && zombie_spawn_baby(rand::random::<f32>()) {
@@ -334,19 +427,23 @@ impl PlayPlan {
         }
         // `Slime.finalizeSpawn`: случайный размер 1, 2 или 4.
         if finalize && species.is_cube() {
-            let special = mb::cube::special_multiplier(
-                self.difficulty().id(),
-                self.day_time.load(Ordering::Relaxed),
-            );
-            m.set_size(
-                mb::cube::spawn_size(rand::random(), rand::random(), special),
-                true,
-            );
+            let special = self.special_multiplier();
+            // `SulfurCube.setSpawnSize`: взрослый всегда 2, детёныш 1.
+            let size = if species == Species::SulfurCube {
+                2 - i32::from(m.is_baby())
+            } else {
+                mb::cube::spawn_size(rand::random(), rand::random(), special)
+            };
+            m.set_size(size, true);
         }
-        // `Goat.finalizeSpawn`: 2% крикливых, 5% с одним рогом.
+        if finalize {
+            self.finalize_common(&mut m, reason);
+        }
+        // `Goat.finalizeSpawn`: 2% крикливых, каждый десятый взрослый — с одним
+        // рогом.
         if finalize && species == Species::Goat {
             m.goat_screaming = rand::random::<f64>() < 0.02;
-            if rand::random::<f64>() < 0.05 {
+            if !m.is_baby() && rand::random::<f32>() < 0.1 {
                 if rand::random::<bool>() {
                     m.goat_left_horn = false;
                 } else {
@@ -358,14 +455,10 @@ impl PlayPlan {
         if finalize && species == Species::Panda {
             m.panda_main_gene = mb::panda_random_gene(rand::random::<u8>());
             m.panda_hidden_gene = mb::panda_random_gene(rand::random::<u8>());
+            m.health = m.health.min(m.max_health());
         }
-        // `TropicalFish.finalizeSpawn`: случайный узор и цвета (0..12/16).
         if finalize && species == Species::TropicalFish {
-            m.tropical_variant = mb::tropical_variant(
-                rand::random::<u8>() % 12,
-                rand::random::<u8>() % 16,
-                rand::random::<u8>() % 16,
-            );
+            m.tropical_variant = mb::tropical_for_spawn(rand::random(), rand::random()).0;
         }
         // `Cat.finalizeSpawn`: вариант по структуре/луне и случайный
         // звуковой вариант (`classic`/`royal`).
@@ -459,7 +552,7 @@ impl PlayPlan {
         }
         // `Zombie.finalizeSpawn`: шанс ломать двери `specialMultiplier × 0.1`.
         if let Some(special) = zombie_special {
-            m.can_break_doors = zombie_spawn_can_break_doors(rand::random::<f32>(), special);
+            m.can_break_doors |= zombie_spawn_can_break_doors(rand::random::<f32>(), special);
         }
         // Внеочередная экипировка мобов (`finalizeSpawn`): броня по сложности,
         // у зомби — случайное оружие, у скелета — лук.
@@ -471,7 +564,9 @@ impl PlayPlan {
         // древнего стража и медного голема, бирка, подбор предмета. Моб с яйца,
         // из `/summon`, спавнера и плагина вдали исчезает и идёт в лимит мобов.
         m.persistent = matches!(reason, Some("BUCKET" | "TRIAL_SPAWNER"))
-            || matches!(species, Species::ElderGuardian | Species::CopperGolem);
+            // `/summon` читает моба из NBT, и флаг конструктора сбрасывается.
+            || (matches!(species, Species::ElderGuardian | Species::CopperGolem)
+                && reason != Some("COMMAND"));
         if reason == Some("BUCKET") {
             m.from_bucket = true;
         }
@@ -576,11 +671,11 @@ impl PlayPlan {
             m.piglin_hunted_recently = 600 + rand::random::<u32>() % 1801;
         }
         // `Spider.finalizeSpawn`: на сложной сложности шанс
-        // `0.1 × specialMultiplier` (1.5) даёт один эффект навсегда.
+        // `0.1 × specialMultiplier` даёт один эффект навсегда.
         if finalize
-            && matches!(species, Species::Spider | Species::CaveSpider)
+            && species == Species::Spider
             && self.difficulty() == Difficulty::Hard
-            && rand::random::<f32>() < 0.15
+            && rand::random::<f32>() < 0.1 * self.special_multiplier()
             && let Some(effect) = self
                 .survival
                 .effects
@@ -686,7 +781,7 @@ impl PlayPlan {
         // `Spider.finalizeSpawn`: с шансом 1/100 сверху появляется скелет
         // (`EntitySpawnReason.JOCKEY`) и сразу садится на паука.
         if finalize
-            && matches!(species, Species::Spider | Species::CaveSpider)
+            && species == Species::Spider
             && spider_jockey(rand::random())
             && let Some(jockey) = self.spawn_mob(Species::Skeleton, pos, yaw, false, Some("JOCKEY"))
         {
@@ -697,6 +792,11 @@ impl PlayPlan {
                 id,
                 play::set_passengers(self.ids.set_passengers, id, &[jockey]),
             );
+        }
+        if finalize
+            && let Some(rider) = self.spawn_finalized_rider(id, species, baby, pos, yaw, reason)
+        {
+            self.seat_riders(id, &[rider]);
         }
         if let Some(list) = saved
             .and_then(|tag| tag.get("Passengers"))
@@ -714,6 +814,54 @@ impl PlayPlan {
             self.seat_riders(id, &riders);
         }
         Some(id)
+    }
+
+    /// Наездник из `finalizeSpawn` страйдера и лошади-зомби. Отдельный метод
+    /// разрывает рекурсивную мономорфизацию, как у курицы.
+    fn spawn_finalized_rider(
+        &self,
+        mount: i32,
+        species: Species,
+        baby: bool,
+        pos: [f64; 3],
+        yaw: f32,
+        reason: Option<&str>,
+    ) -> Option<i32> {
+        let armed = |kind: Species, baby: bool, item: &'static str| {
+            let item = self.item_id(item).map(|id| Stack::new(id, 1));
+            let setup: Box<dyn FnOnce(&mut Mob)> = Box::new(move |m| {
+                m.equipment[0] = item;
+                // Место под седоком занято: курица-наездник не нужна.
+                m.passenger = true;
+            });
+            self.spawn_mob_with(kind, pos, yaw, baby, Some("JOCKEY"), setup)
+        };
+        match species {
+            Species::ZombieHorse if reason == Some("NATURAL") => {
+                armed(Species::Zombie, false, "minecraft:iron_spear")
+            }
+            Species::Strider if !baby => {
+                if rand::random::<u32>().is_multiple_of(30) && self.vars.flag("spawn_monsters") {
+                    if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&mount) {
+                        e.mob.horse_saddle = true;
+                    }
+                    self.refresh_mob(mount);
+                    return armed(
+                        Species::ZombifiedPiglin,
+                        false,
+                        "minecraft:warped_fungus_on_a_stick",
+                    );
+                }
+                rand::random::<u32>()
+                    .is_multiple_of(10)
+                    .then(|| {
+                        let setup: fn(&mut Mob) = |_| {};
+                        self.spawn_mob_with(Species::Strider, pos, yaw, true, Some("JOCKEY"), setup)
+                    })
+                    .flatten()
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn seat_riders(&self, mount: i32, riders: &[i32]) {

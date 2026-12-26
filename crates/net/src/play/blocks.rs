@@ -322,6 +322,11 @@ impl PlayPlan {
         if self.is_kind(state, kinds::LEAVES) && !self.is_kind(old, kinds::LEAVES) {
             self.schedule([x, y, z], 1);
         }
+        // `FrostedIceBlock.onPlace` идёт и при смене возраста: после каждой
+        // стадии лёд отдыхает те же 60–120 тиков.
+        if state != old && self.state_name(state) == "minecraft:frosted_ice" {
+            self.schedule([x, y, z], rand::random::<u64>() % 61 + 60);
+        }
         // `ScaffoldingBlock.onPlace`.
         if self.is_kind(state, kinds::SCAFFOLD) {
             self.schedule([x, y, z], 1);
@@ -661,7 +666,7 @@ impl PlayPlan {
                 false,
             ),
         );
-        let mut loot = self.block_loot(s, None, be.as_ref().map(|b| &b.nbt));
+        let mut loot = self.block_loot_at(s, None, be.as_ref().map(|b| &b.nbt), Some(p), false);
         if let Some(source) = source {
             loot = self.break_block_block_event(p, source, loot);
         }

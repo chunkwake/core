@@ -373,6 +373,27 @@ impl PlayPlan {
         if let Some(Tag::Byte(tame)) = nbt.get("Tame") {
             m.tamed = *tame != 0;
         }
+        if let Some(Tag::Byte(left)) = nbt.get("LeftHanded") {
+            m.left_handed = *left != 0;
+        }
+        match m.species {
+            Species::Rabbit => {
+                if let Some(kind) = nbt.get("RabbitType").and_then(Tag::as_i64) {
+                    m.rabbit_variant = mb::rabbit_variant_from_id(kind as i32);
+                }
+            }
+            Species::Axolotl => {
+                if let Some(kind) = nbt.get("Variant").and_then(Tag::as_i64) {
+                    m.axolotl_variant = kind.clamp(0, 4) as u8;
+                }
+            }
+            Species::Salmon => {
+                if let Some(size) = nbt.get("type").and_then(Tag::as_str) {
+                    m.salmon_size = mb::salmon_size_from_name(size);
+                }
+            }
+            _ => {}
+        }
         if m.species == Species::Rabbit
             && let Some(Tag::Int(v)) = nbt.get("MoreCarrotTicks")
         {

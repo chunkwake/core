@@ -1769,24 +1769,19 @@ impl PlayPlan {
             entity: None,
             killed_by_player: false,
             smelt: &|_| None,
+            tagged: &|_| false,
+            location: &|_| false,
         };
         let drops = self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng());
         for drop in drops {
-            let Some(item) = self.item_id(&drop.name) else {
-                continue;
-            };
-            let Some(extra) = self.loot_extra(&drop, Some(cat_block)) else {
-                continue;
-            };
-            let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-            stack.damage = drop.damage;
-            stack.extra = super::commands::loot_cmd::combine_extra(drop.extra, extra);
-            let vel = [
-                rand::random::<f64>() * 0.2 - 0.1,
-                0.2,
-                rand::random::<f64>() * 0.2 - 0.1,
-            ];
-            self.drop_item(drop_pos, vel, stack, Duration::ZERO);
+            for stack in self.drop_stacks(&drop, Some(cat_block)) {
+                let vel = [
+                    rand::random::<f64>() * 0.2 - 0.1,
+                    0.2,
+                    rand::random::<f64>() * 0.2 - 0.1,
+                ];
+                self.drop_item(drop_pos, vel, stack, Duration::ZERO);
+            }
         }
     }
 
@@ -1979,6 +1974,8 @@ impl PlayPlan {
             entity: None,
             killed_by_player: false,
             smelt: &|_| None,
+            tagged: &|_| false,
+            location: &|_| false,
         };
         let drops = self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng());
         let origin = pos.map(|v| v.floor() as i32);
@@ -2001,14 +1998,7 @@ impl PlayPlan {
         };
         let mut stacks: Vec<Stack> = drops
             .into_iter()
-            .filter_map(|drop| {
-                let item = self.item_id(&drop.name)?;
-                let extra = self.loot_extra(&drop, Some(origin))?;
-                let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-                stack.damage = drop.damage;
-                stack.extra = super::commands::loot_cmd::combine_extra(drop.extra, extra);
-                Some(stack)
-            })
+            .flat_map(|drop| self.drop_stacks(&drop, Some(origin)))
             .collect();
         if !self.barter_event(id, input, &mut stacks) {
             return;

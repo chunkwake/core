@@ -3,7 +3,8 @@
 //! Ваниль после встроенного датапака читает паки из `<world>/datapacks`
 //! (каталог или `.zip`). Здесь для генерации собирается временный каталог:
 //! встроенные данные копируются как есть, затем из паков накладываются
-//! `data/minecraft/worldgen/**` и `data/minecraft/tags/worldgen/**`.
+//! `data/<ns>/worldgen/**`, `data/<ns>/tags/worldgen/**`, а также функции
+//! (`data/<ns>/function/**` и `data/<ns>/tags/function/**`) для `/function`.
 //! Теги без `"replace": true` дополняются, как в ванили.
 //!
 //! Пользовательские пространства имён (`data/<ns>/worldgen`) и новые
@@ -305,6 +306,16 @@ fn worldgen_path(rel: &Path) -> bool {
             if data == "data" && !ns.is_empty() && (kind == "dimension_type" || kind == "dimension"))
 }
 
+/// Функции и их теги: их читает `/function`, на генерацию они не влияют.
+fn function_path(rel: &Path) -> bool {
+    let parts: Vec<_> = rel.iter().filter_map(|s| s.to_str()).collect();
+    match parts.as_slice() {
+        ["data", _, "function", .., file] => file.ends_with(".mcfunction"),
+        ["data", _, "tags", "function", .., file] => file.ends_with(".json"),
+        _ => false,
+    }
+}
+
 fn tag_path(rel: &Path) -> bool {
     let parts: Vec<String> = rel
         .components()
@@ -314,7 +325,8 @@ fn tag_path(rel: &Path) -> bool {
         })
         .collect();
     matches!(parts.as_slice(), [data, ns, tags, worldgen, ..]
-        if data == "data" && !ns.is_empty() && tags == "tags" && worldgen == "worldgen")
+        if data == "data" && !ns.is_empty() && tags == "tags"
+            && (worldgen == "worldgen" || worldgen == "function"))
 }
 
 fn overlay_dir(pack: &Path, target: &Path) -> Result<(), String> {
@@ -338,7 +350,7 @@ fn overlay_dir(pack: &Path, target: &Path) -> Result<(), String> {
             let Ok(rel) = path.strip_prefix(pack) else {
                 continue;
             };
-            if !worldgen_path(rel) {
+            if !worldgen_path(rel) && !function_path(rel) {
                 continue;
             }
             let to = target.join(rel);
@@ -372,7 +384,7 @@ fn overlay_zip(pack: &Path, target: &Path) -> Result<(), String> {
         let Some(rel) = safe_zip_path(entry.name()) else {
             continue;
         };
-        if !worldgen_path(&rel) {
+        if !worldgen_path(&rel) && !function_path(&rel) {
             continue;
         }
         let to = target.join(&rel);
@@ -456,6 +468,10 @@ fn merge_tag_text(text: &str, to: &Path) -> Result<(), String> {
     }
     let encoded =
         serde_json::to_vec(&merged).map_err(|e| format!("datapacks: tag {}: {e}", to.display()))?;
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("datapacks: create {}: {e}", parent.display()))?;
+    }
     fs::write(to, encoded).map_err(|e| format!("datapacks: tag {}: {e}", to.display()))
 }
 
@@ -661,6 +677,31 @@ mod tests {
         .unwrap();
         assert_eq!(noise, r#"{"seed":3}"#);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn functions_reach_the_merged_directory() {
+        let generated_dir = temp("fn-gen");
+        generated(&generated_dir);
+        let world = temp("fn-world");
+        for (name, value) in [("a", "r:one"), ("b", "r:two")] {
+            let pack = world.join("datapacks").join(name);
+            write(&pack.join("pack.mcmeta"), "{}");
+            write(&pack.join("data/r/function/deep/one.mcfunction"), name);
+            write(
+                &pack.join("data/minecraft/tags/function/load.json"),
+                &format!(r#"{{"values":["{value}"]}}"#),
+            );
+        }
+        let merged = merged_data_dir(&generated_dir, &world).unwrap();
+        let body = fs::read_to_string(merged.join("data/r/function/deep/one.mcfunction")).unwrap();
+        assert_eq!(body, "b", "верхний пак перекрывает нижний");
+        let tag =
+            fs::read_to_string(merged.join("data/minecraft/tags/function/load.json")).unwrap();
+        let tag: Value = serde_json::from_str(&tag).unwrap();
+        assert_eq!(tag["values"], serde_json::json!(["r:one", "r:two"]));
+        let _ = fs::remove_dir_all(&generated_dir);
+        let _ = fs::remove_dir_all(&world);
     }
 
     #[test]

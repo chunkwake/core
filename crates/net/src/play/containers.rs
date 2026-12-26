@@ -593,6 +593,8 @@ impl PlayPlan {
             entity: None,
             killed_by_player: false,
             smelt: &|_| None,
+            tagged: &|_| false,
+            location: &|_| false,
         };
         let drops = if seed != 0 {
             use rand::SeedableRng;
@@ -604,16 +606,9 @@ impl PlayPlan {
         let mut slots = self.minecart_slots(cart).unwrap_or_default();
         let mut loot = Vec::new();
         for drop in drops {
-            let Some(item) = self.item_id(&drop.name) else {
-                continue;
-            };
-            let Some(map) = self.loot_extra(&drop, None) else {
-                continue;
-            };
-            let mut stack = Stack::new(item, drop.count);
-            stack.damage = drop.damage;
-            stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
-            loot.push(stack);
+            for stack in self.drop_stacks(&drop, None) {
+                loot.push(stack);
+            }
         }
         self.fill_container_loot(
             &mut slots,

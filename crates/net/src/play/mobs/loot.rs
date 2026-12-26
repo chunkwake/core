@@ -48,19 +48,6 @@ impl PlayPlan {
         if let Some(antenna) = m.antenna.filter(|_| drops_on) {
             self.drop_item(m.pos, [0.0; 3], antenna, items::BLOCK_DELAY);
         }
-        // `WitherBoss.die`: взрыв силой 7 (`ExplosionInteraction.MOB`).
-        if m.species == Species::Wither {
-            let token = self.blast_token(|| entity_events::mob_token(id, Species::Wither));
-            if let Some((power, fire)) = self.prime_explosion(&token, 7.0, false) {
-                entity_events::as_exploder(token, fire, || {
-                    self.explode_mob(
-                        [m.pos[0], m.pos[1] + m.size().1 / 2.0, m.pos[2]],
-                        power,
-                        "minecraft:wither",
-                    );
-                });
-            }
-        }
         // `Raider.die`: из рейда выходят раньше всего остального.
         self.raid_death(id, m, killer.map(|(uuid, _)| uuid));
         let captain = m.patrol_leader && m.equipment[5].as_ref().is_some_and(ominous_banner_stack);
@@ -113,6 +100,7 @@ impl PlayPlan {
             Some(self.item_name(c.result.item).to_owned())
         };
         let no_prop = |_: &str| None;
+        let origin = m.pos.map(|v| v.floor() as i32);
         let ctx = crate::loot::Ctx {
             prop: &no_prop,
             table: m.species.loot(),
@@ -122,22 +110,16 @@ impl PlayPlan {
             entity: Some(&props),
             killed_by_player: killer.is_some(),
             smelt: &smelt,
+            tagged: &|_| false,
+            location: &|c| super::super::commands::loot_eval::location_holds(self, origin, c),
         };
-        let center = [m.pos[0], m.pos[1] + m.size().1 / 2.0, m.pos[2]];
-        let origin = m.pos.map(|v| v.floor() as i32);
         // `shouldDropLoot`: при `mob_drops false` нет ни добычи, ни опыта,
         // а содержимое вьюков (`dropEquipment`) падает всегда.
         let mut drops: Vec<Stack> = (!barren && drops_on)
-            .then(|| crate::loot::roll(&self.survival.loot, &ctx, &mut rand::thread_rng()))
+            .then(|| self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng()))
             .into_iter()
             .flatten()
-            .filter_map(|drop| {
-                let item = self.item_id(&drop.name)?;
-                let extra = self.loot_extra(&drop, Some(origin))?;
-                let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-                stack.extra = if extra != 0 { extra } else { drop.extra };
-                Some(stack)
-            })
+            .flat_map(|drop| self.drop_stacks(&drop, Some(origin)))
             .collect();
         let mut xp = if killer.is_some() && !barren && drops_on {
             m.xp(rand::random())
@@ -202,6 +184,11 @@ impl PlayPlan {
         {
             drops.push(armor);
         }
+        // `WitherBoss.dropCustomDeathLoot`: звезда падает мимо таблицы.
+        let star = (m.species == Species::Wither && drops_on)
+            .then(|| self.item_id("minecraft:nether_star"))
+            .flatten();
+        drops.extend(star.map(|id| Stack::new(id, 1)));
         // `Creeper.killedEntity`: заряженный крипер выбивает голову первого
         // убитого вида из `charged_creeper/*`, если включён `mob_drops`.
         if e.charged_creeper_kill
@@ -240,7 +227,14 @@ impl PlayPlan {
         }
         for stack in drops {
             let vel = items::pop_velocity(rand::random(), rand::random());
-            self.drop_item(center, vel, stack, items::BLOCK_DELAY);
+            // `Entity.spawnAtLocation`: у ног, без подъёма.
+            let item = self.drop_item(m.pos, vel, stack, items::BLOCK_DELAY);
+            // `ItemEntity.setExtendedLifetime`: звезда лежит вдвое дольше.
+            if star == Some(stack.item)
+                && let Some(d) = self.sim().dropped.lock().unwrap().get_mut(&item)
+            {
+                d.age = -6000i32 as u32;
+            }
         }
         if xp > 0 {
             self.spawn_orbs_with(

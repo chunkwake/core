@@ -57,6 +57,7 @@ mod block_use;
 mod blocks;
 mod boats;
 mod bodies;
+mod bonemeal;
 mod books;
 mod bundle_slots;
 mod bundles;

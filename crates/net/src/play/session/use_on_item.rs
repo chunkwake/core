@@ -227,7 +227,7 @@ impl PlayPlan {
                     self.block_interaction_range(uuid) + 1.0,
                 )
             })
-            && world_events::bonemealing(uuid, || self.bonemeal_at(u.pos))
+            && let Some(grown) = self.use_bone_meal(uuid, u.pos, u.face as usize)
         {
             if sess.login.spawn.game_mode != 1 {
                 state.inv.consume_at(i);
@@ -235,8 +235,41 @@ impl PlayPlan {
             }
             self.hub.send(
                 None,
-                play::level_event(ids.level_event, 1505, u.pos, 0, false),
+                play::level_event(ids.level_event, 1505, grown, 15, false),
             );
+            self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+            conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
+                .await?;
+            return Ok(Flow::Done);
+        }
+        // `FireworkRocketItem.useOn`: ракета стартует с места щелчка; на
+        // элитрах работает `use`.
+        if let Some(i) = hand_slot
+            .filter(|_| !state.vitals.dead && !sess.gliding && sess.login.spawn.game_mode != 3)
+            && let Some(stack) = state.inv.slots[i]
+            && self.item_name(stack.item) == "minecraft:firework_rocket"
+            && (sess.login.spawn.game_mode != 2 || self.adventure_can_place(stack, u.pos))
+            && !self.spawn_blocked(uuid, u.pos)
+            && self.player_at(uuid).is_some_and(|(feet, _, _)| {
+                block_reach(
+                    eye_of(feet),
+                    u.pos,
+                    self.block_interaction_range(uuid) + 1.0,
+                )
+            })
+        {
+            let step = crate::placement::step((u.face as usize).min(5));
+            let at = std::array::from_fn(|a| {
+                f64::from(u.pos[a]) + f64::from(u.cursor[a]) + f64::from(step[a]) * 0.15
+            });
+            let mut rocket = self.new_rocket(stack, at);
+            rocket.owner = Some(uuid);
+            rocket.left_owner = false;
+            self.launch(self.survival.firework_entity_type, rocket);
+            if sess.login.spawn.game_mode != 1 {
+                state.inv.consume_at(i);
+                self.send_slots(conn, &mut state.inv, &[i]).await?;
+            }
             self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
             conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
                 .await?;

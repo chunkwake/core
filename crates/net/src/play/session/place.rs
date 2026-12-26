@@ -395,6 +395,14 @@ impl PlayPlan {
                         self.adopt_jukebox(target);
                     }
                 }
+                // `MossyCarpetBlock.setPlacedBy`: ковёр сразу лезет на стены.
+                if self.state_name(place) == "minecraft:pale_moss_carpet"
+                    && let Some(topper) =
+                        self.carpet_topper(&bonemeal::Growth::new(self), target, rand::random)
+                {
+                    self.set_block([target[0], target[1] + 1, target[2]], topper);
+                    self.wake_near(target);
+                }
                 if banners::banner_color(self.state_name(place)).is_some() {
                     self.place_banner(target, hand_slot.and_then(|i| state.inv.slots[i]));
                 }

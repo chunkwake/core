@@ -889,6 +889,7 @@ impl PlayPlan {
         if a.firework {
             c.insert("Life".into(), Tag::Int(i32::from(a.life)));
             c.insert("LifeTime".into(), Tag::Int(i32::from(a.lifetime)));
+            c.insert("ShotAtAngle".into(), Tag::Byte(i8::from(a.angled)));
             if let Some(stack) = a.firework_item.and_then(item) {
                 c.insert("FireworksItem".into(), Tag::Compound(stack));
             }

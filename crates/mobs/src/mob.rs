@@ -346,6 +346,18 @@ pub struct Mob {
     pub husk_conversion_time: i32,
     /// `Attributes.SPAWN_REINFORCEMENTS_CHANCE` зомби (0..0.1 на спавне).
     pub reinforcement_chance: f64,
+    /// `random_spawn_bonus` к `follow_range` (доля базы) и к
+    /// `knockback_resistance` (у зомби, сложение).
+    pub follow_bonus: f64,
+    pub knock_bonus: f64,
+    /// `Mob.isLeftHanded`: 5 % мобов.
+    pub left_handed: bool,
+    /// `Rabbit.Variant.id`: 0..=5 и 99 (кролик-убийца).
+    pub rabbit_variant: u8,
+    /// `Axolotl.Variant.id`: 0..=4, синий (4) — редкий.
+    pub axolotl_variant: u8,
+    /// `Salmon.Variant.id`: малый, средний, крупный.
+    pub salmon_size: u8,
     /// `isEyeInFluid(WATER)` и `isInPowderSnow` этого тика (беда для трекера).
     pub eye_in_water: bool,
     pub in_powder_snow: bool,
@@ -724,6 +736,9 @@ impl Mob {
                 + rand::random::<f64>() * 0.3
                 + rand::random::<f64>() * 0.3)
                 * 0.25
+        } else if species == Species::ZombieHorse {
+            // `createBaseHorseAttributes`; случайные раздаёт `finalizeSpawn`.
+            f64::from(0.225f32)
         } else {
             species.speed()
         };
@@ -889,15 +904,13 @@ impl Mob {
             silverfish_wake_ready: false,
             husk_water_time: -1,
             husk_conversion_time: -1,
-            // `Zombie.randomizeReinforcementsChance`: `nextDouble() * 0.1`.
-            reinforcement_chance: if matches!(
-                species,
-                Species::Zombie | Species::Husk | Species::Drowned | Species::ZombieVillager
-            ) {
-                rand::random::<f64>() * 0.1
-            } else {
-                0.0
-            },
+            follow_bonus: 0.0,
+            knock_bonus: 0.0,
+            left_handed: false,
+            rabbit_variant: 0,
+            axolotl_variant: 0,
+            salmon_size: SALMON_MEDIUM,
+            reinforcement_chance: 0.0,
             eye_in_water: false,
             in_powder_snow: false,
             was_in_powder_snow: false,
@@ -1154,9 +1167,9 @@ impl Mob {
     pub(super) fn base_speed(&self) -> f64 {
         if self.species.is_cube() {
             cube::speed(self.cube_size)
-        } else if self.species == Species::Horse {
+        } else if matches!(self.species, Species::Horse | Species::ZombieHorse) {
             self.horse_speed
-        } else if self.species == Species::Panda && self.panda_main_gene == PANDA_LAZY {
+        } else if self.species == Species::Panda && self.panda_variant() == PANDA_LAZY {
             // `Panda.setAttributes`: ленивая панда медленнее (0.07).
             0.07
         } else if self.species.is_zombie_like() && self.is_baby() {
@@ -1175,6 +1188,127 @@ impl Mob {
         }
     }
 
+    /// `random_spawn_bonus` — случайная прибавка `finalizeSpawn`. Она есть у
+    /// каждого моба, поэтому лежит в поле, а не в [`Self::attrs`]: величина и
+    /// операция (`add_value` = 0, `add_multiplied_base` = 1).
+    fn spawn_bonus(&self, name: &str) -> Option<(f64, i32)> {
+        let (amount, op) = match name {
+            "minecraft:follow_range" => (self.follow_bonus, 1),
+            "minecraft:knockback_resistance" => (self.knock_bonus, 0),
+            _ => return None,
+        };
+        (amount != 0.0).then_some((amount, op))
+    }
+
+    /// Правка атрибута вместе со случайной прибавкой; `None` — правок нет.
+    pub fn attr_state(&self, name: &str) -> Option<chunkwake_mechanics::attributes::AttrState> {
+        let mut state = self.attrs.as_ref().and_then(|a| a.state(name)).cloned();
+        if let Some((amount, op)) = self.spawn_bonus(name) {
+            state.get_or_insert_default().modifiers.push(
+                chunkwake_mechanics::attributes::AttrMod {
+                    id: SPAWN_BONUS.into(),
+                    amount,
+                    op,
+                    transient: false,
+                },
+            );
+        }
+        state
+    }
+
+    /// Атрибуты для записи в мир: правки, прибавки и подмога зомби.
+    pub fn attr_states(&self) -> Vec<(String, chunkwake_mechanics::attributes::AttrState)> {
+        let mut out = self.attrs.as_ref().map_or(Vec::new(), |a| a.states.clone());
+        for name in ["minecraft:follow_range", "minecraft:knockback_resistance"] {
+            if self.spawn_bonus(name).is_some() {
+                out.retain(|(n, _)| n != name);
+                out.extend(self.attr_state(name).map(|s| (name.to_owned(), s)));
+            }
+        }
+        // Без `finalizeSpawn` атрибут не тронут, и ваниль его не пишет.
+        let rolled = if self.species.is_zombie_like() && self.reinforcement_chance != 0.0 {
+            vec![("minecraft:spawn_reinforcements", self.reinforcement_chance)]
+        } else if self.species == Species::ZombieHorse {
+            let mut list = vec![("minecraft:movement_speed", self.horse_speed)];
+            if self.horse_jump != 0.7 {
+                list.push(("minecraft:jump_strength", self.horse_jump));
+            }
+            list
+        } else {
+            Vec::new()
+        };
+        for (name, base) in rolled {
+            match out.iter_mut().find(|(n, _)| n == name) {
+                Some((_, s)) => s.base = s.base.or(Some(base)),
+                None => out.push((
+                    name.into(),
+                    chunkwake_mechanics::attributes::AttrState {
+                        base: Some(base),
+                        modifiers: Vec::new(),
+                    },
+                )),
+            }
+        }
+        out
+    }
+
+    /// Обратно к [`Self::attr_states`]: одинокая прибавка уходит в поле.
+    pub fn set_attr_states(
+        &mut self,
+        mut states: Vec<(String, chunkwake_mechanics::attributes::AttrState)>,
+    ) {
+        (self.follow_bonus, self.knock_bonus) = (0.0, 0.0);
+        states.retain_mut(|(name, s)| {
+            let zombie_horse = self.species == Species::ZombieHorse;
+            let own = match name.as_str() {
+                "minecraft:spawn_reinforcements" => Some(&mut self.reinforcement_chance),
+                "minecraft:movement_speed" if zombie_horse => Some(&mut self.horse_speed),
+                "minecraft:jump_strength" if zombie_horse => Some(&mut self.horse_jump),
+                _ => None,
+            };
+            if let Some(own) = own
+                && let Some(base) = s.base.take()
+            {
+                *own = base;
+            }
+            if s.is_empty() {
+                return false;
+            }
+            let [only] = s.modifiers.as_slice() else {
+                return !s.is_empty();
+            };
+            if s.base.is_some() || only.id != SPAWN_BONUS {
+                return true;
+            }
+            match (name.as_str(), only.op) {
+                ("minecraft:follow_range", 1) => self.follow_bonus = only.amount,
+                ("minecraft:knockback_resistance", 0) => self.knock_bonus = only.amount,
+                _ => return true,
+            }
+            false
+        });
+        if !states.is_empty() || self.attrs.is_some() {
+            self.attrs.get_or_insert_default().states = states;
+        }
+    }
+
+    /// `LivingEntity.getAttributeValue(KNOCKBACK_RESISTANCE)`.
+    pub fn knockback_resistance(&self) -> f64 {
+        self.attr(
+            "minecraft:knockback_resistance",
+            self.species.info().knockback_resistance,
+        ) + self.knock_bonus
+    }
+
+    /// База брони: у магмового куба — тройной размер (`MagmaCube.setSize`).
+    fn base_armor(&self) -> f64 {
+        if self.species == Species::MagmaCube {
+            f64::from(self.cube_size * 3)
+        } else {
+            self.species.info().armor
+        }
+    }
+
     /// База атрибута до правок; `None` — как в реестре.
     pub fn attr_base(&self, name: &str) -> Option<f64> {
         let info = self.species.info();
@@ -1183,11 +1317,16 @@ impl Mob {
             "minecraft:movement_speed" => self.base_speed(),
             "minecraft:attack_damage" => f64::from(self.base_attack_damage()),
             "minecraft:follow_range" => self.species.follow_range(),
-            "minecraft:armor" => info.armor,
+            "minecraft:armor" => self.base_armor(),
             "minecraft:knockback_resistance" => info.knockback_resistance,
             "minecraft:step_height" => info.step_height,
             "minecraft:safe_fall_distance" => f64::from(self.species.safe_fall()),
-            "minecraft:jump_strength" if self.is_equine() => self.horse_jump,
+            "minecraft:jump_strength"
+                if self.is_equine() || self.species == Species::ZombieHorse =>
+            {
+                self.horse_jump
+            }
+            "minecraft:spawn_reinforcements" => self.reinforcement_chance,
             _ => return None,
         })
     }
@@ -1211,6 +1350,17 @@ impl Mob {
         name: &str,
         change: impl FnOnce(&mut chunkwake_mechanics::attributes::AttrState),
     ) {
+        // Прибавку могут снять или сменить: дальше она живёт в общем списке.
+        if self.spawn_bonus(name).is_some() {
+            let state = self.attr_state(name).unwrap_or_default();
+            if name == "minecraft:follow_range" {
+                self.follow_bonus = 0.0;
+            } else {
+                self.knock_bonus = 0.0;
+            }
+            let attrs = self.attrs.get_or_insert_default();
+            attrs.edit(name, |s| *s = state);
+        }
         self.attrs.get_or_insert_default().edit(name, change);
         if name == "minecraft:max_health" {
             self.health = self.health.min(self.max_health());
@@ -1218,7 +1368,8 @@ impl Mob {
     }
 
     pub fn follow_range(&self) -> f64 {
-        self.attr("minecraft:follow_range", self.species.follow_range())
+        let base = self.species.follow_range();
+        self.attr("minecraft:follow_range", base) + base * self.follow_bonus
     }
 
     pub fn step_height(&self) -> f64 {
@@ -1247,7 +1398,7 @@ impl Mob {
     pub(super) fn absorb(&self, amount: f32, src: &Source) -> f32 {
         let mut left = amount;
         if !chunkwake_mechanics::attributes::bypasses_armor(src.kind) {
-            let armor = self.attr("minecraft:armor", self.species.info().armor) as f32;
+            let armor = self.attr("minecraft:armor", self.base_armor()) as f32;
             if armor > 0.0 {
                 left = chunkwake_mechanics::survival::after_armor_effective(
                     left,
@@ -1314,6 +1465,9 @@ impl Mob {
         let eye = self.species.eye_height();
         if self.species == Species::Phantom {
             return eye * self.phantom_scale();
+        }
+        if self.species == Species::Salmon {
+            return eye * salmon_scale(self.salmon_size);
         }
         if self.species.is_cube() {
             return eye * f64::from(self.cube_size);
@@ -1539,6 +1693,11 @@ impl Mob {
         self.fox_trusted = [Some(uuid), self.fox_trusted[0]];
     }
 
+    /// `Panda.getVariant`: проявившийся ген.
+    pub fn panda_variant(&self) -> u8 {
+        crate::panda_variant(self.panda_main_gene, self.panda_hidden_gene)
+    }
+
     /// `Panda.getFlag`.
     pub fn panda_flag(&self, flag: u8) -> bool {
         self.panda_flags & flag != 0
@@ -1628,6 +1787,10 @@ impl Mob {
             let k = self.phantom_scale();
             return (w * k, h * k);
         }
+        if self.species == Species::Salmon {
+            let k = salmon_scale(self.salmon_size);
+            return (w * k, h * k);
+        }
         if self.species.is_cube() {
             let k = f64::from(self.cube_size);
             return (w * k, h * k);
@@ -1692,7 +1855,7 @@ impl Mob {
                 | Species::TraderLlama
         ) {
             self.horse_health
-        } else if self.species == Species::Panda && self.panda_main_gene == PANDA_WEAK {
+        } else if self.species == Species::Panda && self.panda_variant() == PANDA_WEAK {
             // `Panda.setAttributes`: слабая панда — 10 HP вместо 20.
             10.0
         } else {
@@ -1720,6 +1883,11 @@ impl Mob {
             6.0 + self.phantom_size as f32
         } else if self.species.is_cube() {
             self.cube_size as f32
+        } else if self.is_baby() && matches!(self.species, Species::Hoglin | Species::Zoglin) {
+            // `ageBoundaryReached`/`setBaby`: удар детёныша — 0.5.
+            0.5
+        } else if self.is_baby() && self.species == Species::Goat {
+            1.0
         } else {
             self.species.attack_damage()
         }
@@ -1939,7 +2107,7 @@ impl Mob {
             return "minecraft:entity.illusioner.ambient".to_owned();
         }
         if self.species == Species::Panda && kind == "ambient" {
-            return match self.panda_main_gene {
+            return match self.panda_variant() {
                 PANDA_AGGRESSIVE => "minecraft:entity.panda.aggressive_ambient".to_owned(),
                 PANDA_WORRIED => "minecraft:entity.panda.worried_ambient".to_owned(),
                 _ => "minecraft:entity.panda.ambient".to_owned(),

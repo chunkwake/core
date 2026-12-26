@@ -1413,6 +1413,59 @@ impl LazyStructures {
 pub struct RuntimeTrees {
     features: Features,
     trees: HashMap<String, Feature>,
+    /// Биом → цветы, которые в нём сажает костная мука.
+    flowers: HashMap<String, Vec<String>>,
+}
+
+/// `BiomeGenerationSettings.getBoneMealFeatures`: фичи биома из тега
+/// `can_spawn_from_bone_meal`. Все они лежат в размещениях прямо, без
+/// вложенных выборов.
+fn bone_meal_flowers(data_dir: &Path) -> HashMap<String, Vec<String>> {
+    let read = |path: std::path::PathBuf| -> Option<Value> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    };
+    let root = data_dir.join("data/minecraft");
+    let Some(tag) = read(root.join("tags/worldgen/feature/can_spawn_from_bone_meal.json")) else {
+        return HashMap::new();
+    };
+    let tagged: Vec<&str> = tag["values"]
+        .as_array()
+        .map(|v| v.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut out = HashMap::new();
+    for ns in crate::namespaces(data_dir) {
+        let dir = data_dir.join("data").join(&ns).join("worldgen/biome");
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let name = format!("{ns}:{stem}");
+            let Some(biome) = read(path) else { continue };
+            let mut list = Vec::new();
+            for id in biome["features"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(Value::as_str)
+                // Чтение всех размещений мира ради восьми цветов ни к чему.
+                .filter(|id| id.contains("flower"))
+            {
+                let placed = crate::worldgen_file(data_dir, "placed_feature", id).and_then(read);
+                if let Some(feature) = placed.as_ref().and_then(|p| p["feature"].as_str())
+                    && tagged.contains(&feature)
+                {
+                    list.push(feature.trim_start_matches("minecraft:").to_owned());
+                }
+            }
+            if !list.is_empty() {
+                out.insert(name, list);
+            }
+        }
+    }
+    out
 }
 
 impl RuntimeTrees {
@@ -1462,7 +1515,25 @@ impl RuntimeTrees {
             "red_poplar",
             "orange_poplar",
             "yellow_poplar",
+            "oak_bees_005",
+            "fancy_oak_bees_005",
+            "birch_bees_005",
+            "cherry_bees_005",
+            "jungle_tree_no_vine",
+            "azalea_tree",
         ];
+        // Что ещё выращивает костная мука.
+        const MEAL: &[&str] = &[
+            "grass",
+            "moss_patch_bonemeal",
+            "pale_moss_patch_bonemeal",
+            "nylium_bonemeal",
+            "huge_brown_mushroom",
+            "huge_red_mushroom",
+            "crimson_fungus_planted",
+            "warped_fungus_planted",
+        ];
+        let flowers = bone_meal_flowers(data_dir);
         let mut trees = HashMap::new();
         for &name in NAMES {
             let value = read("feature", name)?;
@@ -1471,6 +1542,17 @@ impl RuntimeTrees {
                 return Err(format!("feature {name} is not a tree"));
             }
             trees.insert(name.to_owned(), feature);
+        }
+        for name in MEAL
+            .iter()
+            .copied()
+            .chain(flowers.values().flatten().map(String::as_str))
+        {
+            if !trees.contains_key(name) {
+                let value = read("feature", name)?;
+                let feature = parse_feature(&value, &read, &mut palette, min_y, height, data_dir)?;
+                trees.insert(name.to_owned(), feature);
+            }
         }
         Ok(Self {
             features: Features {
@@ -1486,14 +1568,20 @@ impl RuntimeTrees {
                 keep_jigsaws: false,
             },
             trees,
+            flowers,
         })
     }
 
     pub fn place(&self, name: &str, level: &mut dyn Level, origin: [i32; 3], seed: i64) -> bool {
-        let Some(Feature::Tree(tree)) = self.trees.get(name) else {
-            return false;
-        };
-        tree.place(&self.features, level, &mut Worldgen::new(seed), origin)
+        self.trees.get(name).is_some_and(|f| {
+            self.features
+                .feature(level, f, &mut Worldgen::new(seed), origin)
+        })
+    }
+
+    /// Цветы биома для костной муки: имена для [`Self::place`].
+    pub fn flowers(&self, biome: &str) -> &[String] {
+        self.flowers.get(biome).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -3583,13 +3671,16 @@ fn parse_feature(
                 placed(&v["feature"], palette)?,
             ))
         }
+        // Единственную фичу кодек пишет без списка.
         "minecraft:overlay" => Ok(Feature::Overlay(
-            v["features"]
-                .as_array()
-                .ok_or("overlay: no features")?
-                .iter()
-                .map(|e| placed(e, palette))
-                .collect::<Result<_, _>>()?,
+            match &v["features"] {
+                Value::Array(list) => list.as_slice(),
+                Value::Null => return Err("overlay: no features".into()),
+                one => std::slice::from_ref(one),
+            }
+            .iter()
+            .map(|e| placed(e, palette))
+            .collect::<Result<_, _>>()?,
         )),
         "minecraft:sculk_patch" => Ok(Feature::SculkPatch(Arc::new(misc::SculkPatch::parse(
             v, palette,
@@ -4220,7 +4311,15 @@ mod tests {
         let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
         let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
         let trees = RuntimeTrees::load(&data, &blocks.states(), &state, -64, 384).unwrap();
-        assert_eq!(trees.trees.len(), 18);
+        for name in ["oak_bees_005", "azalea_tree", "grass", "flower_plain"] {
+            assert!(trees.trees.contains_key(name), "{name}");
+        }
+        assert_eq!(trees.flowers("minecraft:plains"), ["flower_plain"]);
+        assert_eq!(
+            trees.flowers("minecraft:meadow"),
+            ["flower_meadow", "wildflower"]
+        );
+        assert!(trees.flowers("minecraft:nether_wastes").is_empty());
         struct Flat {
             air: u32,
             dirt: u32,

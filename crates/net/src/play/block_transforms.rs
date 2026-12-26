@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// `ChangeOverTimeBlock.getNextState`: шанс постареть среди `later` блоков
+/// старше и `same` ровесников; первая стадия медленнее (`getChanceModifier`).
+fn oxidation_chance(later: f32, same: f32, age: u8) -> f32 {
+    let factor = (later + 1.0) / (same + later + 1.0);
+    factor * factor * if age == 1 { 0.75 } else { 1.0 }
+}
+
 #[own_unit]
 impl PlayPlan {
     /// `EyeblossomBlock.tryChangingState` из случайного (`long`) или
@@ -13,7 +20,9 @@ impl PlayPlan {
     /// вид, цветок назначает тики таким же цветкам в ±3/±2/±3 с задержкой
     /// `nextIntBetweenInclusive(⌊5d⌋, ⌊10d⌋)` — волна расходится по поляне.
     pub(super) fn eyeblossom_tick(&self, pos: [i32; 3], state: u32, long: bool) {
-        let open = self.state_name(state) == "minecraft:open_eyeblossom";
+        let name = self.state_name(state);
+        let potted = name.contains(":potted_");
+        let open = name.ends_with("_open_eyeblossom") || name == "minecraft:open_eyeblossom";
         if self.active_dim() != Dimension::Overworld {
             return;
         }
@@ -36,6 +45,8 @@ impl PlayPlan {
                 16545810,
             )
         };
+        let pot = target.replace(":", ":potted_");
+        let target = if potted { pot.as_str() } else { target };
         let Some(&next) = self.survival.block_defaults.get(target) else {
             return;
         };
@@ -195,25 +206,21 @@ impl PlayPlan {
                     entity: None,
                     killed_by_player: true,
                     smelt: &|_| None,
+                    tagged: &|_| false,
+                    location: &|_| false,
                 };
-                for drop in crate::loot::roll(&self.survival.loot, &ctx, &mut rand::thread_rng()) {
-                    let Some(id) = self.item_id(&drop.name) else {
-                        continue;
-                    };
-                    let Some(extra) = self.loot_extra(&drop, Some(pos)) else {
-                        continue;
-                    };
-                    let mut stack = Stack::new(id, drop.count.min(self.max_stack(id).max(1)));
-                    stack.extra = extra;
-                    let (from, vel) = if tr.drop_from_face {
-                        crate::transform::pop_from_face(pos, face, rand::random())
-                    } else {
-                        (
-                            items::pop_point(pos, rand::random()),
-                            items::pop_velocity(rand::random(), rand::random()),
-                        )
-                    };
-                    self.drop_item(from, vel, stack, items::BLOCK_DELAY);
+                for drop in self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng()) {
+                    for stack in self.drop_stacks(&drop, Some(pos)) {
+                        let (from, vel) = if tr.drop_from_face {
+                            crate::transform::pop_from_face(pos, face, rand::random())
+                        } else {
+                            (
+                                items::pop_point(pos, rand::random()),
+                                items::pop_velocity(rand::random(), rand::random()),
+                            )
+                        };
+                        self.drop_item(from, vel, stack, items::BLOCK_DELAY);
+                    }
                 }
             }
             self.put_transformed(pos, &name, next);
@@ -294,7 +301,8 @@ impl PlayPlan {
     }
 
     /// `ChangeOverTimeBlock.getNextState`: медь в манхэттенском радиусе 4.
-    /// Любой сосед моложе — стоп; иначе шанс `((same+1)/(same+later+1))²`,
+    /// Любой сосед моложе — стоп; иначе шанс `((later+1)/(same+later+1))²`:
+    /// сплошная медь ржавеет медленно, а старые соседи подгоняют.
     /// у неокисленной стадии ещё ×0.75 (`getChanceModifier`).
     pub(super) fn weathering_advances(&self, pos: [i32; 3], age: u8) -> bool {
         let t = &self.survival.transforms;
@@ -322,9 +330,7 @@ impl PlayPlan {
                 }
             }
         }
-        let factor = (same + 1.0) / (same + later + 1.0);
-        let modifier = if age == 1 { 0.75 } else { 1.0 };
-        rand::random::<f32>() < factor * factor * modifier
+        rand::random::<f32>() < oxidation_chance(later, same, age)
     }
 
     /// `WeatheringCopper.changeOverTime` из случайного тика: шанс 0.05688889,
@@ -356,5 +362,18 @@ impl PlayPlan {
         if self.form_block(pos, s) {
             self.wake_near(pos);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copper_ages_slower_among_its_peers() {
+        assert_eq!(oxidation_chance(0.0, 0.0, 0), 1.0);
+        assert_eq!(oxidation_chance(0.0, 0.0, 1), 0.75);
+        assert_eq!(oxidation_chance(0.0, 3.0, 0), 1.0 / 16.0);
+        assert_eq!(oxidation_chance(3.0, 0.0, 0), 1.0);
     }
 }

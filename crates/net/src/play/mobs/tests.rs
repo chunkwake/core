@@ -1823,6 +1823,41 @@ fn mob_nbt_roundtrip() {
     assert_eq!(back.color, 14);
 }
 
+/// Случайное из `finalizeSpawn` переживает запись: варианты, левша, прибавки.
+#[test]
+fn spawn_randomness_survives_nbt() {
+    let none = std::collections::HashMap::new();
+    let again = |m: &Mob| {
+        mob_from_nbt(
+            &mob_to_nbt(m, &std::collections::HashMap::new(), &[]),
+            &none,
+            &std::collections::HashMap::new(),
+        )
+        .unwrap()
+    };
+    let mut rabbit = Mob::new(Species::Rabbit, [0.5, 64.0, 0.5], 1);
+    (
+        rabbit.rabbit_variant,
+        rabbit.left_handed,
+        rabbit.follow_bonus,
+    ) = (4, true, 0.05);
+    let back = again(&rabbit);
+    assert_eq!((back.rabbit_variant, back.left_handed), (4, true));
+    assert!((back.follow_range() - rabbit.follow_range()).abs() < 1e-9);
+    let mut axolotl = Mob::new(Species::Axolotl, [0.5, 64.0, 0.5], 2);
+    axolotl.axolotl_variant = 4;
+    assert_eq!(again(&axolotl).axolotl_variant, 4);
+    let mut salmon = Mob::new(Species::Salmon, [0.5, 64.0, 0.5], 3);
+    salmon.salmon_size = crate::mobs::SALMON_LARGE;
+    assert_eq!(again(&salmon).salmon_size, crate::mobs::SALMON_LARGE);
+    let mut skeleton = Mob::new(Species::Skeleton, [0.5, 64.0, 0.5], 4);
+    skeleton.can_pick_up_loot = true;
+    assert!(again(&skeleton).can_pick_up_loot);
+    let mut piglin = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 5);
+    piglin.age = crate::mobs::BABY_AGE;
+    assert!(again(&piglin).is_baby());
+}
+
 #[test]
 fn cat_and_parrot_tame_sitting_owner_roundtrip() {
     let owner = 0x1111_2222_3333_4444_5555_6666_7777_8888u128;

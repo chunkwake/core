@@ -155,15 +155,18 @@ pub fn surface_spawn_chance(day_time: i64) -> f32 {
     BY_PHASE[(day_time.div_euclid(24000)).rem_euclid(8) as usize]
 }
 
-/// `DifficultyInstance.getSpecialMultiplier` без обжитости чанка и луны
-/// (их Chunkwake пока не считает: оба слагаемых — 0). `day_time` —
-/// `Level.getDayTime`.
+/// `DifficultyInstance.getSpecialMultiplier` без обжитости чанка: её
+/// Chunkwake пока не считает. `day_time` — `Level.getOverworldClockTime`.
 pub fn special_multiplier(difficulty: u8, day_time: i64) -> f32 {
     if difficulty == 0 {
         return 0.0;
     }
     let g = ((day_time as f32 - 72000.0) / 1_440_000.0).clamp(0.0, 1.0) * 0.25;
-    let effective = f32::from(difficulty) * (0.75 + g);
+    // Луна: `clamp(moonBrightness * 0.25, 0, g)`, на лёгкой вдвое слабее.
+    let phase = day_time.div_euclid(24000).rem_euclid(8) as usize;
+    let moon = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75][phase] * 0.25;
+    let local = f32::min(moon, g) * if difficulty == 1 { 0.5 } else { 1.0 };
+    let effective = f32::from(difficulty) * (0.75 + g + local);
     if effective < 2.0 {
         0.0
     } else if effective > 4.0 {

@@ -166,12 +166,7 @@ pub fn fall_damage_for(species: Species, fall: f64, safe: f32, on: crate::Landin
 /// `LivingEntity.knockback(power, xd, zd)`: отбрасывание по единичному
 /// направлению `(xd, zd)`; вверх — только стоя на земле.
 pub fn knockback(m: &mut Mob, power: f64, xd: f64, zd: f64) {
-    let power = power
-        * (1.0
-            - m.attr(
-                "minecraft:knockback_resistance",
-                m.species.info().knockback_resistance,
-            ));
+    let power = power * (1.0 - m.knockback_resistance());
     if power <= 0.0 {
         return;
     }

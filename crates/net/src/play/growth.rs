@@ -28,9 +28,18 @@ impl PlayPlan {
             return;
         }
         if matches!(name, "minecraft:snow" | "minecraft:ice") {
-            let block_light = self.with_world(|w| w.block_light_at(pos).unwrap_or(0));
-            if block_light > 11 {
-                if name == "minecraft:snow" {
+            // `IceBlock` вычитает своё ослабление света, снег — нет.
+            let ice = name == "minecraft:ice";
+            let limit = 11 - if ice { self.light.dampening(state) } else { 0 };
+            if self.with_world(|w| w.block_light_at(pos).unwrap_or(0)) > limit {
+                if !ice {
+                    let loot = self.block_loot_at(state, None, None, Some(pos), false);
+                    if self.fade_block(pos, AIR) {
+                        for stack in loot {
+                            self.pop_resource(pos, stack);
+                        }
+                    }
+                } else if self.active_dim() == Dimension::Nether {
                     self.fade_block(pos, AIR);
                 } else if let Some(&water) = self.survival.block_defaults.get("minecraft:water") {
                     self.fade_block(pos, water);
@@ -46,21 +55,33 @@ impl PlayPlan {
             return;
         }
         if let Some(wood) = crate::plants::tree_wood(name) {
-            if rand::random::<u8>().is_multiple_of(7) {
+            // Висячий росток мангра прибавляет стадию каждым тиком.
+            if pl.prop(state, "hanging") == Some("true")
+                || rand::Rng::gen_range(&mut rand::thread_rng(), 0..7) == 0
+            {
                 self.tick_sapling(pos, state, wood);
             }
             return;
         }
-        if matches!(name, "minecraft:cave_vines" | "minecraft:cave_vines_plant")
-            && pl.prop(state, "berries") == Some("false")
-            && rand::random::<u32>().is_multiple_of(11)
-        {
-            if let Some(ripe) = pl.with_prop(state, "berries", "true") {
-                self.grow_block(pos, ripe);
-            }
+        if matches!(
+            name,
+            "minecraft:potted_open_eyeblossom" | "minecraft:potted_closed_eyeblossom"
+        ) {
+            self.eyeblossom_tick(pos, state, true);
             return;
         }
-        if name == "minecraft:cave_vines_plant" {
+        if name == "minecraft:pitcher_crop" {
+            if pl.prop(state, "half") == Some("lower")
+                && rand::random::<u32>().is_multiple_of(self.crop_growth_denominator(pos))
+            {
+                let mut g = bonemeal::Growth::new(self);
+                if self.grow_pitcher(&mut g, pos) {
+                    let next = g.writes[&pos];
+                    if self.grow_block(pos, next) {
+                        self.write_growth(g);
+                    }
+                }
+            }
             return;
         }
         if let Some((stem, dy)) = crate::plants::climbing_tip(name) {
@@ -145,11 +166,20 @@ impl PlayPlan {
             }
             return;
         }
-        // `TorchflowerCropBlock.randomTick`: треть тиков пропускает.
-        if name == "minecraft:torchflower_crop" && rand::random::<u32>().is_multiple_of(3) {
+        // `BeetrootBlock` и `TorchflowerCropBlock.randomTick`: треть тиков
+        // пропускают.
+        if matches!(name, "minecraft:torchflower_crop" | "minecraft:beetroots")
+            && rand::random::<u32>().is_multiple_of(3)
+        {
             return;
         }
-        let light = self.with_world(|world| world.max_light_at(above));
+        // `getRawBrightness(pos, 0)`; куст ягод смотрит над собой.
+        let lit = if name == "minecraft:sweet_berry_bush" {
+            above
+        } else {
+            pos
+        };
+        let light = self.with_world(|world| world.max_light_at(lit));
         if !matches!(name, "minecraft:nether_wart" | "minecraft:cocoa") && light < 9 {
             return;
         }
@@ -164,13 +194,15 @@ impl PlayPlan {
                 .block(target)
                 .is_some_and(|block| self.state_name(block) == "minecraft:air")
                 && self.block(below).is_some_and(|block| {
-                    matches!(
-                        self.state_name(block),
-                        "minecraft:farmland"
-                            | "minecraft:dirt"
-                            | "minecraft:grass_block"
-                            | "minecraft:coarse_dirt"
-                    )
+                    let tag = if name == "minecraft:pumpkin_stem" {
+                        "minecraft:supports_pumpkin_stem_fruit"
+                    } else {
+                        "minecraft:supports_melon_stem_fruit"
+                    };
+                    self.survival
+                        .block_tags
+                        .get(tag)
+                        .is_some_and(|t| t.contains(self.state_name(block)))
                 })
             {
                 let fruit = if name == "minecraft:pumpkin_stem" {
@@ -199,7 +231,6 @@ impl PlayPlan {
             return;
         }
         let chance = match name {
-            "minecraft:beetroots" => self.crop_growth_denominator(pos) * 3,
             "minecraft:nether_wart" => 10,
             "minecraft:sweet_berry_bush" | "minecraft:cocoa" => 5,
             _ => self.crop_growth_denominator(pos),
@@ -781,13 +812,9 @@ impl PlayPlan {
     }
 
     pub(super) fn tick_sapling(&self, pos: [i32; 3], state: u32, wood: &str) -> bool {
-        let pl = &self.survival.placement;
         let above = [pos[0], pos[1] + 1, pos[2]];
-        let light = self.with_world(|w| w.max_light_at(above));
-        if pl.prop(state, "hanging") == Some("true") {
-            return self.advance_sapling(pos, state, wood);
-        }
-        if light < 9 {
+        // `getMaxLocalRawBrightness`; росток мангра растёт и в темноте.
+        if wood != "mangrove" && self.raw_brightness_at(above).unwrap_or(0) < 9 {
             return false;
         }
         self.advance_sapling(pos, state, wood)
@@ -818,187 +845,91 @@ impl PlayPlan {
         self.grow_tree(pos, state, wood)
     }
 
-    pub(super) fn bonemeal_at(&self, pos: [i32; 3]) -> bool {
-        let Some(state) = self.block(pos) else {
-            return false;
-        };
+    /// `TreeGrower.findTwoByTwoSaplingPos`: угол квадрата 2×2 с этим саженцем.
+    pub(super) fn sapling_square(&self, pos: [i32; 3], state: u32) -> Option<[i32; 3]> {
         let name = self.state_name(state);
-        if let Some(wood) = crate::plants::tree_wood(name) {
-            if self.survival.placement.prop(state, "hanging") == Some("true")
-                || rand::random::<f32>() < 0.45
-            {
-                self.advance_sapling(pos, state, wood);
-            }
-            return true;
-        }
-        if !matches!(
-            name,
-            "minecraft:wheat"
-                | "minecraft:carrots"
-                | "minecraft:potatoes"
-                | "minecraft:beetroots"
-                | "minecraft:pumpkin_stem"
-                | "minecraft:melon_stem"
-                | "minecraft:sweet_berry_bush"
-                | "minecraft:cocoa"
-        ) {
-            return false;
-        }
-        let pl = &self.survival.placement;
-        let Some(age) = pl.prop(state, "age").and_then(|v| v.parse::<u8>().ok()) else {
-            return false;
-        };
-        let Some(max_age) = crate::plants::age_limit(name) else {
-            return false;
-        };
-        if age >= max_age {
-            return false;
-        }
-        let add = if matches!(name, "minecraft:sweet_berry_bush" | "minecraft:cocoa") {
-            1
-        } else {
-            2 + rand::random::<u8>() % 4
-        };
-        if let Some(next) = pl.with_prop(state, "age", &(age + add).min(max_age).to_string()) {
-            if self.fertilize_event(&[(pos, next)]) {
-                self.grow_block(pos, next);
-            }
-            return true;
-        }
-        false
+        [(0, 0), (0, -1), (-1, 0), (-1, -1)]
+            .into_iter()
+            .map(|(dx, dz)| [pos[0] + dx, pos[1], pos[2] + dz])
+            .find(|&[x, y, z]| {
+                [(0, 0), (1, 0), (0, 1), (1, 1)].iter().all(|&(dx, dz)| {
+                    self.block([x + dx, y, z + dz])
+                        .is_some_and(|s| self.state_name(s) == name)
+                })
+            })
     }
 
-    pub(super) fn grow_tree(&self, pos: [i32; 3], state: u32, wood: &str) -> bool {
-        let mut origin = pos;
-        let square = matches!(wood, "spruce" | "jungle" | "dark_oak" | "pale_oak");
-        let mut big = false;
-        if square {
-            for dx in [-1, 0] {
-                for dz in [-1, 0] {
-                    let base = [pos[0] + dx, pos[1], pos[2] + dz];
-                    if (0..2).all(|x| {
-                        (0..2).all(|z| {
-                            self.block([base[0] + x, base[1], base[2] + z])
-                                .is_some_and(|s| self.state_name(s) == self.state_name(state))
-                        })
-                    }) {
-                        origin = base;
-                        big = true;
-                        break;
-                    }
-                }
-                if big {
-                    break;
-                }
-            }
-        }
-        if matches!(wood, "dark_oak" | "pale_oak") && !big {
+    /// `TreeGrower.hasFlowers`: рядом с цветком дерево бывает с ульем.
+    fn flowers_near(&self, pos: [i32; 3]) -> bool {
+        let Some(flowers) = self.survival.block_tags.get("minecraft:flowers") else {
             return false;
-        }
+        };
+        (-2..=2).any(|dx| {
+            (-1..=1).any(|dy| {
+                (-2..=2).any(|dz| {
+                    self.block([pos[0] + dx, pos[1] + dy, pos[2] + dz])
+                        .is_some_and(|s| flowers.contains(self.state_name(s)))
+                })
+            })
+        })
+    }
+
+    /// `TreeGrower.growTree`.
+    pub(super) fn grow_tree(&self, pos: [i32; 3], state: u32, wood: &str) -> bool {
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        let square = matches!(wood, "spruce" | "jungle" | "dark_oak" | "pale_oak")
+            .then(|| self.sapling_square(pos, state))
+            .flatten();
+        let big = square.is_some();
+        let origin = square.unwrap_or(pos);
+        let bees = matches!(wood, "oak" | "birch" | "cherry") && self.flowers_near(pos);
         let feature = match (wood, big) {
-            ("oak", _) if rand::random::<u8>().is_multiple_of(10) => "fancy_oak",
-            ("oak", _) => "oak",
-            ("spruce", true) if rand::random::<bool>() => "mega_spruce",
+            ("oak", _) => match (rng.gen_range(0..10) == 0, bees) {
+                (true, true) => "fancy_oak_bees_005",
+                (true, false) => "fancy_oak",
+                (false, true) => "oak_bees_005",
+                (false, false) => "oak",
+            },
+            ("spruce", true) if rng.r#gen() => "mega_spruce",
             ("spruce", true) => "mega_pine",
             ("spruce", false) => "spruce",
             ("jungle", true) => "mega_jungle_tree",
-            ("jungle", false) => "jungle_tree",
+            ("jungle", false) => "jungle_tree_no_vine",
             ("acacia", _) => "acacia",
+            ("azalea", _) => "azalea_tree",
+            ("birch", _) if bees => "birch_bees_005",
             ("birch", _) => "birch",
-            ("dark_oak", _) => "dark_oak",
+            ("dark_oak", true) => "dark_oak",
+            ("cherry", _) if bees => "cherry_bees_005",
             ("cherry", _) => "cherry",
-            ("pale_oak", _) => "pale_oak_bonemeal",
-            ("mangrove", _) if rand::random::<u8>() % 100 < 15 => "tall_mangrove",
+            ("pale_oak", true) => "pale_oak_bonemeal",
+            ("mangrove", _) if rng.gen_range(0..100) < 85 => "tall_mangrove",
             ("mangrove", _) => "mangrove",
-            ("poplar", _) => {
-                ["red_poplar", "orange_poplar", "yellow_poplar"][rand::random::<usize>() % 3]
-            }
+            ("poplar", _) => ["red_poplar", "orange_poplar", "yellow_poplar"][rng.gen_range(0..3)],
             _ => return false,
         };
-        struct LiveLevel<'a> {
-            plan: &'a PlayPlan,
-            writes: FastMap<[i32; 3], u32>,
-        }
-        impl chunkwake_worldgen::feature::Level for LiveLevel<'_> {
-            fn min_y(&self) -> i32 {
-                self.plan.min_y()
-            }
-            fn height(&self) -> i32 {
-                self.plan.template().height() as i32
-            }
-            fn get(&self, x: i32, y: i32, z: i32) -> u32 {
-                let pos = [x, y, z];
-                self.writes
-                    .get(&pos)
-                    .copied()
-                    .or_else(|| self.plan.block(pos))
-                    .unwrap_or(AIR)
-            }
-            fn set(&mut self, x: i32, y: i32, z: i32, state: u32) {
-                self.writes.insert([x, y, z], state);
-            }
-            fn can_write(&self, x: i32, z: i32) -> bool {
-                self.plan.block([x, self.plan.min_y(), z]).is_some()
-            }
-            fn surface(&self, kind: chunkwake_worldgen::feature::Heightmap, x: i32, z: i32) -> i32 {
-                for y in (self.min_y()..self.min_y() + self.height()).rev() {
-                    let state = self.get(x, y, z);
-                    if self.plan.state_name(state).ends_with(":air") {
-                        continue;
-                    }
-                    if matches!(
-                        kind,
-                        chunkwake_worldgen::feature::Heightmap::MotionBlockingNoLeaves
-                    ) && self.plan.state_name(state).ends_with("_leaves")
-                    {
-                        continue;
-                    }
-                    return y + 1;
-                }
-                self.min_y()
-            }
-            fn sea_level(&self) -> i32 {
-                self.plan.login.spawn.sea_level
-            }
-            fn biome(&self, x: i32, y: i32, z: i32) -> u32 {
-                let cx = x.div_euclid(16);
-                let cz = z.div_euclid(16);
-                let world = self.plan.dim_state().edited.read().unwrap();
-                let column = world
-                    .get(&(cx, cz))
-                    .map(|(column, _)| column)
-                    .unwrap_or(self.plan.template());
-                let ry = (y - self.plan.min_y()).clamp(0, column.height() as i32 - 1) as usize;
-                column.sections[ry / 16].biome_at(
-                    x.rem_euclid(16) as usize / 4,
-                    ry % 16 / 4,
-                    z.rem_euclid(16) as usize / 4,
-                )
-            }
-        }
-        let mut level = LiveLevel {
-            plan: self,
-            writes: FastMap::default(),
-        };
-        for dx in 0..if big { 2 } else { 1 } {
-            for dz in 0..if big { 2 } else { 1 } {
+        let mut level = bonemeal::Growth::new(self);
+        // Саженец уходит раньше дерева; в воде на его месте остаётся вода.
+        let wet = self.survival.placement.prop(state, "waterlogged") == Some("true");
+        let water = self.survival.block_defaults.get("minecraft:water").copied();
+        let rest = water.filter(|_| wet).unwrap_or(AIR);
+        let side = if big { 2 } else { 1 };
+        for dx in 0..side {
+            for dz in 0..side {
                 level
                     .writes
-                    .insert([origin[0] + dx, origin[1], origin[2] + dz], AIR);
+                    .insert([origin[0] + dx, origin[1], origin[2] + dz], rest);
             }
         }
-        let grown = self
-            .trees
-            .place(feature, &mut level, origin, rand::random());
+        let grown = self.trees.place(feature, &mut level, origin, rng.r#gen());
         if !grown || level.writes.keys().any(|&at| self.block(at).is_none()) {
             return false;
         }
         if !self.structure_grow_event(origin, feature, &level.writes) {
             return false;
         }
-        for (at, state) in level.writes {
-            self.set_block(at, state);
-        }
+        self.write_growth(level);
         true
     }
 
@@ -1040,7 +971,8 @@ impl PlayPlan {
             }
             return;
         }
-        let decision = self.with_world(|w| self.soil_decision(w, pos));
+        let darken = self.sky_dimming();
+        let decision = self.with_world(|w| self.soil_decision(w, pos, darken));
         self.apply_soil(pos, state, decision);
     }
 
@@ -1048,7 +980,7 @@ impl PlayPlan {
     /// записи. Четыре попытки распространения в ванили пишут сразу, но запись
     /// дёрна поверх земли не меняет ни свет, ни покров других попыток (оба
     /// блока непрозрачны), поэтому итог тот же.
-    pub(super) fn soil_decision(&self, w: &WorldView<'_>, pos: [i32; 3]) -> Soil {
+    pub(super) fn soil_decision(&self, w: &WorldView<'_>, pos: [i32; 3], darken: i32) -> Soil {
         use rand::Rng;
         let dirt = self.survival.block_defaults.get("minecraft:dirt").copied();
         let cells = self.mob_cells();
@@ -1062,7 +994,11 @@ impl PlayPlan {
         if suitable(pos).is_none() {
             return Soil::Dirt;
         }
-        if w.max_light_at([pos[0], pos[1] + 1, pos[2]]) < 9 || dirt.is_none() {
+        // `getMaxLocalRawBrightness`: ночью и в грозу дёрн не расползается.
+        let above = [pos[0], pos[1] + 1, pos[2]];
+        let sky = i32::from(w.sky_light_at(above).unwrap_or(0)) - darken;
+        let lit = sky.max(i32::from(w.block_light_at(above).unwrap_or(0)));
+        if lit < 9 || dirt.is_none() {
             return Soil::Keep;
         }
         let mut rng = rand::thread_rng();
@@ -1157,6 +1093,7 @@ impl PlayPlan {
         }
         let name = self.state_name(state);
         let kelp = name == "minecraft:kelp";
+        let vines = name == "minecraft:cave_vines";
         if (kelp && rand::random::<u32>() % 100 >= 14)
             || (!kelp && !rand::random::<u32>().is_multiple_of(10))
         {
@@ -1182,8 +1119,12 @@ impl PlayPlan {
             return;
         };
         let next_age = (age + 1).to_string();
-        let tip = pl.with_prop(tip, "age", &next_age).unwrap_or(tip);
-        let stem = if name == "minecraft:cave_vines" {
+        let mut tip = pl.with_prop(tip, "age", &next_age).unwrap_or(tip);
+        // `CaveVinesBlock.getGrowIntoState`: ягоды бывают только у новой верхушки.
+        if vines && rand::random::<f32>() < 0.11 {
+            tip = pl.with_prop(tip, "berries", "true").unwrap_or(tip);
+        }
+        let stem = if vines {
             pl.with_prop(
                 stem,
                 "berries",
@@ -1198,65 +1139,51 @@ impl PlayPlan {
         }
     }
 
+    /// `BambooStalkBlock.randomTick` и `BambooSaplingBlock.randomTick`.
     pub(super) fn tick_bamboo(&self, pos: [i32; 3], state: u32) {
-        let pl = &self.survival.placement;
-        if pl.prop(state, "stage") == Some("1") {
-            return;
-        }
         let above = [pos[0], pos[1] + 1, pos[2]];
-        if !self
-            .block(above)
-            .is_some_and(|s| self.state_name(s) == "minecraft:air")
-            || self.with_world(|w| w.max_light_at(above)) < 9
+        if self.survival.placement.prop(state, "stage") == Some("1")
             || !rand::random::<u32>().is_multiple_of(3)
+            || !self.vine_is_air(above)
+            || self.with_world(|w| w.max_light_at(above)) < 9
         {
             return;
         }
-        let mut height = 1;
-        while height < 16
-            && self
-                .block([pos[0], pos[1] - height, pos[2]])
-                .is_some_and(|s| {
-                    matches!(
-                        self.state_name(s),
-                        "minecraft:bamboo" | "minecraft:bamboo_sapling"
-                    )
-                })
-        {
-            height += 1;
+        let mut g = bonemeal::Growth::new(self);
+        if self.state_name(state) == "minecraft:bamboo_sapling" {
+            if self.sprout_bamboo(&mut g, pos).is_none() {
+                return;
+            }
+        } else {
+            let height = 1
+                + (1..=16)
+                    .take_while(|n| {
+                        self.block([pos[0], pos[1] - n, pos[2]])
+                            .is_some_and(|s| self.state_name(s) == "minecraft:bamboo")
+                    })
+                    .count() as i32;
+            if height >= 16 {
+                return;
+            }
+            self.grow_bamboo(&mut g, pos, height);
         }
-        if height >= 16 {
-            return;
-        }
-        let Some(&base) = self.survival.block_defaults.get("minecraft:bamboo") else {
+        let Some(&top) = g.writes.get(&above) else {
             return;
         };
-        let mut top = pl
-            .with_prop(base, "leaves", if height >= 2 { "large" } else { "small" })
-            .unwrap_or(base);
-        top = pl
-            .with_prop(top, "age", if height >= 11 { "1" } else { "0" })
-            .unwrap_or(top);
-        top = pl
-            .with_prop(top, "stage", if height == 15 { "1" } else { "0" })
-            .unwrap_or(top);
         let Some(top) = self.state_event(Event::BlockSpread, above, top, || world_events::xyz(pos))
         else {
             return;
         };
-        if self.state_name(state) == "minecraft:bamboo_sapling" {
-            self.set_block(pos, pl.with_prop(base, "leaves", "none").unwrap_or(base));
-        } else {
-            let old_leaves = if height >= 2 { "small" } else { "none" };
-            if let Some(old) = pl.with_prop(state, "leaves", old_leaves) {
-                self.set_block(pos, old);
-            }
-        }
-        self.set_block(above, top);
+        g.writes.insert(above, top);
+        self.write_growth(g);
     }
 
+    /// `MushroomBlock.randomTick`: гриб бредёт четыре шага и садится там,
+    /// куда дошёл.
     pub(super) fn tick_mushroom(&self, pos: [i32; 3], state: u32) {
-        if !rand::random::<u32>().is_multiple_of(25) {
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        if rng.gen_range(0..25) != 0 {
             return;
         }
         let name = self.state_name(state);
@@ -1274,38 +1201,40 @@ impl PlayPlan {
                 }
             }
         }
+        let fits = |at: [i32; 3]| {
+            let below = [at[0], at[1] - 1, at[2]];
+            self.vine_is_air(at)
+                && self.block(below).is_some_and(|s| {
+                    let soil = self.state_name(s);
+                    self.survival
+                        .block_tags
+                        .get("minecraft:overrides_mushroom_light_requirement")
+                        .is_some_and(|t| t.contains(soil))
+                        || self.with_world(|w| w.max_light_at(at)) < 13
+                            && self.light.dampening(s) >= 15
+                })
+        };
+        let mut from = pos;
+        let mut step = |from: [i32; 3]| {
+            [
+                from[0] + rng.gen_range(-1..=1),
+                from[1] + rng.gen_range(0..2) - rng.gen_range(0..2),
+                from[2] + rng.gen_range(-1..=1),
+            ]
+        };
+        let mut target = step(from);
         for _ in 0..4 {
-            let target = [
-                pos[0] + rand::random::<i32>().rem_euclid(3) - 1,
-                pos[1] + rand::random::<i32>().rem_euclid(3) - 1,
-                pos[2] + rand::random::<i32>().rem_euclid(3) - 1,
-            ];
-            if !self
-                .block(target)
-                .is_some_and(|s| self.state_name(s) == "minecraft:air")
-            {
-                continue;
+            if fits(target) {
+                from = target;
             }
-            let below = [target[0], target[1] - 1, target[2]];
-            let Some(support) = self.block(below) else {
-                continue;
-            };
-            let substrate = self.state_name(support);
-            let fertile = matches!(
-                substrate,
-                "minecraft:mycelium"
-                    | "minecraft:podzol"
-                    | "minecraft:crimson_nylium"
-                    | "minecraft:warped_nylium"
-            );
-            let light = self.with_world(|w| w.max_light_at(target));
-            if (fertile || light < 13) && self.survival.placement.sturdy(support, 1) {
-                self.spread_block(target, state, pos);
-                return;
-            }
+            target = step(from);
+        }
+        if fits(target) {
+            self.spread_block(target, state, pos);
         }
     }
 
+    /// `CropBlock.getGrowthSpeed` в виде `25 / скорость + 1`.
     pub(super) fn crop_growth_denominator(&self, pos: [i32; 3]) -> u32 {
         let mut fertility = 1.0f32;
         for dx in -1..=1 {
@@ -1334,7 +1263,13 @@ impl PlayPlan {
         };
         let x = same([pos[0] - 1, pos[1], pos[2]]) || same([pos[0] + 1, pos[1], pos[2]]);
         let z = same([pos[0], pos[1], pos[2] - 1]) || same([pos[0], pos[1], pos[2] + 1]);
-        if x && z {
+        // Соседи своего вида по обеим осям или хоть один по диагонали.
+        let diagonal = || {
+            [(-1, -1), (-1, 1), (1, -1), (1, 1)]
+                .iter()
+                .any(|(dx, dz)| same([pos[0] + dx, pos[1], pos[2] + dz]))
+        };
+        if x && z || diagonal() {
             fertility *= 0.5;
         }
         ((25.0 / fertility).floor() as u32).saturating_add(1).max(1)

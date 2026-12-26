@@ -1387,6 +1387,17 @@ impl PlayPlan {
             };
             // `Cow`/`Pig`/`Chicken.getBreedOffspring`: вариант от случайного
             // родителя.
+            // Кролик, аксолотль: вид ребёнка — от родителей или редкий.
+            let breed_genes = matches!(species, Species::Rabbit | Species::Axolotl).then(|| {
+                let mobs = self.sim().mobs.lock().unwrap();
+                let get = |id: i32| {
+                    mobs.get(&id).map(|e| match species {
+                        Species::Rabbit => e.mob.rabbit_variant,
+                        _ => e.mob.axolotl_variant,
+                    })
+                };
+                (get(mother), get(father))
+            });
             let farm_genes = if matches!(species, Species::Cow | Species::Pig | Species::Chicken) {
                 let mobs = self.sim().mobs.lock().unwrap();
                 let get = |id: i32| {
@@ -1474,6 +1485,23 @@ impl PlayPlan {
                         Species::Cow => e.mob.cow_variant = variant,
                         Species::Pig => e.mob.pig_variant = variant,
                         _ => e.mob.chicken_variant = variant,
+                    }
+                }
+                self.refresh_mob_meta(child);
+            }
+            if let Some((Some(m), Some(f))) = breed_genes {
+                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                    let own = if rand::random::<bool>() { m } else { f };
+                    if species == Species::Rabbit {
+                        // `Rabbit.getBreedOffspring`: 1 из 20 — по биому, то есть
+                        // тот, что дал `finalizeSpawn`.
+                        if !rand::random::<u32>().is_multiple_of(20) {
+                            e.mob.rabbit_variant = own;
+                        }
+                    } else {
+                        // `Axolotl.useRareVariant`: 1 из 1200 — синий.
+                        let rare = rand::random::<u32>().is_multiple_of(1200);
+                        e.mob.axolotl_variant = if rare { 4 } else { own };
                     }
                 }
                 self.refresh_mob_meta(child);

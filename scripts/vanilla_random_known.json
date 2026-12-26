@@ -1,0 +1,8 @@
+{
+ "mobs/(happy_ghast|mannequin) ": "такой сущности у нас нет",
+ "mobs/shulker число": "в ванили часть шалкеров успевает уйти в соседний чанк",
+ "Brain\\.memories": "таймеры мозга на диск не пишем: после загрузки они начинаются заново",
+ "active_effects\\[0\\]\\.amplifier": "нулевое усиление ваниль не пишет",
+ "mobs/(villager|wandering_trader) (attributes.follow_range|LeftHanded|LastGossipDecay)": "жителям прибавка и «левша» не выдаются: на них это не влияет",
+ "mobs/wandering_trader (Offers|equipment)": "сделки ваниль бросает при первом обращении, зелье пьёт другой тик"
+}

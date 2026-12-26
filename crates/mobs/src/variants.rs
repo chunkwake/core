@@ -136,6 +136,131 @@ pub fn frog_variant_for_biome(cold: bool, warm: bool) -> u8 {
     }
 }
 
+/// Модификатор `Mob.RANDOM_SPAWN_BONUS_ID`.
+pub const SPAWN_BONUS: &str = "minecraft:random_spawn_bonus";
+
+/// `Rabbit.Variant.EVIL`.
+pub const RABBIT_EVIL: u8 = 99;
+
+/// `Rabbit.getRandomRabbitVariant`: `roll` — `nextInt(100)`.
+pub fn rabbit_variant_for_spawn(roll: u32, white: bool, gold: bool) -> u8 {
+    match (white, gold) {
+        (true, _) if roll < 80 => 1,
+        (true, _) => 3,
+        (_, true) => 4,
+        _ if roll < 50 => 0,
+        _ if roll < 90 => 5,
+        _ => 2,
+    }
+}
+
+/// `Rabbit.Variant.byId`: неизвестный номер — коричневый.
+pub fn rabbit_variant_from_id(id: i32) -> u8 {
+    match id {
+        0..=5 | 99 => id as u8,
+        _ => 0,
+    }
+}
+
+/// `Salmon.Variant`: малый, средний, крупный.
+pub const SALMON_SMALL: u8 = 0;
+pub const SALMON_MEDIUM: u8 = 1;
+pub const SALMON_LARGE: u8 = 2;
+
+pub fn salmon_size_name(size: u8) -> &'static str {
+    match size {
+        SALMON_SMALL => "small",
+        SALMON_LARGE => "large",
+        _ => "medium",
+    }
+}
+
+pub fn salmon_size_from_name(name: &str) -> u8 {
+    match name {
+        "small" => SALMON_SMALL,
+        "large" => SALMON_LARGE,
+        _ => SALMON_MEDIUM,
+    }
+}
+
+/// `Salmon.Variant.boundingBoxScale`.
+pub(super) fn salmon_scale(size: u8) -> f64 {
+    [0.5, 1.0, 1.5][usize::from(size.min(SALMON_LARGE))]
+}
+
+/// `Salmon.finalizeSpawn`: веса 30, 50 и 15; `roll` — `nextInt(95)`.
+pub fn salmon_size_for_spawn(roll: u32) -> u8 {
+    match roll {
+        0..30 => SALMON_SMALL,
+        30..80 => SALMON_MEDIUM,
+        _ => SALMON_LARGE,
+    }
+}
+
+/// `TropicalFish.COMMON_VARIANTS`: узор, цвет тела, цвет узора.
+const TROPICAL_COMMON: [(u8, u8, u8); 23] = [
+    (0, 0, 0),
+    (7, 1, 7),
+    (6, 7, 7),
+    (6, 7, 11),
+    (11, 0, 7),
+    (1, 11, 7),
+    (0, 1, 0),
+    (5, 6, 3),
+    (9, 10, 4),
+    (11, 0, 14),
+    (5, 0, 4),
+    (8, 0, 7),
+    (11, 0, 1),
+    (3, 9, 6),
+    (4, 5, 3),
+    (10, 14, 0),
+    (2, 7, 14),
+    (9, 14, 0),
+    (6, 0, 4),
+    (0, 14, 0),
+    (1, 7, 0),
+    (3, 9, 4),
+    (6, 4, 4),
+];
+
+/// `TropicalFish.finalizeSpawn`: 90 % — обычная расцветка (вся стая такая
+/// же), иначе случайные узор и цвета. Второе значение — «обычная».
+pub fn tropical_for_spawn(chance: f32, roll: u32) -> (i32, bool) {
+    if chance < 0.9 {
+        let (p, a, b) = TROPICAL_COMMON[roll as usize % TROPICAL_COMMON.len()];
+        return (tropical_variant(p, a, b), true);
+    }
+    let (p, a, b) = (roll % 12, (roll >> 8) & 15, (roll >> 16) & 15);
+    (tropical_variant(p as u8, a as u8, b as u8), false)
+}
+
+/// Расцветка из `COMMON_VARIANTS`.
+pub fn tropical_is_common(variant: i32) -> bool {
+    TROPICAL_COMMON
+        .iter()
+        .any(|&(p, a, b)| tropical_variant(p, a, b) == variant)
+}
+
+/// Доля детёнышей у члена группы естественного спавна (`member` — номер с
+/// нуля): `AgeableMobGroupData.babySpawnChance`, первый всегда взрослый.
+/// Лиса и аксолотль: с третьего — все детёныши.
+pub fn group_baby_chance(species: Species, member: u32) -> f32 {
+    if member == 0 || !species.is_ageable() {
+        return 0.0;
+    }
+    match species {
+        Species::Rabbit | Species::Ocelot | Species::PolarBear => 1.0,
+        Species::Fox | Species::Axolotl => f32::from(u8::from(member >= 2)),
+        Species::Wolf | Species::Parrot | Species::TraderLlama | Species::SulfurCube => 0.0,
+        Species::Donkey | Species::Mule | Species::SkeletonHorse | Species::Llama => 0.2,
+        Species::Panda => 0.2,
+        Species::Strider => 0.5,
+        Species::Dolphin => 0.1,
+        _ => 0.05,
+    }
+}
+
 /// `CatVariant` (реестр `minecraft:cat_variant`, алфавитные сетевые ID).
 pub const CAT_VARIANT_ALL_BLACK: u8 = 0;
 

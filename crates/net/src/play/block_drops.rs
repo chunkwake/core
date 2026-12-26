@@ -172,9 +172,57 @@ impl PlayPlan {
         ))
     }
 
+    /// Предмет входит в тег (`minecraft:…`, без `#`).
+    pub(crate) fn item_tagged(&self, item: i32, tag: &str) -> bool {
+        self.survival
+            .item_tags
+            .get(tag)
+            .is_some_and(|t| t.contains(self.item_name(item)))
+    }
+
+    /// Стопки одной записи добычи: больше предела — несколько
+    /// (`LootTable.createStackSplitter`), карта сокровищ — готовая.
+    pub(crate) fn drop_stacks(
+        &self,
+        drop: &crate::loot::LootDrop,
+        origin: Option<[i32; 3]>,
+    ) -> Vec<Stack> {
+        let Some(item) = self.item_id(&drop.name) else {
+            return Vec::new();
+        };
+        let Some(map) = self.loot_extra(drop, origin) else {
+            return Vec::new();
+        };
+        let extra = commands::loot_cmd::combine_extra(drop.extra, map);
+        let limit = self.max_stack(item).max(1);
+        let mut left = drop.count;
+        let mut out = Vec::new();
+        while left > 0 {
+            let mut stack = Stack::new(item, left.min(limit));
+            stack.damage = drop.damage;
+            stack.extra = extra;
+            left -= stack.count;
+            out.push(stack);
+        }
+        out
+    }
+
     /// Дроп блока `state`, сломанного предметом `held`, по таблице лута.
     /// `be` — NBT блок-сущности до удаления: `copy_components` читает имя.
     pub(super) fn block_loot(&self, state: u32, held: Slot, be: Option<&Compound>) -> Vec<Stack> {
+        self.block_loot_at(state, held, be, None, false)
+    }
+
+    /// [`Self::block_loot`] с местом для `location_check`. `paired` — вторая
+    /// половина высокого растения стояла до слома, хотя мир её уже снял.
+    pub(super) fn block_loot_at(
+        &self,
+        state: u32,
+        held: Slot,
+        be: Option<&Compound>,
+        at: Option<[i32; 3]>,
+        paired: bool,
+    ) -> Vec<Stack> {
         if !self.vars.flag("block_drops") {
             return Vec::new();
         }
@@ -215,6 +263,10 @@ impl PlayPlan {
             entity: None,
             killed_by_player: true,
             smelt: &|_| None,
+            tagged: &|tag| held.is_some_and(|s| self.item_tagged(s.item, tag)),
+            location: &|c| {
+                paired || at.is_some_and(|at| commands::loot_eval::location_holds(self, at, c))
+            },
         };
         let tables = std::sync::Arc::clone(&self.survival.loot);
         crate::loot::roll_with(
@@ -235,14 +287,7 @@ impl PlayPlan {
             },
         )
         .into_iter()
-        .filter_map(|drop| {
-            let item = self.item_id(&drop.name)?;
-            let map = self.loot_extra(&drop, None)?;
-            let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-            stack.damage = drop.damage;
-            stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
-            Some(stack)
-        })
+        .flat_map(|drop| self.drop_stacks(&drop, None))
         .collect()
     }
 
@@ -338,6 +383,8 @@ impl PlayPlan {
             entity: None,
             killed_by_player: false,
             smelt: &|_| None,
+            tagged: &|_| false,
+            location: &|c| pos.is_some_and(|at| commands::loot_eval::location_holds(self, at, c)),
         };
         let state = pos.and_then(|p| self.block(p));
         let drops = if seed != 0 {
@@ -349,16 +396,9 @@ impl PlayPlan {
         };
         let mut loot = Vec::new();
         for drop in drops {
-            let Some(item) = self.item_id(&drop.name) else {
-                continue;
-            };
-            let Some(map) = self.loot_extra(&drop, pos) else {
-                continue;
-            };
-            let mut stack = Stack::new(item, drop.count);
-            stack.damage = drop.damage;
-            stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
-            loot.push(stack);
+            for stack in self.drop_stacks(&drop, pos) {
+                loot.push(stack);
+            }
         }
         loot
     }

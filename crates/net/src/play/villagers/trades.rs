@@ -291,9 +291,8 @@ impl PlayPlan {
             .unwrap_or(0)
     }
 
-    /// Сделки для профессии: у нас детально описаны только фермер и
-    /// странствующий торговец, остальные получают фермерский набор.
-    /// Все сделки уровней `1..=level` (`Villager.updateTrades`).
+    /// `Villager.updateTrades`: сделки одного уровня `level`. Прежние жители
+    /// набирают по пути, а вызванному сразу пятым достаётся только пятый.
     pub(super) fn offers_for(
         &self,
         profession: &str,
@@ -307,7 +306,7 @@ impl PlayPlan {
         if profession == "minecraft:wandering_trader" {
             return self.wandering_offers(kind, origin);
         }
-        self.offers_for_levels(profession, 1, level.max(1), kind, origin)
+        self.offers_for_level(profession, level.max(1), kind, origin)
     }
 
     /// Сделки для диапазона уровней (при повышении уровня добавляются
@@ -980,6 +979,6 @@ pub(super) fn mix_dyes(existing: Option<i32>, dyes: &[i32]) -> Option<i32> {
 pub(super) fn is_instant_effect(name: &str) -> bool {
     matches!(
         name,
-        "minecraft:instant_health" | "minecraft:instant_damage"
+        "minecraft:instant_health" | "minecraft:instant_damage" | "minecraft:saturation"
     )
 }

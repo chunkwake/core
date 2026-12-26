@@ -2090,6 +2090,14 @@ impl Species {
     }
 
     /// Детёныш хранится флагом `IsBaby`, а не отрицательным `Age`.
+    /// `AbstractSkeleton`.
+    pub fn is_skeleton_like(self) -> bool {
+        matches!(
+            self,
+            Self::Skeleton | Self::Stray | Self::Bogged | Self::Parched | Self::WitherSkeleton
+        )
+    }
+
     pub fn has_baby_flag(self) -> bool {
         self.is_zombie_like() || matches!(self, Self::Piglin | Self::Zoglin)
     }

@@ -28,6 +28,10 @@ pub struct Ctx<'a> {
     pub killed_by_player: bool,
     /// Результат переплавки предмета (`furnace_smelt`).
     pub smelt: &'a dyn Fn(&str) -> Option<String>,
+    /// Предмет в руке входит в тег (`minecraft:cluster_max_harvestables`).
+    pub tagged: &'a dyn Fn(&str) -> bool,
+    /// `location_check`: место добычи против условия; без места — `false`.
+    pub location: &'a dyn Fn(&Value) -> bool,
 }
 
 /// Свойство сущности по ключу.
@@ -92,17 +96,27 @@ fn roll_table(
     depth: u8,
     item: &mut dyn FnMut(&Value, &str, i32, i32, u32) -> (String, i32, i32, u32),
 ) {
-    let Some(table) = loot.table(name) else {
-        return;
-    };
+    if let Some(table) = loot.table(name) {
+        roll_pools(loot, c, table, rng, out, depth, item);
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn roll_pools(
+    loot: &BlockLoot,
+    c: &Ctx,
+    table: &Value,
+    rng: &mut impl Rng,
+    out: &mut Vec<LootDrop>,
+    depth: u8,
+    item: &mut dyn FnMut(&Value, &str, i32, i32, u32) -> (String, i32, i32, u32),
+) {
     let e = Eval { loot, c };
     for pool in list(table.get("pools")) {
         if !e.conditions(pool, rng) {
             continue;
         }
-        let rolls = pool
-            .get("rolls")
-            .map_or(1, |r| e.number(r, rng).round() as i32);
+        let rolls = pool.get("rolls").map_or(1, |r| e.int(r, rng));
         for _ in 0..rolls {
             // Все подходящие записи, затем одна по весу.
             let mut chosen = Vec::new();
@@ -120,46 +134,46 @@ fn roll_table(
             }) else {
                 continue;
             };
-            // Вложенная таблица (шерсть овцы по цвету).
+            // Вложенная таблица — именем (шерсть овцы по цвету) или прямо в
+            // записи. Функции записи, пула и таблицы касаются и её стопок.
+            let mut drops = Vec::new();
             if kind(leaf) == "minecraft:loot_table" {
-                if let Some(sub) = leaf.get("value").and_then(Value::as_str)
-                    && depth < 4
-                {
-                    roll_table(loot, c, sub, rng, out, depth + 1, item);
+                match leaf.get("value") {
+                    _ if depth >= 4 => {}
+                    Some(Value::String(sub)) => {
+                        roll_table(loot, c, sub, rng, &mut drops, depth + 1, item);
+                    }
+                    Some(sub) => roll_pools(loot, c, sub, rng, &mut drops, depth + 1, item),
+                    None => {}
                 }
-                continue;
-            }
-            let Some(name) = leaf.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            let mut name = name.to_owned();
-            let mut count = 1;
-            let mut damage = 0;
-            let mut extra = 0;
-            let mut exploration = None;
-            for f in list(leaf.get("modifier"))
-                .chain(list(pool.get("modifier")))
-                .chain(list(table.get("modifier")))
-            {
-                (count, damage, extra) = e.function(
-                    f,
-                    count,
-                    &mut name,
-                    &mut exploration,
-                    damage,
-                    extra,
-                    rng,
-                    item,
-                );
-            }
-            if count > 0 {
-                out.push(LootDrop {
-                    name,
-                    count,
-                    damage,
-                    extra,
-                    exploration,
+            } else if let Some(name) = leaf.get("name").and_then(Value::as_str) {
+                drops.push(LootDrop {
+                    name: name.to_owned(),
+                    count: 1,
+                    damage: 0,
+                    extra: 0,
+                    exploration: None,
                 });
+            }
+            for mut drop in drops {
+                for f in list(leaf.get("modifier"))
+                    .chain(list(pool.get("modifier")))
+                    .chain(list(table.get("modifier")))
+                {
+                    (drop.count, drop.damage, drop.extra) = e.function(
+                        f,
+                        drop.count,
+                        &mut drop.name,
+                        &mut drop.exploration,
+                        drop.damage,
+                        drop.extra,
+                        rng,
+                        item,
+                    );
+                }
+                if drop.count > 0 {
+                    out.push(drop);
+                }
             }
         }
     }
@@ -197,7 +211,8 @@ impl Eval<'_> {
         }
         let children = || list(e.get("children"));
         match kind(e) {
-            "minecraft:item" | "minecraft:loot_table" => out.push(e),
+            // Пустая запись занимает свой вес: выпала — в броске ничего нет.
+            "minecraft:item" | "minecraft:loot_table" | "minecraft:empty" => out.push(e),
             "minecraft:alternatives" => {
                 for ch in children() {
                     if self.expand(ch, rng, out) {
@@ -217,7 +232,6 @@ impl Eval<'_> {
                     }
                 }
             }
-            "minecraft:empty" => {}
             _ => return false,
         }
         true
@@ -302,6 +316,7 @@ impl Eval<'_> {
             }
             "minecraft:match_tool" => self.tool_matches(c.get("predicate")),
             "minecraft:killed_by_player" => self.c.killed_by_player,
+            "minecraft:location_check" => (self.c.location)(c),
             "minecraft:entity_properties" => {
                 let Some(p) = c.get("predicate").and_then(Value::as_object) else {
                     return false;
@@ -365,14 +380,17 @@ impl Eval<'_> {
         }
     }
 
-    /// Предикат предмета: `items` (без тегов) и чары с минимальным уровнем.
+    /// Предикат предмета: `items` (имена и `#теги`) и чары с минимальным уровнем.
     fn tool_matches(&self, p: Option<&Value>) -> bool {
         let Some(p) = p else {
             return true;
         };
         if let Some(items) = p.get("items") {
-            let names: Vec<&str> = list(Some(items)).filter_map(Value::as_str).collect();
-            if !self.c.tool.is_some_and(|t| names.contains(&t)) {
+            let mut names = list(Some(items)).filter_map(Value::as_str);
+            if !names.any(|n| match n.strip_prefix('#') {
+                Some(tag) => (self.c.tagged)(tag),
+                None => self.c.tool == Some(n),
+            }) {
                 return false;
             }
         }
@@ -396,6 +414,17 @@ impl Eval<'_> {
             "#minecraft:smelts_loot" => (self.c.level)("minecraft:fire_aspect"),
             n => (self.c.level)(n),
         })
+    }
+
+    /// `ContextIntProvider.getInt`: `uniform` равномерен по целым с обоими
+    /// краями, остальное округляется.
+    fn int(&self, v: &Value, rng: &mut impl Rng) -> i32 {
+        if kind(v) == "minecraft:uniform" {
+            let lo = v.get("min").map_or(0, |x| self.int(x, rng));
+            let hi = v.get("max").map_or(0, |x| self.int(x, rng));
+            return rng.gen_range(lo..=hi.max(lo));
+        }
+        self.number(v, rng).round() as i32
     }
 
     /// Число: константа, `uniform`, `binomial`, `constant`.
@@ -455,16 +484,7 @@ impl Eval<'_> {
                 }
             }
             "minecraft:set_count" => {
-                // Целые из `uniform` — как `IntRange`: равномерно по целым.
-                let n = match f.get("count") {
-                    Some(v) if kind(v) == "minecraft:uniform" => {
-                        let lo = v.get("min").map_or(0.0, |x| self.number(x, rng)).floor() as i32;
-                        let hi = v.get("max").map_or(0.0, |x| self.number(x, rng)).floor() as i32;
-                        rng.gen_range(lo..=hi.max(lo))
-                    }
-                    Some(v) => self.number(v, rng).floor() as i32,
-                    None => 1,
-                };
+                let n = f.get("count").map_or(1, |v| self.int(v, rng));
                 if f.get("add").and_then(Value::as_bool) == Some(true) {
                     count + n
                 } else {
@@ -509,6 +529,8 @@ impl Eval<'_> {
                 }
                 n
             }
+            // Взрыв считает шанс дропа у вызывающего.
+            "minecraft:explosion_decay" => count,
             // `ExplorationMapFunction`: карту и значок делает вызывающий
             // (`loot_extra`), здесь только параметры поиска.
             "minecraft:exploration_map" => {
@@ -536,17 +558,10 @@ impl Eval<'_> {
                 count
             }
             "minecraft:set_ominous_bottle_amplifier" => {
-                let level = match f.get("amplifier") {
-                    Some(v) if kind(v) == "minecraft:uniform" => {
-                        let lo = v.get("min").map_or(0.0, |x| self.number(x, rng)) as i32;
-                        let hi = v.get("max").map_or(0.0, |x| self.number(x, rng)) as i32;
-                        rng.gen_range(lo..=hi.max(lo))
-                    }
-                    Some(v) => self.number(v, rng) as i32,
-                    None => 0,
-                };
+                let level = f.get("amplifier").map_or(0, |v| self.int(v, rng));
                 let mut own = (*chunkwake_protocol::components::get(extra)).clone();
-                own.ominous_amplifier = Some(level.clamp(0, 4));
+                // Ноль — значение предмета по умолчанию, его не пишут.
+                own.ominous_amplifier = Some(level.clamp(0, 4)).filter(|&l| l > 0);
                 return (count, damage, chunkwake_protocol::components::intern(own));
             }
             _ => {
@@ -614,6 +629,8 @@ mod tests {
                 entity: None,
                 killed_by_player: true,
                 smelt: &|_| None,
+                tagged: &|_| false,
+                location: &|_| false,
             },
             rng,
         )
@@ -669,6 +686,8 @@ mod tests {
                     entity: Some(&props),
                     killed_by_player: true,
                     smelt: &smelt,
+                    tagged: &|_| false,
+                    location: &|_| false,
                 },
                 &mut rand::rngs::StdRng::seed_from_u64(3),
             )
@@ -710,6 +729,8 @@ mod tests {
                 entity: None,
                 killed_by_player: false,
                 smelt: &|_| None,
+                tagged: &|_| false,
+                location: &|_| false,
             },
             &mut rand::rngs::StdRng::seed_from_u64(1),
         );
@@ -756,6 +777,8 @@ mod tests {
                     entity: Some(&props),
                     killed_by_player: true,
                     smelt: &|_| None,
+                    tagged: &|_| false,
+                    location: &|_| false,
                 },
                 rng,
             )
@@ -827,6 +850,8 @@ mod tests {
             entity: None,
             killed_by_player: false,
             smelt: &smelt,
+            tagged: &|_| false,
+            location: &|_| false,
         };
         let plain = roll(&l, &ctx, &mut rand::rngs::StdRng::seed_from_u64(1));
         assert_eq!(plain[0].name, "minecraft:stick");
@@ -879,6 +904,8 @@ mod tests {
                     entity: Some(&props),
                     killed_by_player: true,
                     smelt: &|_| None,
+                    tagged: &|_| false,
+                    location: &|_| false,
                 },
                 &mut rng,
             )
@@ -890,9 +917,99 @@ mod tests {
                 let drops = run(true, false);
                 chunkwake_protocol::components::get(drops[0].extra)
                     .ominous_amplifier
-                    .unwrap()
+                    .unwrap_or(0)
             })
             .collect();
         assert_eq!(levels.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+    }
+
+    /// Стопки таблицы, заданной JSON; в руке — алмазная кирка из тега.
+    fn run(table: Value, rng: &mut impl Rng) -> Vec<(String, i32)> {
+        let mut l = BlockLoot::default();
+        l.tables.insert("minecraft:test".into(), table);
+        l.tables.insert(
+            "minecraft:inner".into(),
+            json!({"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:stick"}]}]}),
+        );
+        let c = Ctx {
+            prop: &|_| None,
+            table: "minecraft:test",
+            block: "",
+            tool: Some("minecraft:diamond_pickaxe"),
+            level: &|_| 0,
+            entity: None,
+            killed_by_player: false,
+            smelt: &|_| None,
+            tagged: &|tag| tag == "minecraft:cluster_max_harvestables",
+            location: &|c| c.get("offsetY").and_then(Value::as_i64) == Some(1),
+        };
+        roll(&l, &c, rng)
+            .into_iter()
+            .map(|d| (d.name, d.count))
+            .collect()
+    }
+
+    /// `EmptyLootItem` занимает свой вес: шаблон из четырёх бросков один.
+    #[test]
+    fn an_empty_entry_keeps_its_weight() {
+        let table = json!({"pools": [{"rolls": 1, "entries": [
+            {"type": "minecraft:empty", "weight": 3},
+            {"type": "minecraft:item", "name": "minecraft:stick"}]}]});
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let hits = (0..4000)
+            .filter(|_| !run(table.clone(), &mut rng).is_empty())
+            .count();
+        assert!((880..1120).contains(&hits), "{hits}");
+    }
+
+    /// `ContextIntProvider`: края `uniform` так же часты, как середина.
+    #[test]
+    fn uniform_rolls_are_even_over_integers() {
+        let table = json!({"pools": [{"rolls": {"type": "minecraft:uniform", "min": 1, "max": 3},
+            "entries": [{"type": "minecraft:item", "name": "minecraft:stick"}]}]});
+        let mut rng = rand::rngs::StdRng::seed_from_u64(2);
+        let mut seen = [0; 5];
+        for _ in 0..3000 {
+            seen[run(table.clone(), &mut rng).len()] += 1;
+        }
+        assert_eq!((seen[0], seen[4]), (0, 0));
+        assert!(
+            seen[1..4].iter().all(|n| (880..1120).contains(n)),
+            "{seen:?}"
+        );
+    }
+
+    /// Функции записи касаются стопок вложенной таблицы — по имени и по месту.
+    #[test]
+    fn a_nested_table_takes_the_outer_functions() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(3);
+        let set = json!({"type": "minecraft:set_count", "count": 7});
+        let inline = json!({"pools": [{"rolls": 1, "entries": [
+            {"type": "minecraft:item", "name": "minecraft:stick"}]}]});
+        for value in [json!("minecraft:inner"), inline] {
+            let table = json!({"pools": [{"rolls": 1, "entries": [
+                {"type": "minecraft:loot_table", "value": value, "modifier": set}]}]});
+            assert_eq!(run(table, &mut rng), [("minecraft:stick".to_owned(), 7)]);
+        }
+    }
+
+    /// Тег инструмента и `location_check` спрашивают у вызывающего.
+    #[test]
+    fn tool_tags_and_places_come_from_the_caller() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(4);
+        let mut drops = |condition: Value| {
+            let table = json!({"pools": [{"rolls": 1, "condition": condition, "entries": [
+                {"type": "minecraft:item", "name": "minecraft:stick"}]}]});
+            run(table, &mut rng).len()
+        };
+        let tool =
+            |items: &str| json!({"type": "minecraft:match_tool", "predicate": {"items": items}});
+        assert_eq!(drops(tool("#minecraft:cluster_max_harvestables")), 1);
+        assert_eq!(drops(tool("#minecraft:hoes")), 0);
+        assert_eq!(drops(tool("minecraft:diamond_pickaxe")), 1);
+        let place =
+            |dy: i32| json!({"type": "minecraft:location_check", "offsetY": dy, "predicate": {}});
+        assert_eq!(drops(place(1)), 1);
+        assert_eq!(drops(place(-1)), 0);
     }
 }

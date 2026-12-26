@@ -26,9 +26,16 @@ impl PlayPlan {
     pub(in crate::play) fn blow_by<'a>(&self, by: Option<u128>) -> Blow<'a> {
         let by = by.map(Uuid::from_u128);
         let player = by.filter(|u| self.live.lock().unwrap().contains_key(u));
+        // Вид нужен заражению: `Villager.die` смотрит на самого убийцу.
+        let species = |u: Uuid| {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.values()
+                .find(|e| e.mob.uuid == u.as_u128())
+                .map(|e| e.mob.species)
+        };
         Blow {
             player,
-            mob: by.filter(|_| player.is_none()).map(|u| (u, None)),
+            mob: by.filter(|_| player.is_none()).map(|u| (u, species(u))),
             ..Blow::default()
         }
     }

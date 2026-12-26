@@ -134,13 +134,14 @@ fn apply_stack(
                 let fraction = loot_eval::number(scene, field(modifier, "damage")?)
                     .map_err(lift)?
                     .clamp(0.0, 1.0);
-                let current = f64::from(stack.damage) / f64::from(max);
-                let next = if flag(modifier, "add") {
-                    current + fraction
+                // `SetItemDamageFunction`: доля — оставшаяся прочность.
+                let left = if flag(modifier, "add") {
+                    1.0 - f64::from(stack.damage) / f64::from(max)
                 } else {
-                    fraction
+                    0.0
                 };
-                stack.damage = (next.clamp(0.0, 1.0) * f64::from(max)).floor() as i32;
+                let worn = 1.0 - (fraction + left).clamp(0.0, 1.0);
+                stack.damage = (worn * f64::from(max)).floor() as i32;
             }
         }
         "set_name" => {
@@ -706,15 +707,7 @@ fn conditions_pass(
 }
 
 fn number_int(scene: &mut Scene<'_>, value: &Value) -> Result<i32, ModifierError> {
-    let number = loot_eval::number(scene, value).map_err(lift)?;
-    if !number.is_finite() {
-        return Err(ModifierError::Syntax);
-    }
-    let number = number.floor();
-    if number < f64::from(i32::MIN) || number > f64::from(i32::MAX) {
-        return Err(ModifierError::Message("count is out of range".into()));
-    }
-    Ok(number as i32)
+    loot_eval::int(scene, value).map_err(lift)
 }
 
 fn int_bounds(value: &Value) -> Result<(Option<i32>, Option<i32>), ModifierError> {
@@ -1220,9 +1213,17 @@ fn apply_stew(
     modifier: &Value,
     scene: &mut Scene<'_>,
 ) -> Result<(), ModifierError> {
-    let listed = stew_effects(modifier, Some(scene))?;
+    // `SetStewEffectFunction`: один случайный эффект к уже лежащим.
+    let effects = field(modifier, "effects")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    if effects.is_empty() {
+        return Ok(());
+    }
+    let one = &effects[scene.rng.below(effects.len() as i32) as usize];
+    let listed = stew_effects(&serde_json::json!({ "effects": [one] }), Some(scene))?;
     let mut extra = extra_of(*stack);
-    extra.suspicious = listed;
+    extra.suspicious.extend(listed);
     stack.extra = components::intern(extra);
     Ok(())
 }
@@ -1250,7 +1251,16 @@ fn stew_effects(
             .ok_or_else(|| ModifierError::Message(format!("unsupported effect {name}")))?;
         let duration = match effect.get("duration") {
             Some(duration) => match scene.as_mut() {
-                Some(scene) => loot_eval::number(scene, duration).map_err(lift)?.floor() as i32,
+                Some(scene) => {
+                    // Секунды в тики; мгновенный эффект меряют сразу тиками.
+                    let instant = matches!(
+                        name.as_str(),
+                        "minecraft:instant_health"
+                            | "minecraft:instant_damage"
+                            | "minecraft:saturation"
+                    );
+                    number_int(scene, duration)?.saturating_mul(if instant { 1 } else { 20 })
+                }
                 None => {
                     loot_eval::check_number(duration).map_err(lift)?;
                     0
@@ -1374,10 +1384,7 @@ fn apply_fireworks(
     let mut extra = extra_of(*stack);
     let mut fireworks = extra.fireworks.clone().unwrap_or_default();
     if let Some(flight) = modifier.get("flight_duration") {
-        fireworks.flight = loot_eval::number(scene, flight)
-            .map_err(lift)?
-            .floor()
-            .clamp(0.0, 255.0) as i32;
+        fireworks.flight = number_int(scene, flight)?.clamp(0, 255);
     }
     fireworks.explosions = splice_explosions(&fireworks.explosions, modifier, mode, explosions)?;
     extra.fireworks = Some(fireworks);
@@ -2546,6 +2553,8 @@ fn roll_loaded_table(
         entity: None,
         killed_by_player: false,
         smelt: &smelt,
+        tagged: &|_| false,
+        location: &|_| false,
     };
     let mut rng = rand::thread_rng();
     let drops = crate::loot::roll_with(
@@ -3433,7 +3442,8 @@ fn apply_ominous_amplifier(
 ) -> Result<(), ModifierError> {
     let amp = number_int(scene, field(modifier, "amplifier")?)?.clamp(0, 4);
     let mut extra = extra_of(*stack);
-    extra.ominous_amplifier = Some(amp);
+    // Ноль — значение предмета по умолчанию, его не пишут.
+    extra.ominous_amplifier = Some(amp).filter(|&a| a > 0);
     stack.extra = components::intern(extra);
     Ok(())
 }
@@ -3618,7 +3628,7 @@ mod tests {
             json!({"type": "minecraft:set_ominous_bottle_amplifier", "amplifier": 0}),
         )
         .unwrap();
-        assert_eq!(components::get(zero.extra).ominous_amplifier, Some(0));
+        assert_eq!(components::get(zero.extra).ominous_amplifier, None);
         let high = run(
             Some(Stack::new(1, 1)),
             json!({"type": "minecraft:set_ominous_bottle_amplifier", "amplifier": 9}),
@@ -3630,7 +3640,7 @@ mod tests {
             json!({"type": "minecraft:set_ominous_bottle_amplifier", "amplifier": -3}),
         )
         .unwrap();
-        assert_eq!(components::get(low.extra).ominous_amplifier, Some(0));
+        assert_eq!(components::get(low.extra).ominous_amplifier, None);
     }
 
     #[test]

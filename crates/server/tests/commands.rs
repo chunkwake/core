@@ -1344,7 +1344,7 @@ fn execute_slots_and_summon() {
     );
     let placed = run(
         &plan,
-        &format!("loot replace block 30 {y} 30 0 loot minecraft:blocks/stone"),
+        &format!("loot replace block 30 {y} 30 container.0 loot minecraft:blocks/stone"),
     );
     assert!(
         placed.contains("commands.drop.success"),
@@ -2077,7 +2077,7 @@ fn attribute_and_fillbiome() {
     assert!(cow.contains("0.2"), "{cow}");
     let range = run(
         &plan,
-        "attribute @e[type=minecraft:cow,limit=1] minecraft:follow_range get",
+        "attribute @e[type=minecraft:cow,limit=1] minecraft:follow_range base get",
     );
     assert!(range.contains("16"), "{range}");
     assert!(
@@ -3663,7 +3663,7 @@ fn item_modifier_sets_stew_horn_and_banner() {
 
     let stew = run(
         &plan,
-        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_stew_effect",effects:[{type:"minecraft:night_vision",duration:100}]}"#,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_stew_effect",effects:[{type:"minecraft:night_vision",duration:5}]}"#,
     );
     assert!(
         stew.contains("commands.item.entity.modify.success.single"),
@@ -4024,7 +4024,7 @@ fn loot_rolls_block_entity_and_reports_unknown_tables() {
     assert!(inside.contains("stone"), "{inside}");
     let replaced = run(
         &plan,
-        &format!("loot replace block 20 {y} 20 0 loot minecraft:blocks/dirt"),
+        &format!("loot replace block 20 {y} 20 container.0 loot minecraft:blocks/dirt"),
     );
     assert!(replaced.contains("commands.drop.success"), "{replaced}");
     let replaced_items = run(&plan, &format!("data get block 20 {y} 20 Items"));
@@ -5873,7 +5873,8 @@ fn entity_cramming_hurts_a_crowd() {
         let summoned = run(
             &plan,
             &format!(
-                "summon minecraft:cow {} {} {} {{NoAI:1b}}",
+                "summon minecraft:cow {} {} {} {{NoAI:1b,Health:100f,\
+                 attributes:[{{id:\"max_health\",base:100.0}}]}}",
                 spawn[0], spawn[1], spawn[2]
             ),
         );
@@ -5897,7 +5898,7 @@ fn entity_cramming_hurts_a_crowd() {
         .filter_map(|token| token.parse().ok())
         .collect();
     assert!(
-        numbers.iter().any(|value| *value < 10.0),
+        numbers.iter().any(|value| *value < 100.0),
         "{cow} {numbers:?}"
     );
 

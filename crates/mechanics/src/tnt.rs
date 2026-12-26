@@ -28,7 +28,7 @@ impl Primed {
     pub fn new(pos: [f64; 3], angle: f64, fuse: i32) -> Self {
         Self {
             pos,
-            vel: [-angle.sin() * 0.02, 0.2, -angle.cos() * 0.02],
+            vel: [-angle.sin() * 0.02, f64::from(0.2f32), -angle.cos() * 0.02],
             fuse,
             no_gravity: false,
             power: POWER,

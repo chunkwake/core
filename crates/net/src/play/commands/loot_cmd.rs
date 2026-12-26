@@ -44,12 +44,7 @@ const SHEEP_COLORS: [&str; 16] = [
 ];
 
 #[own_unit]
-impl PlayPlan {
-    /// Максимум в стопке для предмета (`item_stack` компонента).
-    pub(crate) fn stack_limit(&self, item: i32) -> i32 {
-        self.max_stack(item).max(1)
-    }
-}
+impl PlayPlan {}
 
 /// `/loot …`: разбор пути и хвоста.
 pub(super) fn loot(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
@@ -146,15 +141,9 @@ fn replace_entity(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_
     let Some(first) = single_slot(slot_token) else {
         return super::item_cmd::unknown_slot(slot_token);
     };
-    let count = match input.peek_word() {
-        Some(word) if word.parse::<i64>().is_ok() => {
-            input.word();
-            match word.parse::<i32>() {
-                Ok(count) if count >= 0 => Some(count),
-                _ => return int_error(word, 0, i32::MAX),
-            }
-        }
-        _ => None,
+    let count = match read_slot_count(input) {
+        Ok(count) => count,
+        Err(outcome) => return outcome,
     };
     let rolled = match read_source(ctx, source, input, USAGE) {
         Ok(rolled) => rolled,
@@ -173,6 +162,20 @@ fn replace_entity(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_
         }
     }
     dropped(ctx, &tracked, rolled.table.as_deref())
+}
+
+/// Необязательное число слотов перед источником добычи.
+fn read_slot_count(input: &mut args::Input<'_>) -> Result<Option<i32>, Outcome> {
+    match input.peek_word() {
+        Some(word) if word.parse::<i64>().is_ok() => {
+            input.word();
+            match word.parse::<i32>() {
+                Ok(count) if count >= 0 => Ok(Some(count)),
+                _ => Err(int_error(word, 0, i32::MAX)),
+            }
+        }
+        _ => Ok(None),
+    }
 }
 
 fn int_error(token: &str, min: i32, max: i32) -> Outcome {
@@ -224,18 +227,15 @@ fn replace_block(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>
     let Some(pos) = read_block_pos(ctx, source, input, USAGE) else {
         return usage(USAGE);
     };
-    let Some(slot_token) = input.word() else {
+    let Some(slot_token) = input.balanced() else {
         return usage(USAGE);
     };
-    let Ok(slot) = slot_token.parse::<usize>() else {
+    let Some(slot) = single_slot(slot_token) else {
         return super::item_cmd::unknown_slot(slot_token);
     };
-    let count = match input.peek_word() {
-        Some(word) if word.parse::<usize>().is_ok() => {
-            input.word();
-            word.parse::<usize>().ok()
-        }
-        _ => None,
+    let count = match read_slot_count(input) {
+        Ok(count) => count,
+        Err(outcome) => return outcome,
     };
     let rolled = match read_source(ctx, source, input, USAGE) {
         Ok(rolled) => rolled,
@@ -244,10 +244,10 @@ fn replace_block(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>
     let Some(mut slots) = ctx.plan.container_slots(pos) else {
         return not_container(pos);
     };
-    if slot >= slots.len() {
+    let Some(slot) = usize::try_from(slot).ok().filter(|s| *s < slots.len()) else {
         return no_such_slot(slot_token);
-    }
-    let limit = count.unwrap_or(rolled.stacks.len());
+    };
+    let limit = count.map_or(rolled.stacks.len(), |count| count as usize);
     let mut tracked = Vec::new();
     for offset in 0..limit.min(slots.len() - slot) {
         let stack = rolled.stacks.get(offset).copied();
@@ -518,7 +518,8 @@ fn roll_kill(ctx: &Context<'_>, source: &Source, token: &str) -> Result<Rolled, 
         &table,
         "",
         ToolPick::Main,
-        true,
+        // `LAST_DAMAGE_PLAYER` есть, только если команду выполняет игрок.
+        source.uuid.is_some(),
         bits,
         origin,
         true,
@@ -612,6 +613,7 @@ fn roll(
     let tool_name = scene
         .tool
         .map(|stack| ctx.plan.item_name(stack.item).to_owned());
+    let tool_item = scene.tool.map(|stack| stack.item);
     let tool_extra = scene.tool.map(|stack| stack.extra).unwrap_or(0);
     let level = |name: &str| components::stack_level(tool_extra, name);
     let prop = |key: &str| {
@@ -650,6 +652,8 @@ fn roll(
         entity: bits.as_ref().map(|_| &entity as &crate::loot::Props),
         killed_by_player,
         smelt: &smelt,
+        tagged: &|tag| tool_item.is_some_and(|id| ctx.plan.item_tagged(id, tag)),
+        location: &|c| super::loot_eval::location_holds(ctx.plan, origin, c),
     };
     if block == "minecraft:decorated_pot" && prop("cracked").as_deref() == Some("true") {
         let nbt = dress.and_then(|(pos, _)| ctx.plan.block_entity(pos).map(|be| be.nbt));
@@ -773,14 +777,7 @@ fn apply_unknown(
 fn stacks_of(ctx: &Context<'_>, drops: Vec<crate::loot::LootDrop>, origin: [i32; 3]) -> Vec<Stack> {
     drops
         .into_iter()
-        .filter_map(|drop| {
-            let id = ctx.plan.item_id_named(&drop.name)?;
-            let map = ctx.plan.loot_extra(&drop, Some(origin))?;
-            let mut stack = Stack::new(id, drop.count.min(ctx.plan.stack_limit(id)));
-            stack.extra = combine_extra(drop.extra, map);
-            stack.damage = drop.damage;
-            Some(stack)
-        })
+        .flat_map(|drop| ctx.plan.drop_stacks(&drop, Some(origin)))
         .collect()
 }
 

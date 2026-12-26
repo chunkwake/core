@@ -260,9 +260,14 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         c.insert("AbsorptionAmount".into(), Tag::Float(m.absorption));
     }
     c.insert("OnGround".into(), Tag::Byte(i8::from(m.on_ground)));
-    c.insert("Age".into(), Tag::Int(m.age));
-    c.insert("AgeLocked".into(), Tag::Byte(i8::from(m.age_locked)));
-    c.insert("InLove".into(), Tag::Int(m.love));
+    // Возраст есть у `AgeableMob`; у зомби и пиглинов — флаг `IsBaby`.
+    if m.species.has_baby_flag() {
+        c.insert("IsBaby".into(), Tag::Byte(i8::from(m.is_baby())));
+    } else {
+        c.insert("Age".into(), Tag::Int(m.age));
+        c.insert("AgeLocked".into(), Tag::Byte(i8::from(m.age_locked)));
+        c.insert("InLove".into(), Tag::Int(m.love));
+    }
     if let Some(name) = &m.custom_name {
         c.insert("CustomName".into(), Tag::String(name.clone()));
     }
@@ -270,6 +275,12 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         "PersistenceRequired".into(),
         Tag::Byte(i8::from(m.persistent)),
     );
+    if m.can_pick_up_loot {
+        c.insert("CanPickUpLoot".into(), Tag::Byte(1));
+    }
+    if m.left_handed {
+        c.insert("LeftHanded".into(), Tag::Byte(1));
+    }
     // `Mob.addAdditionalSaveData` пишет флаг только когда он включён.
     if m.no_ai {
         c.insert("NoAI".into(), Tag::Byte(1));
@@ -687,8 +698,9 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
             );
             c.insert("scute_time".into(), Tag::Int(m.armadillo_scute_time));
         }
-        // `Rabbit.addAdditionalSaveData`: `MoreCarrotTicks`.
+        // `Rabbit.addAdditionalSaveData`: `RabbitType`, `MoreCarrotTicks`.
         Species::Rabbit => {
+            c.insert("RabbitType".into(), Tag::Int(m.rabbit_variant.into()));
             c.insert("MoreCarrotTicks".into(), Tag::Int(m.more_carrot_ticks));
         }
         // `MushroomCow.addAdditionalSaveData`: `Type`, `stew_effects`.
@@ -799,6 +811,13 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
                 Tag::Byte(i8::from(m.fox_flag(crate::mobs::FOX_CROUCHING))),
             );
         }
+        Species::Axolotl => {
+            c.insert("Variant".into(), Tag::Int(m.axolotl_variant.into()));
+        }
+        Species::Salmon => {
+            let size = crate::mobs::salmon_size_name(m.salmon_size);
+            c.insert("type".into(), Tag::String(size.into()));
+        }
         // `Ravager.addAdditionalSaveData`: таймеры атаки, стана и рёва.
         Species::Ravager => {
             c.insert("AttackTick".into(), Tag::Int(m.ravager_attack_tick));
@@ -861,18 +880,19 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
 /// Обратно из NBT; чужие виды — `None`.
 /// `attributes` моба: правки поверх того, что уже записал вид (лошадь).
 pub(super) fn save_mob_attributes(m: &Mob, c: &mut Compound) {
-    let Some(attrs) = m.attrs.as_ref().filter(|a| !a.states.is_empty()) else {
+    let states = m.attr_states();
+    if states.is_empty() {
         return;
-    };
+    }
     let mut list = match c.remove("attributes") {
         Some(Tag::List(list)) => list,
         _ => Vec::new(),
     };
     list.retain(|tag| {
         let Tag::Compound(a) = tag else { return false };
-        !matches!(a.get("id"), Some(Tag::String(id)) if attrs.state(id).is_some())
+        !matches!(a.get("id"), Some(Tag::String(id)) if states.iter().any(|(n, _)| n == id))
     });
-    list.extend(crate::attributes::to_nbt(attrs.states.iter().map(
+    list.extend(crate::attributes::to_nbt(states.iter().map(
         |(name, state)| {
             let base = m
                 .attr_base(name)
@@ -893,9 +913,7 @@ pub(super) fn load_mob_attributes(m: &mut Mob, c: &Compound) {
         state.modifiers.retain(|a| a.id != "minecraft:baby");
     }
     states.retain(|(_, s)| !s.is_empty());
-    if !states.is_empty() {
-        m.attrs.get_or_insert_default().states = states;
-    }
+    m.set_attr_states(states);
 }
 
 #[cfg(test)]
@@ -1282,6 +1300,22 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
             .and_then(Tag::as_str)
             .and_then(crate::mobs::WeatherState::from_name)
             .unwrap_or_default();
+    }
+    m.left_handed = byte("LeftHanded").is_some_and(|b| b != 0);
+    match species {
+        Species::Rabbit => {
+            m.rabbit_variant = mb::rabbit_variant_from_id(int("RabbitType").unwrap_or(0));
+        }
+        Species::Axolotl => {
+            m.axolotl_variant = int("Variant").map_or(0, |v| v.clamp(0, 4) as u8);
+        }
+        Species::Salmon => {
+            m.salmon_size = c
+                .get("type")
+                .and_then(Tag::as_str)
+                .map_or(mb::SALMON_MEDIUM, mb::salmon_size_from_name);
+        }
+        _ => {}
     }
     if species == Species::TropicalFish {
         m.tropical_variant = int("Variant").unwrap_or(0);

@@ -67,6 +67,7 @@ impl PlayPlan {
         // Выборка и решение по дёрну только читают мир: чанки делятся между
         // потоками тика. Мир меняется после, по одной клетке.
         let mut chunks: Vec<(i32, i32)> = simulated.iter().copied().collect();
+        let darken = self.sky_dimming();
         let parts = self.with_world(|w| {
             crate::par::chunks(&mut chunks, random_tick_part(speed), |part| {
                 let mut out: Vec<([i32; 3], u32, Option<Soil>)> = Vec::new();
@@ -117,7 +118,7 @@ impl PlayPlan {
                                 cz * 16 + ((i >> 4) & 15) as i32,
                             ];
                             let soil = spreads_as_soil(self.state_name(state))
-                                .then(|| self.soil_decision(w, p));
+                                .then(|| self.soil_decision(w, p, darken));
                             if !matches!(soil, Some(Soil::Keep)) {
                                 out.push((p, state, soil));
                             }
@@ -199,8 +200,8 @@ impl PlayPlan {
         };
         let hatch = prop("hatch").unwrap_or(0);
         let eggs = prop("eggs").unwrap_or(1).clamp(1, 4);
-        // `EnvironmentAttributes.TURTLE_EGG_HATCH_CHANCE` по умолчанию 0.002.
-        if rand::random::<f32>() >= 0.002 {
+        let day = self.day_time.load(Ordering::Relaxed);
+        if rand::random::<f32>() >= crate::plants::turtle_hatch_chance(day) {
             return;
         }
         let below = [pos[0], pos[1] - 1, pos[2]];

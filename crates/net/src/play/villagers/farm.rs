@@ -290,22 +290,18 @@ impl PlayPlan {
                     entity: None,
                     killed_by_player: false,
                     smelt: &|_| None,
+                    tagged: &|_| false,
+                    location: &|_| false,
                 };
-                for drop in crate::loot::roll(&self.survival.loot, &ctx, &mut rand::thread_rng()) {
-                    let Some(id) = self.item_id(&drop.name) else {
-                        continue;
-                    };
-                    let Some(extra) = self.loot_extra(&drop, Some(p)) else {
-                        continue;
-                    };
-                    let mut stack = Stack::new(id, drop.count.min(self.max_stack(id).max(1)));
-                    stack.extra = extra;
-                    self.drop_item(
-                        [p[0] as f64 + 0.5, p[1] as f64 + 0.5, p[2] as f64 + 0.5],
-                        [0.0, 0.2, 0.0],
-                        stack,
-                        items::BLOCK_DELAY,
-                    );
+                for drop in self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng()) {
+                    for stack in self.drop_stacks(&drop, Some(p)) {
+                        self.drop_item(
+                            [p[0] as f64 + 0.5, p[1] as f64 + 0.5, p[2] as f64 + 0.5],
+                            [0.0, 0.2, 0.0],
+                            stack,
+                            items::BLOCK_DELAY,
+                        );
+                    }
                 }
                 return FarmAct::Harvested;
             }

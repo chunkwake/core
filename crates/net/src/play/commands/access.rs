@@ -170,6 +170,12 @@ impl PlayPlan {
 
     /// Все цели мира для селекторов: игроки, мобы, выпавшие предметы, стрелы.
     pub(crate) fn command_targets(&self) -> Vec<Target> {
+        self.targets_with(false)
+    }
+
+    /// [`Self::command_targets`], а с `dead` — и лежащие тела: по UUID
+    /// ваниль находит и их.
+    fn targets_with(&self, dead: bool) -> Vec<Target> {
         // Точная ёмкость: иначе вектор растёт и копирует цели два-три раза.
         let players = self.hub.players.lock().unwrap().len();
         let mobs = self.sim().mobs.lock().unwrap().len();
@@ -200,6 +206,10 @@ impl PlayPlan {
         {
             let mobs = self.sim().mobs.lock().unwrap();
             for (entity_id, entry) in mobs.iter() {
+                // `@e` берёт только живых (`Entity.isAlive`).
+                if !dead && !entry.mob.alive() {
+                    continue;
+                }
                 let mut target = entity_ref(*entity_id, entry.mob.pos, entry.mob.species.name());
                 target.yaw = entry.mob.yaw;
                 target.pitch = entry.mob.pitch;
@@ -615,7 +625,7 @@ impl PlayPlan {
         }
         let killed = {
             let mut mobs = self.sim().mobs.lock().unwrap();
-            mobs.get_mut(&target.entity_id).and_then(|entry| {
+            mobs.get_mut(&target.entity_id).map(|entry| {
                 crate::mobs::hurt(
                     &mut entry.mob,
                     f32::MAX,
@@ -625,7 +635,9 @@ impl PlayPlan {
                 .and_then(|died| died.then_some(entry.mob.pos))
             })
         };
-        if let Some(pos) = killed {
+        // Уже мёртвое тело долёживает своё: второй `/kill` его не трогает.
+        if let Some(killed) = killed {
+            let Some(pos) = killed else { return true };
             self.emit_vibration(pos, "minecraft:entity_damage");
             self.emit_vibration(pos, "minecraft:entity_die");
             self.hub.send_about(
@@ -636,6 +648,7 @@ impl PlayPlan {
                     3,
                 ),
             );
+            self.drop_death(target.entity_id);
             return true;
         }
         self.remove_entity(target.entity_id)
@@ -2085,7 +2098,7 @@ impl PlayPlan {
             .find_map(|dim| {
                 crate::play::with_dim(dim, || {
                     let id = self.entity_by_uuid(uuid)?;
-                    let list = self.command_targets();
+                    let list = self.targets_with(true);
                     list.into_iter().find(|t| t.entity_id == id)
                 })
             })

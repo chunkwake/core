@@ -77,6 +77,15 @@ impl PlayPlan {
     }
 }
 
+/// Умерший, который ещё не отдал добычу; дракон платит в конце анимации.
+/// Только признак: копия моба велика, и возвращать её на каждого живого дорого.
+#[inline]
+fn take_corpse(e: &mut MobEntry) -> bool {
+    let due = e.mob.death_time != 0 && !e.looted && e.mob.species != Species::EnderDragon;
+    e.looted |= due;
+    due
+}
+
 /// Появления и исчезновения сущностей, накопленные `Hub` до безопасной точки.
 #[derive(Default)]
 pub(super) struct Lifecycle {
@@ -567,15 +576,23 @@ impl PlayPlan {
         let dead: Vec<(i32, MobEntry)> = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             mobs.iter_mut()
-                .filter(|(_, e)| {
-                    e.mob.death_time > 0 && !e.looted && e.mob.species != Species::EnderDragon
-                })
-                .map(|(&id, e)| {
-                    e.looted = true;
-                    (id, e.clone())
-                })
+                .filter_map(|(&id, e)| take_corpse(e).then(|| (id, e.clone())))
                 .collect()
         };
+        self.pay_deaths(dead);
+    }
+
+    /// Смерть от команды: добыча падает сразу, не дожидаясь фазы мобов.
+    pub(super) fn drop_death(&self, id: i32) {
+        let corpse = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            mobs.get_mut(&id)
+                .and_then(|e| take_corpse(e).then(|| e.clone()))
+        };
+        self.pay_deaths(corpse.map(|e| (id, e)));
+    }
+
+    fn pay_deaths(&self, dead: impl IntoIterator<Item = (i32, MobEntry)>) {
         for (id, e) in dead {
             let Some(health) = self.mob_loot(id, &e) else {
                 self.pet_death_message(id, &e.mob);

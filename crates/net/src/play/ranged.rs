@@ -47,13 +47,18 @@ impl PlayPlan {
     /// Готовый снаряд стрелка, который ждёт событий: id и вид сущности.
     pub(super) fn hold_owned(&self, shot: OwnedShot) -> (i32, i32) {
         let dir = crate::arrows::aim(shot.yaw as f64, shot.pitch as f64, shot.yaw_offset);
-        let spread = if shot.rocket {
-            0.0
-        } else {
-            crate::arrows::BOW_SPREAD
+        let vel = crate::arrows::shoot(dir, shot.speed, crate::arrows::BOW_SPREAD, rand::random());
+        // Стрела рождается на 0.1 ниже глаз, ракета — на 0.15.
+        let [x, y, z] = shot.eye;
+        let mut arrow = match shot.rocket_stack {
+            Some(stack) => {
+                let mut rocket = self.new_rocket(stack, [x, y - f64::from(0.15f32), z]);
+                rocket.vel = vel;
+                rocket.angled = true;
+                rocket
+            }
+            None => crate::arrows::Arrow::flight([x, y - f64::from(0.1f32), z], vel, false),
         };
-        let vel = crate::arrows::shoot(dir, shot.speed, spread, rand::random());
-        let mut arrow = crate::arrows::Arrow::flight(shot.eye, vel, false);
         arrow.owner = Some(shot.uuid);
         arrow.left_owner = false;
         arrow.base_damage = shot.base;
@@ -61,8 +66,6 @@ impl PlayPlan {
         arrow.crit = shot.crit;
         arrow.punch = shot.punch;
         arrow.pierce = shot.pierce;
-        arrow.firework = shot.rocket;
-        arrow.firework_item = shot.rocket_stack;
         arrow.creative_only = shot.creative_only;
         if !shot.rocket
             && shot.weapon.is_some_and(|w| {

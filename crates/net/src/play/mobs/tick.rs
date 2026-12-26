@@ -3721,7 +3721,7 @@ impl PlayPlan {
                                     play::mob_flags(
                                         self.ids.set_entity_data,
                                         id,
-                                        if aggressive { 4 } else { 0 } | u8::from(e.mob.no_ai),
+                                        super::meta::mob_flags(&e.mob, aggressive),
                                     ),
                                 ));
                             }
