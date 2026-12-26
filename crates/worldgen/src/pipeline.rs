@@ -127,6 +127,8 @@ pub(crate) struct Surface {
     noises: Vec<(String, Arc<crate::noise::Stack>)>,
     bands: Vec<Vec<u32>>,
     randoms: Vec<crate::random::Positional>,
+    /// Столбы и айсберги; `None` — в данных нет их шумов или блоков.
+    extras: Option<surface::Extras>,
 }
 
 pub struct Overworld {
@@ -517,7 +519,7 @@ impl Overworld {
             dirt: need("minecraft:dirt")?,
         };
         let stone = need(default_block)?;
-        let surface = Self::compile_surface(&noise, state, biome_ids)?;
+        let surface = Self::compile_surface(&noise, state, biome_ids, stone)?;
         Ok(Self {
             noise,
             surface,
@@ -719,10 +721,41 @@ impl Overworld {
         &self.noise
     }
 
+    fn surface_extras(
+        noise: &Generator,
+        state: &dyn Fn(&str) -> Option<u32>,
+        biome_ids: &HashMap<String, u32>,
+        stone: u32,
+    ) -> Option<surface::Extras> {
+        let biome = |name: &str| biome_ids.get(name).copied();
+        let stack = |name: &str| noise.surface_noise(name);
+        Some(surface::Extras {
+            eroded_badlands: biome("minecraft:eroded_badlands"),
+            frozen_ocean: biome("minecraft:frozen_ocean"),
+            deep_frozen_ocean: biome("minecraft:deep_frozen_ocean"),
+            badlands: [
+                stack("minecraft:badlands_surface")?,
+                stack("minecraft:badlands_pillar")?,
+                stack("minecraft:badlands_pillar_roof")?,
+            ],
+            iceberg: [
+                stack("minecraft:iceberg_surface")?,
+                stack("minecraft:iceberg_pillar")?,
+                stack("minecraft:iceberg_pillar_roof")?,
+            ],
+            sea_level: noise.sea_level,
+            stone,
+            water: state("minecraft:water")?,
+            packed_ice: state("minecraft:packed_ice")?,
+            snow_block: state("minecraft:snow_block")?,
+        })
+    }
+
     fn compile_surface(
         noise: &Generator,
         state: &dyn Fn(&str) -> Option<u32>,
         biome_ids: &HashMap<String, u32>,
+        stone: u32,
     ) -> Result<Option<Surface>, String> {
         let (files, conditions) = noise.surface_files();
         let (id, inline) = noise.surface_rule()?;
@@ -736,6 +769,20 @@ impl Overworld {
         let mut names = HashMap::new();
         for rule in rules.values() {
             collect_states(rule, state, &mut names);
+        }
+        // Блоки, которые стадия ставит кодом, а не правилом.
+        for name in [
+            "minecraft:terracotta",
+            "minecraft:orange_terracotta",
+            "minecraft:yellow_terracotta",
+            "minecraft:brown_terracotta",
+            "minecraft:red_terracotta",
+            "minecraft:white_terracotta",
+            "minecraft:light_gray_terracotta",
+        ] {
+            if let Some(id) = state(name) {
+                names.insert(name.to_owned(), id);
+            }
         }
         let noises = noise.surface_noises();
         let noise_names: Vec<String> = noises.iter().map(|(n, _)| n.clone()).collect();
@@ -761,6 +808,7 @@ impl Overworld {
             noises,
             bands,
             randoms,
+            extras: Self::surface_extras(noise, state, biome_ids, stone),
         }))
     }
 
@@ -1232,6 +1280,7 @@ impl Overworld {
         let preliminary = noise.preliminary(cx, cz);
         let t_prelim = t.elapsed().as_secs_f64() * 1000.0;
         let random = noise.surface_random();
+        let temperature = |biome: u32, pos: [i32; 3]| self.temperature(biome, pos);
         let t = std::time::Instant::now();
         // `CHUNKWAKE_NO_SURFACE=1` — сверка без стадии поверхности: видно,
         // что именно она меняет, отдельно от рельефа и акуифера.
@@ -1239,7 +1288,7 @@ impl Overworld {
             && !crate::no_surface()
         {
             let mut chunk = self.view(&mut states, cx, cz, own, &memo);
-            s.stage(noise, &preliminary, &random)
+            s.stage(noise, &preliminary, &random, &temperature)
                 .build(&mut chunk, cx, cz);
         }
         let t_surface = t.elapsed().as_secs_f64() * 1000.0;
@@ -1262,7 +1311,7 @@ impl Overworld {
                         (0..256).map(|i| chunk.surface(i % 16, i / 16)).collect()
                     });
                     let y = (y - noise.min_y) as usize;
-                    s.stage(noise, &preliminary, &random)
+                    s.stage(noise, &preliminary, &random, &temperature)
                         .top_material(&chunk, x, y, z, cx, cz, heights, fluid)
                 },
             );
@@ -1305,6 +1354,21 @@ impl Overworld {
         self.proto_at(cx, cz, self.features.as_ref())
     }
 
+    /// `Biome.getTemperature`. Без фич климата биомов нет: у стадии поверхности
+    /// его спрашивают только айсберги, и тогда берётся климат ванили.
+    fn temperature(&self, biome: u32, pos: [i32; 3]) -> f32 {
+        let sea = self.noise.sea_level;
+        if let Some(features) = &self.features {
+            return feature::temperature(&features.palette.climate(), biome, pos, sea);
+        }
+        let deep = self
+            .surface
+            .as_ref()
+            .and_then(|s| s.extras.as_ref())
+            .is_some_and(|e| e.deep_frozen_ocean == Some(biome));
+        feature::height_adjusted_temperature(if deep { 0.5 } else { 0.0 }, true, pos, sea)
+    }
+
     fn view<'a>(
         &'a self,
         states: &'a mut [u32],
@@ -1334,6 +1398,7 @@ impl Surface {
         noise: &'a Generator,
         preliminary: &'a [f32],
         random: &'a crate::random::Positional,
+        temperature: &'a dyn Fn(u32, [i32; 3]) -> f32,
     ) -> surface::Stage<'a> {
         surface::Stage {
             rule: &self.rule,
@@ -1345,6 +1410,8 @@ impl Surface {
             randoms: &self.randoms,
             preliminary,
             random,
+            extras: self.extras.as_ref(),
+            temperature,
             clay_offset: self
                 .noises
                 .iter()
@@ -1505,6 +1572,10 @@ fn entity_pos_block(nbt: &chunkwake_world::nbt::Compound) -> Option<(i32, i32, i
 }
 
 impl feature::Level for Region<'_> {
+    fn has_skylight(&self) -> bool {
+        // Мир с лавой вместо моря — Нижний.
+        !self.noise.lava_sea()
+    }
     fn min_y(&self) -> i32 {
         self.noise.min_y
     }
@@ -1524,6 +1595,9 @@ impl feature::Level for Region<'_> {
             .unwrap_or(self.air)
     }
     fn set(&mut self, x: i32, y: i32, z: i32, state: u32) {
+        if crate::feature_trace() {
+            eprintln!("S {x} {y} {z} {state}");
+        }
         let Some((s, i)) = self.index(x, y, z) else {
             return;
         };

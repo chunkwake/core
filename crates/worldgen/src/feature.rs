@@ -29,6 +29,10 @@ pub trait Level {
     fn surface(&self, kind: Heightmap, x: i32, z: i32) -> i32;
     /// `getSeaLevel`.
     fn sea_level(&self) -> i32;
+    /// Есть ли в измерении небесный свет (`has_skylight`).
+    fn has_skylight(&self) -> bool {
+        true
+    }
     /// `getBiome(pos)` с «дрожанием» границ.
     fn biome(&self, x: i32, y: i32, z: i32) -> u32;
     /// Клетка, чью форму надо пересчитать после декорации соседей
@@ -138,8 +142,16 @@ enum Survive {
     MossyCarpet,
     Mushroom,
     Snow,
-    /// Корни, грибы и ростки Ада: снизу свой тег `supports_<блок>`.
+    /// Корни, грибы и ростки Ада, бамбук, азалии: снизу свой тег
+    /// `supports_<блок>`.
     OwnTag,
+    LilyPad,
+    SmallDripleaf,
+    BigDripleaf,
+    /// `SporeBlossomBlock`: сверху опора по центру, сама клетка не в воде.
+    SporeBlossom,
+    SeaPickle,
+    SoulFire,
 }
 
 impl Survive {
@@ -152,20 +164,32 @@ impl Survive {
             | "FireflyBushBlock"
             | "FlowerBedBlock"
             | "SweetBerryBushBlock"
-            | "EyeblossomBlock"
-            | "AzaleaBlock"
-            | "WitherRoseBlock" => Self::Vegetation,
+            | "EyeblossomBlock" => Self::Vegetation,
             "DryVegetationBlock" | "ShortDryGrassBlock" | "TallDryGrassBlock" => Self::Dry,
             "DoublePlantBlock" | "TallFlowerBlock" => Self::Double,
             "SeagrassBlock" => Self::Seagrass,
             "TallSeagrassBlock" => Self::TallSeagrass,
             "SugarCaneBlock" => Self::SugarCane,
             "CactusBlock" => Self::Cactus,
-            "LeafLitterBlock" => Self::SturdyBelow,
+            "LeafLitterBlock" | "FireBlock" => Self::SturdyBelow,
             "MossyCarpetBlock" => Self::MossyCarpet,
             "MushroomBlock" => Self::Mushroom,
             "SnowLayerBlock" => Self::Snow,
-            "NetherRootsBlock" | "NetherFungusBlock" | "NetherSproutsBlock" => Self::OwnTag,
+            "NetherRootsBlock"
+            | "NetherFungusBlock"
+            | "NetherSproutsBlock"
+            | "NetherWartBlock"
+            | "AzaleaBlock"
+            | "WitherRoseBlock"
+            | "BambooStalkBlock"
+            | "BambooSaplingBlock"
+            | "MangrovePropaguleBlock" => Self::OwnTag,
+            "LilyPadBlock" => Self::LilyPad,
+            "SmallDripleafBlock" => Self::SmallDripleaf,
+            "BigDripleafBlock" => Self::BigDripleaf,
+            "SporeBlossomBlock" => Self::SporeBlossom,
+            "SeaPickleBlock" => Self::SeaPickle,
+            "SoulFireBlock" => Self::SoulFire,
             _ => Self::Always,
         }
     }
@@ -265,6 +289,7 @@ pub struct Palette {
     /// квадрат 7..9 в центре (столб забора, цепь, стена).
     center_down: Arc<StateSet>,
     survive: Arc<Vec<Survive>>,
+    edge: Arc<Vec<shape::Edge>>,
     /// Теги карт высот: `blocks_motion_in_heightmap` и без листвы.
     motion: Arc<StateSet>,
     motion_no_leaves: Arc<StateSet>,
@@ -456,6 +481,16 @@ struct Support {
     mushroom: Arc<StateSet>,
     no_snow: Arc<StateSet>,
     snow: Arc<StateSet>,
+    lily_pad: Arc<StateSet>,
+    small_dripleaf: Arc<StateSet>,
+    big_dripleaf: Arc<StateSet>,
+    soul_fire: Arc<StateSet>,
+    /// `beneath_bamboo_podzol_replaceable`: что бамбук меняет на подзол.
+    bamboo_podzol: Arc<StateSet>,
+    /// `snow`: под чем трава заснежена.
+    snowy: Arc<StateSet>,
+    cocoa: Arc<StateSet>,
+    hanging_propagule: Arc<StateSet>,
     /// Номер блока → его тег опоры (`Survive::OwnTag`).
     own: HashMap<u32, Arc<StateSet>>,
 }
@@ -493,6 +528,7 @@ impl Palette {
             + self.center_down.heap_bytes()
             + self.sturdy.capacity()
             + self.survive.capacity() * std::mem::size_of::<Survive>()
+            + self.edge.capacity() * std::mem::size_of::<shape::Edge>()
     }
 
     /// `states` — по ID состояния имя блока и свойства (как в реестре сервера);
@@ -550,6 +586,7 @@ impl Palette {
             sturdy: Arc::new(vec![0; n]),
             center_down: none.clone(),
             survive: Arc::new(vec![Survive::Always; n]),
+            edge: Arc::new(vec![shape::Edge::Fixed; n]),
             motion: Arc::default(),
             motion_no_leaves: Arc::default(),
             by_block: Arc::new({
@@ -600,6 +637,7 @@ impl Palette {
             let class = f.next().unwrap_or("");
             Arc::make_mut(&mut p.liquid).set(id, class == "LiquidBlock");
             Arc::make_mut(&mut p.survive)[id] = Survive::of_class(class);
+            Arc::make_mut(&mut p.edge)[id] = shape::Edge::of_class(class);
             Arc::make_mut(&mut p.fluid)[id] = match fluid {
                 "1" => Fluid::Water,
                 "2" => Fluid::Lava,
@@ -669,6 +707,14 @@ impl Palette {
             mushroom: tag("minecraft:overrides_mushroom_light_requirement"),
             no_snow: tag("minecraft:cannot_support_snow_layer"),
             snow: tag("minecraft:support_override_snow_layer"),
+            lily_pad: tag("minecraft:supports_lily_pad"),
+            small_dripleaf: tag("minecraft:supports_small_dripleaf"),
+            big_dripleaf: tag("minecraft:supports_big_dripleaf"),
+            soul_fire: tag("minecraft:soul_fire_base_blocks"),
+            bamboo_podzol: tag("minecraft:beneath_bamboo_podzol_replaceable"),
+            snowy: tag("minecraft:snow"),
+            cocoa: tag("minecraft:supports_cocoa"),
+            hanging_propagule: tag("minecraft:supports_hanging_mangrove_propagule"),
             own: HashMap::new(),
         };
         let own: Vec<(u32, String)> = p
@@ -683,7 +729,11 @@ impl Palette {
             .map(|(i, name)| {
                 (
                     i as u32,
-                    name.replacen("minecraft:", "minecraft:supports_", 1),
+                    match name.as_str() {
+                        "minecraft:flowering_azalea" => "minecraft:supports_azalea".to_owned(),
+                        "minecraft:bamboo_sapling" => "minecraft:supports_bamboo".to_owned(),
+                        _ => name.replacen("minecraft:", "minecraft:supports_", 1),
+                    },
                 )
             })
             .collect();
@@ -698,6 +748,24 @@ impl Palette {
             Arc::make_mut(&mut p.full_cube).set(id, full_cube_shape(shape));
         }
         p
+    }
+
+    fn edge(&self, state: u32) -> shape::Edge {
+        self.edge.get(state as usize).copied().unwrap_or_default()
+    }
+
+    /// `SnowyBlock.isSnowySetting`: тег `snow`.
+    fn is_snow(&self, state: u32) -> bool {
+        Self::flag(&self.support.snowy, state)
+    }
+
+    fn is_jungle_log(&self, state: u32) -> bool {
+        Self::flag(&self.support.cocoa, state)
+    }
+
+    /// `isSolidRender`: сплошной непрозрачный куб.
+    fn solid_render(&self, state: u32) -> bool {
+        Self::flag(&self.solid, state) && (0..6).all(|face| self.sturdy(state, face))
     }
 
     fn is_full_cube(&self, state: u32) -> bool {
@@ -1119,6 +1187,7 @@ mod nether;
 pub(crate) mod ocean_ruin;
 pub(crate) mod portal;
 mod pyramid;
+mod shape;
 mod shore;
 pub(crate) mod stronghold;
 pub(crate) mod structure;
@@ -1750,6 +1819,9 @@ impl Features {
         let prof = crate::prof();
         // `CHUNKWAKE_FEATURE_TRACE=1` — какой индекс и сид у фичи.
         let trace = crate::feature_trace();
+        if trace {
+            eprintln!("D {cx} {cz}");
+        }
         for step in 0..self.steps.len().min(DECORATION_STEPS) {
             // Куски структур шага пишутся до его фич (крепость Ада — шаг 7,
             // `underground_decoration`). У каждой структуры свой `setFeatureSeed`.
@@ -1771,7 +1843,7 @@ impl Features {
                     continue;
                 };
                 if trace {
-                    eprintln!("step {step} index {index}");
+                    eprintln!("F {step} {index} {}", self.names[step][index as usize]);
                 }
                 r.set_feature_seed(seed, index as i32, step as i32);
                 let key = Some((step as u32, index));
@@ -2048,6 +2120,12 @@ impl Features {
     /// `ConfiguredFeature.place`: ответ фичи там, где он влияет на ход
     /// генерации (`SequenceFeature` останавливается на первом отказе).
     fn feature(&self, level: &mut dyn Level, f: &Feature, r: &mut Worldgen, pos: [i32; 3]) -> bool {
+        if crate::feature_trace() {
+            let kind = format!("{f:?}");
+            let kind = kind.split(['(', ' ', '{']).next().unwrap_or("");
+            let [x, y, z] = pos;
+            eprintln!("P {x} {y} {z} {:x} {kind}", r.state_low());
+        }
         match f {
             Feature::Tree(t) => t.place(self, level, r, pos),
             Feature::SculkPatch(s) => s.place(self, level, r, pos),
@@ -2515,7 +2593,7 @@ impl Features {
         }
         if matches!(
             pal.survive.get(state as usize),
-            Some(Survive::Double | Survive::TallSeagrass)
+            Some(Survive::Double | Survive::TallSeagrass | Survive::SmallDripleaf)
         ) {
             let above = level.get(x, y + 1, z);
             if !pal.is_air(above)
@@ -3405,9 +3483,40 @@ fn can_survive(level: &dyn Level, pal: &Palette, state: u32, [x, y, z]: [i32; 3]
                 pal.same_block(below, state) && pal.prop(below, "bottom") == Some("true")
             }
         }
-        // Свет на генерации не считается: остаётся проверка опоры.
+        // Свет на генерации ещё не посчитан, и `getRawBrightness` отвечает
+        // 15 везде, где в мире есть небо: там гриб встаёт только на подзол,
+        // мицелий и нилий. В Аду неба нет, и решает опора (`isSolidRender`).
         Survive::Mushroom => {
-            flag(&sup.mushroom, below) || (flag(&pal.solid, below) && pal.sturdy(below, 1))
+            flag(&sup.mushroom, below) || (!level.has_skylight() && pal.solid_render(below))
+        }
+        // Своя клетка без жидкости, снизу источник воды или лёд.
+        Survive::LilyPad => {
+            pal.fluid(level.get(x, y, z)) == Fluid::None
+                && (pal.fluid(below) == Fluid::Water || flag(&sup.lily_pad, below))
+        }
+        Survive::SmallDripleaf => {
+            if upper() {
+                on_lower()
+            } else {
+                flag(&sup.small_dripleaf, below)
+                    || (pal.fluid(level.get(x, y, z)) == Fluid::Water
+                        && flag(&sup.vegetation, below))
+            }
+        }
+        Survive::BigDripleaf => {
+            pal.same_block(below, state)
+                || pal.block_name(below) == Some("minecraft:big_dripleaf_stem")
+                || flag(&sup.big_dripleaf, below)
+        }
+        Survive::SporeBlossom => {
+            flag(&pal.center_down, level.get(x, y + 1, z))
+                && !pal.fluid(level.get(x, y, z)).is_water()
+        }
+        Survive::SeaPickle => pal.sturdy(below, 1) || pal.is_full_cube(below),
+        Survive::SoulFire => flag(&sup.soul_fire, below),
+        // Висячий росток мангра держится за листву сверху.
+        Survive::OwnTag if pal.prop(state, "hanging") == Some("true") => {
+            flag(&sup.hanging_propagule, level.get(x, y + 1, z))
         }
         Survive::OwnTag => pal
             .block_index(state)
@@ -3418,7 +3527,9 @@ fn can_survive(level: &dyn Level, pal: &Palette, state: u32, [x, y, z]: [i32; 3]
                 return false;
             }
             flag(&sup.snow, below)
+                // `isFaceFull` по коллизии: листва полная, хотя опорой не служит.
                 || pal.sturdy(below, 1)
+                || pal.is_full_cube(below)
                 || (pal.same_block(below, state) && pal.prop(below, "layers") == Some("8"))
         }
     }

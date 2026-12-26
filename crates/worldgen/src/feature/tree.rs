@@ -563,7 +563,15 @@ fn parse_decorator(
             leaves: flt(d, "leaves_probability"),
             trunk: flt(d, "trunk_probability"),
             ground: flt(d, "ground_probability"),
-            patch: placed(&Value::String("minecraft:pale_moss_patch".into()), pal).ok(),
+            // Сама фича, а не одноимённое размещение с его сдвигом по чанку.
+            patch: placed(
+                &serde_json::json!({
+                    "feature": "minecraft:pale_moss_patch",
+                    "placement": [],
+                }),
+                pal,
+            )
+            .ok(),
         },
         other => return Err(format!("tree decorator {other} is not supported")),
     })
@@ -728,7 +736,9 @@ impl Tree {
             for x in -r..=r {
                 for z in -r..=r {
                     let p = [at[0] + x, at[1] + y, at[2] + z];
-                    if !self.is_free(c, p) || (!self.ignore_vines && c.get(p) == self.tags.vine) {
+                    if !self.is_free(c, p)
+                        || (!self.ignore_vines && c.pal.same_block(c.get(p), self.tags.vine))
+                    {
                         return y - 2;
                     }
                 }
@@ -2088,7 +2098,7 @@ impl Tree {
         }
         let mut smallest = 0usize;
         loop {
-            while smallest < 7 && !check[smallest].is_empty() {
+            while smallest < 7 {
                 let Some(p) = check[smallest].pop_first() else {
                     break;
                 };
@@ -2126,10 +2136,12 @@ impl Tree {
                 }
             }
             if smallest >= 7 {
-                return;
+                break;
             }
             smallest += 1;
         }
+        let full = |p: Pos| shape[((p[0] * span[1] + p[1]) * span[2] + p[2]) as usize];
+        super::shape::update_at_edge(c.pal, c.level, lo, span, &full);
     }
 }
 

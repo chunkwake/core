@@ -7,6 +7,8 @@ use crate::random::{Bits, Worldgen};
 use serde_json::Value;
 use std::sync::Arc;
 
+use super::shape::attaches;
+
 type Pos = [i32; 3];
 
 /// Горизонтальные направления в порядке `Plane.HORIZONTAL`: север, восток, юг, запад.
@@ -133,8 +135,7 @@ pub(super) fn vines(f: &Features, level: &mut dyn Level, o: Pos) {
     }
     const FACES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
     for d in 1..6 {
-        // `MultifaceBlock.canAttachTo`: полная грань соседа к нам.
-        if pal.sturdy(get(level, add(o, DIRS[d])), d ^ 1) {
+        if attaches(pal, get(level, add(o, DIRS[d])), d ^ 1) {
             let vine = pal.defaults["minecraft:vine"];
             let s = pal.with_prop(vine, FACES[d], "true").unwrap_or(vine);
             put(level, o, s);
@@ -887,7 +888,7 @@ impl RootSystem {
         let mut p = o;
         for y in 0..self.column {
             p[1] += 1;
-            if level.surface(super::Heightmap::WorldSurface, p[0], p[2]) - 1 < p[1] {
+            if level.surface(super::Heightmap::WorldSurface, p[0], p[2]) < p[1] {
                 return false;
             }
             if self.allowed.test(&*level, pal, p) && self.space_for_tree(pal, &*level, p) {
@@ -1025,7 +1026,7 @@ impl Multiface {
         if self.is(pal, old) && Self::has_face(pal, old, d) {
             return false;
         }
-        pal.sturdy(get(level, add(p, DIRS[d])), d ^ 1)
+        attaches(pal, get(level, add(p, DIRS[d])), d ^ 1)
     }
 
     /// `MultifaceBlock.getStateForPlacement`.
@@ -1964,38 +1965,53 @@ impl UnderwaterMagma {
     }
 }
 
-/// `BambooFeature`: ствол бамбука над землёй; снизу иногда подзол.
+/// `BambooFeature`: ствол бамбука с листьями на верхушке; с шансом
+/// `probability` вокруг круг подзола.
 pub(super) fn bamboo(f: &Features, level: &mut dyn Level, r: &mut Worldgen, o: Pos, podzol: f32) {
     let pal = &f.palette;
-    let Some(bamboo) = pal.defaults.get("minecraft:bamboo").copied() else {
+    let (Some(bamboo), Some(ground)) = (
+        pal.defaults.get("minecraft:bamboo").copied(),
+        pal.defaults.get("minecraft:podzol").copied(),
+    ) else {
         return;
     };
-    let below = add(o, [0, -1, 0]);
-    let soil = [
-        "minecraft:grass_block",
-        "minecraft:dirt",
-        "minecraft:podzol",
-    ]
-    .iter()
-    .filter_map(|n| pal.defaults.get(*n).copied())
-    .any(|s| pal.same_block(get(level, below), s));
-    if !soil || !pal.is_air(get(level, o)) {
+    if !pal.is_air(get(level, o)) || !super::can_survive(&*level, pal, bamboo, o) {
         return;
     }
     let height = r.next_int_bound(12) + 5;
+    if r.next_float() < podzol {
+        let rad = r.next_int_bound(4) + 1;
+        for x in o[0] - rad..=o[0] + rad {
+            for z in o[2] - rad..=o[2] + rad {
+                let (dx, dz) = (x - o[0], z - o[2]);
+                if dx * dx + dz * dz > rad * rad {
+                    continue;
+                }
+                let y = level.surface(super::Heightmap::WorldSurface, x, z) - 1;
+                if Palette::flag(&pal.support.bamboo_podzol, get(level, [x, y, z])) {
+                    put(level, [x, y, z], ground);
+                }
+            }
+        }
+    }
+    let part = |leaves: &str, stage: &str| {
+        let s = pal.with_prop(bamboo, "age", "1").unwrap_or(bamboo);
+        let s = pal.with_prop(s, "leaves", leaves).unwrap_or(s);
+        pal.with_prop(s, "stage", stage).unwrap_or(s)
+    };
+    let trunk = part("none", "0");
     let mut p = o;
     for _ in 0..height {
         if !pal.is_air(get(level, p)) {
             break;
         }
-        put(level, p, bamboo);
-        p = add(p, [0, 1, 0]);
+        put(level, p, trunk);
+        p[1] += 1;
     }
-    if podzol > 0.0
-        && r.next_float() < podzol
-        && let Some(podzol) = pal.defaults.get("minecraft:podzol").copied()
-    {
-        put(level, below, podzol);
+    if p[1] - o[1] >= 3 {
+        put(level, p, part("large", "1"));
+        put(level, add(p, [0, -1, 0]), part("large", "0"));
+        put(level, add(p, [0, -2, 0]), part("small", "0"));
     }
 }
 
@@ -2016,30 +2032,69 @@ impl IceSpike {
         })
     }
 
-    pub(super) fn place(&self, f: &Features, level: &mut dyn Level, r: &mut Worldgen, o: Pos) {
+    pub(super) fn place(&self, f: &Features, level: &mut dyn Level, r: &mut Worldgen, mut o: Pos) {
         let pal = &f.palette;
-        if !self.on.test(&*level, pal, add(o, [0, -1, 0])) {
+        while pal.is_air(get(level, o)) && o[1] > level.min_y() + 2 {
+            o[1] -= 1;
+        }
+        if !self.on.test(&*level, pal, o) {
             return;
         }
-        let height = r.between_inclusive(7, 14);
-        let mut y = 0;
-        while y < height {
-            // Радиус сужается к вершине: `SpikeFeature` берёт долю высоты.
-            let rad = ((height - y) as f32 * 3.0 / height as f32) as i32;
+        o[1] += r.next_int_bound(4);
+        let height = r.next_int_bound(4) + 7;
+        let width = height / 4 + r.next_int_bound(2);
+        if width > 1 && r.next_int_bound(60) == 0 {
+            o[1] += 10 + r.next_int_bound(30);
+        }
+        let open = |level: &dyn Level, p: Pos| {
+            pal.is_air(get(level, p)) || self.replace.test(level, pal, p)
+        };
+        for y in 0..height {
+            let scale = (1.0 - y as f32 / height as f32) * width as f32;
+            let rad = scale.ceil() as i32;
             for dx in -rad..=rad {
+                let fx = dx.abs() as f32 - 0.25;
                 for dz in -rad..=rad {
-                    if dx * dx + dz * dz > rad * rad {
+                    let fz = dz.abs() as f32 - 0.25;
+                    if (dx != 0 || dz != 0) && fx * fx + fz * fz > scale * scale {
                         continue;
                     }
-                    let p = add(o, [dx, y, dz]);
-                    if self.replace.test(&*level, pal, p) {
-                        put(level, p, self.state);
-                    } else if y > 0 {
-                        return;
+                    if (dx.abs() == rad || dz.abs() == rad) && r.next_float() > 0.75 {
+                        continue;
+                    }
+                    let up = add(o, [dx, y, dz]);
+                    if open(&*level, up) {
+                        put(level, up, self.state);
+                    }
+                    let down = add(o, [dx, -y, dz]);
+                    if y != 0 && rad > 1 && open(&*level, down) {
+                        put(level, down, self.state);
                     }
                 }
             }
-            y += 1;
+        }
+        // Корень: столбы под шипом до высоты 50, у углов — короткие с разрывами.
+        let rad = (width - 1).clamp(0, 1);
+        for dx in -rad..=rad {
+            for dz in -rad..=rad {
+                let mut p = add(o, [dx, -1, dz]);
+                let mut left = 50;
+                if dx.abs() == 1 && dz.abs() == 1 {
+                    left = r.next_int_bound(5);
+                }
+                while p[1] > 50 {
+                    if !open(&*level, p) && get(level, p) != self.state {
+                        break;
+                    }
+                    put(level, p, self.state);
+                    p[1] -= 1;
+                    left -= 1;
+                    if left <= 0 {
+                        p[1] -= r.next_int_bound(5) + 1;
+                        left = r.next_int_bound(5);
+                    }
+                }
+            }
         }
     }
 }
@@ -2874,7 +2929,7 @@ impl SculkPatch {
         let mut s = self.vein.block;
         let mut any = false;
         for &d in faces {
-            if pal.sturdy(get(level, add(p, DIRS[d])), d ^ 1) {
+            if attaches(pal, get(level, add(p, DIRS[d])), d ^ 1) {
                 s = pal.with_prop(s, FACES[d], "true").unwrap_or(s);
                 any = true;
             }

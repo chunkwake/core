@@ -562,7 +562,7 @@ impl Piece {
                 let Some(floor) = self.block_at(level, window, 1, -1, z) else {
                     continue;
                 };
-                if pal.is_air(floor) || !pal.solid.get(floor as usize).copied().unwrap_or(false) {
+                if pal.is_air(floor) || !pal.solid_render(floor) {
                     continue;
                 }
                 let probability = if self.interior(level, window, 1, 0, z) {
@@ -754,7 +754,7 @@ impl Piece {
         if !pal.is_air(level.get(pos[0], pos[1], pos[2])) || pal.is_air(below) {
             return;
         }
-        let rail = if r.next_boolean() {
+        let rail = if r.next_bool() {
             mats.rail_ns
         } else {
             mats.rail_ew
@@ -763,7 +763,7 @@ impl Piece {
         // `createChest` → `createMinecart`: вагонетка с сундуком — сущность, а не
         // блок-сущность; таблица добычи и её сид. `setInitialPos` — центр блока
         // (`+0.5` по всем осям), затем `random.nextLong()` на сид.
-        let seed = r.next_raw_long();
+        let seed = r.next_long();
         let mut nbt = super::template::entity_nbt(
             "minecraft:chest_minecart",
             [
@@ -1690,6 +1690,7 @@ pub(crate) fn fence_updates(
 ) -> Vec<([i32; 3], u32)> {
     let woods = wood_fence_ids(pal);
     let bars = block_ids(pal, "minecraft:iron_bars");
+    let nether = block_ids(pal, "minecraft:nether_brick_fence");
     // `BaseTorchBlock.updateShape`: стоящий факел падает без опоры снизу.
     let floor_torches = block_ids(pal, "minecraft:torch");
     let wall_torches = block_ids(pal, "minecraft:wall_torch");
@@ -1745,7 +1746,8 @@ pub(crate) fn fence_updates(
         }
         let is_fence = woods.contains(&id);
         let is_bars = bars.contains(&id);
-        if !is_fence && !is_bars {
+        let is_nether = nether.contains(&id);
+        if !is_fence && !is_bars && !is_nether {
             continue;
         }
         let mut state = current;
@@ -1758,6 +1760,8 @@ pub(crate) fn fence_updates(
             // `FenceBlock.connectsTo` и `IronBarsBlock.attachsTo`.
             let connect = if is_bars {
                 bars.contains(&nid) || pal.sturdy(neighbor, face)
+            } else if is_nether {
+                nether.contains(&nid) || pal.sturdy(neighbor, face)
             } else {
                 woods.contains(&nid) || pal.sturdy(neighbor, face)
             };
@@ -2072,8 +2076,8 @@ mod tests {
             Some("minecraft:chests/abandoned_mineshaft")
         );
         let mut want_rng = Worldgen::new(seed);
-        let _ = want_rng.next_boolean();
-        let want_seed = want_rng.next_raw_long();
+        let _ = want_rng.next_bool();
+        let want_seed = want_rng.next_long();
         assert_eq!(
             nbt.get("LootTableSeed").and_then(Tag::as_i64),
             Some(want_seed)

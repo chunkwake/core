@@ -36,7 +36,8 @@ pub(crate) fn prof() -> bool {
     *ON.get_or_init(|| std::env::var_os("CHUNKWAKE_PROF").is_some())
 }
 
-/// `CHUNKWAKE_FEATURE_TRACE=1` — какой индекс и сид у фичи.
+/// `CHUNKWAKE_FEATURE_TRACE=1` — каждый вызов фичи в stderr: чанк (`D`), шаг и
+/// номер (`F`), место, состояние случайности и вид (`P`), блоки (`S`).
 pub(crate) fn feature_trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("CHUNKWAKE_FEATURE_TRACE").is_some())
@@ -1222,6 +1223,8 @@ impl Generator {
         if let SurfaceChoice::Inline(rule) = &self.surface_choice {
             collect_noises(rule, &mut names);
         }
+        // `bandlands` берёт этот шум кодом, в файлах правил его имени нет.
+        names.push("minecraft:clay_bands_offset".to_owned());
         names.sort();
         names.dedup();
         // `surface` и `surface_secondary` нужны всегда: стадия берёт их по
@@ -1241,6 +1244,17 @@ impl Generator {
                 ))
             })
             .collect()
+    }
+
+    /// `default_fluid` настроек шума — лава (Нижний мир).
+    pub fn lava_sea(&self) -> bool {
+        matches!(self.default_fluid, Fluid::Lava)
+    }
+
+    /// Шум реестра `worldgen/noise` по имени (`RandomState.getOrCreateNoise`).
+    pub fn surface_noise(&self, name: &str) -> Option<Arc<noise::Stack>> {
+        let params = self.surface_noise_params.get(name)?;
+        Some(Arc::new(noise::instantiate(params, &self.world, name)))
     }
 
     /// Привязка имён биомов из `biomes.csv` к сетевым ID этого сервера.

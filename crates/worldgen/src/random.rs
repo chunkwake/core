@@ -73,9 +73,10 @@ impl Xoroshiro {
         self.next_long() as i32
     }
 
-    /// `RandomSource.nextBoolean` — старший бит.
+    /// `XoroshiroRandomSource.nextBoolean` — младший бит. У `WorldgenRandom`
+    /// поверх Xoroshiro бит старший: там монета идёт через `next(1)`.
     pub fn next_bool(&mut self) -> bool {
-        self.next_int() as u32 >> 31 != 0
+        self.next_long() & 1 != 0
     }
 
     /// `nextInt(bound)`: метод Лемира без смещения.
@@ -464,14 +465,12 @@ impl Worldgen {
         Self::from_xoroshiro(Xoroshiro::from_seed(seed))
     }
 
-    /// `RandomSource.nextBoolean`: младший бит одного `nextLong`.
-    pub(crate) fn next_boolean(&mut self) -> bool {
-        Bits::next_long(&mut self.x) & 1 != 0
-    }
-
-    /// `RandomSource.nextLong`, один шаг генератора.
-    pub(crate) fn next_raw_long(&mut self) -> i64 {
-        Bits::next_long(&mut self.x)
+    /// Младшая половина состояния — для сверки вызовов с ванилью.
+    pub(crate) fn state_low(&self) -> i64 {
+        match &self.x {
+            Rng::Xoro(x, _) => x.lo,
+            Rng::Legacy(_) => 0,
+        }
     }
 }
 

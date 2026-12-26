@@ -198,6 +198,8 @@ fn main() {
                 clay_offset: noise_list
                     .iter()
                     .position(|(n, _)| n == "minecraft:clay_bands_offset"),
+                extras: None,
+                temperature: &|_, _| 0.5,
             };
             stage.build(&mut chunks[i], cx, cz);
         }

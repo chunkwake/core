@@ -5,7 +5,9 @@
 //! правило подменяет состояние. Контекст (`MaterialRuleContext`) знает глубину
 //! поверхности, высоту воды, глубину камня и уклон по карте высот.
 
-use crate::random::{Positional, Rng, Xoroshiro};
+#[cfg(test)]
+use crate::random::Xoroshiro;
+use crate::random::{Positional, Rng};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,7 +71,11 @@ pub enum Cond {
         noise: usize,
         min: f64,
         max: f64,
+        /// `is_3d`: шум берётся в самой клетке, а не один на столбец.
+        solid: bool,
     },
+    /// `temperature`: в клетке достаточно холодно для снега.
+    Temperature,
     VerticalGradient {
         random: usize,
         true_at_and_below: i32,
@@ -333,47 +339,43 @@ impl Rules {
         let mut bands = vec![terracotta; 192];
         let mut rng = factory.from_hash_of("minecraft:clay_bands");
         let mut i = 0usize;
-        while i < 192 {
+        while i < bands.len() {
             i += rng.next_int_bound(5) as usize + 1;
-            if i < 192 {
+            if i < bands.len() {
                 bands[i] = pick("minecraft:orange_terracotta");
             }
             i += 1;
         }
-        // `makeBands`: по несколько отрезков случайной длины.
-        let mut paint = |rng: &mut Rng, color: u32| {
-            let length = rng_int(rng, 6, 15);
-            for _ in 0..length {
-                let len = rng.next_int_bound(3) + 3;
-                let at = rng.next_int_bound(192) as usize;
-                for k in 0..len as usize {
-                    if at + k < 192 {
-                        bands[at + k] = color;
-                    }
-                }
+        // `makeBands(random, bands, baseWidth, state)`.
+        for (base, name) in [
+            (1, "minecraft:yellow_terracotta"),
+            (2, "minecraft:brown_terracotta"),
+            (1, "minecraft:red_terracotta"),
+        ] {
+            for _ in 0..rng_int(&mut rng, 6, 15) {
+                let width = (base + rng.next_int_bound(3)) as usize;
+                let at = rng.next_int_bound(bands.len() as i32) as usize;
+                bands
+                    .iter_mut()
+                    .skip(at)
+                    .take(width)
+                    .for_each(|b| *b = pick(name));
             }
-        };
-        let mut rng = factory.from_hash_of("minecraft:clay_bands");
-        // Первые три цвета идут подряд, как в ваниле.
-        let mut first = Rng::Xoro(Xoroshiro::new(rng.next_long(), rng.next_long()), None);
-        paint(&mut first, pick("minecraft:yellow_terracotta"));
-        paint(&mut first, pick("minecraft:brown_terracotta"));
-        paint(&mut first, pick("minecraft:red_terracotta"));
-        let white = pick("minecraft:white_terracotta");
+        }
         let light = pick("minecraft:light_gray_terracotta");
-        let count = rng_int(&mut first, 9, 15);
         let mut at = 0usize;
-        for _ in 0..count {
-            if at < 192 {
-                bands[at] = white;
-                if at > 0 && first.next_bool() {
-                    bands[at - 1] = light;
-                }
-                if at + 1 < 192 && first.next_bool() {
-                    bands[at + 1] = light;
-                }
+        for _ in 0..rng_int(&mut rng, 9, 15) {
+            if at >= bands.len() {
+                break;
             }
-            at += first.next_int_bound(16) as usize + 4;
+            bands[at] = pick("minecraft:white_terracotta");
+            if at > 1 && rng.next_bool() {
+                bands[at - 1] = light;
+            }
+            if at + 1 < bands.len() && rng.next_bool() {
+                bands[at + 1] = light;
+            }
+            at += rng.next_int_bound(16) as usize + 4;
         }
         bands
     }
@@ -423,6 +425,7 @@ impl Rules {
             }
             "minecraft:hole" => Cond::Hole,
             "minecraft:steep" => Cond::Steep,
+            "minecraft:temperature" => Cond::Temperature,
             "minecraft:above_preliminary_surface" => Cond::AbovePreliminarySurface,
             "minecraft:not" => Cond::Not(Box::new(match &v["invert"] {
                 Value::String(id) => self.condition(id)?,
@@ -438,6 +441,7 @@ impl Rules {
                     noise,
                     min: num("min_threshold"),
                     max: num("max_threshold"),
+                    solid: flag("is_3d"),
                 }
             }
             "minecraft:vertical_gradient" => {
@@ -728,6 +732,39 @@ pub struct Stage<'a> {
     pub random: &'a Positional,
     /// Индекс шума `minecraft:clay_bands_offset` для полос бедлендов.
     pub clay_offset: Option<usize>,
+    /// Столбы выветренных бесплодных земель и айсберги.
+    pub extras: Option<&'a Extras>,
+    /// `Biome.getTemperature(pos, seaLevel)` по ID биома.
+    pub temperature: &'a dyn Fn(u32, [i32; 3]) -> f32,
+}
+
+/// Чего `MaterialSystem.buildSurface` требует сверх правил: столбы
+/// `erodedBadlandsExtension` и айсберги `frozenOceanExtension`.
+pub struct Extras {
+    pub eroded_badlands: Option<u32>,
+    pub frozen_ocean: Option<u32>,
+    pub deep_frozen_ocean: Option<u32>,
+    /// Шумы `badlands_surface`, `badlands_pillar`, `badlands_pillar_roof`.
+    pub badlands: [Arc<crate::noise::Stack>; 3],
+    /// Шумы `iceberg_surface`, `iceberg_pillar`, `iceberg_pillar_roof`.
+    pub iceberg: [Arc<crate::noise::Stack>; 3],
+    pub sea_level: i32,
+    pub stone: u32,
+    pub water: u32,
+    pub packed_ice: u32,
+    pub snow_block: u32,
+}
+
+impl Extras {
+    /// Высота столба и его крыша: общая часть обоих расширений.
+    /// `scale` — частоты столба и крыши.
+    fn pillar(noises: &[Arc<crate::noise::Stack>; 3], scale: [f64; 2], x: i32, z: i32) -> [f64; 2] {
+        let (x, z) = (x as f64, z as f64);
+        let surface = (noises[0].get(x, 0.0, z) as f64 * 8.25).abs();
+        let pillar = noises[1].get(x * scale[0], 0.0, z * scale[0]) * 15.0;
+        let roof = noises[2].get(x * scale[1], 0.0, z * scale[1]) as f64 * 1.5;
+        [surface.min(pillar as f64), roof.abs()]
+    }
 }
 
 /// Кэш шумов столбца: значение на индекс шума.
@@ -775,6 +812,8 @@ struct Context {
     /// Биом текущего блока `(y, id)`: как `MaterialRuleContext.biome`,
     /// считается один раз на блок, сколько бы условий его ни спросили.
     biome: Option<(usize, u32)>,
+    /// Последний трёхмерный шум: индекс, высота, значение.
+    cell_noise: Option<(usize, i32, f32)>,
 }
 
 impl<'a> Stage<'a> {
@@ -811,12 +850,31 @@ impl<'a> Stage<'a> {
         // индексу шума (`f32::NAN` — ещё не считан): раньше это был `Vec` с
         // линейным поиском на **каждый блок** столбца.
         let mut noise_cache = NoiseCache::new(self.noises.len());
+        let mut heights = heights;
         let biomes = chunk.biomes();
+        // Биом поверхности столбца нужен только там, где есть что достраивать.
+        let extras = self.extras.filter(|e| {
+            let own = [e.eroded_badlands, e.frozen_ocean, e.deep_frozen_ocean];
+            biomes
+                .as_ref()
+                .is_none_or(|b| own.iter().flatten().any(|id| b.contains(id)))
+        });
         let rules = self
             .rule
             .bands(biomes.as_deref(), &veins, self.min_y, self.height);
-        for z in 0..16usize {
-            for x in 0..16usize {
+        // Порядок ванили: `x` снаружи. Столбы меняют карту высот, а по ней
+        // считается уклон следующих столбцов.
+        for x in 0..16usize {
+            for z in 0..16usize {
+                let (bx, bz) = (cx * 16 + x as i32, cz * 16 + z as i32);
+                let top = heights[z * 16 + x];
+                let surface = extras.map(|e| (e, chunk.biome(x, top, z)));
+                if let Some((e, biome)) = surface
+                    && Some(biome) == e.eroded_badlands
+                    && let Some(top) = self.eroded_badlands(e, chunk, [x, z], [bx, bz], top)
+                {
+                    heights[z * 16 + x] = top;
+                }
                 self.column(
                     &rules,
                     chunk,
@@ -828,8 +886,104 @@ impl<'a> Stage<'a> {
                     &heights,
                     &mut noise_cache,
                 );
+                if let Some((e, biome)) = surface
+                    && (Some(biome) == e.frozen_ocean || Some(biome) == e.deep_frozen_ocean)
+                    && let Some(top) = self.frozen_ocean(e, chunk, [x, z], [bx, bz], top, biome)
+                {
+                    heights[z * 16 + x] = top;
+                }
             }
         }
+    }
+
+    /// `erodedBadlandsExtension`: каменный столб над поверхностью; правила
+    /// потом красят его полосами глины. Отдаёт новую высоту столбца.
+    fn eroded_badlands<C: Chunk>(
+        &self,
+        e: &Extras,
+        chunk: &mut C,
+        [x, z]: [usize; 2],
+        [bx, bz]: [i32; 2],
+        height: usize,
+    ) -> Option<usize> {
+        let [pillar, roof] = Extras::pillar(&e.badlands, [0.2, 0.75], bx, bz);
+        if pillar <= 0.0 {
+            return None;
+        }
+        let top = 64.0 + (pillar * pillar * 2.5).min((roof * 50.0).ceil() + 24.0);
+        let top = top.floor() as i32 - self.min_y;
+        if height as i32 > top {
+            return None;
+        }
+        for y in (0..=top as usize).rev() {
+            let state = chunk.get(x, y, z);
+            if state == e.stone {
+                break;
+            }
+            if state == e.water {
+                return None;
+            }
+        }
+        for y in (0..=top as usize).rev() {
+            if chunk.kind(chunk.get(x, y, z)) != Kind::Air {
+                break;
+            }
+            chunk.set(x, y, z, e.stone);
+        }
+        Some(top as usize + 1)
+    }
+
+    /// `frozenOceanExtension`: айсберг из плотного льда со снежной шапкой.
+    /// Отдаёт новую высоту столбца.
+    fn frozen_ocean<C: Chunk>(
+        &self,
+        e: &Extras,
+        chunk: &mut C,
+        [x, z]: [usize; 2],
+        [bx, bz]: [i32; 2],
+        height: usize,
+        biome: u32,
+    ) -> Option<usize> {
+        let [pillar, roof] = Extras::pillar(&e.iceberg, [1.28, 1.17], bx, bz);
+        if pillar <= 1.8 {
+            return None;
+        }
+        let mut top = (pillar * pillar * 1.2).min((roof * 40.0).ceil() + 14.0);
+        // `shouldMeltFrozenOceanIcebergSlightly`.
+        if (self.temperature)(biome, [bx, e.sea_level, bz]) > 0.1 {
+            top -= 2.0;
+        }
+        let sea = e.sea_level as f64;
+        if top <= 2.0 {
+            return None;
+        }
+        let (top, bottom) = ((sea + top) as i32, (sea - top - 7.0) as i32);
+        let mut rng = self.random.at(bx, 0, bz);
+        let max_snow = 2 + rng.next_int_bound(4);
+        let snow_from = e.sea_level + 18 + rng.next_int_bound(10);
+        let from = (self.min_y + height as i32).max(top + 1);
+        let to = self.preliminary_at(x, z) + self.surface_depth(bx, bz) - 8;
+        let (mut snow, mut highest) = (0, None);
+        for by in (to.max(self.min_y)..=from.min(self.min_y + self.height - 1)).rev() {
+            let y = (by - self.min_y) as usize;
+            let state = chunk.get(x, y, z);
+            let ice = (chunk.kind(state) == Kind::Air && by < top && next_double(&mut rng) > 0.01)
+                || (state == e.water
+                    && by > bottom
+                    && by < e.sea_level
+                    && next_double(&mut rng) > 0.15);
+            if !ice {
+                continue;
+            }
+            highest = highest.or(Some(y + 1));
+            if snow <= max_snow && by > snow_from {
+                chunk.set(x, y, z, e.snow_block);
+                snow += 1;
+            } else {
+                chunk.set(x, y, z, e.packed_ice);
+            }
+        }
+        highest.map(|h: usize| h.max(height))
     }
 
     /// Плотности жил по всем клеткам чанка.
@@ -1072,7 +1226,7 @@ impl<'a> Stage<'a> {
                 // каждую клетку полос бедлендов был линейным проходом по
                 // всем шумам поверхности.
                 let id = self.clay_offset?;
-                let offset = (self.column_noise(id, bx, bz, noise_cache) * 4.0).round() as i32;
+                let offset = java_round(self.column_noise(id, bx, bz, noise_cache) * 4.0);
                 let i = (by + offset).rem_euclid(bands.len() as i32) as usize;
                 bands.get(i).copied()
             }
@@ -1090,6 +1244,22 @@ impl<'a> Stage<'a> {
             .get(id)
             .map_or(0.0, |(_, n)| n.get(bx as f64, 0.0, bz as f64));
         cache.set(id, v);
+        v
+    }
+
+    /// Шум самой клетки. Правило спрашивает один шум несколькими порогами
+    /// подряд (полосы серных пещер), поэтому последнее значение помнится.
+    fn cell_noise(&self, c: &mut Context, id: usize, bx: i32, by: i32, bz: i32) -> f32 {
+        if let Some((noise, y, v)) = c.cell_noise
+            && (noise, y) == (id, by)
+        {
+            return v;
+        }
+        let v = self
+            .noises
+            .get(id)
+            .map_or(0.0, |(_, n)| n.get(bx as f64, by as f64, bz as f64));
+        c.cell_noise = Some((id, by, v));
         v
     }
 
@@ -1213,9 +1383,22 @@ impl<'a> Stage<'a> {
             }
             Cond::Hole => c.surface_depth <= 0,
             Cond::Steep => c.gradient_x <= -4 || c.gradient_z >= 4,
-            Cond::NoiseThreshold { noise, min, max } => {
-                let v = self.column_noise(*noise, bx, bz, noise_cache) as f64;
-                *min <= v && v < *max
+            Cond::NoiseThreshold {
+                noise,
+                min,
+                max,
+                solid,
+            } => {
+                let v = if *solid {
+                    self.cell_noise(c, *noise, bx, by, bz)
+                } else {
+                    self.column_noise(*noise, bx, bz, noise_cache)
+                } as f64;
+                *min <= v && v <= *max
+            }
+            Cond::Temperature => {
+                // `Biome.coldEnoughToSnow`.
+                (self.temperature)(chunk.biome(x, y, z), [bx, by, bz]) < 0.15
             }
             Cond::VerticalGradient {
                 random,
@@ -1261,7 +1444,11 @@ impl<'a> Stage<'a> {
     fn preliminary_at(&self, x: usize, z: usize) -> i32 {
         // Одно значение на блок столбца: `preliminarySurfaceVolume` ванили
         // считает объём 16×1×16 с шагом 1.
-        self.preliminary.get(z * 16 + x).copied().unwrap_or(0.0) as i32
+        self.preliminary
+            .get(z * 16 + x)
+            .copied()
+            .unwrap_or(0.0)
+            .floor() as i32
     }
 
     /// `getSurfaceGradientX/Z`: разница высот с соседним столбцом в чанке.
@@ -1278,7 +1465,11 @@ impl<'a> Stage<'a> {
     }
 }
 
-/// `RandomSource.nextFloat` — 24 старших бита.
+/// `Math.round(float)`: половина округляется вверх и у отрицательных.
+fn java_round(v: f32) -> i32 {
+    (v as f64 + 0.5).floor() as i32
+}
+
 /// `nextFloat`: старшие 24 бита без знака.
 fn next_float(rng: &mut Rng) -> f32 {
     rng.next_float()
@@ -1369,6 +1560,8 @@ mod tests {
             preliminary: &[],
             random: &random,
             clay_offset: None,
+            extras: None,
+            temperature: &|_, _| 0.5,
         };
         stage.build(&mut chunk, 0, 0);
         assert_eq!(chunk.get(8, 40, 8), GRASS, "верхний блок — трава");
@@ -1410,6 +1603,8 @@ mod tests {
             preliminary: &[],
             random: &random,
             clay_offset: None,
+            extras: None,
+            temperature: &|_, _| 0.5,
         };
         stage.build(&mut chunk, 0, 0);
         assert_eq!(chunk.get(3, 10, 3), 9);
@@ -1481,6 +1676,8 @@ mod tests {
             preliminary: &[],
             random: &random,
             clay_offset: None,
+            extras: None,
+            temperature: &|_, _| 0.5,
         };
         let eval = |rule: &Rule, biome: u32, stone_above: i32, y: i32| {
             let mut c = Context {
@@ -1547,6 +1744,8 @@ mod tests {
             preliminary: &[],
             random: &random,
             clay_offset: None,
+            extras: None,
+            temperature: &|_, _| 0.5,
         };
         let volumes = stage.vein_volumes(0, 0);
         assert_eq!(volumes.len(), 1);
@@ -1615,6 +1814,8 @@ mod tests {
             preliminary: &[],
             random: &random,
             clay_offset: None,
+            extras: None,
+            temperature: &|_, _| 0.5,
         };
         let volumes = stage.vein_volumes(0, 0);
         // Градиент считается по точке: объёма нет, но именно так жилы и

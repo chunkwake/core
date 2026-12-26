@@ -14,7 +14,7 @@ use super::stronghold;
 use super::template::{self, JigInfo, Processor, ROTS, Rot, Template};
 use super::treasure;
 use super::{Bits, Features, Legacy, Level, Palette, Worldgen};
-use crate::random::pos_seed;
+use crate::random::{Positional, Rng, pos_seed};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -2999,9 +2999,8 @@ fn resolve_aliases(bindings: &[PoolAlias], pos: [i32; 3], seed: i64) -> HashMap<
     if bindings.is_empty() {
         return out;
     }
-    let mut base = crate::random::Xoroshiro::from_seed(seed);
-    let factory = base.fork_positional();
-    let mut rng = Worldgen::from_rng(factory.at(pos[0], pos[1], pos[2]));
+    // `RandomSource.create(seed)` — `LegacyRandomSource`, и фабрика её же.
+    let mut rng = Positional::from_seed(seed, true).at(pos[0], pos[1], pos[2]);
     for binding in bindings {
         binding.resolve(&mut rng, &mut out);
     }
@@ -3046,7 +3045,7 @@ impl PoolAlias {
         }
     }
 
-    fn resolve(&self, rng: &mut Worldgen, out: &mut HashMap<String, String>) {
+    fn resolve(&self, rng: &mut Rng, out: &mut HashMap<String, String>) {
         match self {
             Self::Direct { alias, target } => {
                 out.insert(alias.clone(), target.clone());
@@ -5103,6 +5102,29 @@ mod tests {
                 .is_none(),
             "в пустой точке структуры нет"
         );
+    }
+
+    /// `PoolAliasLookup.create` берёт `RandomSource.create(seed)`, а это
+    /// `LegacyRandomSource`: сид 0 даёт фабрике `new Random(0).nextLong()`.
+    /// На Xoroshiro камеры испытаний выходили с чужими спаунерами.
+    #[test]
+    fn pool_aliases_roll_on_legacy_random() {
+        use crate::random::{Bits, Legacy};
+        let names = ["a", "b", "c", "d", "e", "f", "g"];
+        let bindings: Vec<PoolAlias> = (0..8)
+            .map(|i| PoolAlias::Random {
+                alias: format!("alias{i}"),
+                targets: names.iter().map(|n| (n.to_string(), 1)).collect(),
+            })
+            .collect();
+        let got = resolve_aliases(&bindings, [16, -20, 32], 0);
+        // `new java.util.Random(0).nextLong()`.
+        let factory = -4_962_768_465_676_381_896_i64;
+        let mut rng = Legacy::new(pos_seed(16, -20, 32) ^ factory);
+        for i in 0..8 {
+            let want = names[rng.next_int_bound(7) as usize];
+            assert_eq!(got[&format!("alias{i}")], want, "alias{i}");
+        }
     }
 
     fn locate_data() -> Option<std::path::PathBuf> {
