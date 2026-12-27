@@ -110,6 +110,12 @@ pub fn random_equipment(
         Species::Skeleton | Species::Stray | Species::Bogged | Species::Parched => {
             out.push((0, "minecraft:bow"))
         }
+        // `Frostbite`: каждый четвёртый со снарядом в руке, брони нет.
+        Species::Frostbite => {
+            if rng() > 0.75 {
+                out.push((0, "minecraft:ice_ball"));
+            }
+        }
         // `Drowned.populateDefaultEquipmentSlots`: `nextFloat() > 0.9`, затем
         // `nextInt(16) < 10` — трезубец, иначе удочка.
         Species::Drowned => {

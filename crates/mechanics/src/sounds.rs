@@ -192,6 +192,11 @@ pub fn door_sound(block: &str, open: bool) -> Option<String> {
     Some(format!("minecraft:block.{set}{sep}{kind}.{action}"))
 }
 
+/// Бросок рукой: `0.4 / (nextFloat() * 0.4 + 0.8)`.
+pub fn pitch_throw() -> f32 {
+    0.4 / (rand::random::<f32>() * 0.4 + 0.8)
+}
+
 /// Ванильный разброс высоты: `random.nextFloat() * 0.1 + 0.9`.
 pub fn pitch_09() -> f32 {
     rand::random::<f32>() * 0.1 + 0.9

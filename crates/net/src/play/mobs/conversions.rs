@@ -2,8 +2,48 @@
 
 use super::*;
 
+/// Тик `ConversionTracker`: вне беды счётчик −1 и превращение снимается; во
+/// время превращения таймер убывает, и на −1 (301-й тик) пора сменить моба.
+fn tracker_tick(affliction: &mut i32, conversion: &mut i32, afflicted: bool, total: i32) -> bool {
+    if !afflicted {
+        *affliction = -1;
+        *conversion = -1;
+    } else if *conversion >= 0 {
+        *conversion -= 1;
+        return *conversion < 0;
+    } else {
+        *affliction = affliction.saturating_add(1);
+        if *affliction >= total {
+            *conversion = 300;
+        }
+    }
+    false
+}
+
+/// `Zombie.convertsInWater`.
+pub(super) fn drowns(species: Species) -> bool {
+    matches!(
+        species,
+        Species::Zombie | Species::Husk | Species::Frostbite
+    )
+}
+
+/// `Zombie.convertsWhenFreezing`.
+pub(super) fn freezes_over(species: Species) -> bool {
+    matches!(species, Species::Zombie | Species::Husk | Species::Drowned)
+}
+
 #[own_unit]
 impl PlayPlan {
+    /// `isWearingFreezeImmuneWearables`: кожа в слотах брони, не в руках.
+    pub(super) fn warmly_dressed(&self, m: &Mob) -> bool {
+        m.equipment[2..]
+            .iter()
+            .chain([&m.body_armor])
+            .flatten()
+            .any(|s| self.item_name(s.item).starts_with("minecraft:leather_"))
+    }
+
     /// `ZombieVillager.tick` → `finishConversion`: обращённый зомби-житель
     /// становится жителем с сохранённой профессией и скидкой у лечившего.
     pub(super) fn tick_zombie_villager_cures(&self) {
@@ -148,67 +188,91 @@ impl PlayPlan {
         }
     }
 
-    /// `ConversionTracker.tick` (26.x): зомби и кадавр превращаются, держа
-    /// глаза в воде (`InWaterTime` 600 тиков, затем `DrownedConversionTime`
-    /// 300), скелет — стоя в рыхлом снегу (`FreezingTime` 140, затем
-    /// `StrayConversionTime` 300). Вне беды счётчик беды −1 и превращение
-    /// снимается; во время превращения таймер убывает и на −1 (301-й тик) моб
-    /// сменяется (`convertTo` с `ConversionParams.single(this, true, true)`).
+    /// `ConversionTracker.tick`: зомби и кадавр превращаются, держа глаза в
+    /// воде (`InWaterTime` 600 тиков, затем `DrownedConversionTime` 300);
+    /// скелет, зомби, кадавр и утопленник — стоя в рыхлом снегу
+    /// (`FreezingTime` 140, затем `StrayConversionTime` или
+    /// `FrostbiteConversionTime` 300). У зомби оба счётчика идут независимо,
+    /// вода проверяется первой.
     pub(super) fn tick_husk_conversion(&self) {
         let mut converts = Vec::new();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             for (&id, e) in mobs.iter_mut() {
                 let m = &mut e.mob;
-                let (afflicted, total, target, sound) = match m.species {
+                // `Skeleton.tick` считает до `super.tick`, `Zombie.tick` — после.
+                let in_snow = if m.species == Species::Skeleton {
+                    m.was_in_powder_snow
+                } else {
+                    m.in_powder_snow
+                };
+                let snowed = in_snow && !m.warm_clothes;
+                let (wet, cold) = match m.species {
                     Species::Zombie => (
-                        m.eye_in_water,
-                        600,
-                        Species::Drowned,
-                        "minecraft:entity.zombie.converted_to_drowned",
+                        Some((Species::Drowned, "zombie.converted_to_drowned")),
+                        Some((Species::Frostbite, "zombie.converted_to_frostbite")),
                     ),
                     Species::Husk => (
-                        m.eye_in_water,
-                        600,
-                        Species::Zombie,
-                        "minecraft:entity.husk.converted_to_zombie",
+                        Some((Species::Zombie, "husk.converted_to_zombie")),
+                        Some((Species::Zombie, "husk.converted_to_zombie")),
                     ),
-                    Species::Skeleton => (
-                        m.was_in_powder_snow,
-                        140,
-                        Species::Stray,
-                        "minecraft:entity.skeleton.converted_to_stray",
+                    Species::Frostbite => (
+                        Some((Species::Zombie, "frostbite.converted_to_zombie")),
+                        None,
                     ),
+                    Species::Drowned => {
+                        (None, Some((Species::Zombie, "drowned.converted_to_zombie")))
+                    }
+                    Species::Skeleton if m.alive() && !m.no_ai => {
+                        if tracker_tick(
+                            &mut m.husk_water_time,
+                            &mut m.husk_conversion_time,
+                            snowed,
+                            140,
+                        ) {
+                            converts.push((
+                                id,
+                                Species::Stray,
+                                "skeleton.converted_to_stray",
+                                true,
+                            ));
+                        }
+                        continue;
+                    }
                     _ => continue,
                 };
                 if !m.alive() || m.no_ai {
                     continue;
                 }
-                if !afflicted {
-                    m.husk_water_time = -1;
-                    m.husk_conversion_time = -1;
-                } else if m.husk_conversion_time >= 0 {
-                    m.husk_conversion_time -= 1;
-                    if m.husk_conversion_time < 0 {
-                        converts.push((id, target, sound));
-                    }
-                } else {
-                    m.husk_water_time = m.husk_water_time.saturating_add(1);
-                    if m.husk_water_time >= total {
-                        m.husk_conversion_time = 300;
-                    }
+                if let Some((target, sound)) = wet
+                    && tracker_tick(
+                        &mut m.husk_water_time,
+                        &mut m.husk_conversion_time,
+                        m.eye_in_water,
+                        600,
+                    )
+                {
+                    converts.push((id, target, sound, false));
+                    continue;
+                }
+                if let Some((target, sound)) = cold
+                    && tracker_tick(
+                        &mut m.freezing_time,
+                        &mut m.freezing_conversion,
+                        snowed,
+                        140,
+                    )
+                {
+                    converts.push((id, target, sound, true));
                 }
             }
         }
-        for (id, target, sound) in converts {
+        for (id, target, sound, frozen) in converts {
             let Some(entry) = self.sim().mobs.lock().unwrap().remove(&id) else {
                 continue;
             };
             let at = entry.mob.pos;
-            let reason = match target {
-                Species::Stray => "FROZEN",
-                _ => "DROWNED",
-            };
+            let reason = if frozen { "FROZEN" } else { "DROWNED" };
             self.transform(id, entry, reason, |old| {
                 self.spawn_mob_final(
                     target,
@@ -224,9 +288,10 @@ impl PlayPlan {
                     },
                 )
             });
-            // `levelEvent` 1040/1041/1048: громкость 2, высота 1 ± 0.2.
+            // `levelEvent` 1040/1041/1048/1056–1058: громкость 2, высота 1 ± 0.2.
             let pitch = 1.0 + (rand::random::<f32>() - rand::random::<f32>()) * 0.2;
-            self.play_sound(None, sound, crate::sounds::HOSTILE, at, 2.0, pitch);
+            let sound = format!("minecraft:entity.{sound}");
+            self.play_sound(None, &sound, crate::sounds::HOSTILE, at, 2.0, pitch);
         }
     }
 

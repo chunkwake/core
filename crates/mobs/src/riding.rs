@@ -42,6 +42,7 @@ pub fn seat(m: &Mob) -> (f64, f64) {
             Hoglin | Zoglin => (1.49375, 0.0),
             Horse => (1.44375, 0.0),
             Husk => (2.075, 0.0),
+            Frostbite => (2.0125, 0.0),
             Llama | TraderLlama => (1.37, -0.3),
             Mule => (1.2125, 0.0),
             Nautilus | ZombieNautilus => (1.1375, 0.0),
@@ -73,15 +74,15 @@ pub fn sink(m: &Mob, mount: Option<f64>) -> f64 {
     use Species::*;
     let y: f32 = if m.is_baby() {
         match m.species {
-            Zombie | Husk | Drowned | Piglin | ZombifiedPiglin => 0.1875,
+            Zombie | Husk | Frostbite | Drowned | Piglin | ZombifiedPiglin => 0.1875,
             ZombieVillager => 0.125,
             _ => 0.0,
         }
     } else {
         match m.species {
             Allay | Vex => -0.04,
-            Bogged | Drowned | Husk | Parched | Piglin | PiglinBrute | Skeleton | Stray
-            | Zombie | ZombieVillager | ZombifiedPiglin => 0.7,
+            Bogged | Drowned | Frostbite | Husk | Parched | Piglin | PiglinBrute | Skeleton
+            | Stray | Zombie | ZombieVillager | ZombifiedPiglin => 0.7,
             WitherSkeleton => 0.875,
             Evoker | Illusioner | Pillager | Vindicator => 0.6,
             Ghast => -0.5,

@@ -115,7 +115,15 @@ impl PlayPlan {
                             _ if name.ends_with("_bed") => 0.75,
                             _ => 0.0,
                         },
-                        fall: super::players::landing_on(name),
+                        fall: if matches!(name, "minecraft:pointed_dripstone" | "minecraft:icicle")
+                            && self.survival.placement.prop(state, "vertical_direction")
+                                == Some("up")
+                            && self.survival.placement.prop(state, "thickness") == Some("tip")
+                        {
+                            crate::mobs::Landing::SPIKE
+                        } else {
+                            super::players::landing_on(name)
+                        },
                         grip: match name {
                             "minecraft:cobweb" => Grip::Web,
                             "minecraft:sweet_berry_bush" => Grip::Berries,

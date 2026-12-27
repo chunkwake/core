@@ -274,6 +274,7 @@ impl PlayPlan {
             "minecraft:tipped_arrow" => Some(self.arrow_shot(pos, vel, "minecraft:tipped_arrow")),
             "minecraft:trident" => Some(self.trident_shot(pos, vel, nbt)),
             "minecraft:snowball" => thrown(T::Snowball),
+            "minecraft:ice_ball" => thrown(T::IceBall),
             "minecraft:egg" => thrown(T::Egg),
             "minecraft:ender_pearl" => thrown(T::Pearl),
             "minecraft:splash_potion" => thrown(T::Potion),
@@ -420,6 +421,7 @@ impl PlayPlan {
         let thrown = matches!(
             kind,
             ThrownKind::Snowball
+                | ThrownKind::IceBall
                 | ThrownKind::Egg
                 | ThrownKind::Pearl
                 | ThrownKind::Potion

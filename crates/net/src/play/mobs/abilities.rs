@@ -319,34 +319,7 @@ impl PlayPlan {
         else {
             return;
         };
-        let mut target_body = self
-            .hub
-            .players
-            .lock()
-            .unwrap()
-            .get(&target)
-            .map(|p| (p.pos, mb::PLAYER_SIZE.1));
-        if target_body.is_none() {
-            target_body = self
-                .sim()
-                .mobs
-                .lock()
-                .unwrap()
-                .values()
-                .find(|e| e.mob.uuid == target.as_u128() && e.mob.alive())
-                .map(|e| (e.mob.pos, e.mob.size().1));
-        }
-        if target_body.is_none() {
-            target_body = self
-                .sim()
-                .villagers
-                .lock()
-                .unwrap()
-                .values()
-                .find(|v| v.uuid == target && v.health > 0.0)
-                .map(|v| (v.pos, v.size().1));
-        }
-        let Some((feet, height)) = target_body else {
+        let Some((feet, height)) = self.shot_target(target) else {
             return;
         };
         let from = [eye[0], eye[1] - 0.1, eye[2]];
@@ -702,7 +675,11 @@ impl PlayPlan {
         // `wantsToPickUp` и `canHoldItem` видов.
         let zombie = matches!(
             species,
-            Species::Zombie | Species::Husk | Species::Drowned | Species::ZombieVillager
+            Species::Zombie
+                | Species::Husk
+                | Species::Drowned
+                | Species::ZombieVillager
+                | Species::Frostbite
         );
         let skeleton = matches!(
             species,
@@ -720,6 +697,7 @@ impl PlayPlan {
         }
         let favourite = match species {
             Species::Drowned => "minecraft:drowned_preferred_weapons",
+            Species::Frostbite => "minecraft:frostbite_preferred_weapons",
             Species::Pillager => "minecraft:pillager_preferred_weapons",
             Species::Piglin if !baby => "minecraft:piglin_preferred_weapons",
             _ if skeleton => "minecraft:skeleton_preferred_weapons",
@@ -1291,6 +1269,79 @@ impl PlayPlan {
             1.0,
             0.4 / (rand::random::<f32>() * 0.4 + 0.8),
         );
+    }
+
+    /// `RangedZombie.performRangedAttack` обмороженного: шар из-под глаз в
+    /// треть роста цели, сила 1.6, разброс `14 − 4 × сложность`, взмах рукой.
+    pub(super) fn mob_ice_ball(&self, id: i32, target: Uuid) {
+        let Some((eye, uuid, held)) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|e| (e.mob.eye(), e.mob.uuid, e.mob.equipment[0]))
+        else {
+            return;
+        };
+        let Some((feet, height)) = self.shot_target(target) else {
+            return;
+        };
+        let from = [eye[0], eye[1] - 0.1, eye[2]];
+        let dir = [
+            feet[0] - from[0],
+            feet[1] + height / 3.0 - from[1],
+            feet[2] - from[2],
+        ];
+        let flat = dir[0].hypot(dir[2]);
+        let spread = f64::from(14 - i32::from(self.difficulty().id()) * 4);
+        let vel = crate::arrows::shoot(
+            [dir[0], dir[1] + flat * 0.2, dir[2]],
+            1.6,
+            spread,
+            rand::random(),
+        );
+        let mut ball = crate::arrows::Arrow::flight(from, vel, true);
+        ball.thrown_kind = Some(crate::arrows::ThrownKind::IceBall);
+        ball.owner = Some(Uuid::from_u128(uuid));
+        ball.weapon = held;
+        self.launch(self.ice_ball_type(), ball);
+        self.play_sound(
+            None,
+            "minecraft:entity.frostbite.throw",
+            crate::sounds::HOSTILE,
+            eye,
+            1.0,
+            crate::sounds::pitch_throw(),
+        );
+        self.hub.send_about(
+            id,
+            play::swing_animation(self.ids.swing_animation, id, 0, 1, 6),
+        );
+    }
+
+    /// Ноги и рост цели выстрела: игрок, моб или житель.
+    fn shot_target(&self, target: Uuid) -> Option<([f64; 3], f64)> {
+        if let Some(p) = self.hub.players.lock().unwrap().get(&target) {
+            return Some((p.pos, mb::PLAYER_SIZE.1));
+        }
+        if let Some(e) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .values()
+            .find(|e| e.mob.uuid == target.as_u128() && e.mob.alive())
+        {
+            return Some((e.mob.pos, e.mob.size().1));
+        }
+        self.sim()
+            .villagers
+            .lock()
+            .unwrap()
+            .values()
+            .find(|v| v.uuid == target && v.health > 0.0)
+            .map(|v| (v.pos, v.size().1))
     }
 
     /// `Evoker.EvokerAttackSpellGoal`: спавн статичного клыка

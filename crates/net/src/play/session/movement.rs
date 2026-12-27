@@ -260,7 +260,7 @@ impl PlayPlan {
                 (fall * 100.0).round() as i32,
             );
         }
-        if let Some(over) = state
+        if let Some(fall) = state
             .vitals
             .on_move(m.pos, m.on_ground, sess.survival, slow)
         {
@@ -268,11 +268,7 @@ impl PlayPlan {
             let amount = if in_water {
                 0.0
             } else {
-                crate::mobs::fall_damage(
-                    f64::from(over) + state.vitals.safe_fall,
-                    state.vitals.safe_fall as f32,
-                    on,
-                )
+                crate::mobs::fall_damage(fall, state.vitals.safe_fall as f32, on)
             };
             if amount > 0.0 && self.vars.flag("fall_damage") {
                 state.vitals.fallen = landing.unwrap_or(0.0);
@@ -283,7 +279,11 @@ impl PlayPlan {
                     &mut state.inv,
                     &mut state.xp,
                     amount,
-                    Cause::Fall,
+                    if on.spike {
+                        Cause::Typed(on.damage_type())
+                    } else {
+                        Cause::Fall
+                    },
                     feet,
                     0.0,
                     0,

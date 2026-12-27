@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Частицы эффектов с цветом, если он есть, и флаг «все скрытые».
+pub(super) type EffectLook = (Vec<(i32, Option<i32>)>, bool);
+
 #[own_unit]
 impl PlayPlan {
     /// Смена режима (`ServerPlayer.setGameMode`): событие клиенту, способности,
@@ -207,23 +210,45 @@ impl PlayPlan {
         self.effect_kinds
     }
 
-    /// `LivingEntity.updateSynchronizedMobEffectParticles`: цвета видимых
+    /// `LivingEntity.updateSynchronizedMobEffectParticles`: частицы видимых
     /// эффектов и флаг «все скрытые» (`ambient`).
-    pub(super) fn effect_particles(&self, effects: &[survival::Effect]) -> (Vec<i32>, bool) {
-        let mut colors = Vec::new();
+    pub(super) fn effect_particles(&self, effects: &[survival::Effect]) -> EffectLook {
+        if effects.is_empty() {
+            return (Vec::new(), false);
+        }
+        let mut list = Vec::new();
         let mut all_ambient = true;
+        let kinds = self.particle_types.lock().unwrap();
         for effect in effects.iter().filter(|effect| effect.particles) {
             let Some(name) = self.effect_name(effect.id) else {
                 continue;
             };
-            let Some(color) = survival::effect_color(name) else {
-                continue;
+            let particle = if let Some(own) = survival::effect_own_particle(name) {
+                kinds.get(own).map(|&kind| (kind, None))
+            } else {
+                kinds
+                    .get("minecraft:entity_effect")
+                    .zip(survival::effect_color(name))
+                    .map(|(&kind, color)| {
+                        let argb = survival::effect_particle_argb(color, effect.ambient);
+                        (kind, Some(argb))
+                    })
             };
-            colors.push(survival::effect_particle_argb(color, effect.ambient));
+            let Some(particle) = particle else { continue };
+            list.push(particle);
             all_ambient &= effect.ambient;
         }
-        let ambient = !colors.is_empty() && all_ambient;
-        (colors, ambient)
+        let ambient = !list.is_empty() && all_ambient;
+        (list, ambient)
+    }
+
+    /// `MobEffect.onEffectAdded`: у некоторых эффектов есть звук появления.
+    pub(super) fn effect_added(&self, uuid: Uuid, name: &str) {
+        if let Some(sound) = survival::effect_sound(name)
+            && let Some((pos, _, _)) = self.player_at(uuid)
+        {
+            self.play_sound(None, sound, crate::sounds::PLAYERS, pos, 1.0, 1.0);
+        }
     }
 
     /// `DATA_EFFECT_PARTICLES` (10) и `DATA_EFFECT_AMBIENCE_ID` (11) игрока.
@@ -233,20 +258,12 @@ impl PlayPlan {
         me: &Online,
         v: &Vitals,
     ) -> Result<(), NetError> {
-        let (colors, ambient) = self.effect_particles(&v.effects);
-        let Some(&particle) = self
-            .particle_types
-            .lock()
-            .unwrap()
-            .get("minecraft:entity_effect")
-        else {
-            return Ok(());
-        };
+        let (list, ambient) = self.effect_particles(&v.effects);
         let packet = play::entity_meta(
             self.ids.set_entity_data,
             me.entity_id,
             &[
-                (10, play::Meta::Particles { particle, colors }),
+                (10, play::Meta::Particles(list)),
                 (11, play::Meta::Bool(ambient)),
             ],
         );
@@ -400,6 +417,9 @@ impl PlayPlan {
         }
         self.effects_changed(me.entry.uuid, v, None);
         let name = self.effect_name(e.id).unwrap_or_default();
+        if fresh {
+            self.effect_added(me.entry.uuid, name);
+        }
         // `AbsorptionMobEffect.onEffectStarted`: жёлтые сердца выдаются
         // только при старте эффекта (`onEffectUpdated` их не добавляет).
         if fresh && name == "minecraft:absorption" {

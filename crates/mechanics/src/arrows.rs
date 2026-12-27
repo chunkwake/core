@@ -29,6 +29,12 @@ pub const CROSSBOW_ROCKET: f64 = 1.6;
 pub fn rocket_lifetime(flight: i32, r6: u32, r7: u32) -> u16 {
     (10 * (1 + flight.max(0)) + (r6 % 6) as i32 + (r7 % 7) as i32).clamp(0, u16::MAX as i32) as u16
 }
+/// `IceBall.getDamage`: скорость × 1.3 с округлением вверх.
+pub fn ice_ball_damage(vel: [f64; 3]) -> f32 {
+    let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt() as f32;
+    (speed * 1.3).ceil()
+}
+
 /// Событие сущности `explode`: клиент показывает взрыв ракеты.
 pub const EVENT_FIREWORK_EXPLODE: u8 = 17;
 pub const MULTISHOT_YAW: [f64; 3] = [-10.0, 0.0, 10.0];
@@ -36,6 +42,8 @@ pub const MULTISHOT_YAW: [f64; 3] = [-10.0, 0.0, 10.0];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThrownKind {
     Snowball,
+    /// `IceBall`: урон зависит от скорости.
+    IceBall,
     Egg,
     Pearl,
     Potion,
@@ -230,6 +238,7 @@ impl Arrow {
         }
         match self.thrown_kind {
             Some(ThrownKind::Snowball) => "minecraft:snowball",
+            Some(ThrownKind::IceBall) => "minecraft:ice_ball",
             Some(ThrownKind::Egg) => "minecraft:egg",
             Some(ThrownKind::Pearl) => "minecraft:ender_pearl",
             Some(ThrownKind::Potion) => "minecraft:splash_potion",
@@ -1005,6 +1014,15 @@ pub fn in_cell(feet: [f64; 3], cell: [i32; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ice_ball_hits_harder_when_faster() {
+        // Из руки 1.5, от обмороженного 1.6, из раздатчика 1.1 — после трения.
+        assert_eq!(ice_ball_damage([1.5 * DRAG, 0.0, 0.0]), 2.0);
+        assert_eq!(ice_ball_damage([0.0, 0.0, 1.6 * DRAG]), 3.0);
+        assert_eq!(ice_ball_damage([0.0, -1.1, 0.0]), 2.0);
+        assert_eq!(ice_ball_damage([0.0; 3]), 0.0);
+    }
 
     #[test]
     fn flame_arrow_burns_down_and_water_puts_it_out() {

@@ -790,6 +790,7 @@ impl PlayPlan {
                 Out::GuardianBeam { target } => self.mob_guardian_beam(id, Uuid::from_u128(target)),
                 Out::PiglinBarter => self.mob_piglin_barter(id),
                 Out::PiglinHunt { target } => self.mob_piglin_hunt(id, target),
+                Out::IceBall { target } => self.mob_ice_ball(id, Uuid::from_u128(target)),
                 Out::Snowball { target } => self.mob_snowball(id, Uuid::from_u128(target)),
                 Out::EvokerFang { pos, warmup } => self.mob_evoker_fang(id, pos, warmup),
                 Out::EvokerWololo { target } => self.mob_evoker_wololo(target),

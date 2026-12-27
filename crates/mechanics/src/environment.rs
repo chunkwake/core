@@ -17,7 +17,8 @@ pub const WALL: u16 = 512;
 pub const SOUL_FIRE: u16 = 1024;
 /// Столб пузырей: толкает вверх или вниз.
 pub const BUBBLES: u16 = 2048;
-/// Нить, большой капельник, скалк-сенсор, роза иссушения: заметят вошедшего.
+/// Нить, большой капельник, скалк-сенсор, роза иссушения: заметят вошедшего;
+/// хрупкий лёд — наступившего.
 pub const TRIGGER: u16 = 4096;
 /// Лава в котле: жжёт, но жидкостью не считается.
 pub const LAVA_CAULDRON: u16 = 8192;
@@ -48,6 +49,7 @@ pub fn block_kind(name: &str, waterlogged: bool) -> u16 {
         "minecraft:lava_cauldron" => LAVA_CAULDRON,
         "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron" => WET_CAULDRON,
         "minecraft:tripwire"
+        | "minecraft:brittle_ice"
         | "minecraft:big_dripleaf"
         | "minecraft:wither_rose"
         | "minecraft:sculk_sensor"
@@ -84,12 +86,16 @@ pub struct View {
     pub bubbles: bool,
     /// Рамку задевает нить, капельник или сенсор.
     pub trigger: bool,
+    /// Такой же блок под ногами.
+    pub underfoot: bool,
     pub hot_cauldron: bool,
     pub cauldron: bool,
     /// Паутина, куст, рыхлый снег или мёд.
     pub sticky: bool,
     /// Под дождём (`isInRain`): ставит вызывающий, если сущность горит.
     pub rain: bool,
+    /// Эффект `freezing`: мёрзнет и вне снега; ставит вызывающий.
+    pub freezing: bool,
 }
 
 /// Сканирует AABB сущности; `eye` — высота глаз от ног.
@@ -146,10 +152,12 @@ pub fn probe(
         soul_fire: bits & SOUL_FIRE != 0,
         bubbles: bits & BUBBLES != 0,
         trigger: bits & TRIGGER != 0,
+        underfoot: at(below) & TRIGGER != 0,
         hot_cauldron: bits & LAVA_CAULDRON != 0,
         cauldron: bits & WET_CAULDRON != 0,
         sticky: bits & STICKY != 0,
         rain: false,
+        freezing: false,
     }
 }
 
@@ -220,7 +228,8 @@ impl Default for State {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pulse {
     pub drown: bool,
-    pub freeze: bool,
+    /// Урон мороза в этот тик: 0 — нет, 1, под эффектом 1.5.
+    pub freeze: f32,
     pub burn: bool,
     /// Сам огонь (`in_fire`): 0 — нет, 1 или 2 (огонь душ).
     pub fire: f32,
@@ -265,15 +274,17 @@ impl State {
     pub fn contact(&mut self, view: View, tick: u64, warm: bool, inert: bool) -> Pulse {
         let mut pulse = Pulse::default();
         let hot = view.fire || view.lava || view.hot_cauldron;
+        // `Entity.canFreeze`: горящий не мёрзнет.
+        let warm = warm || self.burning > 0;
         let snow = view.powder_snow && !warm;
+        let chill = view.freezing && !warm;
         if !self.freeze_locked {
-            if snow {
-                self.frozen = (self.frozen + 1).min(MAX_FROZEN);
-            }
+            let gain = u32::from(snow) + u32::from(chill);
+            self.frozen = (self.frozen + gain).min(MAX_FROZEN);
             if hot {
                 self.frozen = 0;
             }
-            if !snow {
+            if gain == 0 {
                 self.frozen = self.frozen.saturating_sub(2);
             }
         }
@@ -294,7 +305,9 @@ impl State {
         if view.water || view.cauldron || view.rain {
             self.burning = 0;
         }
-        pulse.freeze = snow && self.frozen >= MAX_FROZEN && tick.is_multiple_of(40);
+        if !warm && self.frozen >= MAX_FROZEN && tick.is_multiple_of(40) {
+            pulse.freeze = if view.freezing { 1.5 } else { 1.0 };
+        }
         pulse.fire = match (view.fire, view.soul_fire) {
             (_, true) => 2.0,
             (true, _) => 1.0,
@@ -381,6 +394,34 @@ mod tests {
     }
 
     #[test]
+    fn freezing_effect_chills_without_snow() {
+        let cold = View {
+            freezing: true,
+            ..Default::default()
+        };
+        let mut s = State::default();
+        for t in 1..140 {
+            s.step(cold, t, false);
+        }
+        assert_eq!(s.frozen, 139);
+        assert_eq!(s.step(cold, 160, false).freeze, 1.5);
+        // В рыхлом снегу холод копится вдвое быстрее.
+        let both = View {
+            powder_snow: true,
+            ..cold
+        };
+        let mut s = State::default();
+        s.step(both, 1, false);
+        assert_eq!(s.frozen, 2);
+        // Кожа и огонь спасают.
+        s.step(both, 2, true);
+        assert_eq!(s.frozen, 0);
+        s.burning = 100;
+        s.step(both, 3, false);
+        assert_eq!(s.frozen, 0);
+    }
+
+    #[test]
     fn snow_leather_and_water_extinguish() {
         let snow = View {
             powder_snow: true,
@@ -390,8 +431,8 @@ mod tests {
         for t in 0..140 {
             s.step(snow, t, false);
         }
-        assert!(s.step(snow, 160, false).freeze);
-        assert!(!s.step(snow, 161, true).freeze);
+        assert_eq!(s.step(snow, 160, false).freeze, 1.0);
+        assert_eq!(s.step(snow, 161, true).freeze, 0.0);
         assert_eq!(s.frozen, 138);
         s.step(
             View {

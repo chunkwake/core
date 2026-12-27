@@ -714,14 +714,15 @@ impl PlayPlan {
         {
             return self.water_spawn_fits(w, species, pos, light, rng);
         }
+        if species == Species::Strider {
+            return self.strider_spawn_fits(w, pos);
+        }
         let sky = w.sky_light_at(pos).unwrap_or(0);
         let block = w.block_light_at(pos).unwrap_or(0);
         // Днём на поверхности монстры (кроме слизней и магмовых кубов) не
         // спавнятся при любом броске: отсекаем до расчёта формы и опоры,
         // иначе перебор всех чанков в ясный полдень стоял сотни микроссекунд.
-        if species.category() == mb::Category::Monster
-            && !matches!(species, Species::Slime | Species::MagmaCube)
-        {
+        if mb::spawns_in_dark(species) {
             let darken = if light.thundering { 10 } else { light.darken };
             if i32::from(mb::raw_brightness(sky, block, darken)) > i32::from(light.rules.level.1)
                 || (light.rules.block_limit < 15 && block > light.rules.block_limit)
@@ -729,31 +730,12 @@ impl PlayPlan {
                 return false;
             }
         }
-        let below = [pos[0], pos[1] - 1, pos[2]];
-        let Some(floor) = w.block(below) else {
+        if !self.ground_place_ok(species, pos, &|c| w.block(c)) {
+            return false;
+        }
+        let Some(floor) = w.block([pos[0], pos[1] - 1, pos[2]]) else {
             return false;
         };
-        if !mb::sturdy_top(self.shape_at(Some(floor), below))
-            || mb::spawn_floor_forbidden(self.state_name(floor))
-        {
-            return false;
-        }
-        for cell in [pos, [pos[0], pos[1] + 1, pos[2]]] {
-            let Some(s) = w.block(cell) else {
-                return false;
-            };
-            if mb::full_block(self.shape_at(Some(s), cell))
-                || crate::fluids::state_fluid(&self.survival.placement, s).is_some()
-                || mb::spawn_cell_forbidden(self.state_name(s))
-            {
-                return false;
-            }
-        }
-        let (width, height) = species.size();
-        let shape = |c: [i32; 3]| self.shape_at(w.block(c), c);
-        if !mb::box_free(feet, width, height, &shape) {
-            return false;
-        }
         // `Bat.checkBatSpawnRules`: ниже поверхности, 50 %, не ярче
         // `nextInt(4)`, опора из `#minecraft:bats_spawnable_on`.
         if species.category() == mb::Category::Ambient {
@@ -800,29 +782,271 @@ impl PlayPlan {
                 && mb::cube::slime_chunk(pos[0] >> 4, pos[2] >> 4, self.seed)
                 && pos[1] < 40;
         }
-        // `MagmaCube.checkMagmaCubeSpawnRules` — только сложность; тьма не
-        // проверяется, поэтому в крепости Ада они спавнятся при любом свете.
-        if species == Species::MagmaCube {
-            return true;
-        }
         match species.category() {
             mb::Category::Monster => {
-                let mut roll = || rng.r#gen::<f64>();
-                mb::dark_enough(
-                    sky,
-                    block,
-                    light.darken,
-                    light.thundering,
-                    light.rules,
-                    &mut roll,
-                )
+                self.monster_spawn_rules(w, species, pos, self.state_name(floor), light, rng)
             }
             mb::Category::Creature => {
-                chunkwake_world::has_flag(floor, chunkwake_world::flags::GRASS)
-                    && mb::bright_enough(sky, block)
+                let biome = self.biome_name_in(w, pos);
+                self.animal_spawn_rules(species, self.state_name(floor), pos, biome, (sky, block))
             }
             _ => false,
         }
+    }
+
+    /// Правила монстров из `SpawnPlacements` при `EntitySpawnReason.NATURAL`.
+    fn monster_spawn_rules(
+        &self,
+        w: &WorldView<'_>,
+        species: Species,
+        pos: [i32; 3],
+        floor: &str,
+        light: SpawnLight,
+        rng: &mut impl rand::Rng,
+    ) -> bool {
+        let sky_at = |p: [i32; 3]| w.sky_light_at(p).unwrap_or(0);
+        if mb::spawns_in_dark(species) {
+            let mut roll = || rng.r#gen::<f64>();
+            if !mb::dark_enough(
+                sky_at(pos),
+                w.block_light_at(pos).unwrap_or(0),
+                light.darken,
+                light.thundering,
+                light.rules,
+                &mut roll,
+            ) {
+                return false;
+            }
+        }
+        match species {
+            Species::Ghast => rng.gen_range(0..20) == 0,
+            Species::Piglin | Species::Hoglin | Species::ZombifiedPiglin => {
+                floor != "minecraft:nether_wart_block"
+            }
+            // `checkSurfaceMonstersSpawnRules`: под открытым небом.
+            Species::Husk | Species::Parched | Species::CamelHusk => sky_at(pos) == 15,
+            // `checkColdVariantSpawnRules`: в ледяных пещерах везде, иначе под
+            // небом; рыхлый снег над головой его не закрывает.
+            Species::Stray | Species::Frostbite => {
+                if self.biome_name_in(w, pos).is_some_and(|b| {
+                    self.biome_tagged("minecraft:spawns_cold_variants_underground", b)
+                }) {
+                    return true;
+                }
+                let mut at = pos;
+                while w
+                    .block([at[0], at[1] + 1, at[2]])
+                    .is_some_and(|s| self.state_name(s) == "minecraft:powder_snow")
+                {
+                    at[1] += 1;
+                }
+                sky_at(at) == 15
+            }
+            _ => true,
+        }
+    }
+
+    fn biome_name_in(&self, w: &WorldView<'_>, pos: [i32; 3]) -> Option<&str> {
+        let id = self.biome_in(w, pos)?;
+        self.survival
+            .biome_names
+            .get(id as usize)
+            .map(|n| n.as_str())
+    }
+
+    fn biome_tagged(&self, tag: &str, biome: &str) -> bool {
+        self.survival
+            .biome_tags
+            .get(tag)
+            .is_some_and(|names| names.contains(biome))
+    }
+
+    /// Правила животных: свой тег пола у вида, свет больше 8, у оцелота и
+    /// черепахи — свои условия.
+    pub(in crate::play) fn animal_spawn_rules(
+        &self,
+        species: Species,
+        floor: &str,
+        pos: [i32; 3],
+        biome: Option<&str>,
+        (sky, block): (u8, u8),
+    ) -> bool {
+        let sea = self.login.spawn.sea_level;
+        let on = |tag: &str| {
+            self.survival
+                .block_tags
+                .get(tag)
+                .is_some_and(|names| names.contains(floor))
+        };
+        // `Ocelot.checkOcelotSpawnRules` + `checkSpawnObstruction`: свет не нужен.
+        if species == Species::Ocelot {
+            return !rand::random::<u32>().is_multiple_of(3)
+                && pos[1] >= sea
+                && (floor == "minecraft:grass_block" || on("minecraft:leaves"));
+        }
+        if !mb::bright_enough(sky, block) {
+            return false;
+        }
+        match species {
+            Species::Armadillo => on("minecraft:armadillo_spawnable_on"),
+            Species::Camel => on("minecraft:camels_spawnable_on"),
+            Species::Fox => on("minecraft:foxes_spawnable_on"),
+            Species::Frog => on("minecraft:frogs_spawnable_on"),
+            Species::Goat => on("minecraft:goats_spawnable_on"),
+            Species::Mooshroom => on("minecraft:mooshrooms_spawnable_on"),
+            Species::Parrot => on("minecraft:parrots_spawnable_on"),
+            Species::Rabbit => on("minecraft:rabbits_spawnable_on"),
+            Species::Wolf => on("minecraft:wolves_spawnable_on"),
+            Species::Turtle => pos[1] < sea + 4 && on("minecraft:sand"),
+            Species::PolarBear
+                if biome.is_some_and(|b| {
+                    self.biome_tagged("minecraft:polar_bears_spawn_on_alternate_blocks", b)
+                }) =>
+            {
+                on("minecraft:polar_bears_spawnable_on_alternate")
+            }
+            _ => on("minecraft:animals_spawnable_on"),
+        }
+    }
+
+    /// `SpawnPlacementTypes.ON_GROUND` (или `NO_RESTRICTIONS`), свободная рамка
+    /// (`noCollision`) и `Mob.checkSpawnObstruction`: в ней нет жидкости.
+    pub(super) fn ground_place_ok(
+        &self,
+        species: Species,
+        pos: [i32; 3],
+        block: &dyn Fn([i32; 3]) -> Option<u32>,
+    ) -> bool {
+        let fluid = |s: u32| crate::fluids::state_fluid(&self.survival.placement, s).is_some();
+        if !mb::spawns_anywhere(species) {
+            let below = [pos[0], pos[1] - 1, pos[2]];
+            let Some(floor) = block(below) else {
+                return false;
+            };
+            if !mb::spawn_floor_ok(
+                species,
+                self.state_name(floor),
+                self.shape_at(Some(floor), below),
+            ) {
+                return false;
+            }
+            for cell in [pos, [pos[0], pos[1] + 1, pos[2]]] {
+                let Some(s) = block(cell) else {
+                    return false;
+                };
+                let name = self.state_name(s);
+                if mb::full_block(self.shape_at(Some(s), cell))
+                    || crate::redstone::is_signal_source(name)
+                    || fluid(s)
+                    || mb::spawn_cell_bad(species, name)
+                {
+                    return false;
+                }
+            }
+        }
+        let (width, height) = species.size();
+        let feet = [
+            f64::from(pos[0]) + 0.5,
+            f64::from(pos[1]),
+            f64::from(pos[2]) + 0.5,
+        ];
+        let shape = |c: [i32; 3]| self.shape_at(block(c), c);
+        if !mb::box_free(feet, width, height, &shape) {
+            return false;
+        }
+        let half = width / 2.0;
+        let lo = [feet[0] - half, feet[2] - half].map(|v| v.floor() as i32);
+        let hi = [feet[0] + half, feet[2] + half].map(|v| v.ceil() as i32);
+        let top = (feet[1] + height).ceil() as i32;
+        !(lo[0]..hi[0]).any(|x| {
+            (lo[1]..hi[1]).any(|z| (pos[1]..top).any(|y| block([x, y, z]).is_some_and(fluid)))
+        })
+    }
+
+    /// Страйдер: `IN_LAVA`, над столбом лавы воздух, рамка свободна.
+    fn strider_spawn_fits(&self, w: &WorldView<'_>, pos: [i32; 3]) -> bool {
+        let lava = |p: [i32; 3]| {
+            w.block(p)
+                .and_then(|s| crate::fluids::state_fluid(&self.survival.placement, s))
+                .is_some_and(|f| f.kind == crate::fluids::Kind::Lava)
+        };
+        if !lava(pos) {
+            return false;
+        }
+        let mut above = [pos[0], pos[1] + 1, pos[2]];
+        while lava(above) {
+            above[1] += 1;
+        }
+        if !w
+            .block(above)
+            .is_some_and(|s| self.state_name(s).ends_with("air"))
+        {
+            return false;
+        }
+        let feet = [
+            f64::from(pos[0]) + 0.5,
+            f64::from(pos[1]),
+            f64::from(pos[2]) + 0.5,
+        ];
+        let (width, height) = Species::Strider.size();
+        mb::box_free(feet, width, height, &|c| self.shape_at(w.block(c), c))
+    }
+
+    /// Место животного при генерации чанка (`spawnMobsForChunkGeneration`):
+    /// верх `MOTION_BLOCKING` (для большинства — без листвы) и правила вида.
+    pub(super) fn animal_place_on_top(
+        &self,
+        w: &WorldView<'_>,
+        species: Species,
+        x: i32,
+        z: i32,
+    ) -> Option<[i32; 3]> {
+        let kind = if matches!(species, Species::Ocelot | Species::Parrot) {
+            "MOTION_BLOCKING"
+        } else {
+            "MOTION_BLOCKING_NO_LEAVES"
+        };
+        let mut y = self.surface_y(w, x, z)?;
+        while !w
+            .block([x, y, z])
+            .is_some_and(|s| self.heightmap_counts(kind, s))
+        {
+            y -= 1;
+            if y < self.min_y() {
+                return None;
+            }
+        }
+        let is_air = |y: i32| {
+            w.block([x, y, z])
+                .is_none_or(|s| self.state_name(s).ends_with("air"))
+        };
+        let mut pos = [x, y + 1, z];
+        // `hasCeiling`: первая полость под потолком Ада.
+        if self.active_dim().environment() == DynamicEnvironment::Nether {
+            let min = self.min_y();
+            while pos[1] > min && !is_air(pos[1]) {
+                pos[1] -= 1;
+            }
+            while pos[1] > min && is_air(pos[1]) {
+                pos[1] -= 1;
+            }
+            pos[1] += 1;
+        }
+        if species == Species::Strider {
+            pos[1] -= 1;
+            return self.strider_spawn_fits(w, pos).then_some(pos);
+        }
+        if !self.ground_place_ok(species, pos, &|c| w.block(c)) {
+            return None;
+        }
+        let floor = w.block([pos[0], pos[1] - 1, pos[2]])?;
+        let light = (
+            w.sky_light_at(pos).unwrap_or(0),
+            w.block_light_at(pos).unwrap_or(0),
+        );
+        let biome = self.biome_name_in(w, pos);
+        self.animal_spawn_rules(species, self.state_name(floor), pos, biome, light)
+            .then_some(pos)
     }
 
     /// `WaterAnimal.checkSurfaceWaterAnimalSpawnRules` + `IN_WATER`: y в
@@ -846,34 +1070,7 @@ impl PlayPlan {
                 .block(above)
                 .is_none_or(|s| !mb::full_block(self.shape_at(Some(s), above)));
         }
-        let below = [pos[0], pos[1] - 1, pos[2]];
-        let Some(floor) = self.block(below) else {
-            return false;
-        };
-        if !mb::sturdy_top(self.shape_at(Some(floor), below))
-            || mb::spawn_floor_forbidden(self.state_name(floor))
-        {
-            return false;
-        }
-        for cell in [pos, [pos[0], pos[1] + 1, pos[2]]] {
-            let Some(s) = self.block(cell) else {
-                return false;
-            };
-            if mb::full_block(self.shape_at(Some(s), cell))
-                || crate::fluids::state_fluid(&self.survival.placement, s).is_some()
-                || mb::spawn_cell_forbidden(self.state_name(s))
-            {
-                return false;
-            }
-        }
-        let (width, height) = species.size();
-        let feet = [
-            f64::from(pos[0]) + 0.5,
-            f64::from(pos[1]),
-            f64::from(pos[2]) + 0.5,
-        ];
-        let shape = |c: [i32; 3]| self.shape_at(self.block(c), c);
-        mb::box_free(feet, width, height, &shape)
+        self.ground_place_ok(species, pos, &|c| self.block(c))
     }
 
     pub(super) fn water_spawn_fits(

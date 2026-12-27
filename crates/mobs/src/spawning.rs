@@ -436,9 +436,77 @@ pub fn spawn_floor_forbidden(name: &str) -> bool {
     let n = name.strip_prefix("minecraft:").unwrap_or(name);
     matches!(
         n,
-        "bedrock" | "barrier" | "magma_block" | "ice" | "packed_ice" | "blue_ice" | "frosted_ice"
+        "bedrock"
+            | "barrier"
+            | "magma_block"
+            | "ice"
+            | "frosted_ice"
+            | "brittle_ice"
+            | "beacon"
+            | "glowstone"
+            | "sea_lantern"
+            | "shroomlight"
+            | "honey_block"
+            | "scaffolding"
     ) || n.ends_with("glass")
+        || n.ends_with("copper_grate")
+        || n.ends_with("froglight")
         || n.ends_with("leaves")
+}
+
+/// `BlockState.isValidSpawn` для вида: обычный блок — прочный верх, лёд —
+/// белые медведи, листва — оцелоты и попугаи, магма — огнестойкие.
+pub fn spawn_floor_ok(species: Species, name: &str, boxes: &[[f64; 6]]) -> bool {
+    let n = name.strip_prefix("minecraft:").unwrap_or(name);
+    match n {
+        "soul_sand" | "mud" | "carved_pumpkin" | "jack_o_lantern" | "redstone_lamp" => true,
+        "ice" | "frosted_ice" | "brittle_ice" => species == Species::PolarBear,
+        "magma_block" => species.info().fire_immune,
+        _ if n.ends_with("leaves") => matches!(species, Species::Ocelot | Species::Parrot),
+        _ => sturdy_top(boxes) && !spawn_floor_forbidden(name),
+    }
+}
+
+/// `SpawnPlacementTypes.NO_RESTRICTIONS` у животных: опора не проверяется.
+pub fn spawns_anywhere(species: Species) -> bool {
+    matches!(
+        species,
+        Species::Fox | Species::Panda | Species::TraderLlama
+    )
+}
+
+/// Правила вида спрашивают темноту (`checkMonsterSpawnRules`).
+pub fn spawns_in_dark(species: Species) -> bool {
+    species.category() == Category::Monster
+        && !matches!(
+            species,
+            Species::Slime
+                | Species::MagmaCube
+                | Species::SulfurCube
+                | Species::Blaze
+                | Species::Breeze
+                | Species::Zoglin
+                | Species::Endermite
+                | Species::Silverfish
+                | Species::Ghast
+                | Species::Piglin
+                | Species::Hoglin
+                | Species::ZombifiedPiglin
+        )
+}
+
+/// `EntityType.isBlockDangerous` с учётом огнестойкости и `immuneTo` вида,
+/// плюс `#prevent_mob_spawning_inside`.
+pub fn spawn_cell_bad(species: Species, name: &str) -> bool {
+    let n = name.strip_prefix("minecraft:").unwrap_or(name);
+    let immune = match species {
+        Species::Fox => n == "sweet_berry_bush",
+        Species::PolarBear | Species::SnowGolem | Species::Stray => n == "powder_snow",
+        Species::Wither | Species::WitherSkeleton => n == "wither_rose",
+        _ => false,
+    } || species.info().fire_immune
+        && (n.ends_with("fire") || matches!(n, "lava" | "magma_block"));
+    !immune && spawn_cell_forbidden(name)
 }
 
 /// Опасные для обычного моба блоки в месте спавна (`EntityType.isBlockDangerous`)

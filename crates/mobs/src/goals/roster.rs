@@ -710,6 +710,31 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `Frostbite.addBehaviourGoals`: бросок ледяных шаров, удар раз в 30 тиков.
+        Species::Frostbite => {
+            let mut attack = Melee::new(1.0, true);
+            attack.interval = 30;
+            return (
+                Selector::new(vec![
+                    (1, Goal::BreakDoor(BreakDoor::new())),
+                    (1, Goal::ZombieThrow { attack_time: -1 }),
+                    (2, Goal::Melee(Box::new(attack))),
+                    (
+                        3,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 120,
+                            avoid_water: false,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    look(8, 8.0),
+                    around(8),
+                ]),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
         Species::Zombie | Species::ZombieVillager | Species::Drowned | Species::Husk => {
             let float = if species == Species::Drowned {
                 vec![(0, Goal::Float)]
@@ -722,7 +747,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         .into_iter()
                         .chain([
                             (1, Goal::BreakDoor(BreakDoor::new())),
-                            (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                            (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
                             stroll_at(7, 1.0),
                             look(8, 8.0),
                             around(8),

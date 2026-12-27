@@ -281,10 +281,10 @@ impl PlayPlan {
         let ids = &self.ids;
         let feet = self.player_at(uuid).map(|p| p.0).unwrap_or(me.pos);
         // `Block.stepOn` (`applyEffectsFromBlocks`, блок `getOnPosLegacy`):
-        // на земле и не крадучись — редстоун-руда загорается.
+        // на земле хрупкий лёд трескается, а не крадучись — редстоун-руда
+        // загорается.
         if !state.vitals.dead
             && sess.login.spawn.game_mode != 3
-            && !sess.sneaking
             && self
                 .hub
                 .players
@@ -298,7 +298,10 @@ impl PlayPlan {
                 (feet[1] - 0.2).floor() as i32,
                 feet[2].floor() as i32,
             ];
-            self.touch_redstone_ore(on);
+            if !sess.sneaking {
+                self.touch_redstone_ore(on);
+            }
+            self.step_brittle(on, Stepper::Player(uuid));
         }
         // Отменённые плагином клетки проба видит воздухом.
         let ignored = if !state.vitals.dead
@@ -382,6 +385,10 @@ impl PlayPlan {
             .iter()
             .flatten()
             .any(|s| self.item_name(s.item).starts_with("minecraft:leather_"));
+        view.freezing = self
+            .effect_kinds()
+            .freezing
+            .is_some_and(|id| state.vitals.effect(id).is_some());
         let old_air = sess.environment.air;
         let old_frozen = sess.environment.frozen;
         let pulse = if state.vitals.dead {
@@ -488,8 +495,8 @@ impl PlayPlan {
                 ),
                 (pulse.lava && fire_damage, 4.0, Cause::Lava),
                 (
-                    pulse.freeze && self.vars.flag("freeze_damage"),
-                    1.0,
+                    pulse.freeze > 0.0 && self.vars.flag("freeze_damage"),
+                    pulse.freeze,
                     Cause::Freeze,
                 ),
             ];

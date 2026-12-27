@@ -367,7 +367,7 @@ pub fn block_contact(m: &mut Mob, w: &World) -> bool {
                         }
                     }
                     Grip::Snow => {
-                        if surface(feet).grip == Grip::Snow {
+                        if surface(feet).grip == Grip::Snow && m.species != Species::Frostbite {
                             m.stuck = [f64::from(0.9f32), 1.5, f64::from(0.9f32)];
                             reset = true;
                         }
@@ -726,6 +726,8 @@ pub fn walker(m: &Mob, w: &World, difficulty: u8, in_water: bool) -> path::Walke
             path::WATER_MALUS
         } else if matches!(m.species, Species::Drowned | Species::Axolotl) {
             path::AMPHIBIOUS_MALUS
+        } else if m.species == Species::Frostbite {
+            path::FROSTBITE_MALUS
         } else if m.species == Species::Strider {
             path::STRIDER_MALUS
         } else if animal {

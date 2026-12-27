@@ -24,6 +24,7 @@ fn launch_config(name: &str) -> Option<(f64, f64)> {
         | "minecraft:tipped_arrow"
         | "minecraft:spectral_arrow"
         | "minecraft:snowball"
+        | "minecraft:ice_ball"
         | "minecraft:egg" => (1.1, 6.0),
         "minecraft:splash_potion"
         | "minecraft:lingering_potion"
@@ -224,6 +225,7 @@ impl PlayPlan {
         let arrow = survival.arrow_entity_type;
         let (ty, kind) = match name {
             "minecraft:snowball" => (survival.snowball_entity_type, Some(ThrownKind::Snowball)),
+            "minecraft:ice_ball" => (self.ice_ball_type(), Some(ThrownKind::IceBall)),
             "minecraft:egg" => (survival.egg_entity_type, Some(ThrownKind::Egg)),
             "minecraft:splash_potion" => (survival.potion_entity_type, Some(ThrownKind::Potion)),
             "minecraft:lingering_potion" => {

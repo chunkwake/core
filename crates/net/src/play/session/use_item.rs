@@ -535,6 +535,11 @@ impl PlayPlan {
                     crate::arrows::ThrownKind::Snowball,
                     "minecraft:entity.snowball.throw",
                 )),
+                "minecraft:ice_ball" => Some((
+                    self.ice_ball_type(),
+                    crate::arrows::ThrownKind::IceBall,
+                    "minecraft:entity.ice_ball.throw",
+                )),
                 "minecraft:egg" => Some((
                     self.survival.egg_entity_type,
                     crate::arrows::ThrownKind::Egg,
@@ -617,7 +622,7 @@ impl PlayPlan {
                         .await?;
                     return Ok(Flow::Done);
                 }
-                self.player_sound(uuid, sound, 0.5, crate::sounds::pitch_09());
+                self.player_sound(uuid, sound, 0.5, crate::sounds::pitch_throw());
                 if sess.login.spawn.game_mode != 1 && spend == Some(true) {
                     state.inv.consume_at(slot);
                     self.send_slots(conn, &mut state.inv, &[slot]).await?;

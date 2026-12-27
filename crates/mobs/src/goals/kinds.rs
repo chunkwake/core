@@ -179,6 +179,8 @@ pub enum Out {
     PiglinHunt { target: u128 },
     /// `SnowGolem.performRangedAttack`: снежок в цель.
     Snowball { target: u128 },
+    /// `RangedZombie.performRangedAttack`: ледяной шар в цель.
+    IceBall { target: u128 },
     /// `Evoker.EvokerAttackSpellGoal`: клык в точке с задержкой warmup.
     EvokerFang { pos: [f64; 3], warmup: u16 },
     /// `Evoker.EvokerWololoSpellGoal`: синяя овца становится красной.
@@ -433,6 +435,8 @@ pub enum Goal {
     RangedBow(Box<RangedBow>),
     /// `Llama`/`RangedAttackGoal`: плевок раз в 40 тиков с дистанции до 20.
     LlamaSpit { attack_time: i32, see_time: i32 },
+    /// `RangedZombie.RangedZombieRangedAttackGoal`: бросок предмета из руки.
+    ZombieThrow { attack_time: i32 },
     /// `LlamaFollowCaravanGoal`: непривязанная лама идёт за караваном.
     LlamaCaravan { speed: f64, dist_check: i32 },
     /// `RangedCrossbowAttackGoal`.
@@ -660,7 +664,10 @@ impl Goal {
             | Goal::TurtleGoWater { .. }
             | Goal::TurtleGoHome { .. }
             | Goal::TurtleTravel { .. } => MOVE | LOOK,
-            Goal::RangedBow(_) | Goal::RangedCrossbow(_) | Goal::LlamaSpit { .. } => MOVE | LOOK,
+            Goal::RangedBow(_)
+            | Goal::RangedCrossbow(_)
+            | Goal::LlamaSpit { .. }
+            | Goal::ZombieThrow { .. } => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
             Goal::ObtainBanner { .. }
             | Goal::RaidPathfind { .. }
@@ -700,6 +707,7 @@ impl Goal {
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
                 | Goal::LlamaSpit { .. }
+                | Goal::ZombieThrow { .. }
                 | Goal::HoldGround { .. }
                 | Goal::CatSitOnBlock
                 | Goal::CatLieOnBlock

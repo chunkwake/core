@@ -181,6 +181,7 @@ fn faces_clicked(name: &str) -> bool {
     name.ends_with("_rod")
         || name.ends_with("amethyst_cluster")
         || name.ends_with("amethyst_bud")
+        || name == "minecraft:ice_crystal"
         || name.ends_with("shulker_box")
 }
 

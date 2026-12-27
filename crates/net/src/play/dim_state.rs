@@ -138,6 +138,8 @@ pub(crate) struct DimSim {
     pub(super) pending_conduits: Mutex<Vec<[i32; 3]>>,
     /// Играющие проигрыватели (`JukeboxSongPlayer`).
     pub(super) jukeboxes: Mutex<FastMap<[i32; 3], jukebox::Playing>>,
+    /// Проигрыватели под сундуком (`playlist_mode`).
+    pub(super) playlists: Mutex<std::collections::HashSet<[i32; 3]>>,
     /// Проигрыватели с диска, ещё не разобранные тиком.
     pub(super) pending_jukeboxes: Mutex<Vec<[i32; 3]>>,
     /// Крафтеры в `crafting=true`: сколько тиков осталось.
@@ -500,6 +502,7 @@ impl DimSim {
             || !self.pending_campfires.lock().unwrap().is_empty()
             || !self.jukeboxes.lock().unwrap().is_empty()
             || !self.pending_jukeboxes.lock().unwrap().is_empty()
+            || !self.playlists.lock().unwrap().is_empty()
             || !self.crafters.lock().unwrap().is_empty()
             || !self.trials.lock().unwrap().is_empty()
             || !self.hopper_ticks.lock().unwrap().is_empty()

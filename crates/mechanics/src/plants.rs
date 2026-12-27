@@ -34,6 +34,8 @@ pub fn random_tick_candidate(name: &str) -> bool {
                 | "minecraft:mycelium"
                 | "minecraft:vine"
                 | "minecraft:pointed_dripstone"
+                | "minecraft:sulfur_spike"
+                | "minecraft:icicle"
                 | "minecraft:crimson_nylium"
                 | "minecraft:warped_nylium"
                 | "minecraft:snow"

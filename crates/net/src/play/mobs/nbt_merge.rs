@@ -2,6 +2,114 @@
 
 use super::*;
 
+/// Остальное состояние вида — те же ключи, что читает `mob_from_nbt`; нет
+/// ключа — поле остаётся как было.
+pub(super) fn merge_species_state(m: &mut Mob, nbt: &Compound) {
+    let num = |k: &str| nbt.get(k).and_then(crate::play::commands::snbt::number);
+    let int = |k: &str| num(k).map(|v| v as i32);
+    let flag = |k: &str| num(k).map(|v| v != 0.0);
+    if let Some(v) = num("AbsorptionAmount") {
+        m.absorption = (v as f32).max(0.0);
+    }
+    if let Some(v) = flag("FromBucket") {
+        m.from_bucket = v;
+    }
+    let tracker = match m.species {
+        s if drowns(s) => Some(("InWaterTime", "DrownedConversionTime")),
+        Species::Skeleton => Some(("FreezingTime", "StrayConversionTime")),
+        _ => None,
+    };
+    if let Some((affliction, conversion)) = tracker {
+        if let Some(v) = int(affliction) {
+            m.husk_water_time = v;
+        }
+        if let Some(v) = int(conversion) {
+            m.husk_conversion_time = v.max(-1);
+        }
+    }
+    if freezes_over(m.species) {
+        if let Some(v) = int("FreezingTime") {
+            m.freezing_time = v;
+        }
+        if let Some(v) = int("FrostbiteConversionTime") {
+            m.freezing_conversion = v.max(-1);
+        }
+    }
+    match m.species {
+        Species::EndCrystal => {
+            if let Some(Tag::IntArray(p)) = nbt.get("beam_target") {
+                m.crystal_beam = <[i32; 3]>::try_from(p.as_slice()).ok();
+            }
+            if let Some(v) = flag("ShowBottom") {
+                m.crystal_no_bottom = !v;
+            }
+        }
+        Species::Wither => {
+            if let Some(v) = int("Invul") {
+                m.wither_invul = v.max(0);
+            }
+        }
+        Species::Bat => {
+            if let Some(v) = int("BatFlags") {
+                m.bat_resting = v & 1 != 0;
+            }
+        }
+        Species::Vex => {
+            if let Some(v) = int("life_ticks") {
+                m.limited_life = v.max(1);
+            }
+        }
+        Species::Dolphin => {
+            if let Some(v) = int("Moistness") {
+                m.moistness = v;
+            }
+        }
+        Species::Shulker => {
+            if let Some(v) = int("AttachFace") {
+                m.shulker_attach = v.clamp(0, 5) as u8;
+            }
+            if let Some(v) = int("Peek") {
+                m.shulker_peek = v.clamp(0, 100) as u8;
+            }
+        }
+        Species::Endermite => {
+            if let Some(v) = int("Lifetime") {
+                m.endermite_life = v.max(0);
+            }
+        }
+        Species::Hoglin | Species::Piglin | Species::PiglinBrute => {
+            if let Some(v) = int("TimeInOverworld") {
+                m.hoglin_overworld_time = v.max(0);
+            }
+            if let Some(v) = flag("IsImmuneToZombification") {
+                m.immune_to_zombification = v;
+            }
+        }
+        Species::SnowGolem => {
+            if let Some(v) = flag("Pumpkin") {
+                m.has_pumpkin = v;
+            }
+        }
+        Species::IronGolem => {
+            if let Some(v) = flag("PlayerCreated") {
+                m.player_created = v;
+            }
+        }
+        Species::Evoker | Species::Illusioner => {
+            if let Some(v) = int("SpellTicks") {
+                m.spell_cast = v.max(0) as u32;
+            }
+        }
+        _ => {}
+    }
+    if m.species.is_raider()
+        && let Some(Tag::IntArray(t)) = nbt.get("patrol_target")
+        && let [x, y, z] = t[..]
+    {
+        m.patrol_target = Some([x, y, z]);
+    }
+}
+
 #[own_unit]
 impl PlayPlan {
     /// Поля мобов из NBT: `/summon <entity> <pos> <nbt>` и
@@ -567,6 +675,7 @@ impl PlayPlan {
                 | Species::ZombieVillager
                 | Species::Drowned
                 | Species::Husk
+                | Species::Frostbite
                 | Species::ZombifiedPiglin
         ) && let Some(Tag::Byte(breaks)) = nbt.get("CanBreakDoors")
         {
@@ -642,6 +751,7 @@ impl PlayPlan {
         if m.species == Species::Creeper {
             Self::creeper_from_nbt(m, nbt);
         }
+        merge_species_state(m, nbt);
         if m.species == Species::Enderman
             && let Some((name, _)) = nbt.get("carriedBlockState").and_then(falling::state_parts)
         {

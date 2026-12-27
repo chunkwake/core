@@ -31,6 +31,8 @@ pub struct Landing {
     pub height: f64,
     /// Множитель урона: сено и мёд — 0.2, слизь — 0.
     pub harm: f32,
+    /// Остриё сталагмита: +2.5 блока высоты и урон `stalagmite`.
+    pub spike: bool,
 }
 
 /// Свойства блока для движения: трение, скорость, отскок, падение, вязкость.
@@ -68,7 +70,23 @@ impl Landing {
     pub const HARD: Self = Self {
         height: 1.0,
         harm: 1.0,
+        spike: false,
     };
+    /// `SpeleothemBlock.fallOnDamage`.
+    pub const SPIKE: Self = Self {
+        height: 1.0,
+        harm: 2.0,
+        spike: true,
+    };
+
+    /// Тип урона от падения сюда.
+    pub fn damage_type(self) -> &'static str {
+        if self.spike {
+            "minecraft:stalagmite"
+        } else {
+            "minecraft:fall"
+        }
+    }
 }
 
 #[chunkwake_units::own_unit]

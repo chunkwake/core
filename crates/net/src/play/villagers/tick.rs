@@ -612,6 +612,9 @@ impl PlayPlan {
         for id in toll.flags {
             self.send_shared(id);
         }
+        for pos in toll.cracks {
+            self.step_brittle(pos, Stepper::Mob);
+        }
         for harm in toll.harms {
             let blow = Blow {
                 amount: harm.amount,

@@ -163,6 +163,8 @@ pub(super) struct Ids {
     pub(super) sound: i32,
     pub(super) sound_entity: i32,
     pub(super) level_event: i32,
+    pub(super) ticking_state: i32,
+    pub(super) ticking_step: i32,
     pub(super) set_time: i32,
     pub(super) award_stats: i32,
     pub(super) update_advancements: i32,

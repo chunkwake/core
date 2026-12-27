@@ -222,6 +222,7 @@ fn insulator(name: &str) -> bool {
                 | "minecraft:sea_lantern"
                 | "minecraft:ice"
                 | "minecraft:frosted_ice"
+                | "minecraft:brittle_ice"
                 | "minecraft:snow"
                 | "minecraft:tnt"
                 | "minecraft:beacon"

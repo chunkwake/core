@@ -554,12 +554,19 @@ impl PlayPlan {
                     return;
                 }
                 // Скорость и заморозка живут в замерах: там же их видят команды.
-                let (new_rate, frozen, step) = {
+                let (new_rate, frozen, step, sprint, done) = {
                     let mut ticks = plan.ticks.lock().unwrap();
                     let new_rate = ticks.rate();
-                    let step = ticks.take_step();
-                    (new_rate, ticks.frozen(), step)
+                    let sprint = ticks.take_sprint();
+                    let done = !sprint && ticks.sprint_done();
+                    let step = !done && ticks.take_step();
+                    (new_rate, ticks.frozen(), step, sprint, done)
                 };
+                if done {
+                    plan.finish_sprint(None);
+                    next = Instant::now() + interval;
+                    continue;
+                }
                 if (new_rate - rate).abs() > f64::EPSILON {
                     rate = new_rate;
                     interval = Duration::from_secs_f64(1.0 / rate);
@@ -576,6 +583,12 @@ impl PlayPlan {
                 plan.ticking.store(true, Ordering::Release);
                 plan.tick_once();
                 plan.ticking.store(false, Ordering::Release);
+                // `/tick sprint`: следующий тик сразу; сессиям — шанс взять
+                // замки между тиками.
+                if sprint {
+                    next = Instant::now();
+                    std::thread::yield_now();
+                }
             }
         };
         std::thread::Builder::new()

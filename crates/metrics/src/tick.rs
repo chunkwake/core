@@ -73,6 +73,12 @@ pub struct TickStats {
     steps_left: u64,
     /// `sprint`: ускоренный прогон и сколько тиков осталось.
     sprint_left: u64,
+    /// Заказанная длина прогона; 0 — прогона нет.
+    sprint_total: u64,
+    /// Сколько миллисекунд заняли его тики.
+    sprint_work: f64,
+    /// Был ли мир заморожен до прогона.
+    frozen_before: bool,
     /// Приблизительное время сна между тиками, мс: 1000 / rate.
     interval: f64,
 }
@@ -97,6 +103,9 @@ impl TickStats {
             frozen: false,
             steps_left: 0,
             sprint_left: 0,
+            sprint_total: 0,
+            sprint_work: 0.0,
+            frozen_before: false,
             interval: 1000.0 / TARGET_TPS,
         }
     }
@@ -110,6 +119,9 @@ impl TickStats {
         let gap = gap_ms.max(0.0);
         self.samples.push_back(Sample { work, gap });
         self.total += 1;
+        if self.sprint_total > 0 {
+            self.sprint_work += work;
+        }
         self.worst_work = self.worst_work.max(work);
         self.worst_gap = self.worst_gap.max(gap);
         if gap > 0.0 {
@@ -117,7 +129,7 @@ impl TickStats {
         }
         // Опоздание — тик дольше целевого интервала (с запасом 10 % на
         // пробуждение таймера ОС), но не ускоренный прогон.
-        if self.sprint_left == 0 && gap > self.interval * 1.10 {
+        if self.sprint_total == 0 && gap > self.interval * 1.10 {
             self.late += 1;
         }
     }
@@ -158,9 +170,6 @@ impl TickStats {
 
     pub fn set_frozen(&mut self, frozen: bool) {
         self.frozen = frozen;
-        if frozen {
-            self.sprint_left = 0;
-        }
     }
 
     /// Просит выполнить `ticks` тиков вручную (на замороженном сервере).
@@ -187,30 +196,52 @@ impl TickStats {
         std::mem::take(&mut self.steps_left) > 0
     }
 
-    pub fn start_sprint(&mut self, ticks: u64) {
+    /// `requestGameToSprint`: прогон без пауз между тиками; заморозка на это
+    /// время снимается. `true` — прервал прежний прогон.
+    pub fn start_sprint(&mut self, ticks: u64) -> bool {
+        let interrupted = self.sprint_left > 0;
         self.sprint_left = ticks;
+        self.sprint_total = ticks;
+        self.sprint_work = 0.0;
+        self.frozen_before = std::mem::take(&mut self.frozen);
+        interrupted
     }
 
-    /// Уменьшает счётчик ускоренного прогона и сообщает, идёт ли он.
-    pub fn tick_sprint(&mut self) -> Option<u64> {
+    /// `checkShouldSprintThisTick`: забирает тик прогона; `false` — прогона нет.
+    pub fn take_sprint(&mut self) -> bool {
         if self.sprint_left == 0 {
-            return None;
+            return false;
         }
         self.sprint_left -= 1;
-        Some(self.sprint_left)
+        true
+    }
+
+    /// Прогон отыграл последний тик, а отчёта ещё не было.
+    pub fn sprint_done(&self) -> bool {
+        self.sprint_total > 0 && self.sprint_left == 0
+    }
+
+    /// `finishTickSprint`: тиков в секунду и мс на тик; заморозка возвращается.
+    pub fn finish_sprint(&mut self) -> Option<(i32, f64)> {
+        if self.sprint_total == 0 {
+            return None;
+        }
+        let done = (self.sprint_total - self.sprint_left) as f64;
+        let ms = self.sprint_work.max(1e-6);
+        self.sprint_total = 0;
+        self.sprint_left = 0;
+        self.sprint_work = 0.0;
+        self.frozen = self.frozen_before;
+        let per_tick = if done == 0.0 {
+            self.interval
+        } else {
+            ms / done
+        };
+        Some(((1000.0 * done / ms) as i32, per_tick))
     }
 
     pub fn sprint_left(&self) -> u64 {
         self.sprint_left
-    }
-
-    pub fn stop_sprint(&mut self) -> Option<u64> {
-        if self.sprint_left == 0 {
-            return None;
-        }
-        let ran = self.sprint_left;
-        self.sprint_left = 0;
-        Some(ran)
     }
 
     /// Тиков с запуска.
@@ -267,7 +298,7 @@ impl TickStats {
             mspt_worst: self.worst_work,
             rate: self.rate,
             frozen: self.frozen,
-            sprint: self.sprint_left > 0,
+            sprint: self.sprint_total > 0,
             total: self.total,
             late: self.late,
         }
@@ -623,13 +654,22 @@ mod tests {
     #[test]
     fn sprint_counts_down() {
         let mut stats = TickStats::new();
-        stats.start_sprint(2);
-        assert_eq!(stats.tick_sprint(), Some(1));
-        assert_eq!(stats.tick_sprint(), Some(0));
-        assert_eq!(stats.tick_sprint(), None);
+        stats.set_frozen(true);
+        assert!(!stats.start_sprint(2));
+        // На время прогона мир оттаивает.
+        assert!(!stats.frozen());
+        assert!(!stats.sprint_done());
+        for _ in 0..2 {
+            assert!(stats.take_sprint());
+            stats.record(5.0, 5.0);
+        }
+        assert!(!stats.take_sprint());
+        assert!(stats.sprint_done());
+        assert_eq!(stats.finish_sprint(), Some((200, 5.0)));
+        assert!(stats.frozen());
+        assert_eq!(stats.finish_sprint(), None);
         stats.start_sprint(5);
-        assert_eq!(stats.stop_sprint(), Some(5));
-        assert_eq!(stats.stop_sprint(), None);
+        assert!(stats.start_sprint(5), "прежний прогон прерван");
     }
 
     #[test]

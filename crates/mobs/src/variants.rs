@@ -575,9 +575,8 @@ pub fn parrot_random_variant(roll: u32) -> u8 {
     (roll % 5) as u8
 }
 
-/// `Parrot.MOB_SOUND_MAP` для 26.3: цель (`EntityType` short name) → звук
-/// имитации. `happy_ghast` намеренно пустой (`IntentionallyEmpty`), но входит
-/// в таблицу, чтобы вероятность случайной ambient-имитации совпадала с ванилью.
+/// `Parrot.MOB_SOUND_MAP` 26.4.1: цель (`EntityType` short name) → звук
+/// имитации, в порядке ванили.
 pub(super) const PARROT_IMITATIONS: &[(&str, &str)] = &[
     ("blaze", "minecraft:entity.parrot.imitate.blaze"),
     ("bogged", "minecraft:entity.parrot.imitate.bogged"),
@@ -597,8 +596,8 @@ pub(super) const PARROT_IMITATIONS: &[(&str, &str)] = &[
     ),
     ("endermite", "minecraft:entity.parrot.imitate.endermite"),
     ("evoker", "minecraft:entity.parrot.imitate.evoker"),
+    ("frostbite", "minecraft:entity.parrot.imitate.frostbite"),
     ("ghast", "minecraft:entity.parrot.imitate.ghast"),
-    ("happy_ghast", ""),
     ("guardian", "minecraft:entity.parrot.imitate.guardian"),
     ("hoglin", "minecraft:entity.parrot.imitate.hoglin"),
     ("husk", "minecraft:entity.parrot.imitate.husk"),

@@ -1892,6 +1892,7 @@ pub(super) fn block_friction(name: &str) -> f32 {
     } else if name.ends_with(":ice")
         || name.ends_with(":packed_ice")
         || name.ends_with(":frosted_ice")
+        || name.ends_with(":brittle_ice")
     {
         0.98
     } else if name.ends_with(":slime_block") {

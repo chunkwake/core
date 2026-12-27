@@ -37,7 +37,11 @@ pub(super) fn landing_on(name: &str) -> crate::mobs::Landing {
         _ if name.ends_with("_bed") => (0.5, 1.0),
         _ => (1.0, 1.0),
     };
-    crate::mobs::Landing { height, harm }
+    crate::mobs::Landing {
+        height,
+        harm,
+        spike: false,
+    }
 }
 
 /// Ширина и рост игрока стоя (`EntityDimensions` игрока).
@@ -429,6 +433,9 @@ impl PlayPlan {
             border,
         ))
         .await?;
+        // `ServerTickRateManager.updateJoiningPlayer`.
+        conn.send(&self.tick_state_packet()).await?;
+        conn.send(&self.tick_step_packet()).await?;
         Ok(())
     }
 

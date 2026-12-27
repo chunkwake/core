@@ -91,6 +91,8 @@ pub struct SurvivalData {
     pub menu_loom: i32,
     pub menu_cartography: i32,
     pub menu_lectern: i32,
+    /// `JukeboxMenu`: сундук над проигрывателем.
+    pub menu_jukebox: i32,
     pub menu_brewing: i32,
     pub menu_beacon: i32,
     pub brewing: chunkwake_data::recipes::BrewingData,

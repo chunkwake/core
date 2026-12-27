@@ -434,12 +434,15 @@ impl PlayPlan {
             return;
         }
         let anvil = is_anvil(self.state_name(fb.state));
+        // `Fallable.onBrokenAfterFall`.
         let broken = || {
-            if anvil {
-                self.hub.send(
-                    None,
-                    play::level_event(self.ids.level_event, 1029, cell, 0, false),
-                );
+            let event = if anvil {
+                Some(1029)
+            } else {
+                super::speleothems::landing_event(self.state_name(fb.state))
+            };
+            if let Some(event) = event {
+                self.block_level_event(event, cell);
             }
         };
         if fb.cancel_drop {

@@ -372,6 +372,14 @@ pub struct Mob {
     pub in_powder_snow: bool,
     /// То же к началу тика: `ConversionTracker` скелета идёт до `baseTick`.
     pub was_in_powder_snow: bool,
+    /// Второй `ConversionTracker` зомби: `FreezingTime` и
+    /// `FrostbiteConversionTime` (−1 — превращение не идёт).
+    pub freezing_time: i32,
+    pub freezing_conversion: i32,
+    /// `isWearingFreezeImmuneWearables` на прошлом тике.
+    pub warm_clothes: bool,
+    /// `getMainHandItem().is(getRangedWeaponType())` обмороженного.
+    pub throws: bool,
     /// `Creaking`: на моба смотрит игрок — замер и неуязвимость.
     pub creaking_observed: bool,
     /// `Hoglin`: ближайший блок `#minecraft:hoglin_repellents`.
@@ -927,6 +935,10 @@ impl Mob {
             eye_in_water: false,
             in_powder_snow: false,
             was_in_powder_snow: false,
+            freezing_time: 0,
+            freezing_conversion: -1,
+            warm_clothes: false,
+            throws: false,
             creaking_observed: false,
             flee_from: None,
             creaking_home: None,
@@ -1927,10 +1939,7 @@ impl Mob {
 
     /// `LivingEntity.addEffect`: сильнее — заменяет, равный — продлевает.
     pub fn add_effect(&mut self, effect: chunkwake_mechanics::survival::Effect) {
-        // `AbstractNautilus.canBeAffected`: иммунитет к яду у обоих видов.
-        if self.species.is_nautilus()
-            && POISON_EFFECT.load(std::sync::atomic::Ordering::Relaxed) == effect.id
-        {
+        if crate::effects::immune(self.species, effect.id) {
             return;
         }
         if let Some(old) = self.effects.iter_mut().find(|e| e.id == effect.id) {

@@ -15,47 +15,6 @@ use chunkwake_world::nbt::{Compound, Tag};
 use serde_json::json;
 use std::collections::HashSet;
 
-/// `replace <filter>`: имя блока или `#тег` из каталога блоков.
-fn block_filter_matches(name: &str, filter: &str, tags: &chunkwake_data::world::TagMap) -> bool {
-    BlockFilter::new(filter, tags).matches(name)
-}
-
-/// Разобранный фильтр `/fill … replace`: сравнение на каждый блок без `format!`.
-enum BlockFilter<'a> {
-    Tag(&'a chunkwake_data::world::TagSet),
-    Name(String),
-}
-
-impl<'a> BlockFilter<'a> {
-    fn new(filter: &str, tags: &'a chunkwake_data::world::TagMap) -> Self {
-        if let Some(tag) = filter.strip_prefix('#') {
-            let tag = if tag.contains(':') {
-                tag.to_owned()
-            } else {
-                format!("minecraft:{tag}")
-            };
-            // Нет тега — фильтр не совпадает ни с чем.
-            return match tags.get(&tag) {
-                Some(set) => Self::Tag(set),
-                None => Self::Name(String::new()),
-            };
-        }
-        let bare = filter.split('[').next().unwrap_or(filter);
-        Self::Name(if bare.contains(':') {
-            bare.to_owned()
-        } else {
-            format!("minecraft:{bare}")
-        })
-    }
-
-    fn matches(&self, name: &str) -> bool {
-        match self {
-            Self::Tag(set) => set.contains(name),
-            Self::Name(want) => !want.is_empty() && name == want,
-        }
-    }
-}
-
 fn is_air_name(name: &str) -> bool {
     matches!(
         name,
@@ -1053,33 +1012,99 @@ impl PlayPlan {
     }
 
     /// `/tick rate`.
-    pub(crate) fn set_tick_rate(&self, rate: i32) {
-        self.ticks.lock().unwrap().set_rate(f64::from(rate));
+    pub(crate) fn set_tick_rate(&self, rate: f64) {
+        self.ticks.lock().unwrap().set_rate(rate);
+        self.send_tick_state();
     }
 
     /// `/tick freeze` и `unfreeze`.
     pub(crate) fn set_tick_frozen(&self, frozen: bool) {
         self.ticks.lock().unwrap().set_frozen(frozen);
+        self.send_tick_state();
     }
 
     /// `/tick step`.
     pub(crate) fn request_steps(&self, ticks: u64) {
         self.ticks.lock().unwrap().request_steps(ticks);
+        self.send_tick_steps();
     }
 
-    /// `/tick sprint`.
-    pub(crate) fn start_sprint(&self, ticks: u64) {
-        self.ticks.lock().unwrap().start_sprint(ticks);
+    /// `/tick sprint`; `true` — прервал прежний прогон.
+    pub(crate) fn start_sprint(&self, ticks: u64) -> bool {
+        let interrupted = self.ticks.lock().unwrap().start_sprint(ticks);
+        self.send_tick_state();
+        interrupted
     }
 
-    /// `/tick sprint stop`: сколько успело пройти.
-    pub(crate) fn stop_sprint(&self) -> Option<u64> {
-        self.ticks.lock().unwrap().stop_sprint()
+    /// `finishTickSprint`: итог прогона операторам; `None` — прогона не было.
+    /// `source` — кто его прервал; без него отвечает сам сервер.
+    pub(crate) fn finish_sprint(&self, source: Option<&super::dispatch::Source>) -> Option<()> {
+        let (tps, ms) = self.ticks.lock().unwrap().finish_sprint()?;
+        self.send_tick_state();
+        let report = super::dispatch::translate(
+            "commands.tick.sprint.report",
+            vec![json!(tps), json!(format!("{ms:.2}"))],
+        );
+        let server = super::dispatch::Source::console();
+        self.send_success(source.unwrap_or(&server), &report);
+        Some(())
+    }
+
+    /// `CommandSourceStack.sendSuccess(…, true)` помимо итогового ответа
+    /// команды: строка вызвавшему и операторам.
+    pub(crate) fn send_success(
+        &self,
+        source: &super::dispatch::Source,
+        message: &serde_json::Value,
+    ) {
+        match source.uuid {
+            Some(uuid) => self.send_to(
+                uuid,
+                chunkwake_protocol::text::system_chat_json(
+                    self.ids.system_chat,
+                    &message.to_string(),
+                    false,
+                ),
+            ),
+            None => tracing::info!("{}", self.command_text(message)),
+        }
+        self.broadcast_admin_feedback(source, message);
+    }
+
+    /// `ClientboundTickingStatePacket`: клиент ведёт анимацию в темпе сервера.
+    pub(in crate::play) fn tick_state_packet(&self) -> Vec<u8> {
+        let ticks = self.ticks.lock().unwrap();
+        chunkwake_protocol::play::ticking_state(
+            self.ids.ticking_state,
+            ticks.rate() as f32,
+            ticks.frozen(),
+        )
+    }
+
+    /// `ClientboundTickingStepPacket`.
+    pub(in crate::play) fn tick_step_packet(&self) -> Vec<u8> {
+        let steps = self.ticks.lock().unwrap().steps_pending();
+        chunkwake_protocol::play::ticking_step(
+            self.ids.ticking_step,
+            i32::try_from(steps).unwrap_or(i32::MAX),
+        )
+    }
+
+    pub(in crate::play) fn send_tick_state(&self) {
+        self.hub.send(None, self.tick_state_packet());
+    }
+
+    pub(in crate::play) fn send_tick_steps(&self) {
+        self.hub.send(None, self.tick_step_packet());
     }
 
     /// `/tick step stop`: отменить заказанные шаги; `false` — их не было.
     pub(crate) fn stop_steps(&self) -> bool {
-        self.ticks.lock().unwrap().stop_steps()
+        let had = self.ticks.lock().unwrap().stop_steps();
+        if had {
+            self.send_tick_steps();
+        }
+        had
     }
 
     pub(crate) fn tick_frozen(&self) -> bool {
@@ -1615,6 +1640,7 @@ impl PlayPlan {
         nbt.insert("x".into(), Tag::Int(pos[0]));
         nbt.insert("y".into(), Tag::Int(pos[1]));
         nbt.insert("z".into(), Tag::Int(pos[2]));
+        drop_versions(&mut nbt);
         Some(nbt)
     }
 
@@ -1748,9 +1774,17 @@ impl PlayPlan {
     /// Снимок сущности: живые поля и ранее записанный `/data` хвост.
     pub(crate) fn entity_nbt(&self, target: &Target) -> Compound {
         let mut base = self.entity_base(target);
+        // Что моб хранит сам, свежее записанного хвоста.
+        let live = target.game_mode.is_none()
+            && self
+                .sim()
+                .mobs
+                .lock()
+                .unwrap()
+                .contains_key(&target.entity_id);
         if let Some(extra) = self.entity_extra.lock().unwrap().get(&target.uuid) {
             for (key, value) in extra {
-                if !is_live_key(key) {
+                if !is_live_key(key) && !(live && base.contains_key(key)) {
                     base.insert(key.clone(), value.clone());
                 }
             }
@@ -1767,11 +1801,7 @@ impl PlayPlan {
             );
         }
         // Версия нужна файлам мира, а в `ItemStack` её нет.
-        for key in ["Item", "item"] {
-            if let Some(Tag::Compound(item)) = base.get_mut(key) {
-                item.remove("DataVersion");
-            }
-        }
+        drop_versions(&mut base);
         base
     }
 
@@ -2411,360 +2441,8 @@ impl PlayPlan {
         }
         let mobs = self.sim().mobs.lock().unwrap();
         if let Some(entry) = mobs.get(&target.entity_id) {
-            root.insert("id".into(), Tag::String(target.name.clone()));
-            insert_pose(
-                &mut root,
-                entry.mob.pos,
-                entry.mob.yaw,
-                entry.mob.pitch,
-                entry.mob.health,
-            );
-            // `Mob.addAdditionalSaveData`: флаг пишется только когда включён.
-            if entry.mob.no_ai {
-                root.insert("NoAI".into(), Tag::Byte(1));
-            }
-            if let Some(name) = &entry.mob.custom_name {
-                root.insert("CustomName".into(), Tag::String(name.clone()));
-            }
-            match entry.mob.species {
-                crate::mobs::Species::Horse
-                | crate::mobs::Species::Donkey
-                | crate::mobs::Species::Mule
-                | crate::mobs::Species::SkeletonHorse
-                | crate::mobs::Species::Llama
-                | crate::mobs::Species::TraderLlama => {
-                    let m = &entry.mob;
-                    if m.species == crate::mobs::Species::Horse {
-                        root.insert(
-                            "Variant".into(),
-                            Tag::Int(
-                                i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8),
-                            ),
-                        );
-                    } else if matches!(
-                        m.species,
-                        crate::mobs::Species::Llama | crate::mobs::Species::TraderLlama
-                    ) {
-                        root.insert("Variant".into(), Tag::Int(i32::from(m.llama_variant)));
-                        root.insert("Strength".into(), Tag::Int(i32::from(m.llama_strength)));
-                    }
-                    root.insert("Temper".into(), Tag::Int(m.horse_temper));
-                    root.insert("Tame".into(), Tag::Byte(i8::from(m.tamed)));
-                    root.insert("Bred".into(), Tag::Byte(i8::from(m.horse_bred)));
-                    root.insert("EatingHaystack".into(), Tag::Byte(i8::from(m.horse_eating)));
-                    if let Some(owner) = m.owner {
-                        root.insert(
-                            "Owner".into(),
-                            Tag::IntArray(
-                                (0..4)
-                                    .rev()
-                                    .map(|i| (owner >> (32 * i)) as u32 as i32)
-                                    .collect(),
-                            ),
-                        );
-                    }
-                    let attr = |id: &str, base: f64| {
-                        let mut a = Compound::new();
-                        a.insert("id".into(), Tag::String(id.into()));
-                        a.insert("base".into(), Tag::Double(base));
-                        Tag::Compound(a)
-                    };
-                    // Ваниль пишет только тронутые атрибуты: у лошади это всегда скорость.
-                    let usual = m.species.horse_defaults();
-                    let mut list = vec![attr("minecraft:movement_speed", m.horse_speed)];
-                    if usual.is_none_or(|d| d.0 != m.horse_health) {
-                        list.push(attr("minecraft:max_health", f64::from(m.horse_health)));
-                    }
-                    if usual.is_none_or(|d| d.2 != m.horse_jump) {
-                        list.push(attr("minecraft:jump_strength", m.horse_jump));
-                    }
-                    root.insert("attributes".into(), Tag::List(list));
-                    if matches!(
-                        m.species,
-                        crate::mobs::Species::Donkey
-                            | crate::mobs::Species::Mule
-                            | crate::mobs::Species::Llama
-                            | crate::mobs::Species::TraderLlama
-                    ) {
-                        root.insert("ChestedHorse".into(), Tag::Byte(i8::from(m.chested)));
-                        if m.chested {
-                            let items: Vec<Tag> = m
-                                .chest_items
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(i, slot)| {
-                                    let s = (*slot)?;
-                                    let name = self.item_names.get(s.item as usize)?;
-                                    let mut c = crate::stack_nbt::to_nbt(s, name)?;
-                                    c.insert("Slot".into(), Tag::Byte(i as i8));
-                                    Some(Tag::Compound(c))
-                                })
-                                .collect();
-                            root.insert("Items".into(), Tag::List(items));
-                        }
-                    }
-                    if m.species == crate::mobs::Species::SkeletonHorse {
-                        root.insert("SkeletonTrap".into(), Tag::Byte(i8::from(m.skeleton_trap)));
-                        root.insert("SkeletonTrapTime".into(), Tag::Int(m.skeleton_trap_time));
-                    }
-                    if m.species == crate::mobs::Species::TraderLlama {
-                        root.insert("DespawnDelay".into(), Tag::Int(m.trader_despawn_delay));
-                    }
-                }
-                crate::mobs::Species::Cat => {
-                    root.insert("Tame".into(), Tag::Byte(i8::from(entry.mob.tamed)));
-                    root.insert("Sitting".into(), Tag::Byte(i8::from(entry.mob.sitting)));
-                    root.insert(
-                        "variant".into(),
-                        Tag::String(format!(
-                            "minecraft:{}",
-                            crate::mobs::cat_variant_name(entry.mob.cat_variant)
-                        )),
-                    );
-                    root.insert(
-                        "sound_variant".into(),
-                        Tag::String(format!(
-                            "minecraft:{}",
-                            crate::mobs::cat_sound_variant_name(entry.mob.cat_sound_variant)
-                        )),
-                    );
-                    root.insert("CollarColor".into(), Tag::Byte(entry.mob.cat_collar as i8));
-                    if let Some(owner) = entry.mob.owner {
-                        root.insert(
-                            "Owner".into(),
-                            Tag::IntArray(
-                                (0..4)
-                                    .rev()
-                                    .map(|i| (owner >> (32 * i)) as u32 as i32)
-                                    .collect(),
-                            ),
-                        );
-                    }
-                }
-                crate::mobs::Species::CopperGolem => {
-                    root.insert(
-                        "next_weather_age".into(),
-                        Tag::Long(entry.mob.next_weather_age),
-                    );
-                    root.insert(
-                        "weather_state".into(),
-                        Tag::String(entry.mob.weather_state.name().to_owned()),
-                    );
-                }
-                crate::mobs::Species::Creeper => {
-                    root.insert("powered".into(), Tag::Byte(i8::from(entry.mob.powered)));
-                }
-                crate::mobs::Species::Sheep => {
-                    root.insert("Color".into(), Tag::Byte(entry.mob.color as i8));
-                    root.insert("Sheared".into(), Tag::Byte(i8::from(entry.mob.sheared)));
-                }
-                crate::mobs::Species::Cow => {
-                    root.insert(
-                        "variant".into(),
-                        Tag::String(format!(
-                            "minecraft:{}",
-                            crate::mobs::cow_variant_name(entry.mob.cow_variant)
-                        )),
-                    );
-                    root.insert(
-                        "sound_variant".into(),
-                        Tag::String(format!(
-                            "minecraft:{}",
-                            crate::mobs::cow_sound_variant_name(entry.mob.cow_sound_variant)
-                        )),
-                    );
-                }
-                crate::mobs::Species::Pig => {
-                    root.insert(
-                        "variant".into(),
-                        Tag::String(format!(
-                            "minecraft:{}",
-                            crate::mobs::pig_variant_name(entry.mob.pig_variant)
-                        )),
-                    );
-                    root.insert(
-                        "sound_variant".into(),
-                        Tag::String(format!(
-                            "minecraft:{}",
-                            crate::mobs::pig_sound_variant_name(entry.mob.pig_sound_variant)
-                        )),
-                    );
-                }
-                crate::mobs::Species::Chicken => {
-                    root.insert("EggLayTime".into(), Tag::Int(entry.mob.egg_time));
-                    root.insert(
-                        "variant".into(),
-                        Tag::String(format!(
-                            "minecraft:{}",
-                            crate::mobs::chicken_variant_name(entry.mob.chicken_variant)
-                        )),
-                    );
-                    root.insert(
-                        "sound_variant".into(),
-                        Tag::String(format!(
-                            "minecraft:{}",
-                            crate::mobs::chicken_sound_variant_name(
-                                entry.mob.chicken_sound_variant
-                            )
-                        )),
-                    );
-                }
-                crate::mobs::Species::Pillager
-                | crate::mobs::Species::Vindicator
-                | crate::mobs::Species::Evoker
-                | crate::mobs::Species::Illusioner
-                | crate::mobs::Species::Witch => {
-                    root.insert(
-                        "PatrolLeader".into(),
-                        Tag::Byte(i8::from(entry.mob.patrol_leader)),
-                    );
-                    root.insert(
-                        "Patrolling".into(),
-                        Tag::Byte(i8::from(entry.mob.patrolling)),
-                    );
-                    if let Some(t) = entry.mob.patrol_target {
-                        root.insert("patrol_target".into(), Tag::IntArray(t.to_vec()));
-                    }
-                    root.insert("Wave".into(), Tag::Int(entry.mob.raider_wave));
-                    root.insert(
-                        "CanJoinRaid".into(),
-                        Tag::Byte(i8::from(entry.mob.raider_can_join)),
-                    );
-                    if let Some(raid_id) = entry.mob.raider_raid_id {
-                        root.insert("RaidId".into(), Tag::Int(raid_id));
-                    }
-                }
-                crate::mobs::Species::Ravager => {
-                    root.insert("AttackTick".into(), Tag::Int(entry.mob.ravager_attack_tick));
-                    root.insert("StunTick".into(), Tag::Int(entry.mob.ravager_stun_tick));
-                    root.insert("RoarTick".into(), Tag::Int(entry.mob.ravager_roar_tick));
-                    root.insert(
-                        "PatrolLeader".into(),
-                        Tag::Byte(i8::from(entry.mob.patrol_leader)),
-                    );
-                    root.insert(
-                        "Patrolling".into(),
-                        Tag::Byte(i8::from(entry.mob.patrolling)),
-                    );
-                    if let Some(t) = entry.mob.patrol_target {
-                        root.insert("patrol_target".into(), Tag::IntArray(t.to_vec()));
-                    }
-                    root.insert("Wave".into(), Tag::Int(entry.mob.raider_wave));
-                    root.insert(
-                        "CanJoinRaid".into(),
-                        Tag::Byte(i8::from(entry.mob.raider_can_join)),
-                    );
-                    if let Some(raid_id) = entry.mob.raider_raid_id {
-                        root.insert("RaidId".into(), Tag::Int(raid_id));
-                    }
-                }
-                crate::mobs::Species::Wolf => {
-                    root.insert("Tame".into(), Tag::Byte(i8::from(entry.mob.tamed)));
-                    root.insert("Sitting".into(), Tag::Byte(i8::from(entry.mob.sitting)));
-                    root.insert(
-                        "variant".into(),
-                        Tag::String(format!(
-                            "minecraft:{}",
-                            crate::mobs::wolf_variant_name(entry.mob.wolf_variant)
-                        )),
-                    );
-                    root.insert(
-                        "sound_variant".into(),
-                        Tag::String(format!(
-                            "minecraft:{}",
-                            crate::mobs::wolf_sound_variant_name(entry.mob.wolf_sound_variant)
-                        )),
-                    );
-                    root.insert("CollarColor".into(), Tag::Byte(entry.mob.wolf_collar as i8));
-                    if let Some(owner) = entry.mob.owner {
-                        root.insert(
-                            "Owner".into(),
-                            Tag::IntArray(
-                                (0..4)
-                                    .rev()
-                                    .map(|i| (owner >> (32 * i)) as u32 as i32)
-                                    .collect(),
-                            ),
-                        );
-                    }
-                }
-                crate::mobs::Species::Parrot => {
-                    root.insert("Tame".into(), Tag::Byte(i8::from(entry.mob.tamed)));
-                    root.insert("Sitting".into(), Tag::Byte(i8::from(entry.mob.sitting)));
-                    root.insert(
-                        "Variant".into(),
-                        Tag::Int(i32::from(entry.mob.parrot_variant)),
-                    );
-                    if let Some(owner) = entry.mob.owner {
-                        root.insert(
-                            "Owner".into(),
-                            Tag::IntArray(
-                                (0..4)
-                                    .rev()
-                                    .map(|i| (owner >> (32 * i)) as u32 as i32)
-                                    .collect(),
-                            ),
-                        );
-                    }
-                }
-                crate::mobs::Species::Zombie
-                | crate::mobs::Species::ZombieVillager
-                | crate::mobs::Species::Drowned => {
-                    root.insert("IsBaby".into(), Tag::Byte(i8::from(entry.mob.is_baby())));
-                    root.insert(
-                        "CanBreakDoors".into(),
-                        Tag::Byte(i8::from(entry.mob.can_break_doors)),
-                    );
-                }
-                crate::mobs::Species::Mooshroom => {
-                    root.insert(
-                        "Type".into(),
-                        Tag::String(
-                            if entry.mob.mooshroom_brown {
-                                "brown"
-                            } else {
-                                "red"
-                            }
-                            .into(),
-                        ),
-                    );
-                    if let Some((id, duration)) = entry.mob.mooshroom_stew_effect
-                        && let Some(name) = self.effect_name(id)
-                    {
-                        let mut e = Compound::new();
-                        e.insert("id".into(), Tag::String(name.to_owned()));
-                        e.insert("duration".into(), Tag::Int(duration));
-                        root.insert("stew_effects".into(), Tag::List(vec![Tag::Compound(e)]));
-                    }
-                }
-                _ => {}
-            }
-            if !entry.mob.effects.is_empty() {
-                let list = entry
-                    .mob
-                    .effects
-                    .iter()
-                    .map(|e| {
-                        let mut c = Compound::new();
-                        if let Some(name) = self.effect_name(e.id) {
-                            c.insert("id".into(), Tag::String(name.to_owned()));
-                        }
-                        c.insert("amplifier".into(), Tag::Byte(e.amplifier as i8));
-                        c.insert("duration".into(), Tag::Int(e.duration));
-                        c.insert("ambient".into(), Tag::Byte(i8::from(e.ambient)));
-                        c.insert("show_particles".into(), Tag::Byte(i8::from(e.particles)));
-                        c.insert("show_icon".into(), Tag::Byte(i8::from(e.show_icon)));
-                        Tag::Compound(c)
-                    })
-                    .collect();
-                root.insert("active_effects".into(), Tag::List(list));
-            }
-            if let Some(tag) = super::super::mobs::equipment_to_nbt(&entry.mob, &self.item_names) {
-                root.insert("equipment".into(), tag);
-            }
-            if let Some(tag) = super::super::mobs::drop_chances_to_nbt(&entry.mob) {
-                root.insert("drop_chances".into(), tag);
-            }
+            // То же, что уходит в файл мира (`Entity.saveWithoutId`).
+            root = self.mob_entry_nbt(entry);
         } else {
             root.insert("id".into(), Tag::String(target.name.clone()));
             insert_pose(&mut root, target.pos, target.yaw, target.pitch, 0.0);
@@ -3229,22 +2907,19 @@ impl PlayPlan {
 
     /// Заливает область по правилам `/fill`; возвращает число изменённых блоков.
     ///
-    /// `filter` — имя блока или `#тег` для `replace <filter>`.
+    /// `filter` — предикат `replace <filter>`.
     pub(crate) fn fill_region(
         &self,
         from: [i32; 3],
         to: [i32; 3],
         state: u32,
         mode: super::world::FillMode,
-        filter: Option<&str>,
+        filter: Option<&super::block_predicate::BlockPredicate<'_>>,
     ) -> i64 {
         use super::world::FillMode;
         let (x1, x2) = (from[0].min(to[0]), from[0].max(to[0]));
         let (y1, y2) = (from[1].min(to[1]), from[1].max(to[1]));
         let (z1, z2) = (from[2].min(to[2]), from[2].max(to[2]));
-        // Фильтр разбирается один раз: раньше на каждый блок приходился
-        // `format!` для имени без пространства имён.
-        let filter = filter.map(|filter| BlockFilter::new(filter, &self.survival.block_tags));
         let air = self
             .survival
             .block_defaults
@@ -3260,9 +2935,9 @@ impl PlayPlan {
                 for x in x1..=x2 {
                     let position = [x, y, z];
                     let current = self.block(position);
-                    if let Some(filter) = &filter {
+                    if let Some(filter) = filter {
                         let Some(state_id) = current else { continue };
-                        if !filter.matches(self.state_name(state_id)) {
+                        if !filter.matches(position, state_id) {
                             continue;
                         }
                     }
@@ -3378,9 +3053,7 @@ impl PlayPlan {
                     let keep = match mask {
                         CloneMask::Replace => true,
                         CloneMask::Masked => !is_air_name(name),
-                        CloneMask::Filtered(filter) => {
-                            block_filter_matches(name, filter, &self.survival.block_tags)
-                        }
+                        CloneMask::Filtered(filter) => filter.matches(from, state),
                     };
                     if !keep {
                         continue;
@@ -4190,6 +3863,22 @@ fn args_name(name: &str) -> String {
     }
 }
 
+/// Убирает `DataVersion` предметов: он нужен файлам, а в NBT ванили его нет.
+fn drop_versions(c: &mut Compound) {
+    c.remove("DataVersion");
+    for tag in c.values_mut() {
+        match tag {
+            Tag::Compound(inner) => drop_versions(inner),
+            Tag::List(items) => items.iter_mut().for_each(|t| {
+                if let Tag::Compound(inner) = t {
+                    drop_versions(inner);
+                }
+            }),
+            _ => {}
+        }
+    }
+}
+
 fn is_live_key(key: &str) -> bool {
     if super::super::shared::Shared::owns_key(key) {
         return true;
@@ -4402,7 +4091,6 @@ fn player_windows() -> impl Iterator<Item = usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     #[test]
     fn entity_names_are_namespaced() {
@@ -4417,28 +4105,6 @@ mod tests {
         assert_ne!(a.uuid, b.uuid);
         assert_eq!(entity_ref(1, [1.0; 3], "cow").uuid, a.uuid);
         assert_eq!(entity_uuid(1), a.uuid);
-    }
-
-    #[test]
-    fn block_filter_parses_once_and_matches() {
-        let tags = HashMap::from([(
-            "minecraft:dirt".to_owned(),
-            HashSet::from([std::sync::Arc::from("minecraft:stone")]),
-        )]);
-        let by_name = BlockFilter::new("stone", &tags);
-        assert!(by_name.matches("minecraft:stone"));
-        assert!(!by_name.matches("minecraft:dirt"));
-        let full = BlockFilter::new("minecraft:stone", &tags);
-        assert!(full.matches("minecraft:stone"));
-        // Свойства в фильтре отбрасываются, как у ванили.
-        let props = BlockFilter::new("minecraft:stone[axis=y]", &tags);
-        assert!(props.matches("minecraft:stone"));
-        let tag = BlockFilter::new("#dirt", &tags);
-        assert!(tag.matches("minecraft:stone"));
-        assert!(!tag.matches("minecraft:gravel"));
-        // Неизвестный тег не совпадает ни с чем.
-        let missing = BlockFilter::new("#nope", &tags);
-        assert!(!missing.matches("minecraft:stone"));
     }
 }
 

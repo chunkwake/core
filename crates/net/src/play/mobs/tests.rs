@@ -508,6 +508,61 @@ fn zombie_drowned_conversion_metadata_is_synced() {
     );
 }
 
+/// Два счётчика зомби (`ConversionTracker`) — поля 18 и 19.
+#[test]
+fn zombie_frostbite_conversion_metadata_is_synced() {
+    let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    let idle = MobMeta::of(&m);
+    m.freezing_conversion = 300;
+    let cold = MobMeta::of(&m);
+    let fields = cold.fields(Species::Zombie, Some(idle));
+    assert!(fields.contains(&(19, play::Meta::Bool(true))), "{fields:?}");
+    assert!(!fields.iter().any(|(n, _)| *n == 18));
+}
+
+/// `FreezingTime` пишется, пока моб мёрзнет, иначе −1; `InWaterTime` у
+/// утопленника нет.
+#[test]
+fn freezing_trackers_round_trip_in_nbt() {
+    let mut m = Mob::new(Species::Drowned, [0.5, 64.0, 0.5], 1);
+    m.in_powder_snow = true;
+    m.freezing_time = 77;
+    m.freezing_conversion = 120;
+    let nbt = mob_to_nbt(&m, &Default::default(), &[]);
+    assert_eq!(nbt.get("FreezingTime"), Some(&Tag::Int(77)));
+    assert_eq!(nbt.get("FrostbiteConversionTime"), Some(&Tag::Int(120)));
+    assert_eq!(nbt.get("InWaterTime"), None);
+    m.warm_clothes = true;
+    let nbt = mob_to_nbt(&m, &Default::default(), &[]);
+    assert_eq!(nbt.get("FreezingTime"), Some(&Tag::Int(-1)));
+}
+
+/// `/summon` и `/data merge`: ключи вида применяются, без ключа поле остаётся.
+#[test]
+fn merged_nbt_reaches_species_state() {
+    let nbt = |pairs: &[(&str, Tag)]| -> Compound {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).into(), v.clone()))
+            .collect()
+    };
+    let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    m.husk_water_time = 5;
+    nbt_merge::merge_species_state(
+        &mut m,
+        &nbt(&[
+            ("FreezingTime", Tag::Int(9)),
+            ("FrostbiteConversionTime", Tag::Int(20)),
+            ("AbsorptionAmount", Tag::Float(4.0)),
+        ]),
+    );
+    assert_eq!((m.freezing_time, m.freezing_conversion), (9, 20));
+    assert_eq!((m.husk_water_time, m.absorption), (5, 4.0));
+    let mut golem = Mob::new(Species::IronGolem, [0.5, 64.0, 0.5], 1);
+    nbt_merge::merge_species_state(&mut golem, &nbt(&[("PlayerCreated", Tag::Byte(1))]));
+    assert!(golem.player_created);
+}
+
 /// Номер каждого поля и тип его значения — как у ванили: иначе клиент
 /// отключается с «Invalid entity data item type».
 #[test]

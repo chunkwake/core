@@ -299,6 +299,9 @@ pub const ANIMAL_MALUS: &[(PathType, f32)] =
 /// `setPathfindingMalus(LAVA, 0)`).
 pub const STRIDER_MALUS: &[(PathType, f32)] = &[(PathType::Lava, 0.0)];
 
+/// `Frostbite`: рыхлый снег не мешает.
+pub const FROSTBITE_MALUS: &[(PathType, f32)] = &[(PathType::PowderSnow, 0.0)];
+
 /// `WaterAnimal`: вода проходима бесплатно (по умолчанию у `PathType.WATER`
 /// штраф 8, он остаётся только у наземных мобов).
 pub const WATER_MALUS: &[(PathType, f32)] = &[(PathType::Water, 0.0)];

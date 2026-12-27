@@ -11,10 +11,9 @@
 //! Воронка кладёт пластинку в пустой проигрыватель и забирает её, если у
 //! неё самой есть пустой слот.
 //!
-//! Нет: `setPlacedBy` с `block_entity_data` (проигрыватель с пластинкой из
-//! предмета), статистики `play_record`; при смене пластинки сенсор слышит
-//! `block_change`. События `jukebox_play` и `jukebox_stop_play` рассылаются
-//! через `GameEvent` (частота 0 — скалк их не слышит).
+//! Одиночный сундук сверху (`#jukebox_containers`) — плейлист: свойство
+//! `playlist_mode`, по концу песни пластинка меняется местами со следующей из
+//! сундука (`playlist_position`), а без пластинок играет по кругу.
 
 use super::*;
 use chunkwake_data::world::JukeboxSong;
@@ -43,8 +42,133 @@ impl Playing {
     }
 }
 
+/// Слот следующей пластинки после `from` по кругу
+/// (`JukeboxBlockEntity.findNextPlaylistPosition`).
+pub(super) fn next_disc(discs: &[bool], from: i32) -> Option<usize> {
+    let n = discs.len();
+    let start = from.clamp(-1, n as i32);
+    (1..=n as i32)
+        .map(|k| (start + k) as usize % n)
+        .find(|&slot| discs[slot])
+}
+
+/// Окно сундука над проигрывателем (`JukeboxMenu`): отметка в `Window.data`.
+pub(super) const PLAYLIST_WINDOW: usize = 3;
+
 #[own_unit]
 impl PlayPlan {
+    /// `JukeboxBlockEntity.isInPlaylistMode`: сверху одиночный сундук.
+    pub(super) fn playlist_mode(&self, pos: [i32; 3]) -> bool {
+        let Some(above) = self.block([pos[0], pos[1] + 1, pos[2]]) else {
+            return false;
+        };
+        self.survival
+            .block_tags
+            .get("minecraft:jukebox_containers")
+            .is_some_and(|tag| tag.contains(self.state_name(above)))
+            && self.survival.placement.prop(above, "type") == Some("single")
+    }
+
+    /// `JukeboxBlock.withUpdatedPlaylistMode`; включённый режим ставит блок на
+    /// тик без пластинки.
+    pub(super) fn jukebox_refreshed(&self, pos: [i32; 3], state: u32) -> u32 {
+        let on = self.playlist_mode(pos);
+        if on {
+            self.sim().playlists.lock().unwrap().insert(pos);
+        }
+        self.survival
+            .placement
+            .with_prop(state, "playlist_mode", if on { "true" } else { "false" })
+            .unwrap_or(state)
+    }
+
+    /// `playlist_position` блок-сущности; −1 — перебор ещё не начат.
+    pub(super) fn playlist_position(&self, pos: [i32; 3]) -> i32 {
+        self.block_entity(pos)
+            .filter(|b| b.id == JUKEBOX)
+            .and_then(|b| b.nbt.get("playlist_position").and_then(Tag::as_i64))
+            .map_or(-1, |v| v as i32)
+    }
+
+    fn set_playlist_position(&self, pos: [i32; 3], slot: Option<usize>) {
+        if self.playlist_position(pos) == slot.map_or(-1, |s| s as i32) {
+            return;
+        }
+        let mut be = self
+            .block_entity(pos)
+            .filter(|b| b.id == JUKEBOX)
+            .unwrap_or_else(|| BlockEntity {
+                id: JUKEBOX.into(),
+                nbt: Default::default(),
+            });
+        match slot {
+            Some(s) => {
+                be.nbt
+                    .insert("playlist_position".into(), Tag::Int(s as i32));
+            }
+            None => {
+                be.nbt.remove("playlist_position");
+            }
+        }
+        self.set_block_entity(pos, Some(be));
+        // `JukeboxMenu`: позиция — свойство окна сундука.
+        let above = [pos[0], pos[1] + 1, pos[2]];
+        for tx in self.controls.lock().unwrap().values() {
+            let _ = tx.send(Control::ContainerChanged(above));
+        }
+    }
+
+    /// `tryToAdvancePlaylist`: пластинка меняется местами со следующей из
+    /// контейнера сверху; если её нет и `replay` — та же играет сначала.
+    fn advance_playlist(&self, pos: [i32; 3], replay: bool) {
+        let above = [pos[0], pos[1] + 1, pos[2]];
+        let Some(mut chest) = self.block_cont(above) else {
+            return;
+        };
+        let discs: Vec<bool> = chest
+            .slots
+            .iter()
+            .map(|&s| self.is_jukebox_disc(s))
+            .collect();
+        let next = next_disc(&discs, self.playlist_position(pos));
+        self.set_playlist_position(pos, next);
+        let old = self.jukebox_record(pos);
+        match next {
+            Some(slot) => {
+                let disc = std::mem::replace(&mut chest.slots[slot], old);
+                self.cont_put(&chest);
+                self.jukebox_set_item(pos, disc);
+            }
+            None if replay => self.jukebox_set_item(pos, old),
+            None => {}
+        }
+    }
+
+    /// Проигрыватели в режиме плейлиста, которые сейчас молчат:
+    /// `tickWithRecord` начинает перебор, `tickWithoutRecord` ищет пластинку.
+    fn tick_playlists(&self) {
+        let list: Vec<[i32; 3]> = {
+            let set = self.sim().playlists.lock().unwrap();
+            if set.is_empty() {
+                return;
+            }
+            set.iter().copied().collect()
+        };
+        let simulated = self.simulated_set();
+        for pos in list {
+            if !simulated.is_empty() && !simulated.contains(&(pos[0] >> 4, pos[2] >> 4)) {
+                continue;
+            }
+            if self.jukebox_at(pos).is_none() || !self.playlist_mode(pos) {
+                self.sim().playlists.lock().unwrap().remove(&pos);
+                continue;
+            }
+            if !self.jukebox_playing(pos) {
+                self.advance_playlist(pos, self.is_jukebox_disc(self.jukebox_record(pos)));
+            }
+        }
+    }
+
     fn song_of(&self, item: Slot) -> Option<JukeboxSong> {
         item.and_then(|s| self.survival.jukebox_songs.get(&s.item).copied())
     }
@@ -107,22 +231,24 @@ impl PlayPlan {
         }
         // `JukeboxBlockEntity.notifyItemChangedInJukebox`: и при ручном
         // действии, и при переносе пластинки воронкой.
-        self.emit_vibration(
-            [
-                pos[0] as f64 + 0.5,
-                pos[1] as f64 + 0.5,
-                pos[2] as f64 + 0.5,
-            ],
-            "minecraft:block_change",
-        );
+        // Смена пластинки самим плейлистом датчику не слышна.
+        if item.is_none() || !self.playlist_mode(pos) {
+            self.emit_vibration(
+                [
+                    pos[0] as f64 + 0.5,
+                    pos[1] as f64 + 0.5,
+                    pos[2] as f64 + 0.5,
+                ],
+                "minecraft:block_change",
+            );
+        }
         match (item.is_some(), self.song_of(item)) {
             (true, Some(song)) => self.jukebox_play(pos, song),
             _ => self.jukebox_stop(pos),
         }
     }
 
-    /// `JukeboxSongPlayer.play`: событие 1010 с номером песни и
-    /// `GameEvent.JUKEBOX_PLAY`.
+    /// `JukeboxSongPlayer.play`: событие 1010 с номером песни.
     fn jukebox_play(&self, pos: [i32; 3], song: JukeboxSong) {
         self.sim()
             .jukeboxes
@@ -132,14 +258,6 @@ impl PlayPlan {
         self.hub.send(
             None,
             play::level_event(self.ids.level_event, EVENT_PLAY, pos, song.id, false),
-        );
-        self.emit_game_event(
-            [
-                pos[0] as f64 + 0.5,
-                pos[1] as f64 + 0.5,
-                pos[2] as f64 + 0.5,
-            ],
-            "minecraft:jukebox_play",
         );
         self.contents_changed(pos);
         self.mark_work();
@@ -202,13 +320,19 @@ impl PlayPlan {
 
     /// Пластинка над блоком: `atLowerCornerWithOffset(0.5, 1.01, 0.5)`, сдвиг
     /// по x и z до ±0.35, скорость и задержка подбора — как у `ItemEntity`.
+    /// Из-под сундука она вылетает над ним.
     fn drop_record(&self, pos: [i32; 3], record: Stack) {
         let r: [f32; 2] = rand::random();
-        let at = [
-            pos[0] as f64 + 0.5 + ((r[0] - 0.5) * 0.7) as f64,
-            pos[1] as f64 + 1.01,
-            pos[2] as f64 + 0.5 + ((r[1] - 0.5) * 0.7) as f64,
-        ];
+        let (x, y, z) = (pos[0] as f64, pos[1] as f64, pos[2] as f64);
+        let at = if self.playlist_mode(pos) {
+            [x + 0.5, y + f64::from(2.2f32), z + 0.5]
+        } else {
+            [
+                x + 0.5 + ((r[0] - 0.5) * 0.7) as f64,
+                y + 1.01,
+                z + 0.5 + ((r[1] - 0.5) * 0.7) as f64,
+            ]
+        };
         let vel = items::pop_velocity(rand::random(), rand::random());
         self.drop_item(at, vel, record, items::BLOCK_DELAY);
     }
@@ -239,6 +363,7 @@ impl PlayPlan {
             return;
         }
         self.sim().jukeboxes.lock().unwrap().remove(&pos);
+        self.sim().playlists.lock().unwrap().remove(&pos);
         if let Some(record) = self.jukebox_record(pos) {
             self.drop_record(pos, record);
         }
@@ -251,8 +376,11 @@ impl PlayPlan {
     /// Проигрыватель с диска: песня продолжается с сохранённого места
     /// (`loadAdditional` → `setSongWithoutPlaying`), событие 1010 не шлётся.
     pub(super) fn adopt_jukebox(&self, pos: [i32; 3]) {
-        if self.jukebox_at(pos).is_none() {
+        let Some(state) = self.jukebox_at(pos) else {
             return;
+        };
+        if self.survival.placement.prop(state, "playlist_mode") == Some("true") {
+            self.sim().playlists.lock().unwrap().insert(pos);
         }
         let Some(be) = self.block_entity(pos).filter(|b| b.id == JUKEBOX) else {
             return;
@@ -275,6 +403,7 @@ impl PlayPlan {
         for pos in pending {
             self.adopt_jukebox(pos);
         }
+        self.tick_playlists();
         let simulated = self.simulated_set();
         let mut finished = Vec::new();
         let mut notes: Vec<([i32; 3], i64)> = Vec::new();
@@ -300,6 +429,10 @@ impl PlayPlan {
         for pos in finished {
             if self.jukebox_at(pos).is_some() {
                 self.jukebox_stop(pos);
+                // `onSongChanged`: плейлист переходит дальше тем же тиком.
+                if self.playlist_mode(pos) && self.is_jukebox_disc(self.jukebox_record(pos)) {
+                    self.advance_playlist(pos, true);
+                }
             } else {
                 self.sim().jukeboxes.lock().unwrap().remove(&pos);
             }
@@ -311,7 +444,10 @@ impl PlayPlan {
                 self.sim().jukeboxes.lock().unwrap().remove(&pos);
                 continue;
             }
-            // `spawnMusicParticles`: `count` 0 — `xDist` задаёт цвет ноты.
+            self.emit_game_event(pos.map(|v| f64::from(v) + 0.5), "minecraft:jukebox_play");
+            // `spawnMusicParticles`: `count` 0 — `xDist` задаёт цвет ноты; под
+            // сундуком нота выше на блок.
+            let lift = if self.playlist_mode(pos) { 1.0 } else { 0.0 };
             if let Some(id) = note {
                 let color = rand::Rng::gen_range(&mut rand::thread_rng(), 0..4) as f32 / 24.0;
                 self.hub.send(
@@ -322,7 +458,7 @@ impl PlayPlan {
                         false,
                         [
                             pos[0] as f64 + 0.5,
-                            pos[1] as f64 + 1.2,
+                            pos[1] as f64 + 1.2 + lift,
                             pos[2] as f64 + 0.5,
                         ],
                         [color, 0.0, 0.0],
@@ -362,6 +498,22 @@ mod tests {
     }
 
     /// `hasFinished`: песня держится ещё 20 тиков после `lengthInTicks`.
+    #[test]
+    fn playlist_walks_discs_in_a_circle() {
+        let mut discs = [false; 27];
+        assert_eq!(next_disc(&discs, -1), None);
+        discs[0] = true;
+        discs[5] = true;
+        assert_eq!(next_disc(&discs, -1), Some(0));
+        assert_eq!(next_disc(&discs, 0), Some(5));
+        assert_eq!(next_disc(&discs, 5), Some(0));
+        // Единственная пластинка возвращается через полный круг.
+        discs[0] = false;
+        assert_eq!(next_disc(&discs, 5), Some(5));
+        // Позиция из чужого NBT зажимается в границы.
+        assert_eq!(next_disc(&discs, 99), Some(5));
+    }
+
     #[test]
     fn song_finishes_twenty_ticks_after_its_length() {
         let p = Playing {

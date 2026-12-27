@@ -619,6 +619,22 @@ const TABLE: &[(&str, &[Brew])] = &[
             amplifier: 0,
         }],
     ),
+    (
+        "freezing",
+        &[Brew {
+            effect: "minecraft:freezing",
+            duration: 900,
+            amplifier: 0,
+        }],
+    ),
+    (
+        "long_freezing",
+        &[Brew {
+            effect: "minecraft:freezing",
+            duration: 1800,
+            amplifier: 0,
+        }],
+    ),
 ];
 
 #[cfg(test)]

@@ -368,11 +368,17 @@ impl PlayPlan {
             );
             let (x0, z0) = (x, z);
             for i in 0..count {
-                // Разброс группы ±5 блоков внутри чанка.
+                // До четырёх попыток на моба; неудача двигает точку на ±4.
                 for _ in 0..4 {
-                    let Some(y) = self.top_solid(x, z) else { break };
-                    if self.is_grass([x, y, z]) {
-                        let pos = [x as f64 + 0.5, (y + 1) as f64, z as f64 + 0.5];
+                    let at = self.with_world(|w| self.animal_place_on_top(w, species, x, z));
+                    if let Some([_, y, _]) = at {
+                        // Рамка не выходит за чанк.
+                        let width = species.size().0;
+                        let inside = |v: i32, c: i32| {
+                            let lo = f64::from(c * 16);
+                            f64::from(v).clamp(lo + width, lo + 16.0 - width)
+                        };
+                        let pos = [inside(x, cx), f64::from(y), inside(z, cz)];
                         // `AgeableMobGroupData(0.05)`: кроме первого в группе —
                         // 5 % детёнышей.
                         self.spawn_mob(
@@ -382,15 +388,18 @@ impl PlayPlan {
                             i > 0 && rng.r#gen::<f64>() < 0.05,
                             Some("CHUNK_GEN"),
                         );
+                    }
+                    let mut step = || rng.gen_range(0..5) - rng.gen_range(0..5);
+                    x += step();
+                    z += step();
+                    while x >> 4 != cx || z >> 4 != cz {
+                        x = x0 + step();
+                        z = z0 + step();
+                    }
+                    if at.is_some() {
                         break;
                     }
-                    x = (x + rng.gen_range(0..5) - rng.gen_range(0..5))
-                        .clamp(cx * 16, cx * 16 + 15);
-                    z = (z + rng.gen_range(0..5) - rng.gen_range(0..5))
-                        .clamp(cz * 16, cz * 16 + 15);
                 }
-                x = (x0 + rng.gen_range(-5..=5)).clamp(cx * 16, cx * 16 + 15);
-                z = (z0 + rng.gen_range(-5..=5)).clamp(cz * 16, cz * 16 + 15);
             }
         }
     }
@@ -569,7 +578,7 @@ impl PlayPlan {
         }
     }
 
-    pub(super) fn mob_entry_nbt(&self, e: &MobEntry) -> Compound {
+    pub(in crate::play) fn mob_entry_nbt(&self, e: &MobEntry) -> Compound {
         let mut nbt = mob_to_nbt_with_blocks(
             &e.mob,
             &self.survival.effects,

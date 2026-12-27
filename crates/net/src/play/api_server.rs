@@ -167,7 +167,7 @@ impl PlayPlan {
             }
             // `tick`: частота, заморозка, оставшиеся шаги и спринт.
             "tick" => {
-                let mut ticks = self.ticks.lock().unwrap();
+                let ticks = self.ticks.lock().unwrap();
                 let count = num(2).unwrap_or(0.0).max(0.0);
                 match f.get(1).copied() {
                     None => {
@@ -179,25 +179,33 @@ impl PlayPlan {
                             ticks.sprint_left()
                         );
                     }
-                    Some("rate") => ticks.set_rate(count),
-                    Some("freeze") => ticks.set_frozen(count > 0.0),
+                    Some("rate") => {
+                        drop(ticks);
+                        self.set_tick_rate(count);
+                    }
+                    Some("freeze") => {
+                        drop(ticks);
+                        self.set_tick_frozen(count > 0.0);
+                    }
                     Some("step") => {
                         if !ticks.frozen() {
                             return String::new();
                         }
-                        ticks.request_steps(count as u64);
+                        drop(ticks);
+                        self.request_steps(count as u64);
                     }
                     Some("stepstop") => {
-                        let had = ticks.steps_pending() > 0;
-                        while ticks.steps_pending() > 0 && ticks.take_step() {}
-                        return yes(had);
+                        drop(ticks);
+                        return yes(self.stop_steps());
                     }
                     Some("sprint") => {
-                        let was = ticks.sprint_left() > 0;
-                        ticks.start_sprint(count as u64);
-                        return yes(was);
+                        drop(ticks);
+                        return yes(self.start_sprint(count as u64));
                     }
-                    Some("sprintstop") => return yes(ticks.stop_sprint().is_some()),
+                    Some("sprintstop") => {
+                        drop(ticks);
+                        return yes(self.finish_sprint(None).is_some());
+                    }
                     Some(_) => return String::new(),
                 }
                 "1".into()

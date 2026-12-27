@@ -2,10 +2,28 @@
 
 use super::*;
 
-/// `AbstractNautilus.canBeAffected` → `MobEffects.POISON`: эффект задаётся при
-/// загрузке реестра, чтобы не сравнивать имя при каждом `add_effect`.
-pub(super) static POISON_EFFECT: std::sync::atomic::AtomicI32 =
-    std::sync::atomic::AtomicI32::new(-1);
+/// Имена эффектов по ID: ими проверяется иммунитет ([`Species::shrugs_off`]).
+static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Реестр `mob_effect`: задаётся один раз при загрузке данных.
+pub fn set_effect_names<'a>(effects: impl Iterator<Item = (&'a str, i32)>) {
+    let mut names = Vec::new();
+    for (name, id) in effects {
+        let id = id.max(0) as usize;
+        if names.len() <= id {
+            names.resize(id + 1, String::new());
+        }
+        names[id] = name.to_owned();
+    }
+    let _ = NAMES.set(names);
+}
+
+pub(super) fn immune(species: Species, effect: i32) -> bool {
+    NAMES
+        .get()
+        .and_then(|names| names.get(usize::try_from(effect).ok()?))
+        .is_some_and(|name| species.shrugs_off(name))
+}
 
 pub(super) static SPEED_EFFECT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
@@ -15,10 +33,6 @@ pub(super) static RESISTANCE_EFFECT: std::sync::atomic::AtomicI32 =
 
 pub(super) static SLOWNESS_EFFECT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
-
-pub fn set_poison_effect(id: Option<i32>) {
-    POISON_EFFECT.store(id.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
-}
 
 /// Id `resistance`: сопротивление мобов урону.
 pub fn set_resistance_effect(id: Option<i32>) {

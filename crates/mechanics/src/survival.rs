@@ -913,7 +913,33 @@ pub fn effect_color(name: &str) -> Option<i32> {
         "weaving" => 0x78695A,
         "oozing" => 0x99FFA3,
         "infested" => 0x8C9B8C,
+        "freezing" => 0x9EEEEE,
         "breath_of_the_nautilus" => 0x00FFEE,
+        _ => return None,
+    })
+}
+
+/// Частица эффекта, если она своя, а не цветной `entity_effect`.
+pub fn effect_own_particle(name: &str) -> Option<&'static str> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "trial_omen" => "minecraft:trial_omen",
+        "raid_omen" => "minecraft:raid_omen",
+        "wind_charged" => "minecraft:small_gust",
+        "weaving" => "minecraft:item_cobweb",
+        "oozing" => "minecraft:item_slime",
+        "infested" => "minecraft:infested",
+        "freezing" => "minecraft:freezing",
+        _ => return None,
+    })
+}
+
+/// `MobEffect.withSoundOnAdded`: звук появления эффекта.
+pub fn effect_sound(name: &str) -> Option<&'static str> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "bad_omen" => "minecraft:event.mob_effect.bad_omen",
+        "trial_omen" => "minecraft:event.mob_effect.trial_omen",
+        "raid_omen" => "minecraft:event.mob_effect.raid_omen",
+        "freezing" => "minecraft:event.mob_effect.freezing",
         _ => return None,
     })
 }
@@ -1053,6 +1079,7 @@ pub struct EffectKinds {
     pub levitation: Option<i32>,
     pub slow_falling: Option<i32>,
     pub absorption: Option<i32>,
+    pub freezing: Option<i32>,
 }
 
 /// Итог тика эффектов: лечение, флаги урона, истощение и истёкшие.
@@ -1284,15 +1311,15 @@ impl Vitals {
     }
 
     /// Движение игрока: падение и истощение от спринта и прыжков. Возвращает
-    /// при приземлении, насколько высота больше безопасной: урон из неё
-    /// считает блок под ногами. Плавное падение её обнуляет.
+    /// при приземлении пройденную высоту: урон из неё считает блок под
+    /// ногами. Плавное падение её обнуляет.
     pub fn on_move(
         &mut self,
         pos: Option<[f64; 3]>,
         on_ground: bool,
         takes_damage: bool,
         slow_falling: bool,
-    ) -> Option<f32> {
+    ) -> Option<f64> {
         if let Some(p) = pos {
             if let Some(last) = self.last_pos {
                 if p[1] < last[1] {
@@ -1318,8 +1345,7 @@ impl Vitals {
             return None;
         }
         let fall = std::mem::take(&mut self.fall);
-        let over = (fall - self.safe_fall) as f32;
-        (takes_damage && !slow_falling && over > 0.0).then_some(over)
+        (takes_damage && !slow_falling && fall > 0.0).then_some(fall)
     }
 
     /// Применяет урон; `true` — игрок умер.
@@ -1963,11 +1989,11 @@ mod tests {
         v.reset_fall([0.0, 100.0, 0.0]);
         assert_eq!(v.on_move(at(95.0), false, true, false), None);
         assert_eq!(v.on_move(at(90.0), false, true, false), None);
-        // 10 блоков: 7 урона.
-        assert_eq!(v.on_move(at(90.0), true, true, false), Some(7.0));
+        // Вся высота: безопасные три блока вычтет блок под ногами.
+        assert_eq!(v.on_move(at(90.0), true, true, false), Some(10.0));
         // Падение сбросилось.
         assert_eq!(v.on_move(at(90.0), true, true, false), None);
-        // 3 блока — без урона; в креативе урона нет.
+        // В креативе урона нет.
         v.on_move(at(87.0), true, true, false);
         v.on_move(at(80.0), false, false, false);
         assert_eq!(v.on_move(at(70.0), true, false, false), None);
@@ -2002,15 +2028,19 @@ mod tests {
         assert_eq!(v.damage_cooldown(9.0), Some(9.0));
     }
 
+    /// Приземление отдаёт всю высоту: безопасную часть вычитает блок под
+    /// ногами (сосулька и сено считают её по-своему).
     #[test]
-    fn jump_boost_extends_safe_fall() {
+    fn landing_returns_the_whole_height() {
         let mut v = Vitals::default();
         let at = |y| Some([0.0, y, 0.0]);
         v.reset_fall([0.0, 100.0, 0.0]);
-        // Прыгучесть III: `3 + 4` безопасных блока.
-        v.safe_fall = 7.0;
         v.on_move(at(95.0), false, true, false);
-        assert_eq!(v.on_move(at(90.0), true, true, false), Some(3.0));
+        assert_eq!(v.on_move(at(90.0), true, true, false), Some(10.0));
+        // Плавное падение высоту обнуляет.
+        v.on_move(at(80.0), false, true, true);
+        assert_eq!(v.on_move(at(70.0), true, true, true), None);
+        assert_eq!(v.on_move(at(70.0), true, true, false), None);
     }
 
     #[test]

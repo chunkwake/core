@@ -1307,14 +1307,18 @@ impl PlayPlan {
                 }
                 _ => (kind, u.pos, None),
             };
-            let (menu, title) = self.window_menu(kind, clicked);
+            let (mut menu, title) = self.window_menu(kind, clicked);
+            let playlist = self.chest_over_jukebox(kind, pos);
+            if playlist {
+                menu = self.survival.menu_jukebox;
+            }
             let mut w = Window {
                 id: sess.next_window,
                 kind,
                 pos,
                 second,
                 slots: Vec::new(),
-                data: [0; 4],
+                data: [0, 0, 0, i32::from(playlist)],
                 enchant: [i32::MIN; 10],
                 offer: None,
                 stone_selection: None,

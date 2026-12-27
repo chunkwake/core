@@ -3,6 +3,7 @@
 
 use super::Context;
 use super::args;
+use super::block_predicate::BlockPredicate;
 use super::dispatch::{Call, Outcome, coordinates_with, report, success, syntax_error, translate};
 use super::entity::usage;
 use chunkwake_world::nbt::Tag;
@@ -147,7 +148,7 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Some("keep") => (FillMode::Keep, None),
         Some("outline") => (FillMode::Outline, None),
         Some("strict") => (FillMode::Strict, None),
-        Some("replace") => match input.word() {
+        Some("replace") => match input.balanced() {
             None => (FillMode::Replace, None),
             Some(token) if fill_mode(token).is_some() => (fill_mode(token).unwrap(), None),
             Some(token) => {
@@ -162,7 +163,7 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                         }
                     },
                 };
-                (mode, Some(token.to_owned()))
+                (mode, Some(token))
             }
         },
         Some(_) => {
@@ -181,9 +182,14 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             vec![Value::from(FILL_LIMIT), Value::from(volume)],
         ));
     }
-    let changed = ctx
-        .plan
-        .fill_region(from, to, state, mode, filter.as_deref());
+    let filter = match filter
+        .map(|f| BlockPredicate::parse(ctx.plan, f))
+        .transpose()
+    {
+        Ok(filter) => filter,
+        Err(outcome) => return outcome,
+    };
+    let changed = ctx.plan.fill_region(from, to, state, mode, filter.as_ref());
     if let Some(tag) = &tag {
         ctx.plan.merge_region_nbt(from, to, state, tag);
     }
@@ -368,12 +374,12 @@ fn fill_mode(token: &str) -> Option<FillMode> {
 }
 
 /// Какие блоки `/clone` берёт из источника.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CloneMask<'a> {
+#[derive(Clone, Copy)]
+pub(crate) enum CloneMask<'a> {
     Replace,
     /// Воздух источника пропускается.
     Masked,
-    Filtered(&'a str),
+    Filtered(&'a BlockPredicate<'a>),
 }
 
 /// Можно ли накладывать области и стирать источник.
@@ -551,6 +557,8 @@ pub(super) fn gamerule(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             .collect();
         return Outcome::text(lines.join("\n"));
     };
+    // Ваниль заводит литерал и с пространством имён, и без него.
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
     let Some(current) = ctx.vars().rule(name) else {
         let line = format!("gamerule {name}");
         return syntax_error(&line, 9, "command.unknown.argument", Vec::new());
@@ -667,10 +675,13 @@ pub(super) fn clone(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Some("replace") => {}
         Some("masked") => masked = true,
         Some("filtered") => {
-            let Some(name) = input.word() else {
+            let Some(name) = input.balanced() else {
                 return usage("/clone … filtered <filter> [force|move|normal]");
             };
-            filter = Some(name.to_owned());
+            filter = match BlockPredicate::parse(ctx.plan, name) {
+                Ok(filter) => Some(filter),
+                Err(outcome) => return outcome,
+            };
         }
         Some(_) => {
             return usage(
@@ -681,7 +692,7 @@ pub(super) fn clone(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if !read_clone_mode(&mut input, &mut mode) {
         return usage("/clone … [force|move|normal]");
     }
-    let mask = if let Some(filter) = filter.as_deref() {
+    let mask = if let Some(filter) = &filter {
         CloneMask::Filtered(filter)
     } else if masked {
         CloneMask::Masked
@@ -1367,6 +1378,12 @@ fn gamerule_nodes() -> Vec<super::dispatch::Spec> {
     use super::registry::GAMEMASTERS;
     super::state::rule_specs()
         .into_iter()
+        .flat_map(|(name, parser)| {
+            [
+                (format!("minecraft:{name}"), parser.clone()),
+                (name, parser),
+            ]
+        })
         .map(|(name, parser)| {
             super::dispatch::Spec::exec(
                 &name,

@@ -588,6 +588,7 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             attack_time,
             see_time,
         } => llama_spit_tick(attack_time, see_time, m, c),
+        Goal::ZombieThrow { attack_time } => zombie_throw_tick(attack_time, m, c),
         Goal::RangedCrossbow(g) => crossbow_tick(g, m, c),
         Goal::Patrol {
             speed,

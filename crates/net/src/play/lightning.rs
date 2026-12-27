@@ -327,10 +327,7 @@ impl PlayPlan {
     /// и `support_override_snow_layer`, иначе полная верхняя грань.
     pub(crate) fn snow_survives_on(&self, below: u32) -> bool {
         let below_name = self.state_name(below);
-        if matches!(
-            below_name,
-            "minecraft:ice" | "minecraft:packed_ice" | "minecraft:barrier"
-        ) {
+        if matches!(below_name, "minecraft:ice" | "minecraft:barrier") {
             false
         } else {
             matches!(

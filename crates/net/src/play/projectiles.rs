@@ -77,14 +77,25 @@ impl PlayPlan {
         match arrow.thrown_kind {
             Some(
                 crate::arrows::ThrownKind::Snowball
+                | crate::arrows::ThrownKind::IceBall
                 | crate::arrows::ThrownKind::Egg
                 | crate::arrows::ThrownKind::WindCharge
                 | crate::arrows::ThrownKind::SmallFireball
-                | crate::arrows::ThrownKind::LargeFireball,
+                | crate::arrows::ThrownKind::LargeFireball
+                | crate::arrows::ThrownKind::DragonFireball
+                | crate::arrows::ThrownKind::WitherSkull,
             ) => true,
             Some(_) => false,
             None => !arrow.thrown,
         }
+    }
+
+    pub(super) fn ice_ball_type(&self) -> i32 {
+        self.survival
+            .entity_types
+            .get("minecraft:ice_ball")
+            .copied()
+            .unwrap_or(self.survival.snowball_entity_type)
     }
 
     /// `Projectile.mayInteract`: игрок в выживании или креативе, иначе
@@ -136,7 +147,7 @@ impl PlayPlan {
             return;
         };
         let breaks = matches!(name, "minecraft:chorus_flower" | "minecraft:decorated_pot")
-            || (name == "minecraft:pointed_dripstone" && arrow.trident && speed > 0.6);
+            || (arrow.trident && speed > 0.6 && super::speleothems::landing_event(name).is_some());
         if breaks {
             fragile.push((id, cell, arrow.owner));
         }
@@ -599,6 +610,17 @@ impl PlayPlan {
                                             id,
                                         ));
                                     }
+                                    if a.thrown_kind == Some(ar::ThrownKind::IceBall) {
+                                        hurt.push((
+                                            alive_ids[k],
+                                            ar::ice_ball_damage(vel),
+                                            0,
+                                            vel,
+                                            a.owner,
+                                            a.pos,
+                                            (id, a.entity_name()),
+                                        ));
+                                    }
                                     gone.push(id);
                                 } else {
                                     hurt.push((
@@ -665,6 +687,11 @@ impl PlayPlan {
                                 }
                                 // Обычные стрелы (`thrown == false`) тоже ранят
                                 // мобов; раньше ветка была только для брошенных.
+                                let d = if a.thrown_kind == Some(ar::ThrownKind::IceBall) {
+                                    ar::ice_ball_damage(push)
+                                } else {
+                                    d
+                                };
                                 hurt_mobs.push((
                                     mob_targets[k].3,
                                     d,
@@ -922,6 +949,14 @@ impl PlayPlan {
         for (kind, owner, pos, extra, direct_hit, id) in impacts {
             match kind {
                 ar::ThrownKind::Snowball => {}
+                ar::ThrownKind::IceBall => self.play_sound(
+                    None,
+                    "minecraft:entity.ice_ball.break",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    0.5,
+                    crate::sounds::pitch_throw(),
+                ),
                 ar::ThrownKind::Egg => {
                     if rand::random::<u8>().is_multiple_of(8) {
                         let count = if rand::random::<u8>().is_multiple_of(32) {
@@ -1176,10 +1211,10 @@ impl PlayPlan {
                 ),
                 None => (d, Cause::Arrow),
             };
-            let cause = if arrow_name == "minecraft:trident" {
-                Cause::Typed("minecraft:trident")
-            } else {
-                cause
+            let cause = match arrow_name {
+                "minecraft:trident" => Cause::Typed("minecraft:trident"),
+                "minecraft:ice_ball" => Cause::Typed("minecraft:thrown"),
+                _ => cause,
             };
             if d <= 0.0 {
                 continue;
@@ -1238,7 +1273,10 @@ impl PlayPlan {
             let bonus = trident.map_or(0.0, |t| self.weapon_bonus(Some(t), trader.entity_name()));
             let soft = matches!(
                 direct,
-                "minecraft:snowball" | "minecraft:egg" | "minecraft:ender_pearl"
+                "minecraft:snowball"
+                    | "minecraft:ice_ball"
+                    | "minecraft:egg"
+                    | "minecraft:ender_pearl"
             );
             let kind = match trident {
                 Some(_) => "minecraft:trident",
@@ -1311,10 +1349,17 @@ impl PlayPlan {
                 {
                     damage += self.weapon_bonus(Some(item), kind.name());
                 }
+                // `Snowball.getDamage`: ранит только ифрита.
+                if direct == "minecraft:snowball" && victim == Some(crate::mobs::Species::Blaze) {
+                    damage = 3.0;
+                }
                 // Снежок, яйцо и жемчуг не ранят, но толкают (`hurt(thrown, 0)`).
                 let soft = matches!(
                     direct,
-                    "minecraft:snowball" | "minecraft:egg" | "minecraft:ender_pearl"
+                    "minecraft:snowball"
+                        | "minecraft:ice_ball"
+                        | "minecraft:egg"
+                        | "minecraft:ender_pearl"
                 );
                 let damage_type = if trident.is_some() {
                     "minecraft:trident"

@@ -194,6 +194,7 @@ pub enum Species {
     Nautilus,
     ZombieNautilus,
     SulfurCube,
+    Frostbite,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -272,7 +273,7 @@ pub(super) const fn base(
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-pub(super) const BUILTIN: [SpeciesInfo; 88] = [
+pub(super) const BUILTIN: [SpeciesInfo; 89] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1589,6 +1590,23 @@ pub(super) const BUILTIN: [SpeciesInfo; 88] = [
             "minecraft:entities/sulfur_cube",
         )
     },
+    // `Frostbite`: зомби холодных биомов, бросает ледяные шары.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.6, 1.95),
+        eye_height: 1.74,
+        max_health: 24.0,
+        speed: 0.21_f32 as f64,
+        follow_range: 35.0,
+        attack_damage: 3.0,
+        armor: 2.0,
+        burns_in_sun: true,
+        ..base(
+            "minecraft:frostbite",
+            "minecraft:entity.frostbite",
+            "minecraft:entities/frostbite",
+        )
+    },
 ];
 
 pub(super) static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1648,7 +1666,7 @@ pub(super) fn merge(
 
 #[chunkwake_units::own_unit]
 impl Species {
-    pub const ALL: [Species; 88] = [
+    pub const ALL: [Species; 89] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1737,6 +1755,7 @@ impl Species {
         Species::Nautilus,
         Species::ZombieNautilus,
         Species::SulfurCube,
+        Species::Frostbite,
     ];
 
     pub fn is_nautilus(self) -> bool {
@@ -1913,6 +1932,7 @@ impl Species {
             Species::Zombie
                 | Species::ZombieVillager
                 | Species::Husk
+                | Species::Frostbite
                 | Species::Drowned
                 | Species::ZombifiedPiglin
         )
@@ -1979,6 +1999,7 @@ impl Species {
                 | Species::ZombieVillager
                 | Species::Drowned
                 | Species::Husk
+                | Species::Frostbite
                 | Species::Skeleton
                 | Species::Stray
                 | Species::Bogged
@@ -2008,6 +2029,9 @@ impl Species {
             self,
             Species::Zombie
                 | Species::ZombieVillager
+                | Species::Husk
+                | Species::Frostbite
+                | Species::ZombifiedPiglin
                 | Species::Skeleton
                 | Species::Bat
                 | Species::Phantom
@@ -2150,12 +2174,26 @@ impl Species {
             ))
     }
 
-    /// `#freeze_immune_entity_types`.
+    /// `#immune_to_freezing`: с 26.4 — вся нежить.
     pub fn never_freezes(self) -> bool {
+        matches!(self, Species::PolarBear | Species::SnowGolem) || self.is_undead()
+    }
+
+    /// `LivingEntity.canBeAffected`: теги `#immune_to_<эффект>`.
+    pub fn shrugs_off(self, effect: &str) -> bool {
         use Species::*;
-        matches!(self, Stray | PolarBear | SnowGolem | Wither)
-            // `Skeleton.canFreeze`: скелет в рыхлом снеге превращается, а не мёрзнет.
-            || self == Skeleton
+        match effect.strip_prefix("minecraft:").unwrap_or(effect) {
+            "freezing" => self.never_freezes(),
+            "infested" => self == Silverfish,
+            "oozing" => self == Slime,
+            "poison" => {
+                self.is_undead() || matches!(self, Nautilus | ZombieNautilus | Spider | CaveSpider)
+            }
+            "regeneration" => self.is_undead(),
+            "weakness" => self == Parched,
+            "wither" => matches!(self, Wither | WitherSkeleton),
+            _ => false,
+        }
     }
 
     /// `#freeze_hurts_extra_types`: мороз бьёт впятеро.

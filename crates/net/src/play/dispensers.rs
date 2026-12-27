@@ -133,6 +133,7 @@ impl PlayPlan {
                         self.item_name(st.item),
                         "minecraft:arrow"
                             | "minecraft:snowball"
+                            | "minecraft:ice_ball"
                             | "minecraft:egg"
                             | "minecraft:splash_potion"
                             | "minecraft:lingering_potion"
@@ -425,6 +426,7 @@ impl PlayPlan {
             // пузырька опыта — 1.375 и 3.
             "minecraft:arrow"
             | "minecraft:snowball"
+            | "minecraft:ice_ball"
             | "minecraft:egg"
             | "minecraft:splash_potion"
             | "minecraft:lingering_potion"
@@ -449,6 +451,10 @@ impl PlayPlan {
                     "minecraft:snowball" => (
                         self.survival.snowball_entity_type,
                         Some(crate::arrows::ThrownKind::Snowball),
+                    ),
+                    "minecraft:ice_ball" => (
+                        self.ice_ball_type(),
+                        Some(crate::arrows::ThrownKind::IceBall),
                     ),
                     "minecraft:egg" => (
                         self.survival.egg_entity_type,

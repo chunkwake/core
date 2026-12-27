@@ -192,6 +192,20 @@ pub fn initialize_border_state(id: i32, border: BorderState) -> Vec<u8> {
     w.buf
 }
 
+/// `ticking_state`: частота тиков и заморозка (`/tick rate`, `/tick freeze`).
+pub fn ticking_state(id: i32, rate: f32, frozen: bool) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).f32(rate).bool(frozen);
+    w.buf
+}
+
+/// `ticking_step`: сколько тиков отыграть замороженному миру.
+pub fn ticking_step(id: i32, steps: i32) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(steps);
+    w.buf
+}
+
 /// `set_border_center`: новый центр границы.
 pub fn set_border_center(id: i32, x: f64, z: f64) -> Vec<u8> {
     let mut w = Writer::new();
@@ -1700,13 +1714,7 @@ mod move_tests {
         };
         assert_eq!(ids(Meta::Bool(true)), 8);
         assert_eq!(ids(Meta::Particle(1)), 16);
-        assert_eq!(
-            ids(Meta::Particles {
-                particle: 1,
-                colors: vec![]
-            }),
-            17
-        );
+        assert_eq!(ids(Meta::Particles(vec![])), 17);
         assert_eq!(ids(Meta::Pose(1)), 20);
         assert_eq!(ids(Meta::CatVariant(1)), 21);
         assert_eq!(ids(Meta::CatSoundVariant(1)), 22);
@@ -2642,11 +2650,8 @@ pub enum Meta {
     Slot(crate::inventory::Slot),
     /// `EntityDataSerializers.ROTATIONS` (id 9): три угла `FLOAT`.
     Rotations([f32; 3]),
-    /// `EntityDataSerializers.PARTICLES` (id 17): список частиц одного типа.
-    Particles {
-        particle: i32,
-        colors: Vec<i32>,
-    },
+    /// `EntityDataSerializers.PARTICLES` (id 17): частицы и их цвет, если есть.
+    Particles(Vec<(i32, Option<i32>)>),
     /// `EntityDataSerializers.PARTICLES` (id 17): одна частица без данных.
     Particle(i32),
     VillagerData {
@@ -2759,10 +2764,13 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                     w.f32(*v);
                 }
             }
-            Meta::Particles { particle, colors } => {
-                w.u8(*i).var_int(17).var_int(colors.len() as i32);
-                for color in colors {
-                    w.var_int(*particle).i32(*color);
+            Meta::Particles(list) => {
+                w.u8(*i).var_int(17).var_int(list.len() as i32);
+                for (particle, color) in list {
+                    w.var_int(*particle);
+                    if let Some(color) = color {
+                        w.i32(*color);
+                    }
                 }
             }
             Meta::Particle(particle) => {
@@ -2944,13 +2952,7 @@ mod lp_tests {
         let p = entity_meta(
             1,
             2,
-            &[(
-                10,
-                Meta::Particles {
-                    particle: 33,
-                    colors: vec![0x26FF_0000u32 as i32],
-                },
-            )],
+            &[(10, Meta::Particles(vec![(33, Some(0x26FF_0000u32 as i32))]))],
         );
         let mut r = Reader::new(&p);
         assert_eq!(r.var_int().unwrap(), 1);

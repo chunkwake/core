@@ -987,6 +987,9 @@ impl PlayPlan {
             self.bubble_tick(pos, state);
             return;
         }
+        if name == "minecraft:brittle_ice" || self.cauldron_drip(pos, state) {
+            return;
+        }
         if name == "minecraft:frosted_ice" {
             self.frosted_ice_tick(pos, state);
             return;
@@ -1386,6 +1389,14 @@ impl PlayPlan {
                     let tuned = self.note_instrument_at(p, s);
                     if tuned != s {
                         put(p, tuned);
+                        next.shape(p);
+                    }
+                }
+                // Проигрыватель замечает сундук над собой.
+                if why & (SHAPE | POWER) != 0 && self.state_name(s) == jukebox::JUKEBOX {
+                    let updated = self.jukebox_refreshed(p, s);
+                    if updated != s {
+                        put(p, updated);
                         next.shape(p);
                     }
                 }

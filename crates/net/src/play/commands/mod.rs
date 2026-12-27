@@ -14,6 +14,7 @@ pub mod admin;
 pub mod advancement;
 pub mod args;
 pub mod attribute;
+pub(crate) mod block_predicate;
 pub mod chat;
 pub mod compute;
 pub mod data;

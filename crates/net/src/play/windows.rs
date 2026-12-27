@@ -37,7 +37,8 @@ pub(super) struct Window {
     /// Вторая половина двойного сундука.
     pub(super) second: Option<[i32; 3]>,
     pub(super) slots: Vec<Slot>,
-    /// Последние отправленные свойства окна (печь).
+    /// Последние отправленные свойства окна (печь). У сундука над
+    /// проигрывателем — позиция плейлиста и отметка `PLAYLIST_WINDOW`.
     pub(super) data: [i32; 4],
     /// Последние отправленные свойства стола зачарования.
     pub(super) enchant: [i32; 10],
@@ -130,6 +131,20 @@ impl PlayPlan {
     }
 
     /// Меню и ключ заголовка окна.
+    /// `ChestBlockEntity.createMenu`: под одиночным сундуком проигрыватель.
+    pub(super) fn chest_over_jukebox(&self, kind: Kind, pos: [i32; 3]) -> bool {
+        kind == Kind::Chest(27)
+            && self
+                .block([pos[0], pos[1] - 1, pos[2]])
+                .is_some_and(|s| self.state_name(s) == jukebox::JUKEBOX)
+            && self.block(pos).is_some_and(|s| {
+                self.survival
+                    .block_tags
+                    .get("minecraft:jukebox_containers")
+                    .is_some_and(|tag| tag.contains(self.state_name(s)))
+            })
+    }
+
     pub(super) fn window_menu(&self, kind: Kind, clicked: &str) -> (i32, &'static str) {
         match kind {
             Kind::Crafting => (self.survival.menu_crafting, "container.crafting"),
@@ -196,6 +211,16 @@ impl PlayPlan {
                 w.id,
                 0,
                 -1,
+            ))
+            .await?;
+        }
+        if w.data[jukebox::PLAYLIST_WINDOW] != 0 && matches!(kind, Kind::Chest(_)) {
+            w.data[0] = self.playlist_position([pos[0], pos[1] - 1, pos[2]]);
+            conn.send(&chunkwake_protocol::inventory::container_set_data(
+                self.ids.container_set_data,
+                w.id,
+                0,
+                w.data[0] as i16,
             ))
             .await?;
         }
@@ -308,7 +333,12 @@ impl PlayPlan {
             (Kind::Chest(_), Some((partner, false))) => (Kind::Chest(54), partner, Some(pos)),
             _ => (kind, pos, None),
         };
-        Some((kind, pos, second, self.window_menu(kind, &name).0))
+        let menu = if self.chest_over_jukebox(kind, pos) {
+            self.survival.menu_jukebox
+        } else {
+            self.window_menu(kind, &name).0
+        };
+        Some((kind, pos, second, menu))
     }
 
     /// Окно всё ещё у своего блока (сундук не сломали).

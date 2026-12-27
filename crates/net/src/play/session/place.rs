@@ -242,6 +242,10 @@ impl PlayPlan {
                 if crate::redstone::is_note_block(&name) {
                     place = self.note_instrument_at(target, place);
                 }
+                // `JukeboxBlock.getStateForPlacement`: сундук сверху — плейлист.
+                if name == jukebox::JUKEBOX {
+                    place = self.jukebox_refreshed(target, place);
+                }
                 if self.is_kind(place, kinds::SCAFFOLD) {
                     let distance = self.scaffolding_distance(target);
                     place = self.scaffolding_state(target, place, distance);

@@ -272,7 +272,7 @@ fn rule_of(path: &str) -> Rule {
         "cocoa" => Rule::Cocoa,
         "vine" => Rule::Vine,
         "glow_lichen" | "sculk_vein" | "resin_clump" => Rule::Multiface,
-        "pointed_dripstone" | "sulfur_spike" => Rule::Speleothem,
+        "pointed_dripstone" | "sulfur_spike" | "icicle" => Rule::Speleothem,
         "snow" => Rule::Snow,
         "moss_carpet" => Rule::NotAirBelow,
         "pale_moss_carpet" => Rule::MossyCarpet,
@@ -286,7 +286,12 @@ fn rule_of(path: &str) -> Rule {
         "repeater" | "comparator" => Rule::RigidBelow,
         "candle" => Rule::CenterBelow,
         _ if path.starts_with("potted_") => Rule::Always,
-        _ if path.ends_with("_amethyst_bud") || path == "amethyst_cluster" => Rule::Behind,
+        _ if path.ends_with("_amethyst_bud")
+            || path == "amethyst_cluster"
+            || path == "ice_crystal" =>
+        {
+            Rule::Behind
+        }
         _ if path.ends_with("_coral_wall_fan") || path.ends_with("wall_torch") => Rule::Behind,
         _ if path.ends_with("_coral") || path.ends_with("_coral_fan") => Rule::SturdyBelow,
         _ if path.ends_with("torch") => Rule::CenterBelow,
@@ -808,6 +813,17 @@ impl Support {
             "base"
         };
         pl.with_prop(s, "thickness", v)
+    }
+
+    /// `IcicleBlock.getStateForPlacement`: звено у самой опоры помнит, что
+    /// прикреплено. Растущие звенья этого не получают.
+    fn attached(&self, pl: &Placement, s: u32, p: [i32; 3], at: &dyn Fn([i32; 3]) -> u32) -> u32 {
+        let Some(tip) = pl.prop(s, "vertical_direction").and_then(dir_of) else {
+            return s;
+        };
+        let first = !self.same(at(add(p, opposite(tip))), s);
+        pl.with_prop(s, "attached", if first { "true" } else { "false" })
+            .unwrap_or(s)
     }
 
     /// Класс `VegetationBlock`: перед поломкой Paper спрашивает
@@ -1359,6 +1375,7 @@ impl Support {
                     .filter_map(|d| pl.with_prop(item, "vertical_direction", DIRS[d]))
                     .find(|s| ok(*s))
                     .and_then(|s| self.thickness(pl, s, p, !sneaking, at))
+                    .map(|s| self.attached(pl, s, p, at))
             }
             _ => {
                 let parts = pl.place(item, c);

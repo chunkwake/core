@@ -196,6 +196,7 @@ pub(super) fn villager_hostile_range(species: crate::mobs::Species) -> Option<f6
         | Species::ZombieVillager
         | Species::Drowned
         | Species::Husk
+        | Species::Frostbite
         | Species::Vex => 8.0,
         Species::Vindicator | Species::Zoglin => 10.0,
         Species::Evoker | Species::Illusioner | Species::Ravager => 12.0,
@@ -604,6 +605,7 @@ pub(super) fn trader_avoids(species: crate::mobs::Species) -> bool {
             | Species::ZombieVillager
             | Species::Drowned
             | Species::Husk
+            | Species::Frostbite
             | Species::Pillager
             | Species::Vindicator
             | Species::Evoker

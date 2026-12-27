@@ -98,6 +98,9 @@ impl PlayPlan {
                         );
                         let fresh = v.effect(status.id).is_none();
                         if v.add_effect(status, false) {
+                            if fresh && let Some(name) = self.effect_name(status.id) {
+                                self.effect_added(me.entry.uuid, name);
+                            }
                             if fresh && self.effect_name(status.id) == Some("minecraft:absorption")
                             {
                                 v.add_absorption(status.amplifier);

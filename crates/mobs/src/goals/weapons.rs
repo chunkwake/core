@@ -43,6 +43,8 @@ pub struct Melee {
     pub follow: bool,
     /// `SpiderAttackGoal`: на свету бросает цель.
     pub spider: bool,
+    /// `getAttackInterval`.
+    pub interval: i32,
 }
 
 #[chunkwake_units::own_unit]
@@ -60,6 +62,7 @@ impl Melee {
             raise_arm: 0,
             follow: false,
             spider: false,
+            interval: 20,
         }
     }
 }
@@ -185,6 +188,73 @@ pub(super) fn llama_spit_tick(attack_time: &mut i32, see_time: &mut i32, m: &mut
         }
     } else if *attack_time < 0 {
         *attack_time = 40;
+    }
+}
+
+/// `Frostbite.getMaxRangedAttackDistance`.
+const ICE_BALL_RANGE: f64 = 16.0;
+
+/// `RangedZombie.shouldDoRangedAttack`: снаряд в руке и цель не вплотную.
+/// Порог дальности меньше, пока моб уже бросает (`ranged`); ближе порога —
+/// только если до цели не дойти.
+pub(super) fn zombie_throws(m: &mut Mob, c: &mut Ctx, ranged: bool) -> bool {
+    if !m.throws {
+        return false;
+    }
+    let Some(p) = m.target.and_then(|t| target_prey(m, c, t)) else {
+        return false;
+    };
+    let d2 = dist2(m.pos, p.pos);
+    if d2 > ICE_BALL_RANGE * ICE_BALL_RANGE {
+        return false;
+    }
+    if d2 >= if ranged { 9.0 } else { 25.0 } {
+        return true;
+    }
+    if crate::in_reach(m, &p) {
+        return false;
+    }
+    let cell = p.pos.map(|v| v.floor() as i32);
+    let cut_off = |path: &path::Path| path.target == cell && !path.reached;
+    if let Some(path) = &m.nav.path {
+        return cut_off(path);
+    }
+    let water = crate::in_water(m, c.w);
+    let walk = crate::walker(m, c.w, c.s.difficulty, water);
+    m.nav
+        .path_to(c.w, &walk, p.pos, 0, m.follow_range())
+        .is_some_and(|path| cut_off(&path))
+}
+
+/// `Frostbite.getRangedAttackIntervalMin`/`Max` в тиках.
+pub fn ice_ball_interval(difficulty: u8) -> (i32, i32) {
+    match difficulty {
+        1 => (60, 60),
+        3 => (15, 30),
+        _ => (20, 40),
+    }
+}
+
+/// `RangedAttackGoal.tick` без остановки в пределах дальности
+/// (`stopWhenInRange` = false): бросает на ходу.
+pub(super) fn zombie_throw_tick(attack_time: &mut i32, m: &mut Mob, c: &mut Ctx) {
+    let Some(p) = m.target.and_then(|t| target_prey(m, c, t)) else {
+        return;
+    };
+    let part = dist2(m.pos, p.pos).sqrt() / ICE_BALL_RANGE;
+    let see = c.sees(m, &p);
+    move_to(m, c, p.pos, 1, 1.0);
+    m.look_ctl.set(p.eye(), 30.0, 30.0);
+    let (min, max) = ice_ball_interval(c.s.difficulty);
+    let pause = (f64::from(min) + part * f64::from(max - min)).floor() as i32;
+    *attack_time -= 1;
+    if *attack_time == 0 {
+        if see {
+            m.out.push(Out::IceBall { target: p.uuid });
+            *attack_time = pause;
+        }
+    } else if *attack_time < 0 {
+        *attack_time = pause;
     }
 }
 
@@ -340,12 +410,12 @@ pub(super) fn melee_tick(g: &mut Melee, m: &mut Mob, c: &mut Ctx) {
         g.next_attack = (g.next_attack - 1).max(0);
         // `checkAndPerformAttack`.
         if g.next_attack <= 0 && crate::in_reach(m, &p) && c.sees(m, &p) {
-            g.next_attack = 20;
+            g.next_attack = g.interval;
             m.strike = Some(p.uuid);
         }
     }
     if g.zombie {
         g.raise_arm += 1;
-        m.aggressive = g.raise_arm >= 5 && g.next_attack < 10;
+        m.aggressive = g.raise_arm >= 5 && g.next_attack < g.interval / 2;
     }
 }

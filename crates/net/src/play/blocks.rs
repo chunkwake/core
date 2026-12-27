@@ -645,16 +645,16 @@ impl PlayPlan {
         self.pop_block_by(p, s, None);
     }
 
-    /// То же с блоком-виновником (поршень, жидкость): у него своё событие.
-    pub(super) fn pop_block_by(&self, p: [i32; 3], s: u32, source: Option<[i32; 3]>) {
-        let mut drops = true;
-        if source.is_none() && self.wants(Event::BlockDestroy) {
-            match self.destroy_event(p, s) {
-                Some(d) => drops = d,
-                None => return,
-            }
+    /// `destroyBlock(pos, false)`: блок ломается без дропа.
+    pub(super) fn shatter(&self, p: [i32; 3], s: u32) {
+        if self.wants(Event::BlockDestroy) && self.destroy_event(p, s).is_none() {
+            return;
         }
-        let be = self.block_entity(p);
+        self.clear_broken(p, s);
+        self.wake_near(p);
+    }
+
+    fn clear_broken(&self, p: [i32; 3], s: u32) {
         self.set_block(p, self.remains(s));
         self.hub.send(
             None,
@@ -666,6 +666,19 @@ impl PlayPlan {
                 false,
             ),
         );
+    }
+
+    /// То же с блоком-виновником (поршень, жидкость): у него своё событие.
+    pub(super) fn pop_block_by(&self, p: [i32; 3], s: u32, source: Option<[i32; 3]>) {
+        let mut drops = true;
+        if source.is_none() && self.wants(Event::BlockDestroy) {
+            match self.destroy_event(p, s) {
+                Some(d) => drops = d,
+                None => return,
+            }
+        }
+        let be = self.block_entity(p);
+        self.clear_broken(p, s);
         let mut loot = self.block_loot_at(s, None, be.as_ref().map(|b| &b.nbt), Some(p), false);
         if let Some(source) = source {
             loot = self.break_block_block_event(p, source, loot);

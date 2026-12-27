@@ -363,7 +363,11 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         }
         // `Zombie.addAdditionalSaveData` у всех подклассов зомби, кроме
         // зомби-жителя (у него своя ветка выше).
-        Species::Zombie | Species::Husk | Species::Drowned | Species::ZombifiedPiglin => {
+        Species::Zombie
+        | Species::Husk
+        | Species::Drowned
+        | Species::Frostbite
+        | Species::ZombifiedPiglin => {
             c.insert("IsBaby".into(), Tag::Byte(i8::from(m.is_baby())));
             c.insert(
                 "CanBreakDoors".into(),
@@ -373,19 +377,34 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
                 "CanPickUpLoot".into(),
                 Tag::Byte(i8::from(m.can_pick_up_loot)),
             );
-            let time = if m.eye_in_water {
-                m.husk_water_time
-            } else {
-                -1
-            };
-            c.insert("InWaterTime".into(), Tag::Int(time));
-            c.insert(
-                "DrownedConversionTime".into(),
-                Tag::Int(m.husk_conversion_time),
-            );
+            // `convertsInWater`/`convertsWhenFreezing`: чужой трекер не пишется.
+            if drowns(m.species) {
+                let time = if m.eye_in_water {
+                    m.husk_water_time
+                } else {
+                    -1
+                };
+                c.insert("InWaterTime".into(), Tag::Int(time));
+                c.insert(
+                    "DrownedConversionTime".into(),
+                    Tag::Int(m.husk_conversion_time),
+                );
+            }
+            if freezes_over(m.species) {
+                let time = if m.in_powder_snow && !m.warm_clothes {
+                    m.freezing_time
+                } else {
+                    -1
+                };
+                c.insert("FreezingTime".into(), Tag::Int(time));
+                c.insert(
+                    "FrostbiteConversionTime".into(),
+                    Tag::Int(m.freezing_conversion),
+                );
+            }
         }
         Species::Skeleton => {
-            let time = if m.in_powder_snow {
+            let time = if m.in_powder_snow && !m.warm_clothes {
                 m.husk_water_time
             } else {
                 -1
@@ -1233,15 +1252,17 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     // `ConversionTracker.readAdditionalSaveData`: беда по умолчанию 0,
     // превращение — −1 (не идёт).
     let tracker = match species {
-        Species::Zombie | Species::Husk | Species::Drowned | Species::ZombifiedPiglin => {
-            Some(("InWaterTime", "DrownedConversionTime"))
-        }
+        _ if drowns(species) => Some(("InWaterTime", "DrownedConversionTime")),
         Species::Skeleton => Some(("FreezingTime", "StrayConversionTime")),
         _ => None,
     };
     if let Some((affliction, conversion)) = tracker {
         m.husk_water_time = int(affliction).unwrap_or(0);
         m.husk_conversion_time = int(conversion).unwrap_or(-1).max(-1);
+    }
+    if freezes_over(m.species) {
+        m.freezing_time = int("FreezingTime").unwrap_or(0);
+        m.freezing_conversion = int("FrostbiteConversionTime").unwrap_or(-1).max(-1);
     }
     if let Some(t) = int("EggLayTime") {
         m.egg_time = t;

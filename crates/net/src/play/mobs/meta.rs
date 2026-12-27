@@ -78,19 +78,13 @@ impl PlayPlan {
         out.extend(self.mob_attribute_packets(id, m));
         // `DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID`: клиент рисует
         // частицы эффектов сам по метаданным.
-        let (colors, ambient) = self.effect_particles(&m.effects);
-        if !colors.is_empty()
-            && let Some(&particle) = self
-                .particle_types
-                .lock()
-                .unwrap()
-                .get("minecraft:entity_effect")
-        {
+        let (list, ambient) = self.effect_particles(&m.effects);
+        if !list.is_empty() {
             out.push(play::entity_meta(
                 self.ids.set_entity_data,
                 id,
                 &[
-                    (10, play::Meta::Particles { particle, colors }),
+                    (10, play::Meta::Particles(list)),
                     (11, play::Meta::Bool(ambient)),
                 ],
             ));
@@ -332,25 +326,18 @@ impl PlayPlan {
             };
             e.mob.effects.clone()
         };
-        let (colors, ambient) = self.effect_particles(&effects);
-        if let Some(&particle) = self
-            .particle_types
-            .lock()
-            .unwrap()
-            .get("minecraft:entity_effect")
-        {
-            self.hub.send_about(
+        let (list, ambient) = self.effect_particles(&effects);
+        self.hub.send_about(
+            id,
+            play::entity_meta(
+                self.ids.set_entity_data,
                 id,
-                play::entity_meta(
-                    self.ids.set_entity_data,
-                    id,
-                    &[
-                        (10, play::Meta::Particles { particle, colors }),
-                        (11, play::Meta::Bool(ambient)),
-                    ],
-                ),
-            );
-        }
+                &[
+                    (10, play::Meta::Particles(list)),
+                    (11, play::Meta::Bool(ambient)),
+                ],
+            ),
+        );
         self.refresh_mob(id);
     }
 }

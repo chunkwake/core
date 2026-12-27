@@ -404,6 +404,10 @@ pub struct Villager {
 #[chunkwake_units::own_unit]
 impl Villager {
     /// `LivingEntity.addEffect`: сильнее — заменяет, равный — продлевает.
+    pub(super) fn has_effect(&self, id: Option<i32>) -> bool {
+        id.is_some_and(|id| self.effects.iter().any(|e| e.id == id))
+    }
+
     pub(super) fn add_effect(&mut self, effect: crate::survival::Effect) {
         if let Some(old) = self.effects.iter_mut().find(|e| e.id == effect.id) {
             if effect.amplifier > old.amplifier

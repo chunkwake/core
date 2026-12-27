@@ -436,6 +436,19 @@ impl PlayPlan {
                 },
             );
         }
+        // `Frostbite.doHurtTarget`: заморозка на 60 тиков.
+        if species == Species::Frostbite
+            && let Some(id) = self.survival.effects.get("minecraft:freezing").copied()
+        {
+            let _ = self.push_control(
+                target,
+                Control::Effect {
+                    effect: crate::survival::Effect::plain(id, 0, 60),
+                    force: false,
+                    command: false,
+                },
+            );
+        }
         // `CaveSpider.doHurtTarget`: яд 7 с на обычной, 15 с на сложной.
         if species == Species::CaveSpider {
             let duration = match difficulty {

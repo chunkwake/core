@@ -143,6 +143,10 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *see_time = 0;
             m.aggressive = false;
         }
+        Goal::ZombieThrow { attack_time } => {
+            *attack_time = -1;
+            m.aggressive = false;
+        }
         // `RangedCrossbowAttackGoal.stop`: цель сбрасывается, заряд — нет.
         Goal::RangedCrossbow(g) => {
             m.aggressive = false;

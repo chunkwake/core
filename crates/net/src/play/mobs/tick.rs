@@ -370,6 +370,8 @@ impl PlayPlan {
         // `OfferFlowerGoal.stop`: кому вручить цветок (UUID, item).
         let mut gift_poppies: Vec<(u128, i32)> = Vec::new();
         let mut enderman_blocks: Vec<([i32; 3], u32)> = Vec::new();
+        // `BrittleIceBlock.stepOn`: хрупкий лёд под мобами.
+        let mut cracks: Vec<[i32; 3]> = Vec::new();
         let now = self.game_time.load(Ordering::Relaxed);
         let border = self.border_at(now);
         // Снимок жителей берём до `sim.mobs`: канонический порядок —
@@ -568,6 +570,7 @@ impl PlayPlan {
                     Species::Zombie
                     | Species::Husk
                     | Species::Drowned
+                    | Species::Frostbite
                     | Species::ZombieVillager => {
                         has_zombie = true;
                     }
@@ -891,6 +894,7 @@ impl PlayPlan {
                                 | Species::ZombieVillager
                                 | Species::Husk
                                 | Species::Drowned
+                                | Species::Frostbite
                                 | Species::Pillager
                                 | Species::Vindicator
                                 | Species::Evoker
@@ -1263,6 +1267,7 @@ impl PlayPlan {
                         let mut vibrations = Vec::new();
                         let mut gift_poppies = Vec::new();
                         let mut enderman_blocks = Vec::new();
+                        let mut cracks = Vec::new();
                         let mut rng = rand::thread_rng();
                         let mut rand = || rand::Rng::r#gen::<f64>(&mut rng);
                         for (id, e) in chunk.iter_mut() {
@@ -1461,10 +1466,26 @@ impl PlayPlan {
                             // `PowderSnowBlock.getCollisionShape`: упавшего с высоты
                             // больше 2.5 блока снег подхватывает на 0.9.
                             let diving = e.fall > 2.5;
+                            // `canEntityWalkOnPowderSnow`: сверху снег держит.
+                            let snow_top = (matches!(
+                                species,
+                                Species::Rabbit
+                                    | Species::Endermite
+                                    | Species::Silverfish
+                                    | Species::Fox
+                                    | Species::Frostbite
+                            ) || e.mob.equipment[2].is_some_and(|s| {
+                                self.item_name(s.item) == "minecraft:leather_boots"
+                            }))
+                            .then_some(e.mob.pos[1] + 1.0e-5);
                             let shape = |c: [i32; 3]| {
                                 let state = w.block(c);
                                 if diving && self.surface(state).grip == mb::Grip::Snow {
                                     SNOW_CATCH
+                                } else if snow_top.is_some_and(|y| y > f64::from(c[1]) + 1.0)
+                                    && self.surface(state).grip == mb::Grip::Snow
+                                {
+                                    mb::FULL
                                 } else {
                                     self.shape_at(state, c)
                                 }
@@ -1965,6 +1986,7 @@ impl PlayPlan {
                                     Species::Zombie
                                         | Species::Husk
                                         | Species::Drowned
+                                        | Species::Frostbite
                                         | Species::ZombieVillager
                                 ) {
                                     &zombie_prey[..]
@@ -2524,32 +2546,33 @@ impl PlayPlan {
                                 self.effect_particles(&e.mob.effects)
                             };
                             if effect_meta != e.effect_meta {
-                                e.effect_meta = effect_meta;
-                                let (colors, ambient) = &e.effect_meta;
-                                if let Some(&particle) = self
-                                    .particle_types
-                                    .lock()
-                                    .unwrap()
-                                    .get("minecraft:entity_effect")
-                                {
-                                    packets.push((
-                                        id,
-                                        play::entity_meta(
-                                            self.ids.set_entity_data,
-                                            id,
-                                            &[
-                                                (
-                                                    10,
-                                                    play::Meta::Particles {
-                                                        particle,
-                                                        colors: colors.clone(),
-                                                    },
-                                                ),
-                                                (11, play::Meta::Bool(*ambient)),
-                                            ],
-                                        ),
+                                // `MobEffect.onEffectAdded`: слышно появление мороза.
+                                let chilled = |look: &EffectLook| {
+                                    let cold = self.particle_id("minecraft:freezing");
+                                    cold.is_some() && look.0.iter().any(|p| Some(p.0) == cold)
+                                };
+                                if chilled(&effect_meta) && !chilled(&e.effect_meta) {
+                                    exact_sounds.push((
+                                        "minecraft:event.mob_effect.freezing".to_owned(),
+                                        e.mob.pos,
+                                        1.0,
+                                        1.0,
+                                        sound_source(species),
                                     ));
                                 }
+                                e.effect_meta = effect_meta;
+                                let (list, ambient) = &e.effect_meta;
+                                packets.push((
+                                    id,
+                                    play::entity_meta(
+                                        self.ids.set_entity_data,
+                                        id,
+                                        &[
+                                            (10, play::Meta::Particles(list.clone())),
+                                            (11, play::Meta::Bool(*ambient)),
+                                        ],
+                                    ),
+                                ));
                             }
                             if fx.heal > 0.0 && e.mob.alive() {
                                 e.mob.health = (e.mob.health + fx.heal).min(e.mob.max_health());
@@ -3100,6 +3123,14 @@ impl PlayPlan {
                             e.mob.eye_in_water = view.submerged;
                             e.mob.was_in_powder_snow = e.mob.in_powder_snow;
                             e.mob.in_powder_snow = view.powder_snow;
+                            if view.powder_snow {
+                                e.mob.warm_clothes = self.warmly_dressed(&e.mob);
+                            }
+                            if species == Species::Frostbite {
+                                e.mob.throws = e.mob.equipment[0].is_some_and(|s| {
+                                    self.item_name(s.item) == "minecraft:ice_ball"
+                                });
+                            }
                             if !view.water
                                 && !view.lava
                                 && landed_fall.is_some_and(|fall| fall > 0.0)
@@ -3113,6 +3144,7 @@ impl PlayPlan {
                             } else if let Some(fall) = landed_fall {
                                 mb::creeper_fall_swell(&mut e.mob, fall);
                                 // `Phantom.checkFallDamage` — пустой.
+                                let on = self.landing(w, e.mob.pos, e.mob.size().0);
                                 let damage = if species == Species::Phantom {
                                     0.0
                                 } else {
@@ -3120,12 +3152,16 @@ impl PlayPlan {
                                         species,
                                         fall,
                                         mb::safe_fall_distance(e.mob.safe_fall(), jump_boost),
-                                        self.landing(w, e.mob.pos, e.mob.size().0),
+                                        on,
                                     )
                                 };
+                                let harm = if on.spike {
+                                    mb::Source::of(on.damage_type())
+                                } else {
+                                    mb::Source::default()
+                                };
                                 if damage > 0.0
-                                    && let Some(died) =
-                                        mb::hurt(&mut e.mob, damage, mb::Source::default(), 0.0)
+                                    && let Some(died) = mb::hurt(&mut e.mob, damage, harm, 0.0)
                                 {
                                     packets.push((
                                         id,
@@ -3490,6 +3526,14 @@ impl PlayPlan {
                                 e.mob
                                     .add_effect(crate::survival::Effect::plain(wither, 0, 40));
                             }
+                            if view.underfoot
+                                && e.mob.on_ground
+                                && e.mob.alive()
+                                && !matches!(species, Species::Stray | Species::Frostbite)
+                            {
+                                let p = e.mob.pos;
+                                cracks.push([p[0], p[1] - 0.2, p[2]].map(|v| v.floor() as i32));
+                            }
                             let mut touch = view;
                             touch.magma &= e.mob.on_ground;
                             if e.environment.burning > 0 && weather.rain {
@@ -3497,11 +3541,13 @@ impl PlayPlan {
                                 touch.rain = w.sky_light_at(cell) == Some(15)
                                     && self.raining_in_view(w, cell);
                             }
-                            let warm = view.powder_snow
-                                && (species.never_freezes()
-                                    || e.mob.equipment.iter().flatten().any(|s| {
-                                        self.item_name(s.item).starts_with("minecraft:leather_")
-                                    }));
+                            touch.freezing = !e.mob.effects.is_empty()
+                                && self
+                                    .effect_kinds()
+                                    .freezing
+                                    .is_some_and(|id| mb::effect_amplifier(&e.mob, id).is_some());
+                            let warm = (view.powder_snow || touch.freezing)
+                                && (species.never_freezes() || self.warmly_dressed(&e.mob));
                             // Мёртвых блоки уже не трогают (`isAffectedByBlocks`).
                             let pulse = if e.mob.alive() {
                                 e.environment.contact(
@@ -3518,6 +3564,7 @@ impl PlayPlan {
                                 .any(|&i| (e.mob.pos[i] - old_pos[i]).abs() >= f64::from(0.003f32))
                                 && !matches!(species, Species::Fox | Species::Bee);
                             let frost = if species.hates_frost() { 5.0 } else { 1.0 };
+                            let frost = pulse.freeze * frost;
                             for (hit, amount, kind) in [
                                 (pulse.magma && burns, 1.0, "minecraft:hot_floor"),
                                 (pulse.cactus, 1.0, "minecraft:cactus"),
@@ -3529,7 +3576,7 @@ impl PlayPlan {
                                 ),
                                 (pulse.fire > 0.0 && burns, pulse.fire, "minecraft:in_fire"),
                                 (pulse.lava && burns, 4.0, "minecraft:lava"),
-                                (pulse.freeze && freeze_damage, frost, "minecraft:freeze"),
+                                (frost > 0.0 && freeze_damage, frost, "minecraft:freeze"),
                             ]
                             .into_iter()
                             {
@@ -3908,6 +3955,7 @@ impl PlayPlan {
                             exact_sounds,
                             sulfur_blasts,
                             bee_works,
+                            cracks,
                         )
                     })
                 };
@@ -3948,6 +3996,7 @@ impl PlayPlan {
                     exact_sounds.extend(part.17);
                     sulfur_blasts.extend(part.18);
                     bee_works.extend(part.19);
+                    cracks.extend(part.20);
                 }
             });
             // `TransportItemsBetweenContainers`: отложенные операции големов
@@ -4138,6 +4187,9 @@ impl PlayPlan {
         }
         for (pos, event) in vibrations {
             self.emit_vibration(pos, event);
+        }
+        for pos in cracks {
+            self.step_brittle(pos, Stepper::Mob);
         }
         // Движения и повороты всех мобов тика — одной рассылкой: при стаде,
         // где сдвинулись все, это одна запись в канал вместо сотни.

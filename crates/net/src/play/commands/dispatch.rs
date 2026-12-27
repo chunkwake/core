@@ -643,6 +643,7 @@ impl Tree {
             spec = child;
             rest = tail;
         }
+        let mut leftover = !rest.is_empty();
         // Последнее слово без хвоста тоже может быть литералом.
         if !rest.is_empty()
             && !rest.contains(char::is_whitespace)
@@ -654,6 +655,7 @@ impl Tree {
             level = level.max(child.level);
             path.push(rest.to_owned());
             spec = child;
+            leftover = false;
         }
         // Глубокий узел без обработчика (`/time query`, `/execute as @a run`)
         // выполняет ближайшего предка с обработчиком — он разбирает хвост сам.
@@ -692,6 +694,11 @@ impl Tree {
                 .iter()
                 .filter(|c| c.handler.is_some())
                 .collect();
+            // Остаток строки — не литерал: `/tick sprint 100` рядом с
+            // `/tick sprint stop`.
+            if leftover && executable.iter().any(|c| c.parser.is_some()) {
+                executable.retain(|c| c.parser.is_some());
+            }
             let only = match executable.len() {
                 1 => executable.pop(),
                 _ => None,
@@ -838,6 +845,11 @@ mod tests {
     fn deepest_literal_wins_over_argument() {
         let tree = registry::tree();
         // `/tp` не имеет литералов после себя: имя игрока уходит в аргументы.
+        // Литерал рядом с аргументом: `/tick sprint stop` и `/tick sprint 100`.
+        for line in ["tick sprint 100", "tick sprint 5s", "tick sprint stop"] {
+            assert!(tree.parse(line).unwrap().spec.handler.is_some(), "{line}");
+        }
+        assert!(tree.parse("tick sprint").unwrap().spec.handler.is_none());
         let resolved = tree.parse("tp Alice 1 2 3").unwrap();
         assert!(resolved.path.is_empty());
         assert_eq!(resolved.args, "Alice 1 2 3");

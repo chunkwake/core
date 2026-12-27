@@ -136,7 +136,8 @@ impl Source {
 /// `LivingEntity.calculateFallDamage`: урон только за высоту сверх безопасной;
 /// `on` — чем смягчил блок приземления.
 pub fn fall_damage(fall: f64, safe: f32, on: crate::Landing) -> f32 {
-    let power = fall * on.height + 1.0e-6 - f64::from(safe);
+    let extra = if on.spike { 2.5 } else { 0.0 };
+    let power = fall * on.height + extra + 1.0e-6 - f64::from(safe);
     (power * f64::from(on.harm)).floor().max(0.0) as f32
 }
 
@@ -417,7 +418,11 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
         if dealt > 0.0
             && matches!(
                 m.species,
-                Species::Zombie | Species::Husk | Species::Drowned | Species::ZombieVillager
+                Species::Zombie
+                    | Species::Husk
+                    | Species::Drowned
+                    | Species::ZombieVillager
+                    | Species::Frostbite
             )
             && rand::random::<f64>() < m.reinforcement_chance
         {

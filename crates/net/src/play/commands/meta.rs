@@ -266,15 +266,16 @@ pub(super) fn tick(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             if rate > 10_000.0 {
                 return failed("argument.float.big", vec![json!("10000.0"), json!(token)]);
             }
-            let rounded = rate.round() as i32;
-            ctx.plan.set_tick_rate(rounded);
+            ctx.plan.set_tick_rate(f64::from(rate));
             success(
                 "commands.tick.rate.success",
-                vec![json!(format!("{:.1}", rounded as f32))],
-                rounded,
+                vec![json!(format!("{rate:.1}"))],
+                rate as i32,
             )
         }
         "freeze" => {
+            ctx.plan.finish_sprint(Some(call.source));
+            ctx.plan.stop_steps();
             ctx.plan.set_tick_frozen(true);
             success("commands.tick.status.frozen", Vec::new(), 1)
         }
@@ -306,7 +307,7 @@ pub(super) fn tick(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         "sprint" => {
             // `sprint stop` — литерал дерева.
             if call.path.get(1).map(String::as_str) == Some("stop") {
-                if ctx.plan.stop_sprint().is_none() {
+                if ctx.plan.finish_sprint(Some(call.source)).is_none() {
                     return failed("commands.tick.sprint.stop.fail", Vec::new());
                 }
                 return success("commands.tick.sprint.stop.success", Vec::new(), 1);
@@ -318,7 +319,12 @@ pub(super) fn tick(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 Ok(ticks) => ticks,
                 Err(e) => return failed(e.key, e.with),
             };
-            ctx.plan.start_sprint(ticks as u64);
+            if ctx.plan.start_sprint(ticks as u64) {
+                ctx.plan.send_success(
+                    call.source,
+                    &translate("commands.tick.sprint.stop.success", Vec::new()),
+                );
+            }
             success("commands.tick.status.sprinting", Vec::new(), 1)
         }
         _ => usage("/tick <query|rate|freeze|unfreeze|step|sprint> <value>"),

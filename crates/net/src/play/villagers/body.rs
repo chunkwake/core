@@ -41,7 +41,7 @@ pub struct Body {
     /// Что эффекты делают с движением; пусто — их нет.
     pull: Option<mb::EffectPull>,
     /// Последние разосланные цвета частиц эффектов.
-    effect_meta: (Vec<i32>, bool),
+    effect_meta: EffectLook,
     blocked: bool,
     /// Последний осмотр блоков: место, номер правки мира и что задето.
     pub(super) seen: Option<([f64; 3], u64, env::View)>,
@@ -63,6 +63,8 @@ pub(super) struct Toll {
     pub(super) harms: Vec<Harm>,
     /// Загорелись или потухли: разослать флаги.
     pub(super) flags: Vec<i32>,
+    /// Хрупкий лёд под ногами.
+    pub(super) cracks: Vec<[i32; 3]>,
 }
 
 /// Правила мира и мелочи, одинаковые для всех жителей обхода.
@@ -353,16 +355,10 @@ impl PlayPlan {
         let worn = !v.effects.is_empty();
         v.body.pull = worn.then(|| mb::EffectPull::of(&v.effects, kinds));
         let look = self.effect_particles(&v.effects);
-        if look != v.body.effect_meta
-            && let Some(&particle) = self
-                .particle_types
-                .lock()
-                .unwrap()
-                .get("minecraft:entity_effect")
-        {
-            let (colors, ambient) = look.clone();
+        if look != v.body.effect_meta {
+            let (list, ambient) = look.clone();
             v.body.effect_meta = look;
-            let swirl = play::Meta::Particles { particle, colors };
+            let swirl = play::Meta::Particles(list);
             self.hub.send_about(
                 id,
                 play::entity_meta(meta, id, &[(10, swirl), (11, play::Meta::Bool(ambient))]),
@@ -444,7 +440,7 @@ impl PlayPlan {
                     toll.harms.push(Harm {
                         id,
                         amount: damage,
-                        source: "minecraft:fall",
+                        source: on.damage_type(),
                         early: false,
                     });
                 }
@@ -567,6 +563,12 @@ impl PlayPlan {
         let old = v.body.environment;
         let mut touch = view;
         touch.magma &= v.body.on_ground;
+        touch.freezing = v.has_effect(self.effect_kinds().freezing);
+        if view.underfoot && v.body.on_ground {
+            let p = v.pos;
+            toll.cracks
+                .push([p[0], p[1] - 0.2, p[2]].map(|v| v.floor() as i32));
+        }
         if old.burning > 0 && rules.raining {
             let y = v.pos[1] + v.eye_height();
             let cell = [v.pos[0], y, v.pos[2]].map(|c| c.floor() as i32);
@@ -598,7 +600,11 @@ impl PlayPlan {
             ),
             (pulse.fire > 0.0 && burns, pulse.fire, "minecraft:in_fire"),
             (pulse.lava && burns, 4.0, "minecraft:lava"),
-            (pulse.freeze && rules.freeze, 1.0, "minecraft:freeze"),
+            (
+                pulse.freeze > 0.0 && rules.freeze,
+                pulse.freeze,
+                "minecraft:freeze",
+            ),
         ] {
             if hit {
                 toll.harms.push(Harm {

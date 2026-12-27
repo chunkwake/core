@@ -249,6 +249,9 @@ impl PlayPlan {
             let mut w = Window::new(id, kind, pos);
             w.second = second;
             w.forced = true;
+            if matches!(kind, Kind::Chest(27)) && menu == self.survival.menu_jukebox {
+                w.data[jukebox::PLAYLIST_WINDOW] = 1;
+            }
             if kind == Kind::EnderChest {
                 state.ender.resize(survival::ENDER_SLOTS, None);
                 w.slots = state.ender.clone();
@@ -374,6 +377,19 @@ impl PlayPlan {
             if !same {
                 self.send_window(conn, &mut state.inv, Some(w), w.id)
                     .await?;
+            }
+            if w.data[jukebox::PLAYLIST_WINDOW] != 0 && matches!(w.kind, Kind::Chest(_)) {
+                let slot = self.playlist_position([w.pos[0], w.pos[1] - 1, w.pos[2]]);
+                if slot != w.data[0] {
+                    w.data[0] = slot;
+                    conn.send(&chunkwake_protocol::inventory::container_set_data(
+                        ids.container_set_data,
+                        w.id,
+                        0,
+                        slot as i16,
+                    ))
+                    .await?;
+                }
             }
             if w.kind == Kind::Lectern {
                 let (_, page, _) = self.lectern_page_state(pos);

@@ -172,6 +172,7 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::AllayDeliver { .. } | Goal::AllayFollow { .. } => can_use(g, m, c),
         Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
         Goal::LlamaSpit { .. } => m.target.is_some(),
+        Goal::ZombieThrow { .. } => zombie_throws(m, c, true),
         Goal::RangedCrossbow(_) => m.target.is_some() && crate::holds_crossbow(m),
         Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
         Goal::FleeSun { .. } => !m.nav.is_done(),

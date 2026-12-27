@@ -13,9 +13,9 @@ pub(super) struct WorldFacts<'a> {
 /// `EntityType.getDimensions` не-мобов: у мобов и игроков рамка живая.
 fn kind_size(kind: &str) -> (f64, f64) {
     match kind.strip_prefix("minecraft:").unwrap_or(kind) {
-        "item" | "snowball" | "egg" | "ender_pearl" | "eye_of_ender" | "experience_bottle"
-        | "splash_potion" | "lingering_potion" | "firework_rocket" | "fishing_bobber"
-        | "llama_spit" => (0.25, 0.25),
+        "item" | "snowball" | "ice_ball" | "egg" | "ender_pearl" | "eye_of_ender"
+        | "experience_bottle" | "splash_potion" | "lingering_potion" | "firework_rocket"
+        | "fishing_bobber" | "llama_spit" => (0.25, 0.25),
         "small_fireball" | "wind_charge" | "breeze_wind_charge" | "shulker_bullet" => {
             (0.3125, 0.3125)
         }

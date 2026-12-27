@@ -32,6 +32,7 @@ mod surroundings;
 mod tick;
 
 pub(in crate::play) use combat::*;
+use conversions::{drowns, freezes_over};
 pub(in crate::play) use entry::*;
 pub(in crate::play) use interact::*;
 use meta::*;

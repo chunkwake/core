@@ -389,6 +389,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .is_some_and(|p| dist2(m.pos, p.pos) < 9.0)
         }
         Goal::RangedBow(_) => m.target.is_some(),
+        Goal::ZombieThrow { .. } => zombie_throws(m, c, false),
         // `RangedAttackGoal.canUse`: цель жива и видна.
         Goal::LlamaSpit { .. } => {
             if m.species != Species::Llama && m.species != Species::TraderLlama {

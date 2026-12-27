@@ -452,6 +452,7 @@ impl PlayPlan {
             levitation: survival.effects.get("minecraft:levitation").copied(),
             slow_falling: survival.effects.get("minecraft:slow_falling").copied(),
             absorption: survival.effects.get("minecraft:absorption").copied(),
+            freezing: survival.effects.get("minecraft:freezing").copied(),
         };
         let sponge = survival
             .item_ids
@@ -634,6 +635,8 @@ impl PlayPlan {
                 sound: cb("sound")?,
                 sound_entity: cb("sound_entity")?,
                 level_event: cb("level_event")?,
+                ticking_state: cb("ticking_state")?,
+                ticking_step: cb("ticking_step")?,
                 set_time: cb("set_time")?,
                 award_stats: cb("award_stats")?,
                 update_advancements: cb("update_advancements")?,

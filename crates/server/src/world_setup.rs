@@ -1699,12 +1699,12 @@ fn survival_data(
     let s = |e: chunkwake_data::DataError| e.to_string();
     #[cfg(feature = "alloc-count")]
     chunkwake_server::alloc_count::log_phase("начало survival_data");
-    // `AbstractNautilus.canBeAffected`/`ChargeAttack.dealKnockBack`: id эффектов
+    // `LivingEntity.canBeAffected`/`ChargeAttack.dealKnockBack`: id эффектов
     // из реестра `mob_effect`.
     {
         let effects =
             chunkwake_data::registries::builtin_entries_of(builtin, "mob_effect").map_err(s)?;
-        chunkwake_net::mobs::set_poison_effect(effects.get("minecraft:poison").copied());
+        chunkwake_net::mobs::set_effect_names(effects.iter().map(|(n, &id)| (n.as_str(), id)));
         chunkwake_net::mobs::set_resistance_effect(effects.get("minecraft:resistance").copied());
         chunkwake_net::mobs::set_movement_effects(
             effects.get("minecraft:speed").copied(),
@@ -2021,6 +2021,7 @@ fn survival_data(
         menu_loom: menu("minecraft:loom")?,
         menu_cartography: menu("minecraft:cartography_table")?,
         menu_lectern: menu("minecraft:lectern")?,
+        menu_jukebox: menu("minecraft:jukebox")?,
         menu_brewing: menu("minecraft:brewing_stand")?,
         menu_beacon: menu("minecraft:beacon")?,
         loom_basic,

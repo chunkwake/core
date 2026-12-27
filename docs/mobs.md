@@ -1,12 +1,12 @@
 # Мобы
 
-Состояние на 18.12.2026. Источник — `crates/mobs/src`, `crates/net/src/play/mobs`,
+Состояние на 27.12.2026. Источник — `crates/mobs/src`, `crates/net/src/play/mobs`,
 `crates/net/src/play/villagers` и [фич-матрица](feature-matrix.md). Это не
 описание ванили по вики: ниже только то, что есть в коде.
 
 ## Кратко
 
-- В `Species::ALL` **87 видов**; для каждого есть запись атрибутов в `BUILTIN`.
+- В `Species::ALL` **89 видов**; для каждого есть запись атрибутов в `BUILTIN`.
 - Базовые животные (корова, свинья, овца, курица) и боссы (дракон, визер) —
   готовы.
 - Враждебные семейства — **частично**: базовое поведение играется,
@@ -36,7 +36,7 @@
 | Базовые животные | `Cow`, `Pig`, `Sheep`, `Chicken` | готово |
 | Боссы | `EnderDragon`, `Wither` | частично: полёт дракона упрощён |
 | Наутилусы | `Nautilus`, `ZombieNautilus` | частично |
-| Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Illusioner`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `CamelHusk`, `Parched` | частично |
+| Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Illusioner`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `CamelHusk`, `Parched`, `Frostbite` | частично |
 | Мирные, нейтральные и водные | `Wolf`, `Cod`, `IronGolem`, `SnowGolem`, `CopperGolem`, `Parrot`, `Cat`, `Bat`, `Salmon`, `GlowSquid`, `Bee`, `Squid`, `Dolphin`, `TropicalFish`, `Pufferfish`, `Axolotl`, `Donkey`, `Mooshroom`, `Rabbit`, `PolarBear`, `Armadillo`, `Ocelot`, `Fox`, `Goat`, `Panda`, `Frog`, `Sniffer`, `Strider`, `Turtle`, `Allay`, `Tadpole`, `Camel`, `Horse`, `Mule`, `SkeletonHorse`, `Llama`, `TraderLlama` | готово |
 | Неживое | `EndCrystal` | сущность, не моб |
 | Отдельно | `Villager`, `WanderingTrader` | частично, вне `Species::ALL` |
@@ -261,7 +261,10 @@
   памяти или паузе, поэтому житель возвращается к `WorkAtPoi`); проверки
   `gossip_merge_decay_and_reputation`, `replenish_event_payload_has_offer_and_entity`
   и `NewEventsTest.villagerReplenishTradeEvent`.
-- Полной поведенческой parity для всех 87 видов нет; статус вида смотрите в
+- Утопленник ходит и дерётся как зомби: нет броска трезубца, похода к воде и
+  на берег и всплытия (`DrownedTridentAttackGoal`, `DrownedGoToWaterGoal`,
+  `DrownedGoToBeachGoal`, `DrownedSwimUpGoal`).
+- Полной поведенческой parity для всех 89 видов нет; статус вида смотрите в
   [фич-матрице](feature-matrix.md).
 
 ## Проверки
@@ -269,6 +272,8 @@
 Основные живые пробы:
 
 - `passive_mobs_probe`, `mob_path_probe`, `mob_holes_probe`, `mob_potions_probe`
+- `cold_content_probe` — обмороженный, превращения в снегу, хрупкий лёд,
+  сосульки, заморозка, плейлист проигрывателя
 - `night_probe`, `zombie_equipment_probe`, `zombie_finalize_probe`
 - `structure_mobs_probe` — мобы структур: жители, ведьмы, утопленники,
   старейшие стражи, вагонетки с сундуком

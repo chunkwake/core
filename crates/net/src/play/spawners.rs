@@ -510,27 +510,18 @@ impl PlayPlan {
             }
             _ if species.category() == Category::Monster => dark(),
             _ if species.category() == Category::Creature => {
-                // Свой тег пола у вида либо общий для животных.
-                let kind = species.name().trim_start_matches("minecraft:");
-                let tags = &self.survival.block_tags;
-                let own = match kind {
-                    "wolf" => "wolves",
-                    "fox" => "foxes",
-                    "rabbit" => "rabbits",
-                    "goat" => "goats",
-                    "frog" => "frogs",
-                    "parrot" => "parrots",
-                    "armadillo" => "armadillo",
-                    "camel" => "camels",
-                    "mooshroom" => "mooshrooms",
-                    "polar_bear" => "polar_bears",
-                    _ => "animals",
-                };
-                let own = format!("minecraft:{own}_spawnable_on");
-                let tag = tags
-                    .get(own.as_str())
-                    .or_else(|| tags.get("minecraft:animals_spawnable_on"));
-                mb::bright_enough(site.sky, site.block) && tag.is_some_and(|t| t.contains(floor))
+                // `SkeletonHorse.checkSkeletonHorseSpawnRules`: спавнеру хватает света.
+                if species == Species::SkeletonHorse {
+                    return mb::bright_enough(site.sky, site.block);
+                }
+                let biome = self.biome_name_at(pos);
+                self.animal_spawn_rules(
+                    species,
+                    floor,
+                    pos,
+                    biome.as_deref(),
+                    (site.sky, site.block),
+                )
             }
             _ => true,
         }

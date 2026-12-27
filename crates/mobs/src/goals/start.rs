@@ -311,6 +311,10 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *see_time = 0;
             m.aggressive = true;
         }
+        Goal::ZombieThrow { attack_time } => {
+            *attack_time = -1;
+            m.aggressive = true;
+        }
         Goal::RestrictSun => m.nav.avoid_sun = true,
         Goal::FleeSun { speed, to } => {
             let (speed, to) = (*speed, *to);

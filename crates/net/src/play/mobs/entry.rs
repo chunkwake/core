@@ -465,7 +465,7 @@ pub(in crate::play) struct MobEntry {
     /// Добыча выпала (`LivingEntity.die` роняет её сразу, а не через 20 тиков).
     pub looted: bool,
     /// Последние `DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID`.
-    pub(super) effect_meta: (Vec<i32>, bool),
+    pub(super) effect_meta: EffectLook,
     /// Разосланные активные эффекты `(id, amplifier, flags)`.
     pub(super) sent_effects: Vec<(i32, u8, u8)>,
     /// Последняя разосланная позиция (квантованная) и повороты.
@@ -572,6 +572,8 @@ pub(super) struct MobMeta {
     pub(super) stray_converting: bool,
     /// `Zombie.DATA_DROWNED_CONVERSION_ID` (18): идёт превращение в утопленника.
     pub(super) drowned_converting: bool,
+    /// `Zombie.DATA_FROSTBITE_CONVERSION_ID` (19): замерзает в рыхлом снегу.
+    pub(super) frostbite_converting: bool,
     /// `ZombieVillager.DATA_CONVERTING_ID` (20): идёт излечение.
     pub(super) villager_converting: bool,
     /// `Entity.DATA_POSE` (Breeze).
@@ -701,6 +703,7 @@ impl Default for MobMeta {
             witch_using_item: false,
             stray_converting: false,
             drowned_converting: false,
+            frostbite_converting: false,
             villager_converting: false,
             pose: 0,
             polar_bear_standing: false,
@@ -814,6 +817,7 @@ impl MobMeta {
             witch_using_item: m.witch_drink_time > 0,
             stray_converting: m.husk_conversion_time >= 0,
             drowned_converting: m.husk_conversion_time >= 0,
+            frostbite_converting: m.freezing_conversion >= 0,
             villager_converting: m.conversion_time > 0,
             pose: m.pose,
             polar_bear_standing: m.target.is_some(),
@@ -941,10 +945,14 @@ impl MobMeta {
                 }
             }
             // `Zombie.DATA_DROWNED_CONVERSION_ID` (18).
-            Species::Zombie | Species::Husk
-                if old.is_none_or(|m| m.drowned_converting != self.drowned_converting) =>
-            {
-                out.push((18, Meta::Bool(self.drowned_converting)));
+            // и `DATA_FROSTBITE_CONVERSION_ID` (19).
+            Species::Zombie | Species::Husk | Species::Drowned | Species::Frostbite => {
+                if old.is_none_or(|m| m.drowned_converting != self.drowned_converting) {
+                    out.push((18, Meta::Bool(self.drowned_converting)));
+                }
+                if old.is_none_or(|m| m.frostbite_converting != self.frostbite_converting) {
+                    out.push((19, Meta::Bool(self.frostbite_converting)));
+                }
             }
             // `ZombieVillager.DATA_CONVERTING_ID` (20): после полей `Zombie`
             // 16–19. Профессию (21) добавляет `villager_data_fields`.

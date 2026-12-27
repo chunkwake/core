@@ -170,6 +170,7 @@ impl PlayPlan {
                         Some(
                             crate::mobs::Species::Zombie
                                 | crate::mobs::Species::Husk
+                                | crate::mobs::Species::Frostbite
                                 | crate::mobs::Species::Drowned
                                 | crate::mobs::Species::ZombieVillager
                                 | crate::mobs::Species::ZombifiedPiglin

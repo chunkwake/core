@@ -583,7 +583,7 @@ fn parrot_imitation_and_cat_begging_match_vanilla() {
     assert_eq!(parrot_imitation_sound(Species::Enderman), None);
     assert_eq!(parrot_imitation_sound(Species::Parrot), None);
 
-    // `MOB_SOUND_MAP.values()`: happy_ghast намеренно пустой (индекс 13).
+    // `MOB_SOUND_MAP.values()`: в 26.4 счастливого гаста в карте нет.
     assert_eq!(
         parrot_ambient_imitation(0),
         Some("minecraft:entity.parrot.imitate.blaze")
@@ -592,7 +592,10 @@ fn parrot_imitation_and_cat_begging_match_vanilla() {
         parrot_ambient_imitation(42),
         Some("minecraft:entity.parrot.imitate.blaze")
     );
-    assert_eq!(parrot_ambient_imitation(13), None);
+    assert_eq!(
+        parrot_ambient_imitation(13),
+        Some("minecraft:entity.parrot.imitate.ghast")
+    );
     assert_eq!(
         parrot_ambient_sound(false, 0, 0),
         Some("minecraft:entity.parrot.imitate.blaze")
@@ -1617,6 +1620,11 @@ fn equipment_population_matches_vanilla() {
     assert_eq!(
         random_equipment(Species::Drowned, 3, 1.0, &mut high),
         vec![(0, "minecraft:fishing_rod")]
+    );
+    // Обмороженный: ледяной шар при броске больше 0.75.
+    assert_eq!(
+        random_equipment(Species::Frostbite, 3, 1.0, &mut high),
+        vec![(0, "minecraft:ice_ball")]
     );
     assert!(
         random_equipment(Species::Stray, 3, 1.0, &mut zero)
@@ -5485,4 +5493,82 @@ fn moon_raises_the_special_multiplier() {
     assert!(day(64) > day(68));
     assert!((day(68) - (3.0f32 * 1.0 - 2.0) / 2.0).abs() < 0.02);
     assert_eq!(cube::special_multiplier(0, 24_000 * 64), 0.0);
+}
+
+/// `Frostbite`: ледяной шар летит с дистанции (на норме пауза 20–40 тиков по
+/// расстоянию), вблизи — удары раз в 30 тиков.
+#[test]
+fn frostbite_throws_from_afar_and_strikes_slowly() {
+    let run = |at: [f64; 3], throws: bool| {
+        let (shape, water) = flat_world(&floor);
+        let w = World {
+            shape: &*shape,
+            water: &*water,
+            cell: None,
+            info: None,
+            surface: None,
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Frostbite, [0.5, 64.0, 0.5], 1);
+        m.on_ground = true;
+        m.throws = throws;
+        let prey = [Prey {
+            kind: crate::PreyKind::Player,
+            uuid: 7,
+            pos: at,
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        }];
+        let mut rnd = lcg(4);
+        let mut s = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &prey,
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            sight: &always_visible,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: false,
+            mob_griefing: false,
+            jump_boost: None,
+            items: &[],
+            trusted_hurts: &[],
+        };
+        let mut balls = Vec::new();
+        let mut hits = Vec::new();
+        for t in 0..400usize {
+            tick(&mut m, &w, &mut s);
+            m.pos = [0.5, 64.0, 0.5];
+            if m.strike == Some(7) {
+                hits.push(t);
+            }
+            if m.out
+                .iter()
+                .any(|o| matches!(o, Out::IceBall { target: 7 }))
+            {
+                balls.push(t);
+            }
+        }
+        (balls, hits)
+    };
+    let (balls, hits) = run([8.5, 64.0, 0.5], true);
+    assert!(balls.len() >= 5, "{balls:?}");
+    assert!(hits.is_empty());
+    let gaps: Vec<usize> = balls.windows(2).map(|p| p[1] - p[0]).collect();
+    assert!(
+        gaps.iter().all(|g| (20..=40).contains(g) && *g == gaps[0]),
+        "{gaps:?}"
+    );
+    // Без шара в руке не бросает, вблизи бьёт.
+    assert!(run([8.5, 64.0, 0.5], false).0.is_empty());
+    let (balls, hits) = run([1.5, 64.0, 0.5], true);
+    assert!(balls.is_empty(), "{balls:?}");
+    assert!(hits.len() >= 5, "{hits:?}");
+    assert!(hits.windows(2).all(|p| p[1] - p[0] == 30), "{hits:?}");
+    assert_eq!(goals::ice_ball_interval(1), (60, 60));
+    assert_eq!(goals::ice_ball_interval(3), (15, 30));
 }
