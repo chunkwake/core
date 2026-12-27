@@ -151,6 +151,21 @@ impl PlayPlan {
             m.pos
         };
         self.emit_vibration_from(target_pos, "minecraft:entity_interact", uuid);
+        let held = inv.slots[slot];
+        if let Some(mut tool) = held.filter(|s| self.item_name(s.item) == "minecraft:shears")
+            && self.shear_gear(uuid, target, creative, sneaking)
+        {
+            if !creative {
+                inv.slots[slot] = (!self.wear_player(uuid, &mut tool, 1)).then_some(tool);
+            }
+            return Some(MobUse::Slots(vec![slot]));
+        }
+        if species == Species::HappyGhast {
+            let item = held.map(|s| self.item_name(s.item));
+            if let Some(answer) = self.use_happy_ghast(target, item, sneaking) {
+                return answer;
+            }
+        }
         // `AbstractHorse.openCustomInventoryScreen`: инвентарь открывается
         // на Shift+ПКМ ещё до обработки предмета в руке.
         {
@@ -442,12 +457,17 @@ impl PlayPlan {
                 };
                 Act::HorseSaddle(m.pos, sound)
             } else if crate::mobs::mount_armor_acceptable(m.species, &name)
-                && (m.tamed || matches!(m.species, Species::Horse | Species::ZombieHorse))
+                && (m.tamed
+                    || matches!(
+                        m.species,
+                        Species::Horse | Species::ZombieHorse | Species::HappyGhast
+                    ))
                 && !m.is_baby()
                 && m.body_armor.is_none()
             {
                 // `Llama.mobInteract`: ковёр занимает `body`-слот ламы.
                 m.body_armor = Some(Stack { count: 1, ..stack });
+                m.persistent = true;
                 Act::HorseArmor(m.pos)
             } else if m.species == Species::Allay
                 && name == "minecraft:amethyst_shard"
@@ -1213,25 +1233,10 @@ impl PlayPlan {
                 if !creative {
                     inv.consume_at(slot);
                 }
-                let sound = if species.is_nautilus() {
-                    "minecraft:item.armor.equip_nautilus"
-                } else if name.ends_with("leather_horse_armor") || name.ends_with("_carpet") {
-                    // Лошадиная броня и ковёр ламы — шерстяной звук.
-                    "minecraft:item.armor.equip_leather"
-                } else if name.ends_with("copper_horse_armor") {
-                    "minecraft:item.armor.equip_copper"
-                } else if name.ends_with("golden_horse_armor") {
-                    "minecraft:item.armor.equip_gold"
-                } else if name.ends_with("chainmail_horse_armor") {
-                    "minecraft:item.armor.equip_chain"
-                } else if name.ends_with("iron_horse_armor") {
-                    "minecraft:item.armor.equip_iron"
-                } else if name.ends_with("diamond_horse_armor") {
-                    "minecraft:item.armor.equip_diamond"
-                } else {
-                    "minecraft:item.armor.equip_netherite"
-                };
-                self.play_sound(None, sound, crate::sounds::PLAYERS, pos, 1.0, 1.0);
+                // `LivingEntity.onEquipItem`: звук `equippable`.
+                if let Some(sound) = self.equip_sound(stack.item, stack.extra) {
+                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                }
                 if let Some(armor) = self
                     .sim()
                     .mobs
@@ -1781,6 +1786,23 @@ impl PlayPlan {
     ) -> bool {
         let lo = front.map(f64::from);
         let ask = self.wants(Event::BlockShearEntity);
+        // `tryShearEntity`: сначала поводки.
+        let inside: Vec<i32> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.iter()
+                .filter(|(_, e)| {
+                    let ((w, h), p) = (e.mob.size(), e.mob.pos);
+                    (p[0] - lo[0] - 0.5).abs() < (w + 1.0) / 2.0
+                        && (p[2] - lo[2] - 0.5).abs() < (w + 1.0) / 2.0
+                        && p[1] + h > lo[1]
+                        && p[1] < lo[1] + 1.0
+                })
+                .map(|(&id, _)| id)
+                .collect()
+        };
+        if inside.into_iter().any(|id| self.shear_leashes(None, id)) {
+            return true;
+        }
         let mut hit = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             mobs.iter_mut().find_map(|(&id, e)| {

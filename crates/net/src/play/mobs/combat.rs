@@ -427,7 +427,7 @@ impl PlayPlan {
             self.hub
                 .send_about(*id, play::hurt_animation(self.ids.hurt_animation, *id, yaw));
             self.refresh_mob(*id);
-            self.play_sound(None, sound, *source, *pos, *volume, mob_pitch(*baby));
+            self.play_sound(None, sound, *source, *pos, *volume, mob_pitch(sound, *baby));
             self.emit_vibration_from(*pos, "minecraft:entity_damage", uuid);
             if *died {
                 self.emit_vibration_from(*pos, "minecraft:entity_die", uuid);
@@ -654,7 +654,7 @@ impl PlayPlan {
             self.hub
                 .send_about(*id, play::hurt_animation(self.ids.hurt_animation, *id, yaw));
             self.refresh_mob(*id);
-            self.play_sound(None, sound, *source, *pos, *volume, mob_pitch(*baby));
+            self.play_sound(None, sound, *source, *pos, *volume, mob_pitch(sound, *baby));
             self.emit_vibration_from(*pos, "minecraft:entity_damage", uuid);
             if *died {
                 self.emit_vibration_from(*pos, "minecraft:entity_die", uuid);
@@ -1094,7 +1094,7 @@ impl PlayPlan {
             sound_source(species),
             mpos,
             sound.1,
-            mob_pitch(baby),
+            mob_pitch(&sound.0, baby),
         );
         if sprint_knock {
             self.play_sound(
@@ -1277,7 +1277,7 @@ impl PlayPlan {
                     sound_source(species),
                     pos,
                     volume,
-                    mob_pitch(baby),
+                    mob_pitch(&sound, baby),
                 );
                 self.hub
                     .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
@@ -1408,7 +1408,7 @@ impl PlayPlan {
             self.hub
                 .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
             self.refresh_mob(id);
-            self.play_sound(None, &name, source, p, volume, mob_pitch(baby));
+            self.play_sound(None, &name, source, p, volume, mob_pitch(&name, baby));
             self.emit_vibration(p, "minecraft:entity_damage");
             if died {
                 self.emit_vibration(p, "minecraft:entity_die");
@@ -1505,7 +1505,7 @@ impl PlayPlan {
             self.hub
                 .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, yaw));
             self.refresh_mob(id);
-            self.play_sound(None, &name, source, p, volume, mob_pitch(baby));
+            self.play_sound(None, &name, source, p, volume, mob_pitch(&name, baby));
             self.emit_vibration_from(p, "minecraft:entity_damage", uuid);
             if died {
                 self.emit_vibration_from(p, "minecraft:entity_die", uuid);
@@ -1739,7 +1739,7 @@ impl PlayPlan {
         self.hub
             .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
         self.refresh_mob(id);
-        self.play_sound(None, &sound, source, pos, volume, mob_pitch(baby));
+        self.play_sound(None, &sound, source, pos, volume, mob_pitch(&sound, baby));
         self.emit_vibration(pos, "minecraft:entity_damage");
         if died {
             self.emit_vibration(pos, "minecraft:entity_die");

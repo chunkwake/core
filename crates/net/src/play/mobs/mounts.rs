@@ -155,9 +155,12 @@ impl PlayPlan {
         }
         let (pos, horse_uuid, passengers) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
-            let Some(seat) = mobs.get(&horse).and_then(|e| e.player_seat(&mobs, horse)) else {
+            if mobs
+                .get(&horse)
+                .is_none_or(|e| e.player_seat(&mobs, horse).is_none())
+            {
                 return false;
-            };
+            }
             let Some(e) = mobs.get_mut(&horse) else {
                 return false;
             };
@@ -165,20 +168,25 @@ impl PlayPlan {
                 return false;
             }
             let baby = e.mob.is_baby();
-            if !crate::mobs::horse_can_mount(e.mob.species, e.mob.tamed, e.mob.horse_saddle, baby) {
+            let ghast = e.mob.species == Species::HappyGhast;
+            if ghast && (baby || e.mob.body_armor.is_none())
+                || !ghast
+                    && !crate::mobs::horse_can_mount(
+                        e.mob.species,
+                        e.mob.tamed,
+                        e.mob.horse_saddle,
+                        baby,
+                    )
+            {
                 return false;
             }
-            if !e.mob.tamed && e.mob.horse_tame_threshold < 0 {
+            if !ghast && !e.mob.tamed && e.mob.horse_tame_threshold < 0 {
                 // `AbstractHorse.mobInteract`: порог приручения выбирается
                 // при первом заходе верхом на дикую лошадь.
                 let max = crate::mobs::horse_max_temper(e.mob.species);
                 e.mob.horse_tame_threshold = crate::mobs::horse_tame_threshold(rand::random(), max);
             }
-            if seat == 0 {
-                e.rider = Some((uuid, entity_id));
-            } else {
-                e.rear_rider = Some((uuid, entity_id));
-            }
+            e.seat_player((uuid, entity_id));
             e.mob.ridden = true;
             if e.mob.species.is_nautilus() {
                 e.mob.nav.stop();
@@ -197,26 +205,25 @@ impl PlayPlan {
     /// `Entity.stopRiding`: снять игрока и вернуть точку высадки.
     /// У верблюда задний пассажир после схода переднего становится управляющим.
     pub(in crate::play) fn leave_horse(&self, uuid: Uuid, yaw: f32) -> Option<[f64; 3]> {
-        let (id, pos, passengers) = {
+        let (id, pos, top, passengers) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
-            let (&id, e) = mobs.iter_mut().find(|(_, e)| {
-                e.rider.is_some_and(|r| r.0 == uuid) || e.rear_rider.is_some_and(|r| r.0 == uuid)
-            })?;
-            if e.rider.is_some_and(|r| r.0 == uuid) {
-                e.rider = e.rear_rider.take();
-            } else {
-                e.rear_rider = None;
-            }
-            e.mob.ridden = e.rider.is_some() || e.rear_rider.is_some();
+            let (&id, e) = mobs
+                .iter_mut()
+                .find(|(_, e)| e.players().any(|r| r.0 == uuid))?;
+            e.unseat_player(uuid);
+            e.mob.ridden = e.rider.is_some();
+            // `HappyGhast.getDismountLocationForPassenger`: на спину.
+            let top = (e.mob.species == Species::HappyGhast)
+                .then(|| [e.mob.pos[0], e.mob.pos[1] + e.mob.size().1, e.mob.pos[2]]);
             if e.mob.species.is_nautilus() {
                 nautilus::clear_input(&mut e.mob);
             }
-            (id, e.mob.pos, reseat(&mut mobs, id))
+            (id, e.mob.pos, top, reseat(&mut mobs, id))
         };
         self.unlink_rider(uuid);
         self.send_passengers(id, &passengers);
         self.emit_vibration_from(pos, "minecraft:entity_dismount", uuid);
-        Some(self.dismount_spot(pos, yaw))
+        Some(top.unwrap_or_else(|| self.dismount_spot(pos, yaw)))
     }
 
     /// `ServerGamePacketListenerImpl.handleMoveVehicle` для лошади.
@@ -231,13 +238,14 @@ impl PlayPlan {
         }
         let now = self.game_time.load(Ordering::Relaxed);
         let border = self.border_at(now);
-        let (id, pos, corrected, pitch) = {
+        let (id, pos, corrected, pitch, seat) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let (&id, e) = mobs
                 .iter_mut()
                 .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))?;
             if (e.mob.species.is_nautilus() || e.mob.species == Species::CamelHusk)
                 && !e.mob.horse_saddle
+                || !e.mob.steered()
             {
                 return None;
             }
@@ -246,14 +254,19 @@ impl PlayPlan {
             e.mob.pos = clipped;
             e.mob.yaw = yaw;
             e.mob.head_yaw = yaw;
-            (id, clipped, corrected, e.mob.pitch)
+            let mut seat = clipped;
+            if e.mob.species == Species::HappyGhast {
+                seat = mb::riding::seat_pos(&e.mob, 0);
+                seat[1] -= 0.6;
+            }
+            (id, clipped, corrected, e.mob.pitch, seat)
         };
         self.hub.send_about_except(
             if corrected { None } else { Some(uuid) },
             id,
             play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, pitch, false),
         );
-        Some(pos)
+        Some(seat)
     }
 
     /// `AbstractHorse.handleStartJump`: сам прыжок считает клиент всадника и

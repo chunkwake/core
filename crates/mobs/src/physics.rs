@@ -435,6 +435,11 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         m.on_ground = false;
         return false;
     }
+    // `HappyGhast.canSimulateMovement`: под управлением летит клиент.
+    if m.species == Species::HappyGhast && m.steered() {
+        m.vel = [0.0; 3];
+        return false;
+    }
     let water = in_water(m, w);
     let lava = !water
         && m.wet.map(|(_, lava)| lava).unwrap_or_else(|| {
@@ -466,8 +471,13 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         1.0
     };
     // Лавомерка по лаве ходит (`canStandOnFluid`), вязнут в ней остальные.
-    let bogged = lava && !matches!(m.species, Species::Strider | Species::Phantom);
-    let gravity = if m.no_gravity {
+    // `travelFlying`: ни земли, ни тяжести, только сопротивление среды.
+    let floats = matches!(
+        m.species,
+        Species::Phantom | Species::Ghast | Species::HappyGhast
+    );
+    let bogged = lava && !floats && m.species != Species::Strider;
+    let gravity = if m.no_gravity || floats {
         0.0
     } else {
         m.attr("minecraft:gravity", GRAVITY)
@@ -483,6 +493,10 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     };
     let amount = if m.species == Species::Phantom {
         if water || lava { 0.02 } else { 0.2 }
+    } else if m.species == Species::Ghast {
+        AIR_ACCEL
+    } else if m.species == Species::HappyGhast {
+        m.flying_speed() * 5.0 / 3.0
     } else if water && m.species.is_nautilus() {
         m.move_speed
     } else if water || bogged {
@@ -584,7 +598,7 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
             m.vel[2] *= f64::from(k);
         }
     }
-    if m.species == Species::Phantom {
+    if floats {
         // `LivingEntity.travelFlying`: гравитации нет, сопротивление 0.91
         // в воздухе, 0.8 в воде и 0.5 в лаве.
         let drag = if water {
@@ -683,7 +697,9 @@ pub(super) fn navigation_for(species: Species) -> Navigation {
         | Species::ElderGuardian
         | Species::Tadpole => Navigation::water(false),
         Species::Dolphin => Navigation::water(true),
-        Species::Bat | Species::Phantom | Species::Ghast | Species::Allay => Navigation::flying(),
+        Species::Bat | Species::Phantom | Species::Ghast | Species::HappyGhast | Species::Allay => {
+            Navigation::flying()
+        }
         Species::Bee => Navigation::flying(),
         Species::Drowned => Navigation::amphibious(),
         Species::Axolotl => Navigation::amphibious(),

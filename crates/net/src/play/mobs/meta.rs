@@ -119,7 +119,7 @@ impl PlayPlan {
         entry: &MobEntry,
     ) -> Option<Vec<i32>> {
         let mut mobs = self.sim().mobs.lock().unwrap();
-        if entry.mob.species == Species::CamelHusk {
+        if matches!(entry.mob.species, Species::CamelHusk | Species::HappyGhast) {
             detach_riders(&mut mobs, id);
         }
         let v = entry.vehicle?;
@@ -145,16 +145,14 @@ impl PlayPlan {
                     player: false,
                 });
             }
-            if e.mob.species == Species::CamelHusk {
-                for (seat, rider) in [e.rider, e.rear_rider].into_iter().enumerate() {
-                    if let Some((_, player)) = rider {
-                        jockeys.push(Jockey {
-                            vehicle: id,
-                            rider: player,
-                            seat: seat as u8,
-                            player: true,
-                        });
-                    }
+            if matches!(e.mob.species, Species::CamelHusk | Species::HappyGhast) {
+                for (seat, (_, player)) in e.players().enumerate() {
+                    jockeys.push(Jockey {
+                        vehicle: id,
+                        rider: player,
+                        seat: seat as u8,
+                        player: true,
+                    });
                 }
             }
             out.push(Tracked {
@@ -253,7 +251,13 @@ pub(super) fn sound_source(species: Species) -> i32 {
 }
 
 /// Звук моба: детёныш выше на 0.5 (`LivingEntity.getVoicePitch`).
-pub(super) fn mob_pitch(baby: bool) -> f32 {
+/// `LivingEntity.getVoicePitch`; у счастливого гаста голос всегда ровный.
+pub(super) fn mob_pitch(sound: &str, baby: bool) -> f32 {
+    if sound.starts_with("minecraft:entity.happy_ghast.")
+        || sound.starts_with("minecraft:entity.ghastling.")
+    {
+        return 1.0;
+    }
     let r = (rand::random::<f32>() - rand::random::<f32>()) * 0.2;
     if baby { r + 1.5 } else { r + 1.0 }
 }

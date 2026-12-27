@@ -43,6 +43,7 @@ pub fn random_tick_candidate(name: &str) -> bool {
                 | "minecraft:open_eyeblossom"
                 | "minecraft:closed_eyeblossom"
                 | "minecraft:turtle_egg"
+                | "minecraft:dried_ghast"
         )
 }
 

@@ -128,6 +128,7 @@ impl PlayPlan {
                     let speed2 = dx * dx + dy * dy + dz * dz;
                     // Телепорт и лаг не считаются бегом: иначе куб улетает на пол-блока.
                     let speed = if speed2 > 4.0 { 0.0 } else { speed2.sqrt() };
+                    p.known_motion = if speed2 > 4.0 { [0.0; 3] } else { [dx, dy, dz] };
                     p.known_from = p.pos;
                     known_speed.push((p.entry.uuid.as_u128(), speed));
                     let l = live.get(&p.entry.uuid);
@@ -258,6 +259,9 @@ impl PlayPlan {
                     } else if species.is_tempted(n) {
                         kind = Some(mb::TEMPER_FOOD);
                         break;
+                    } else if species == Species::HappyGhast && n.ends_with("_harness") {
+                        // `#happy_ghast_tempt_items`: еда или упряжь.
+                        kind = Some(mb::TEMPER_HARNESS);
                     }
                 }
                 if let Some(kind) = kind {
@@ -357,6 +361,9 @@ impl PlayPlan {
         // `ElderGuardian.customServerAiStep`: кому наложить усталость.
         let mut elder_curses: Vec<Uuid> = Vec::new();
         let mut nautilus_riders = Vec::new();
+        // Мобы под игроками и счастливые гасты — для `tick_saddles`.
+        let mut ridden: Vec<i32> = Vec::new();
+        let mut happy: Vec<i32> = Vec::new();
         // `Warden.applyDarknessAround`: кому наложить тьму в этот тик.
         let mut darkness: Vec<Uuid> = Vec::new();
         // `SonicBoom.tick`: (цель, грудь стража, глаза цели, направление).
@@ -540,12 +547,18 @@ impl PlayPlan {
                 any_vehicle |= e.vehicle.is_some();
                 if let Some(v) = e.vehicle
                     && let Some(mount) = mobs.get(&v)
-                    && mount.mob.species == Species::CamelHusk
+                    && matches!(mount.mob.species, Species::CamelHusk | Species::HappyGhast)
                     && (!mount.mob.alive() || !e.mob.alive())
                 {
                     dismounts.push((v, id));
                 }
                 let species = e.mob.species;
+                if e.rider.is_some() {
+                    ridden.push(id);
+                }
+                if species == Species::HappyGhast && awake(e.mob.pos) {
+                    happy.push(id);
+                }
                 if species.is_nautilus() && e.mob.alive() {
                     has_nautilus = true;
                     if let Some((uuid, _)) = e.rider {
@@ -750,6 +763,7 @@ impl PlayPlan {
                 }
             }
             let mut camel_mounts = FastSet::default();
+            let mut ghast_mounts = FastSet::default();
             // Ширина скакунов: паук на широкой спине сидит глубже.
             let vehicle_sizes: FastMap<i32, f64> = mobs
                 .values()
@@ -762,6 +776,9 @@ impl PlayPlan {
                     .iter()
                     .map(|(&id, e)| {
                         let (mut offset, mut back) = mb::riding::seat(&e.mob);
+                        if e.mob.species == Species::HappyGhast {
+                            ghast_mounts.insert(id);
+                        }
                         if e.mob.species == Species::CamelHusk {
                             camel_mounts.insert(id);
                             (offset, back) = (e.mob.size().1 - 0.375, 0.0);
@@ -1095,6 +1112,22 @@ impl PlayPlan {
                 Vec::new()
             };
             // `VindicatorJohnnyAttackGoal`: любая живая цель.
+            // `AdultSensorAnyType` детёныша гаста видит и жителей.
+            let ghast_prey: Vec<mb::Prey> = if happy.is_empty() {
+                Vec::new()
+            } else {
+                villager_points
+                    .iter()
+                    .map(|&(uuid, pos)| mb::Prey {
+                        kind: crate::mobs::PreyKind::Villager,
+                        uuid,
+                        pos,
+                        swimming: false,
+                        gold: false,
+                        sprinting: false,
+                    })
+                    .collect()
+            };
             let johnny_prey: Vec<mb::Prey> = if mobs.values().any(|e| {
                 e.mob.alive() && e.mob.species == Species::Vindicator && e.mob.vindicator_johnny
             }) {
@@ -1290,8 +1323,14 @@ impl PlayPlan {
                                 if let Some((vpos, yaw, height, back)) = vehicle_pos.get(&vehicle) {
                                     let wide = vehicle_sizes.get(&vehicle);
                                     let low = mb::riding::sink(&e.mob, wide.copied());
-                                    // Точка посадки крутится вместе с телом.
-                                    let (sin, cos) = f64::from(*yaw).to_radians().sin_cos();
+                                    // Точка посадки крутится вместе с телом; на гасте
+                                    // места стоят по кругу через четверть оборота.
+                                    let turn = if ghast_mounts.contains(&vehicle) {
+                                        f32::from(e.vehicle_seat) * 90.0
+                                    } else {
+                                        0.0
+                                    };
+                                    let (sin, cos) = f64::from(*yaw + turn).to_radians().sin_cos();
                                     e.mob.pos = [
                                         vpos[0] - back * sin,
                                         vpos[1] + height - low,
@@ -2017,6 +2056,8 @@ impl PlayPlan {
                                     &guardian_prey[..]
                                 } else if species == Species::Shulker {
                                     &shulker_prey[..]
+                                } else if species == Species::HappyGhast {
+                                    &ghast_prey[..]
                                 } else if species == Species::Phantom {
                                     &phantom_prey[..]
                                 } else if monster
@@ -2411,7 +2452,8 @@ impl PlayPlan {
                                 && !e.mob.effects.iter().any(|x| Some(x.id) == fireproof_id);
                             let inert = species.info().fire_immune;
                             let mut air = before;
-                            air.submerged &= !species.breathes_under_water();
+                            air.submerged &= !species.breathes_under_water()
+                                && !(species == Species::HappyGhast && e.mob.is_baby());
                             // `IronGolem.decreaseAirSupply` ничего не отнимает.
                             air.hold_air |= species == Species::IronGolem;
                             let pulse = e.environment.base(air, inert);
@@ -3792,7 +3834,7 @@ impl PlayPlan {
                                 let roll = rand::random::<i32>().rem_euclid(1000);
                                 let old = e.mob.ambient;
                                 if roll < old {
-                                    e.mob.ambient = -species.ambient_interval();
+                                    e.mob.ambient = -e.mob.ambient_interval();
                                     let m = &e.mob;
                                     let ambient = if species == Species::Parrot {
                                         mb::parrot_ambient_sound(
@@ -4140,6 +4182,7 @@ impl PlayPlan {
             self.target_events(target_changes);
         }
         self.nautilus_breath(&nautilus_riders, now);
+        self.tick_saddles(&ridden, &happy);
         // `RunAroundLikeCrazyGoal`: сброс всадника, `Temper` уже вырос в тике
         // моба; игрок получает телепорт на безопасную точку, как при высадке.
         for (rider, pos, yaw) in bucks {
@@ -4238,7 +4281,7 @@ impl PlayPlan {
             self.trample_farmland(feet);
         }
         for (name, pos, vol, baby, source) in sounds {
-            self.play_sound(None, &name, source, pos, vol, mob_pitch(baby));
+            self.play_sound(None, &name, source, pos, vol, mob_pitch(&name, baby));
         }
         for (name, pos, vol, pitch, source) in exact_sounds {
             self.play_sound(None, &name, source, pos, vol, pitch);

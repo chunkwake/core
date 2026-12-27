@@ -37,7 +37,7 @@ pub(super) fn degrees_difference(from: f32, to: f32) -> f32 {
 }
 
 /// `Mth.rotateIfNecessary`.
-pub(super) fn rotate_if_necessary(current: f32, target: f32, max: f32) -> f32 {
+pub(crate) fn rotate_if_necessary(current: f32, target: f32, max: f32) -> f32 {
     let d = degrees_difference(current, target).clamp(-max, max);
     target - d
 }

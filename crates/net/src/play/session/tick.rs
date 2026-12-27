@@ -37,9 +37,13 @@ impl PlayPlan {
         // Внешний сброс (брыкание дикой лошади): сервер уже снял
         // всадника, локальный флаг не должен разрешать управление.
         if let Some(hid) = sess.in_horse {
-            let mounted = self.sim().mobs.lock().unwrap().get(&hid).is_some_and(|e| {
-                e.rider.is_some_and(|r| r.0 == uuid) || e.rear_rider.is_some_and(|r| r.0 == uuid)
-            });
+            let mounted = self
+                .sim()
+                .mobs
+                .lock()
+                .unwrap()
+                .get(&hid)
+                .is_some_and(|e| e.players().any(|r| r.0 == uuid));
             if !mounted {
                 sess.in_horse = None;
             }

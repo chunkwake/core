@@ -17,6 +17,7 @@ mod conversions;
 mod copper_transport;
 mod creaking;
 mod entry;
+mod happy_ghast;
 mod interact;
 mod loot;
 mod meta;

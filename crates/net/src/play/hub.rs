@@ -93,6 +93,8 @@ pub(super) struct Online {
     pub(super) pos: [f64; 3],
     /// Позиция на прошлом тике мобов: длина сдвига — `Player.getKnownSpeed`.
     pub(super) known_from: [f64; 3],
+    /// Сдвиг за прошлый тик мобов (`Player.getKnownMovement`).
+    pub(super) known_motion: [f64; 3],
     pub(super) yaw: f32,
     pub(super) pitch: f32,
     /// Позиция, от которой считаются дельты (последняя разосланная, квантованная).

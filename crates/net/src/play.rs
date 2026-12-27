@@ -88,6 +88,7 @@ mod dimensions;
 mod dispensers;
 mod display;
 mod dragon;
+mod dried_ghast;
 mod dropped_items;
 mod effects_out;
 mod enchant_effects;

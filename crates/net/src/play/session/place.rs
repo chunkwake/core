@@ -255,7 +255,11 @@ impl PlayPlan {
                 self.set_block(target, place);
                 let sound =
                     crate::sounds::place_sound(&name, |s| self.survival.sounds.contains_key(s));
-                self.block_sound(Some(uuid), &sound, target, 1.0, 0.8);
+                if name == dried_ghast::NAME {
+                    self.dried_ghast_placed(target, place);
+                } else {
+                    self.block_sound(Some(uuid), &sound, target, 1.0, 0.8);
+                }
                 for &(p, s) in &extra {
                     self.set_block(p, s);
                 }

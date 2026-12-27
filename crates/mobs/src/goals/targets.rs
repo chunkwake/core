@@ -3,7 +3,7 @@
 use super::*;
 
 /// `PanicGoal.shouldPanic`: урон из `panic_causes` за последние 40 тиков.
-pub(super) fn should_panic(m: &Mob) -> bool {
+pub(crate) fn should_panic(m: &Mob) -> bool {
     m.last_damage_source
         .is_some_and(|(stamp, panic)| panic && m.tick_count.wrapping_sub(stamp) <= 40)
 }

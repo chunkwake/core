@@ -315,7 +315,7 @@ mod tests {
             assert!(mb::horse_can_mount(species, true, false, false));
             assert!(!mb::horse_can_mount(species, false, true, false));
             assert!(!mb::horse_can_mount(species, true, true, true));
-            assert_eq!(mb::ride_seat(species, true, false), None);
+            assert_eq!(mb::ride_seats(species), 1);
             let mut m = Mob::new(species, [0.0; 3], 8);
             m.ridden = true;
             m.in_water = true;

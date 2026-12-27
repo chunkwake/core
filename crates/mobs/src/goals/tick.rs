@@ -9,6 +9,21 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 m.look_ctl.set(p.eye(), 30.0, 30.0);
             }
         }
+        Goal::FloatAround { .. } => {}
+        Goal::GhastTempt { player, .. } => {
+            let Some(p) = *player else {
+                return;
+            };
+            let eye = [p.pos[0], p.pos[1] + crate::PLAYER_EYE, p.pos[2]];
+            m.look_ctl.set(eye, MAX_HEAD_Y + 20.0, MAX_HEAD_X);
+            if dist2(m.pos, p.pos) < 49.0 {
+                m.move_ctl.op = path::MoveOp::Wait;
+            } else {
+                let part = c.next_double();
+                let to = std::array::from_fn(|i| m.pos[i] + (eye[i] - m.pos[i]) * part);
+                m.move_ctl.set_wanted(to, 1.0);
+            }
+        }
         Goal::Float => {
             if c.next_float() < 0.8 {
                 m.jump = true;

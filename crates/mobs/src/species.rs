@@ -195,6 +195,7 @@ pub enum Species {
     ZombieNautilus,
     SulfurCube,
     Frostbite,
+    HappyGhast,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -273,7 +274,7 @@ pub(super) const fn base(
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-pub(super) const BUILTIN: [SpeciesInfo; 89] = [
+pub(super) const BUILTIN: [SpeciesInfo; 90] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1607,6 +1608,19 @@ pub(super) const BUILTIN: [SpeciesInfo; 89] = [
             "minecraft:entities/frostbite",
         )
     },
+    SpeciesInfo {
+        size: (4.0, 4.0),
+        eye_height: 2.6,
+        speed: 0.05,
+        panic_speed: 2.0,
+        tempt_speed: 1.25,
+        volume: 4.0,
+        ..base(
+            "minecraft:happy_ghast",
+            "minecraft:entity.happy_ghast",
+            "minecraft:entities/happy_ghast",
+        )
+    },
 ];
 
 pub(super) static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1666,7 +1680,7 @@ pub(super) fn merge(
 
 #[chunkwake_units::own_unit]
 impl Species {
-    pub const ALL: [Species; 89] = [
+    pub const ALL: [Species; 90] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1756,6 +1770,7 @@ impl Species {
         Species::ZombieNautilus,
         Species::SulfurCube,
         Species::Frostbite,
+        Species::HappyGhast,
     ];
 
     pub fn is_nautilus(self) -> bool {
@@ -1878,6 +1893,7 @@ impl Species {
                 | Species::IronGolem
                 | Species::SnowGolem
                 | Species::CopperGolem
+                | Species::HappyGhast
         )
     }
 
@@ -1922,6 +1938,7 @@ impl Species {
                 | Species::TraderLlama
                 | Species::Camel
                 | Species::CamelHusk
+                | Species::HappyGhast
         )
     }
 
@@ -1980,6 +1997,7 @@ impl Species {
                 | Self::Cat
                 | Self::Chicken
                 | Self::Ghast
+                | Self::HappyGhast
                 | Self::Phantom
                 | Self::MagmaCube
                 | Self::Ocelot
@@ -2094,6 +2112,17 @@ impl Species {
                 self,
                 Axolotl | Frog | Guardian | ElderGuardian | Turtle | CopperGolem | Nautilus
             )
+    }
+
+    /// База `Attributes.FLYING_SPEED`.
+    pub fn flying_speed(self) -> f64 {
+        match self {
+            Self::Ghast => 0.06,
+            Self::HappyGhast => 0.05,
+            Self::Allay => 0.1,
+            Self::Bee | Self::Wither => 0.6,
+            _ => 0.4,
+        }
     }
 
     /// `Entity.getMaxAirSupply`.
@@ -2271,6 +2300,7 @@ impl Species {
             Species::Sniffer => item == "torchflower_seeds",
             Species::Strider => item == "warped_fungus",
             Species::Turtle => item == "seagrass",
+            Species::HappyGhast => item == "snowball",
             Species::Tadpole => item == "slime_ball",
             Species::Camel => item == "cactus",
             Species::CamelHusk => item == "rabbit_foot",

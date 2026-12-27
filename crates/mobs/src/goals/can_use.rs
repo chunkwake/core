@@ -4,7 +4,27 @@ use super::*;
 
 pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
-        Goal::Float => deep_water(m, c.w) || m.wet.is_some_and(|(_, lava)| lava),
+        Goal::Float => {
+            !m.stays_still() && (deep_water(m, c.w) || m.wet.is_some_and(|(_, lava)| lava))
+        }
+        Goal::FloatAround { .. } => crate::ghast::wants_to_float(m),
+        Goal::GhastTempt { calm_down, player } => {
+            if *calm_down > 0 {
+                *calm_down -= 1;
+                return false;
+            }
+            // Упряжь манит, пока своей нет.
+            let harness = m.body_armor.is_none();
+            let range = m.attr("minecraft:tempt_range", 16.0);
+            *player =
+                c.s.tempters
+                    .iter()
+                    .filter(|p| p.kind == crate::TEMPER_FOOD || harness)
+                    .filter(|p| dist2(p.pos, m.pos) <= range * range)
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+                    .copied();
+            player.is_some()
+        }
         Goal::Spellcast => m.spell_cast > 0,
         Goal::Panic { to, .. } => {
             if !should_panic(m) {

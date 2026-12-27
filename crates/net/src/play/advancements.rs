@@ -2080,6 +2080,24 @@ impl PlayPlan {
         });
     }
 
+    /// `PlayerInteractTrigger` `player_sheared_equipment`: ножницы сняли
+    /// `item` с моба `entity`.
+    pub(crate) fn advancement_sheared_equipment(
+        &self,
+        uuid: Uuid,
+        entity: &str,
+        baby: bool,
+        item: &str,
+    ) {
+        self.advancement_run(uuid, "minecraft:player_sheared_equipment", |c| {
+            (c.entities.is_empty() || c.entities.iter().any(|w| self.entity_matches(w, entity)))
+                && c.entity_baby.is_none_or(|want| want == baby)
+                && (c.items.is_empty() || c.items.iter().any(|w| self.item_matches(w, item)))
+                && !c.target_unsupported
+                && !c.player_pred_unsupported
+        });
+    }
+
     /// Проверка `EntityPredicate` (только поддержанные поля).
     fn entity_pred_matches(
         &self,

@@ -293,6 +293,15 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
     if m.no_gravity {
         c.insert("NoGravity".into(), Tag::Byte(1));
     }
+    // `Mob.addAdditionalSaveData`: дом пишется, только когда он есть.
+    if let Some((pos, radius)) = m.home {
+        c.insert("home_radius".into(), Tag::Int(radius));
+        c.insert("home_pos".into(), Tag::IntArray(pos.to_vec()));
+    }
+    if m.species == Species::HappyGhast {
+        let still = m.ghast.as_ref().map_or(0, |g| g.still);
+        c.insert("still_timeout".into(), Tag::Int(still));
+    }
     if let Some(leash) = &m.leash {
         c.insert("leash".into(), crate::leash::to_nbt(leash));
     }
@@ -1077,6 +1086,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     m.no_gravity = byte("NoGravity").is_some_and(|b| b != 0);
     m.age = int("Age").unwrap_or(0);
     read_nautilus(&mut m, c);
+    read_home(&mut m, c);
     m.age_locked = byte("AgeLocked").is_some_and(|b| b != 0);
     m.love = int("InLove").unwrap_or(0);
     m.sheared = byte("Sheared").is_some_and(|b| b != 0);

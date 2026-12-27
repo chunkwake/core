@@ -193,7 +193,7 @@ impl PlayPlan {
             self.hub
                 .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
             self.refresh_mob(id);
-            self.play_sound(None, &name, source, pos, volume, mob_pitch(baby));
+            self.play_sound(None, &name, source, pos, volume, mob_pitch(&name, baby));
             self.emit_vibration(pos, "minecraft:entity_damage");
             if died {
                 self.emit_vibration(pos, "minecraft:entity_die");
@@ -1568,7 +1568,7 @@ impl PlayPlan {
             self.refresh_mob(id);
         }
         for (name, pos, vol, baby, source) in sounds {
-            self.play_sound(None, &name, source, pos, vol, mob_pitch(baby));
+            self.play_sound(None, &name, source, pos, vol, mob_pitch(&name, baby));
         }
         for (pos, event) in vibrations {
             self.emit_vibration(pos, event);
@@ -2205,7 +2205,7 @@ impl PlayPlan {
                 crate::sounds::HOSTILE,
                 pos,
                 volume,
-                mob_pitch(baby),
+                mob_pitch(&sound, baby),
             );
         }
     }
@@ -2227,7 +2227,7 @@ impl PlayPlan {
                 crate::sounds::HOSTILE,
                 pos,
                 volume,
-                mob_pitch(baby),
+                mob_pitch(&sound, baby),
             );
         }
     }

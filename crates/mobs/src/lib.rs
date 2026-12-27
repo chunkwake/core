@@ -8,6 +8,7 @@
 //! трогают мир напрямую, а получают его через замыкания и проверяются тестами.
 
 pub mod cube;
+pub mod ghast;
 pub mod goals;
 mod nautilus;
 pub mod path;

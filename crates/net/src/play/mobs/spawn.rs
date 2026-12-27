@@ -871,7 +871,7 @@ impl PlayPlan {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let Some(e) = mobs.get(&mount) else { return };
             let seats = mob_seats(e.mob.species);
-            let mut seat = usize::from(e.rider.is_some()) + usize::from(e.rear_rider.is_some());
+            let mut seat = e.players().count();
             for &id in riders {
                 if seat >= seats {
                     break;

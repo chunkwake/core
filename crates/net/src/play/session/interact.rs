@@ -79,6 +79,15 @@ impl PlayPlan {
     ) -> Handled {
         let uuid = me.entry.uuid;
         let ids = &self.ids;
+        // `Entity.interact` с приседом: мобы с поводка в руке — на эту сущность.
+        if !state.vitals.dead
+            && sess.login.spawn.game_mode != 3
+            && it.sneaking
+            && self.leash_mobs_to(uuid, it.entity)
+        {
+            self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
+            return Ok(Flow::Done);
+        }
         // `LeadItem`/`Leashable`: поводок на моба, лодку или узел.
         if !state.vitals.dead
             && sess.login.spawn.game_mode != 3

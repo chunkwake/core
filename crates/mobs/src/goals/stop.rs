@@ -242,6 +242,12 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::PandaSneeze
         | Goal::Patrol { .. } => {}
         Goal::SulfurSearch { .. } => {}
+        Goal::FloatAround { .. } => {}
+        Goal::GhastTempt { calm_down, player } => {
+            *player = None;
+            m.move_ctl.op = path::MoveOp::Wait;
+            *calm_down = reduced(100);
+        }
         Goal::SulfurTempt {
             calm_down, player, ..
         } => {

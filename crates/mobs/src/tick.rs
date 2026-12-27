@@ -4,8 +4,15 @@ use super::*;
 
 pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     // `Mob.isEffectiveAi`: без целей, навигации и LookControl.
-    if m.no_ai || m.ridden {
+    if m.no_ai || m.steered() {
         return;
+    }
+    if m.species == Species::HappyGhast {
+        ghast::setup(m);
+        if m.is_baby() {
+            ghast::ghastling_step(m, w, s);
+            return;
+        }
     }
     // `Ravager.isImmobile`: во время удара, стана и рёва не двигается и
     // не атакует (скорость 0 в ванильном `aiStep`).
@@ -295,11 +302,17 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     if let Some((to, speed)) = m.nav.tick(w, &walk, m.follow_range()) {
         m.move_ctl.set_wanted(to, speed);
     }
-    if m.species.is_cube() {
+    if m.species == Species::HappyGhast {
+        ghast::happy_step(m, w, s);
+    } else if m.species.is_cube() {
         // `CubeMobMoveControl` сам ставит голову и тело; `LookControl` не трогает.
         cube::move_control(m, s.rand);
     } else {
-        path::move_control(m, w, water);
+        if m.species == Species::Ghast {
+            ghast::move_control(m, w, s.rand);
+        } else {
+            path::move_control(m, w, water);
+        }
         // `PhantomLookControl.tick` — пустой, `PhantomMoveControl` сам
         // поворачивает тело и голову.
         if m.species != Species::Phantom {

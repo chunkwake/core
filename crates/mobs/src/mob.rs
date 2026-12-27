@@ -6,6 +6,7 @@ use super::*;
 pub(super) fn baby_scale(species: Species) -> f64 {
     match species {
         Species::Armadillo => 0.6,
+        Species::HappyGhast => f64::from(0.2375f32),
         Species::Horse | Species::ZombieHorse | Species::SkeletonHorse => 0.7,
         _ => 0.5,
     }
@@ -522,6 +523,10 @@ pub struct Mob {
     /// `minecraft:charge_cooldown_ticks`: 80 после боевого рывка.
     pub nautilus_charge_cooldown: Option<i32>,
     pub nautilus_charge: Option<NautilusCharge>,
+    /// Состояние гаста, обычного и счастливого.
+    pub ghast: Option<Box<ghast::State>>,
+    /// `Mob.homePosition` и `homeRadius`: дальше моб не бродит.
+    pub home: Option<([i32; 3], i32)>,
     /// Активность FIGHT выбрана на предыдущем шаге Brain.
     pub nautilus_fight: bool,
     pub wolf_sound_variant: u8,
@@ -853,8 +858,8 @@ impl Mob {
             tamed: false,
             owner: None,
             wolf_teleport_to: None,
-            // `Ghast` — `FlyingMob`, `Shulker` висит на блоке: не падают.
-            no_gravity: matches!(species, Species::Ghast | Species::Shulker),
+            // `Shulker` висит на блоке.
+            no_gravity: species == Species::Shulker,
             weather_state: WeatherState::Unaffected,
             next_weather_age: -1,
             ticks: 0,
@@ -1030,6 +1035,8 @@ impl Mob {
             nautilus_hunt_cooldown: None,
             nautilus_charge_cooldown: None,
             nautilus_charge: None,
+            ghast: matches!(species, Species::Ghast | Species::HappyGhast).then(Box::default),
+            home: None,
             nautilus_fight: false,
             wolf_sound_variant: WOLF_SOUND_CLASSIC,
             wolf_collar: 14,
@@ -1488,6 +1495,9 @@ impl Mob {
 
     pub(super) fn unscaled_eye_height(&self) -> f64 {
         let eye = self.species.eye_height();
+        if self.species == Species::HappyGhast && self.is_baby() {
+            return 0.46875;
+        }
         if self.species == Species::Phantom {
             return eye * self.phantom_scale();
         }
@@ -1540,7 +1550,7 @@ impl Mob {
 
     /// `Turtle.canFallInLove`: черепаха с яйцом (`has_egg`) больше не идёт в любовь.
     pub fn can_fall_in_love(&self) -> bool {
-        self.species != Species::CamelHusk
+        !matches!(self.species, Species::CamelHusk | Species::HappyGhast)
             && self.age == 0
             && self.love == 0
             && !(self.species == Species::Turtle && self.turtle_has_egg)
@@ -2058,6 +2068,8 @@ impl Mob {
     pub fn volume(&self) -> f32 {
         if self.species.is_cube() {
             0.4 * self.cube_size as f32
+        } else if self.species == Species::HappyGhast && self.is_baby() {
+            1.0
         } else {
             self.species.volume()
         }
@@ -2078,6 +2090,10 @@ impl Mob {
             let land = !self.eye_in_water
                 && matches!(kind, "ambient" | "hurt" | "death" | "dash" | "dash_ready");
             return format!("{prefix}.{kind}{}", if land { "_land" } else { "" });
+        }
+        // `HappyGhast`: у детёныша голос `ghastling`.
+        if self.species == Species::HappyGhast && self.is_baby() {
+            return format!("minecraft:entity.ghastling.{kind}");
         }
         // `Cat`: звуковой вариант (`classic`/`royal`), у котят `baby_cat`.
         // `Cat.getAmbientSound` выбирает purr/purreow/ambient/stray_ambient.

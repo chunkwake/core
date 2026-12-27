@@ -82,6 +82,8 @@ fn species_priorities_match_register_goals() {
                         Goal::CubeAttack { .. } => "cube_attack",
                         Goal::CubeRandomDir { .. } => "cube_direction",
                         Goal::CubeKeepJumping => "cube_jump",
+                        Goal::FloatAround { .. } => "float_around",
+                        Goal::GhastTempt { .. } => "ghast_tempt",
                         Goal::SulfurTempt { .. } => "sulfur_tempt",
                         Goal::SulfurSearch { .. } => "sulfur_search",
                         Goal::BreakDoor(_) => "break_door",
@@ -391,7 +393,11 @@ fn species_priorities_match_register_goals() {
         pri(Species::Blaze),
         [(7, "stroll"), (8, "look"), (8, "around")]
     );
-    assert_eq!(pri(Species::Ghast), [(5, "stroll")]);
+    assert_eq!(pri(Species::Ghast), [(5, "float_around")]);
+    assert_eq!(
+        pri(Species::HappyGhast),
+        [(3, "float"), (4, "ghast_tempt"), (5, "float_around")]
+    );
     assert_eq!(
         pri(Species::Guardian),
         [(1, "stroll"), (8, "look"), (9, "around")]

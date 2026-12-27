@@ -990,6 +990,10 @@ impl PlayPlan {
         if name == "minecraft:brittle_ice" || self.cauldron_drip(pos, state) {
             return;
         }
+        if name == dried_ghast::NAME {
+            self.dried_ghast_tick(pos, state);
+            return;
+        }
         if name == "minecraft:frosted_ice" {
             self.frosted_ice_tick(pos, state);
             return;

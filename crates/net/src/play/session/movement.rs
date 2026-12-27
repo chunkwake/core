@@ -111,8 +111,9 @@ impl PlayPlan {
             }
             self.leave_minecart(uuid);
         }
-        // В вагонетке позицию ведёт тик: чанки догоняют её здесь.
-        if sess.in_cart
+        // В вагонетке и верхом позицию ведёт тик или водитель: чанки догоняют
+        // её здесь.
+        if (sess.in_cart || sess.in_horse.is_some())
             && let Some((at, _, _)) = self.player_at(uuid)
         {
             let now = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);

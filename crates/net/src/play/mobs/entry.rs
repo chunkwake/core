@@ -46,9 +46,10 @@ pub(super) fn structure_entity_chunk(nbt: &Compound) -> Option<(i32, i32)> {
     Some((x >> 4, z >> 4))
 }
 
-/// `Entity.getMaxPassengers`: на верблюдах два места, на прочих мобах одно.
+/// `Entity.getMaxPassengers`: на верблюдах два места, на счастливом гасте
+/// четыре, на прочих мобах одно.
 pub(super) fn mob_seats(mount: Species) -> usize {
-    1 + usize::from(matches!(mount, Species::Camel | Species::CamelHusk))
+    mb::ride_seats(mount)
 }
 
 pub(super) fn saved_jockeys(
@@ -78,11 +79,7 @@ pub(super) fn sort_jockeys(mobs: &FastMap<i32, MobEntry>, ids: &mut [i32]) {
 /// Перенумеровываем и после высадки, чтобы единственный пассажир сидел спереди.
 pub(super) fn reseat(mobs: &mut FastMap<i32, MobEntry>, vehicle: i32) -> Vec<i32> {
     let mount = &mobs[&vehicle];
-    let mut ids: Vec<_> = [mount.rider, mount.rear_rider]
-        .into_iter()
-        .flatten()
-        .map(|r| r.1)
-        .collect();
+    let mut ids: Vec<_> = mount.players().map(|r| r.1).collect();
     let mut riders: Vec<_> = mobs
         .iter()
         .filter_map(|(&id, e)| (e.vehicle == Some(vehicle)).then_some(id))
@@ -152,6 +149,20 @@ pub(super) fn drowned_spawn_roll(
         roll(15) == 0
     } else {
         roll(40) == 0 && y < sea - 5
+    }
+}
+
+/// `home_radius` и `home_pos` любого моба, `still_timeout` гаста.
+pub(super) fn read_home(m: &mut Mob, nbt: &Compound) {
+    if let Some(radius) = nbt.get("home_radius").and_then(Tag::as_i64) {
+        let pos = match nbt.get("home_pos") {
+            Some(Tag::IntArray(p)) => <[i32; 3]>::try_from(&p[..]).ok(),
+            _ => None,
+        };
+        m.set_home(radius as i32, pos);
+    }
+    if let Some(still) = nbt.get("still_timeout").and_then(Tag::as_i64) {
+        m.set_still(still as i32);
     }
 }
 
@@ -493,8 +504,9 @@ pub(in crate::play) struct MobEntry {
     pub(super) vehicle_seat: u8,
     /// Игрок-наездник на этом мобе (`rideTick`); для верблюда это переднее место.
     pub(in crate::play) rider: Option<(Uuid, i32)>,
-    /// `Camel.getMaxPassengers` = 2: задний пассажир. У остальных мобов пусто.
-    pub(in crate::play) rear_rider: Option<(Uuid, i32)>,
+    /// Остальные игроки за передним: один на верблюде, трое на счастливом
+    /// гасте. У прочих мобов пусто.
+    pub(in crate::play) rear_riders: Vec<(Uuid, i32)>,
     pub(super) fall: f64,
     /// Клиентам разослан флаг «агрессивен» (зомби с поднятыми руками).
     pub(super) aggressive: bool,
@@ -547,6 +559,9 @@ pub(super) struct MobMeta {
     pub(super) carried_block: Option<i32>,
     /// `Ghast.DATA_IS_CHARGING`.
     pub(super) ghast_charging: bool,
+    /// `HappyGhast.IS_LEASH_HOLDER` и `STAYS_STILL`.
+    pub(super) ghast_holds: bool,
+    pub(super) ghast_still: bool,
     /// `Phantom.DATA_SIZE` (`ID_SIZE`, индекс 16).
     pub(super) phantom_size: i32,
     /// `Shulker.DATA_ATTACH_FACE_ID`/`DATA_PEEK_ID`/`DATA_COLOR_ID`.
@@ -689,6 +704,8 @@ impl Default for MobMeta {
             tame_flags: 0,
             carried_block: None,
             ghast_charging: false,
+            ghast_holds: false,
+            ghast_still: false,
             phantom_size: 0,
             shulker_attach: 0,
             shulker_peek: 0,
@@ -797,6 +814,8 @@ impl MobMeta {
             tame_flags: u8::from(m.sitting) | (u8::from(m.tamed) << 2),
             carried_block: m.carried_block,
             ghast_charging: m.ghast_charging,
+            ghast_holds: m.is_quad_leash_holder(),
+            ghast_still: m.stays_still(),
             phantom_size: m.phantom_size,
             shulker_attach: m.shulker_attach,
             shulker_peek: m.shulker_peek,
@@ -1150,6 +1169,15 @@ impl MobMeta {
             Species::Ghast if old.is_none_or(|m| m.ghast_charging != self.ghast_charging) => {
                 out.push((16, Meta::Bool(self.ghast_charging)));
             }
+            // `HappyGhast`: 18 и 19 после полей `AgeableMob`.
+            Species::HappyGhast => {
+                if changed(|m| m.ghast_holds) {
+                    out.push((18, Meta::Bool(self.ghast_holds)));
+                }
+                if changed(|m| m.ghast_still) {
+                    out.push((19, Meta::Bool(self.ghast_still)));
+                }
+            }
             // `Phantom.ID_SIZE`: 16 после полей `Mob`, INT.
             Species::Phantom if old.is_none_or(|m| m.phantom_size != self.phantom_size) => {
                 out.push((16, Meta::Int(self.phantom_size)));
@@ -1379,11 +1407,38 @@ impl MobEntry {
         self.mob.passenger = vehicle.is_some();
     }
 
+    /// Игроки верхом, от переднего к заднему.
+    pub(in crate::play) fn players(&self) -> impl Iterator<Item = (Uuid, i32)> + '_ {
+        self.rider.iter().chain(&self.rear_riders).copied()
+    }
+
+    pub(super) fn seat_player(&mut self, rider: (Uuid, i32)) {
+        if self.rider.is_none() {
+            self.rider = Some(rider);
+        } else {
+            self.rear_riders.push(rider);
+        }
+    }
+
+    /// Слез игрок: задние пересаживаются вперёд. `false` — он тут не сидел.
+    pub(super) fn unseat_player(&mut self, uuid: Uuid) -> bool {
+        if self.rider.is_some_and(|r| r.0 == uuid) {
+            self.rider = (!self.rear_riders.is_empty()).then(|| self.rear_riders.remove(0));
+            return true;
+        }
+        let before = self.rear_riders.len();
+        self.rear_riders.retain(|r| r.0 != uuid);
+        self.rear_riders.len() != before
+    }
+
     pub(super) fn player_seat(&self, mobs: &FastMap<i32, MobEntry>, id: i32) -> Option<usize> {
         let species = self.mob.species;
-        let seat = mb::ride_seat(species, self.rider.is_some(), self.rear_rider.is_some())?;
-        if species.is_nautilus() || species == Species::CamelHusk {
-            let capacity = if species == Species::CamelHusk { 2 } else { 1 };
+        let seat = self.players().count();
+        let capacity = mob_seats(species);
+        if seat >= capacity {
+            return None;
+        }
+        if species.is_nautilus() || matches!(species, Species::CamelHusk | Species::HappyGhast) {
             let occupied = mobs
                 .values()
                 .filter(|r| r.vehicle == Some(id) && r.mob.alive())
@@ -1480,7 +1535,7 @@ impl MobEntry {
             vehicle: None,
             vehicle_seat: 0,
             rider: None,
-            rear_rider: None,
+            rear_riders: Vec::new(),
             fall: 0.0,
             aggressive: false,
             effect_meta: (Vec::new(), false),

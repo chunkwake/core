@@ -711,6 +711,19 @@ impl PlayPlan {
                 crate::hoppers::take_one(&mut me.slots, i);
                 Some(true)
             }
+            // Сбруя (`EquipmentDispenseItemBehavior`) — на моба перед раздатчиком.
+            n if n == "minecraft:saddle"
+                || n == "minecraft:wolf_armor"
+                || n.ends_with("_harness")
+                || n.ends_with("_horse_armor")
+                || n.ends_with("_nautilus_armor")
+                || n.ends_with("_carpet") =>
+            {
+                if self.dispense_gear(me.parts[0], front, st)? {
+                    crate::hoppers::take_one(&mut me.slots, i);
+                }
+                Some(true)
+            }
             _ => None,
         }
     }

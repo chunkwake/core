@@ -119,6 +119,9 @@ pub(super) fn break_door_can_use(g: &mut BreakDoor, m: &Mob, c: &Ctx) -> bool {
 
 /// `getWalkTargetValue`.
 pub(super) fn walk_value(m: &Mob, c: &Ctx, p: [i32; 3]) -> f64 {
+    if m.species == Species::HappyGhast {
+        return crate::ghast::walk_value(c.w, p);
+    }
     let info = c.info(p);
     if m.species == Species::Turtle && !m.turtle_has_egg && info.water {
         return 10.0;
@@ -286,13 +289,13 @@ pub(super) fn stable(c: &Ctx, p: [i32; 3]) -> bool {
 }
 
 /// `GoalUtils.hasMalus`.
-pub(super) fn has_malus(m: &Mob, c: &Ctx, p: [i32; 3]) -> bool {
+pub(crate) fn has_malus(m: &Mob, c: &Ctx, p: [i32; 3]) -> bool {
     let walk = crate::walker(m, c.w, c.s.difficulty, false);
     walk.malus(path::type_static(c.w, &walk, p)) != 0.0
 }
 
 /// `RandomPos.generateRandomPos`: 10 попыток, лучшая по `getWalkTargetValue`.
-pub(super) fn generate(
+pub(crate) fn generate(
     m: &Mob,
     c: &mut Ctx,
     mut next: impl FnMut(&Mob, &mut Ctx) -> Option<[i32; 3]>,
@@ -349,7 +352,7 @@ pub(super) fn pos_away(m: &Mob, c: &mut Ctx, h: i32, v: i32, from: [f64; 3]) -> 
 
 /// `DefaultRandomPos.getPosTowards`: 10 точек в ±h/v в секторе ±max_xz
 /// радиан от направления к точке; лучшая по `getWalkTargetValue`.
-pub(super) fn pos_towards(
+pub(crate) fn pos_towards(
     m: &Mob,
     c: &mut Ctx,
     h: i32,

@@ -6,7 +6,7 @@
 
 ## Кратко
 
-- В `Species::ALL` **89 видов**; для каждого есть запись атрибутов в `BUILTIN`.
+- В `Species::ALL` **90 видов**; для каждого есть запись атрибутов в `BUILTIN`.
 - Базовые животные (корова, свинья, овца, курица) и боссы (дракон, визер) —
   готовы.
 - Враждебные семейства — **частично**: базовое поведение играется,
@@ -38,6 +38,7 @@
 | Наутилусы | `Nautilus`, `ZombieNautilus` | частично |
 | Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Illusioner`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `CamelHusk`, `Parched`, `Frostbite` | частично |
 | Мирные, нейтральные и водные | `Wolf`, `Cod`, `IronGolem`, `SnowGolem`, `CopperGolem`, `Parrot`, `Cat`, `Bat`, `Salmon`, `GlowSquid`, `Bee`, `Squid`, `Dolphin`, `TropicalFish`, `Pufferfish`, `Axolotl`, `Donkey`, `Mooshroom`, `Rabbit`, `PolarBear`, `Armadillo`, `Ocelot`, `Fox`, `Goat`, `Panda`, `Frog`, `Sniffer`, `Strider`, `Turtle`, `Allay`, `Tadpole`, `Camel`, `Horse`, `Mule`, `SkeletonHorse`, `Llama`, `TraderLlama` | готово |
+| Летающие верховые | `HappyGhast` | готово |
 | Неживое | `EndCrystal` | сущность, не моб |
 | Отдельно | `Villager`, `WanderingTrader` | частично, вне `Species::ALL` |
 
@@ -68,6 +69,28 @@
 - **EnderDragon:** полёт по кругу, фазы, дыхание, кристаллы, лечение, смерть,
   возрождение, босс-бар, лут и события.
 - **Wither:** ритуал, неуязвимость и взрыв при появлении, полёт, черепа, босс-бар, ломает блоки после удара, роза визера.
+
+### Счастливый гаст
+
+`HappyGhast` (20 HP, 4×4) летает без тяжести: `GhastMoveControl` толкает его к
+точке, только если всё тело проходит по прямой, и сторонится жидкостей и
+`#happy_ghast_avoids`. Дом — 64 блока, в упряжи 32; седок или поводок его
+снимают. Сесть можно только на взрослого в упряжи, мест четыре, правит первый.
+Если над спиной стоит игрок, гаст на 10 тиков замирает, выравнивается по
+сторонам света и служит опорой; пока он замер, управление не действует.
+
+Гастёнок (0.95 блока) живёт мозгом `HappyGhastAi`: паника, приманка снежком,
+следование за игроком и взрослым зверем, прогулки. Он не тонет и ест снежки;
+взрослые не размножаются. `dried_ghast` в воде размокает за три стадии по 5000
+тиков и на четвёртой оживает; на суше высыхает обратно.
+
+### Поводки
+
+Натянутый поводок тянет пружиной ванили (`checkElasticInteractions`) и крутит
+привязанного. Предел 12 блоков, свободная длина 6; у счастливого гаста 16 и 10.
+Лошади, верблюды, нюхач и лодки висят на гасте на четырёх креплениях. Shift+ПКМ
+перевешивает мобов с руки на другого моба или лодку, ножницы (и раздатчик с
+ними) срезают все поводки, а затем снимают сбрую.
 
 ### Наутилусы и утопленники
 
@@ -264,7 +287,7 @@
 - Утопленник ходит и дерётся как зомби: нет броска трезубца, похода к воде и
   на берег и всплытия (`DrownedTridentAttackGoal`, `DrownedGoToWaterGoal`,
   `DrownedGoToBeachGoal`, `DrownedSwimUpGoal`).
-- Полной поведенческой parity для всех 89 видов нет; статус вида смотрите в
+- Полной поведенческой parity для всех 90 видов нет; статус вида смотрите в
   [фич-матрице](feature-matrix.md).
 
 ## Проверки

@@ -683,12 +683,29 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `HappyGhast.registerGoals`; детёнышем правит `ghast::ghastling_step`.
+        Species::HappyGhast => {
+            return (
+                Selector::new(vec![
+                    (3, Goal::Float),
+                    (
+                        4,
+                        Goal::GhastTempt {
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (5, Goal::FloatAround { blocks: 16 }),
+                ]),
+                Selector::default(),
+            );
+        }
         // `Ghast.registerGoals`: RandomFloatAroundGoal(5); GhastLookGoal(7) и
         // GhastShootFireballGoal(7) ведёт `ghast_face_movement_direction` и
         // зарядка шара в `tick`.
         Species::Ghast => {
             return (
-                Selector::new(vec![stroll_at(5, 1.0)]),
+                Selector::new(vec![(5, Goal::FloatAround { blocks: 0 })]),
                 Selector::new(vec![nearest(1, false)]),
             );
         }

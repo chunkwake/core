@@ -1717,10 +1717,7 @@ impl PlayPlan {
                     .lock()
                     .unwrap()
                     .iter()
-                    .find(|(_, e)| {
-                        e.rider.is_some_and(|r| r.0 == uuid)
-                            || e.rear_rider.is_some_and(|r| r.0 == uuid)
-                    })
+                    .find(|(_, e)| e.players().any(|r| r.0 == uuid))
                     .map(|(&id, _)| id)
             });
         let Some(vehicle) = vehicle else {
@@ -1732,12 +1729,18 @@ impl PlayPlan {
 
     /// `PlayerLeashEntityEvent`.
     pub(super) fn leash_allowed(&self, player: Uuid, target: i32) -> bool {
+        self.leash_allowed_to(player, target, None)
+    }
+
+    /// `holder` — новый держатель, если это не сам игрок.
+    pub(super) fn leash_allowed_to(&self, player: Uuid, target: i32, holder: Option<i32>) -> bool {
         if !self.wants(Event::PlayerLeashEntity) {
             return true;
         }
         let token = self.event_entity(target);
         !self.entity_cancelled(Event::PlayerLeashEntity, || {
-            format!("{token} P:{player} {player} HAND")
+            let holder = holder.map_or_else(|| format!("P:{player}"), |id| self.event_entity(id));
+            format!("{token} {holder} {player} HAND")
         })
     }
 

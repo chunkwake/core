@@ -177,7 +177,11 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::OcelotAttack { target, .. } => {
             *target = m.target;
         }
-        Goal::SulfurTempt { .. } => {}
+        Goal::SulfurTempt { .. } | Goal::GhastTempt { .. } => {}
+        Goal::FloatAround { blocks } => {
+            let to = crate::ghast::float_target(m, c, *blocks);
+            m.move_ctl.set_wanted(to, 1.0);
+        }
         Goal::SulfurSearch { target } => *target = None,
         Goal::FrogTongue {
             target,

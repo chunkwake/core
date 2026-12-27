@@ -165,6 +165,7 @@ impl PlayPlan {
             m.age = age as i32;
         }
         read_nautilus(m, nbt);
+        read_home(m, nbt);
         if let Some(love) = nbt.get("InLove").and_then(Tag::as_i64) {
             m.love = love as i32;
         }

@@ -22,6 +22,7 @@ impl PlayPlan {
             entity_id,
             pos,
             known_from: pos,
+            known_motion: [0.0; 3],
             yaw: 0.0,
             pitch: 0.0,
             base: play::quantize(pos),

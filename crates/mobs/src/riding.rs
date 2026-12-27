@@ -39,6 +39,7 @@ pub fn seat(m: &Mob) -> (f64, f64) {
             Frog => (0.375, -0.25),
             Ghast => (4.0625, 0.0),
             Guardian => (0.975, 0.0),
+            HappyGhast => (4.0, 1.7),
             Hoglin | Zoglin => (1.49375, 0.0),
             Horse => (1.44375, 0.0),
             Husk => (2.075, 0.0),
@@ -68,6 +69,24 @@ pub fn seat(m: &Mob) -> (f64, f64) {
     (f64::from(y), f64::from(z))
 }
 
+/// Точка посадки `place` в мире: у счастливого гаста седоки сидят по кругу —
+/// спереди, справа, сзади и слева.
+pub fn seat_pos(m: &Mob, place: usize) -> [f64; 3] {
+    let (up, ahead) = seat(m);
+    let (x, z) = match (m.species, place) {
+        (Species::HappyGhast, 1) => (-ahead, 0.0),
+        (Species::HappyGhast, 2) => (0.0, -ahead),
+        (Species::HappyGhast, 3) => (ahead, 0.0),
+        _ => (0.0, ahead),
+    };
+    let (sin, cos) = f64::from(m.yaw).to_radians().sin_cos();
+    [
+        m.pos[0] + x * cos - z * sin,
+        m.pos[1] + up,
+        m.pos[2] + x * sin + z * cos,
+    ]
+}
+
 /// `Entity.getVehicleAttachmentPoint`: насколько наездник ниже точки
 /// посадки. `mount` — ширина скакуна.
 pub fn sink(m: &Mob, mount: Option<f64>) -> f64 {
@@ -85,7 +104,7 @@ pub fn sink(m: &Mob, mount: Option<f64>) -> f64 {
             | Stray | Zombie | ZombieVillager | ZombifiedPiglin => 0.7,
             WitherSkeleton => 0.875,
             Evoker | Illusioner | Pillager | Vindicator => 0.6,
-            Ghast => -0.5,
+            Ghast | HappyGhast => -0.5,
             Phantom => return f64::from(0.125f32) * m.size().1 / 0.5,
             // `Spider`: на скакуне не шире себя.
             Spider | CaveSpider if mount.is_some_and(|w| w <= m.size().0) => 0.3125,

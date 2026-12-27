@@ -287,7 +287,7 @@ impl PlayPlan {
                 crate::sounds::HOSTILE,
                 from,
                 10.0,
-                mob_pitch(false),
+                mob_pitch("minecraft:entity.warden.attack_impact", false),
             );
         }
         let difficulty = self.difficulty().id();

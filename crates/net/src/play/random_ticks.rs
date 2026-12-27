@@ -160,6 +160,10 @@ impl PlayPlan {
             self.portal_piglin(p);
             return;
         }
+        if self.state_name(sampled_state) == dried_ghast::NAME {
+            self.soak_dried_ghast(p, sampled_state);
+            return;
+        }
         if self.state_name(sampled_state) == "minecraft:turtle_egg" {
             self.tick_turtle_egg(p, sampled_state);
             return;

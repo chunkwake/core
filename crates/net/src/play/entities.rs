@@ -1940,8 +1940,8 @@ impl PlayPlan {
                     .filter(|(_, e)| e.vehicle == Some(id))
                     .map(|(rider, _)| *rider)
                     .collect();
-                if let Some((_, rider)) = mobs.get(&id).and_then(|e| e.rider) {
-                    riders.push(rider);
+                if let Some(e) = mobs.get(&id) {
+                    riders.extend(e.players().map(|r| r.1));
                 }
                 drop(mobs);
                 let vehicle = saddle.or_else(|| self.vehicle_of(me).and_then(entity));

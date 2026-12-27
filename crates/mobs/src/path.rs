@@ -155,6 +155,8 @@ impl Cell {
     pub const DOOR: u8 = 16;
     /// Тег `fences` (`MoveControl`).
     pub const FENCE: u8 = 32;
+    /// Тег `happy_ghast_avoids` (`Ghast.GhastMoveControl`).
+    pub const GHAST_AVOIDS: u8 = 64;
 
     /// Воздух.
     pub const AIR_CELL: Cell = Cell {
@@ -260,6 +262,9 @@ pub fn load_cells(
         }
         if tag("minecraft:fences", name) {
             flags |= Cell::FENCE;
+        }
+        if tag("minecraft:happy_ghast_avoids", name) {
+            flags |= Cell::GHAST_AVOIDS;
         }
         out.push(Cell { kind, flags });
     }
@@ -2321,7 +2326,11 @@ fn phantom_move_control(m: &mut Mob) {
 /// `FlyingMoveControl.tick`: `noGravity`, поворот, скорость полёта,
 /// вертикальный ход `yya` по знаку `dy` и тангаж.
 fn fly_move_control(m: &mut Mob) {
-    let base = m.speed();
+    let base = if m.species == super::Species::HappyGhast && !m.on_ground {
+        m.flying_speed()
+    } else {
+        m.speed()
+    };
     if m.move_ctl.op != MoveOp::MoveTo {
         m.yya = 0.0;
         m.zza = 0.0;
@@ -2344,7 +2353,12 @@ fn fly_move_control(m: &mut Mob) {
     let horizontal = (dx * dx + dz * dz).sqrt();
     if dy.abs() > 9.999_999_747_378_752E-6 || horizontal.abs() > 9.999_999_747_378_752E-6 {
         let pitch = -(atan2(dy, horizontal.max(1.0e-6)) * 57.2957763671875) as f32;
-        m.pitch = rotlerp(m.pitch, pitch, 90.0);
+        let turn = if m.species == super::Species::HappyGhast {
+            180.0
+        } else {
+            90.0
+        };
+        m.pitch = rotlerp(m.pitch, pitch, turn);
         m.yya = if dy > 0.0 { speed } else { -speed };
     }
 }
@@ -2357,7 +2371,10 @@ pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
     }
     if matches!(
         m.species,
-        super::Species::Bat | super::Species::Bee | super::Species::Allay | super::Species::Ghast
+        super::Species::Bat
+            | super::Species::Bee
+            | super::Species::Allay
+            | super::Species::HappyGhast
     ) {
         fly_move_control(m);
         return;

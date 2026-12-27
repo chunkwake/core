@@ -314,6 +314,9 @@ impl PlayPlan {
                 .and_then(|_| pl.with_prop(s, "waterlogged", "true"))
         {
             self.set_block(p, w);
+            if self.state_name(w) == dried_ghast::NAME {
+                self.dried_ghast_placed(p, w);
+            }
             return;
         }
         let n = self.state_name(s);

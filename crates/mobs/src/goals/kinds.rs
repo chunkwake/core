@@ -616,6 +616,14 @@ pub enum Goal {
     /// `Phantom.PhantomAttackPlayerTargetGoal`: поиск ближайшего по высоте
     /// бессонного игрока в области `inflate(16, 64, 16)`.
     PhantomTarget { next_scan: i32, found: Option<u128> },
+    /// `Ghast.RandomFloatAroundGoal`: лететь в случайную точку, от которой
+    /// до какого-нибудь блока меньше `blocks` (0 — неважно).
+    FloatAround { blocks: i32 },
+    /// `TemptGoal.ForNonPathfinders` счастливого гаста.
+    GhastTempt {
+        calm_down: i32,
+        player: Option<Temper>,
+    },
 }
 
 #[chunkwake_units::own_unit]
@@ -623,7 +631,8 @@ impl Goal {
     pub fn flags(&self) -> u8 {
         match self {
             Goal::Float => JUMP,
-            Goal::Spellcast => MOVE | LOOK,
+            Goal::FloatAround { .. } => MOVE,
+            Goal::Spellcast | Goal::GhastTempt { .. } => MOVE | LOOK,
             Goal::Panic { .. } | Goal::Stroll { .. } | Goal::SilverfishMerge { .. } => MOVE,
             Goal::Breed { .. } | Goal::Tempt { .. } | Goal::Melee(_) => MOVE | LOOK,
             Goal::FollowParent { .. } => 0,

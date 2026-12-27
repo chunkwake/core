@@ -120,7 +120,7 @@ fn camel_husk_player_seat_respects_two_passengers() {
     mount.rider = None;
     assert_eq!(mount.player_seat(&one_mob, 7), Some(0));
     mount.rider = Some((Uuid::from_u128(1), 10));
-    mount.rear_rider = Some((Uuid::from_u128(2), 11));
+    mount.rear_riders = vec![(Uuid::from_u128(2), 11)];
     assert_eq!(mount.player_seat(&one_mob, 7), None);
 }
 

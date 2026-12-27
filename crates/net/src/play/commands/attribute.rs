@@ -824,6 +824,9 @@ fn bounds_of(plan: &PlayPlan, target: &Target, name: &str) -> Option<Bounds> {
         "minecraft:knockback_resistance" => species.info().knockback_resistance,
         "minecraft:step_height" => species.info().step_height,
         "minecraft:attack_damage" => f64::from(species.attack_damage()),
+        "minecraft:flying_speed" => species.flying_speed(),
+        "minecraft:tempt_range" if species == Species::HappyGhast => 16.0,
+        "minecraft:camera_distance" if species == Species::HappyGhast => 8.0,
         _ => bounds.base,
     });
     Some(bounds)
@@ -849,6 +852,7 @@ fn entity_has(profile: &Profile, name: &str) -> bool {
                         Species::Allay
                             | Species::Bee
                             | Species::Ghast
+                            | Species::HappyGhast
                             | Species::Parrot
                             | Species::Wither
                     ))

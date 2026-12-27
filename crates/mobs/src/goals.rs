@@ -40,6 +40,7 @@ pub use roster::*;
 pub use selector::*;
 use start::*;
 use stop::*;
+pub(crate) use targets::should_panic;
 use targets::*;
 use tick::*;
 pub use weapons::*;

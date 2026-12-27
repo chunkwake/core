@@ -3107,12 +3107,10 @@ fn ghast_is_a_flying_nether_monster() {
     assert_eq!(m.species.eye_height(), 2.5);
     assert_eq!(m.species.category(), Category::Monster);
     assert_eq!(m.follow_range(), 100.0);
-    assert!(m.no_gravity);
     assert!(m.species.info().fire_immune);
 
-    // `Ghast` — `FlyingMob`: MoveControl должен набирать и вертикальную
-    // скорость, а не только горизонтальную.
-    let shape = |_: [i32; 3]| FULL;
+    // `GhastMoveControl` толкает прямо к точке, в том числе вверх.
+    let shape = |_: [i32; 3]| -> &'static [[f64; 6]] { &[] };
     let water = |_: [i32; 3]| false;
     let w = World {
         shape: &shape,
@@ -3124,8 +3122,12 @@ fn ghast_is_a_flying_nether_monster() {
     };
     let mut ghast = Mob::new(Species::Ghast, [0.5, 64.0, 0.5], 1);
     ghast.move_ctl.set_wanted([0.5, 70.0, 0.5], 1.0);
-    path::move_control(&mut ghast, &w, false);
-    assert!(ghast.yya > 0.0);
+    ghast::move_control(&mut ghast, &w, &mut || 0.5);
+    assert!((ghast.vel[1] - 0.1).abs() < 1e-9);
+    assert_eq!([ghast.vel[0], ghast.vel[2]], [0.0; 2]);
+    // Без тяжести: скорость гаснет только сопротивлением 0.91.
+    travel(&mut ghast, 0.0, &w);
+    assert!((ghast.vel[1] - 0.091).abs() < 1e-6, "{:?}", ghast.vel);
 
     // `GhastLookGoal`: на цель в 64 блоках, иначе по вектору движения.
     let prey = [Prey {
@@ -3165,6 +3167,204 @@ fn ghast_is_a_flying_nether_monster() {
     ghast.vel = [0.0, 0.0, 1.0];
     ghast_face_movement_direction(&mut ghast, &s);
     assert!(ghast.yaw.abs() < 0.01);
+}
+
+/// Счастливый гаст: размеры, детёныш, еда и упряжь.
+#[test]
+fn happy_ghast_basics() {
+    let mut m = Mob::new(Species::HappyGhast, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.size(), (4.0, 4.0));
+    assert_eq!(m.max_health(), 20.0);
+    assert_eq!(m.species.category(), Category::Creature);
+    assert_eq!(m.species.follow_range(), 16.0);
+    assert!(!m.can_fall_in_love() && m.species.never_falls());
+    assert!(m.species.is_food("minecraft:snowball"));
+    assert!(mount_armor_acceptable(
+        Species::HappyGhast,
+        "minecraft:blue_harness"
+    ));
+    assert!(!mount_armor_acceptable(
+        Species::HappyGhast,
+        "minecraft:iron_horse_armor"
+    ));
+    assert_eq!(m.leash_reach(), (16.0, 10.0));
+    // Без упряжи или в покое игрок гастом не правит.
+    m.ridden = true;
+    assert!(!m.steered());
+    m.body_armor = Some(Stack::new(1, 1));
+    assert!(m.steered());
+    m.set_still(3);
+    assert!(!m.steered());
+    m.age = BABY_AGE;
+    assert!((m.size().0 - 0.95).abs() < 1e-6, "{:?}", m.size());
+}
+
+/// `HappyGhast.setServerStillTimeout`: покой держится, пока над спиной игрок.
+#[test]
+fn happy_ghast_waits_for_players_on_its_back() {
+    let mut m = Mob::new(Species::HappyGhast, [0.5, 64.0, 0.5], 1);
+    m.tick_count = 100;
+    assert!(ghast::stands_above(&m, [0.5, 68.0, 0.5]));
+    assert!(!ghast::stands_above(&m, [0.5, 67.9, 0.5]));
+    assert!(!ghast::stands_above(&m, [4.0, 68.0, 0.5]));
+    assert!(!ghast::stands_above(&m, [0.5, 70.0, 0.5]));
+    assert!(ghast::happy_tick(&mut m, true));
+    assert!(m.stays_still());
+    assert!(!ghast::happy_tick(&mut m, true));
+    for _ in 0..ghast::STILL_TICKS {
+        assert!(m.stays_still());
+        ghast::happy_tick(&mut m, false);
+    }
+    assert!(!m.stays_still());
+    // Первый седок опускает очки, последний поднимает, и гаст замирает.
+    let down = ghast::passengers_changed(&mut m, 1, false);
+    assert!(down.is_some_and(|s| s.ends_with("goggles_down")));
+    assert_eq!(m.ambient_interval(), 480);
+    assert_eq!(ghast::passengers_changed(&mut m, 2, false), None);
+    assert_eq!(ghast::passengers_changed(&mut m, 1, false), None);
+    m.home = Some(([0; 3], 64));
+    let up = ghast::passengers_changed(&mut m, 0, false);
+    assert!(up.is_some_and(|s| s.ends_with("goggles_up")));
+    assert!(m.stays_still() && m.home.is_none());
+}
+
+/// `GhastMoveControl.canReach`: стена на пути отменяет полёт, а замерший
+/// гаст стоит и смотрит по сторонам света.
+#[test]
+fn happy_ghast_flies_only_through_free_space() {
+    let wall = |p: [i32; 3]| p[0] == 6;
+    let (shape, water) = flat_world(&wall);
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: None,
+        surface: None,
+        min_y: -64,
+    };
+    let fly = |to: [f64; 3]| {
+        let mut m = Mob::new(Species::HappyGhast, [0.5, 64.0, 0.5], 1);
+        m.move_ctl.set_wanted(to, 1.0);
+        ghast::move_control(&mut m, &w, &mut || 0.5);
+        m
+    };
+    assert!(fly([-9.5, 64.0, 0.5]).vel[0] < 0.0);
+    let stuck = fly([12.5, 64.0, 0.5]);
+    assert_eq!(stuck.vel, [0.0; 3]);
+    assert_eq!(stuck.move_ctl.op, path::MoveOp::Wait);
+    // Осторожный гаст не садится и вплотную к стене.
+    assert_eq!(fly([3.4, 64.0, 0.5]).vel, [0.0; 3]);
+
+    let mut m = fly([-9.5, 64.0, 0.5]);
+    m.set_still(5);
+    m.yaw = 130.0;
+    ghast::move_control(&mut m, &w, &mut || 0.5);
+    ghast::happy_look(&mut m);
+    assert_eq!((m.vel, m.yaw), ([0.0; 3], 90.0));
+}
+
+/// Дом: 64 блока без упряжи, 32 с ней; далеко улетевший заводит новый.
+#[test]
+fn happy_ghast_keeps_near_home() {
+    let (shape, water) = flat_world(&|_| false);
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: None,
+        surface: None,
+        min_y: -64,
+    };
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        items: &[],
+        trusted_hurts: &[],
+        sight: &sight,
+        difficulty: 1,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+    };
+    let mut m = Mob::new(Species::HappyGhast, [0.5, 64.0, 0.5], 1);
+    ghast::happy_step(&mut m, &w, &mut s);
+    assert_eq!(m.home, Some(([0, 64, 0], 64)));
+    assert!(m.within_home([60.0, 64.0, 0.0]) && !m.within_home([70.0, 64.0, 0.0]));
+    m.pos[0] = 50.5;
+    ghast::happy_step(&mut m, &w, &mut s);
+    assert_eq!(m.home, Some(([0, 64, 0], 64)));
+    m.body_armor = Some(Stack::new(1, 1));
+    ghast::happy_step(&mut m, &w, &mut s);
+    assert_eq!(m.home, Some(([50, 64, 0], 32)));
+    m.pos[0] = 200.5;
+    ghast::happy_step(&mut m, &w, &mut s);
+    assert_eq!(m.home, Some(([200, 64, 0], 32)));
+}
+
+/// Детёныш летит за взрослым зверем и живёт без целей взрослого.
+#[test]
+fn ghastling_follows_a_friendly_adult() {
+    let (shape, water) = flat_world(&|p| p[1] < 64);
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: None,
+        surface: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::HappyGhast, [0.5, 65.0, 0.5], 1);
+    m.age = BABY_AGE;
+    let mut rnd = lcg(7);
+    let kin = [Kin {
+        hunted_recently: false,
+        armadillo_scared: false,
+        id: 9,
+        species: Species::Cow,
+        pos: [6.5, 64.0, 0.5],
+        age: 0,
+        in_love: false,
+        panicking: false,
+        tamed: false,
+        leashed: false,
+        caravan_head: None,
+        caravan_tail: false,
+    }];
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut near = f64::MAX;
+    for t in 0..1000 {
+        m.tick_count = t;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &kin,
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        tick(&mut m, &w, &mut s);
+        // Первая прогулка начинается до того, как датчики найдут корову.
+        near = near.min((m.pos[0] - 6.5).hypot(m.pos[2] - 0.5));
+    }
+    assert!(m.goals.goals.iter().all(|g| !g.running));
+    assert!(near < 3.0, "{near} {:?}", m.pos);
 }
 
 /// `Shulker`: 30 HP, 1×1, без гравитации, цель в 16 блоках.
@@ -5254,11 +5454,10 @@ fn skeleton_trap_triggers_near_a_player_and_becomes_persistent() {
 #[test]
 fn camel_has_two_ride_seats() {
     use crate::Species;
-    assert_eq!(ride_seat(Species::Camel, false, false), Some(0));
-    assert_eq!(ride_seat(Species::Camel, true, false), Some(1));
-    assert_eq!(ride_seat(Species::Camel, true, true), None);
+    assert_eq!(ride_seats(Species::Camel), 2);
+    assert_eq!(ride_seats(Species::HappyGhast), 4);
     // Второго места у остальных верховых мобов нет.
-    assert_eq!(ride_seat(Species::Horse, true, false), None);
+    assert_eq!(ride_seats(Species::Horse), 1);
 }
 
 #[test]
@@ -5282,9 +5481,7 @@ fn camel_husk_species_rules() {
     assert!(horse_can_be_ridden(s, false, true, false));
     assert!(!horse_can_be_ridden(s, true, true, true));
     assert!(horse_can_mount(s, false, false, false));
-    assert_eq!(ride_seat(s, false, false), Some(0));
-    assert_eq!(ride_seat(s, true, false), Some(1));
-    assert_eq!(ride_seat(s, true, true), None);
+    assert_eq!(ride_seats(s), 2);
     let mut m = Mob::new(s, [0.5, 64.0, 0.5], 1);
     m.age = BABY_AGE;
     assert!(!m.is_baby());

@@ -6,6 +6,8 @@ use super::*;
 pub const TEMPER_FOOD: u8 = 0;
 
 pub const TEMPER_SWALLOW: u8 = 1;
+/// Упряжь в руке (`#happy_ghast_tempt_items` без еды).
+pub const TEMPER_HARNESS: u8 = 2;
 
 /// Игрок с едой в руке: позиция и поворот (для `TemptGoal.canScare`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,6 +83,7 @@ pub fn mount_supports_body_armor(species: Species) -> bool {
             | Species::TraderLlama
             | Species::Nautilus
             | Species::ZombieNautilus
+            | Species::HappyGhast
     )
 }
 
@@ -90,6 +93,7 @@ pub fn mount_armor_acceptable(species: Species, item: &str) -> bool {
         Species::Nautilus | Species::ZombieNautilus => item.ends_with("_nautilus_armor"),
         Species::Horse | Species::ZombieHorse => item.ends_with("_horse_armor"),
         Species::Llama | Species::TraderLlama => item.ends_with("_carpet"),
+        Species::HappyGhast => item.ends_with("_harness"),
         _ => false,
     }
 }
@@ -129,15 +133,13 @@ pub fn horse_can_mount(species: Species, tamed: bool, saddle: bool, baby: bool) 
         || horse_can_be_ridden(species, tamed, saddle, baby)
 }
 
-/// `Camel.getMaxPassengers`: у верблюда два места, у остальных верховых мобов
-/// одно. Возвращает свободное место: 0 — переднее (управляющее), 1 — заднее.
-pub fn ride_seat(species: Species, front: bool, rear: bool) -> Option<usize> {
-    if !front {
-        Some(0)
-    } else if species.is_camel() && !rear {
-        Some(1)
+/// `Camel.getMaxPassengers`: у верблюда два места, у счастливого гаста
+/// четыре, у остальных верховых мобов одно.
+pub fn ride_seats(species: Species) -> usize {
+    if species == Species::HappyGhast {
+        ghast::SEATS
     } else {
-        None
+        1 + usize::from(species.is_camel())
     }
 }
 

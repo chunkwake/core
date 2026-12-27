@@ -466,7 +466,7 @@ impl PlayPlan {
                 crate::sounds::NEUTRAL,
                 pos,
                 1.0,
-                mob_pitch(false),
+                mob_pitch("minecraft:entity.chicken.egg", false),
             );
             self.emit_vibration_from(pos, "minecraft:entity_place", Uuid::from_u128(source));
         }

@@ -236,6 +236,7 @@ impl PlayPlan {
             entity_id: self.next_entity_id.fetch_add(1, Ordering::Relaxed),
             pos,
             known_from: pos,
+            known_motion: [0.0; 3],
             yaw,
             pitch,
             base: play::quantize(pos),

@@ -3,8 +3,8 @@
 //! Привязь живёт в [`crate::leash::Leash`] у моба или лодки: к игроку
 //! (`LeadItem` по сущности), к узлу на заборе (`use_item_on` по забору или
 //! по узлу). Каждый тик держатель ищется по UUID/блоку; дальше 12 блоков
-//! поводок рвётся и падает предметом, ближе 6 минус ширины — тянет к
-//! держателю (`AXIS_SPECIFIC_ELASTICITY`).
+//! поводок рвётся и падает предметом, а натянутый дальше 6 тянет пружиной
+//! ([`leash::spring`]). У счастливого гаста пределы 16 и 10.
 
 use super::*;
 use crate::leash::{self, Leash, LeashHolder};
@@ -385,7 +385,7 @@ impl PlayPlan {
             .is_some_and(|l| l.sneaking)
     }
 
-    fn drop_lead(&self, pos: [f64; 3]) {
+    pub(super) fn drop_lead(&self, pos: [f64; 3]) {
         if !self.vars.flag("entity_drops") {
             return;
         }
@@ -397,6 +397,51 @@ impl PlayPlan {
                 items::BLOCK_DELAY,
             );
         }
+    }
+
+    /// Предел и свободная длина поводка сущности.
+    pub(super) fn leash_reach(&self, id: i32) -> (f64, f64) {
+        let mobs = self.sim().mobs.lock().unwrap();
+        mobs.get(&id)
+            .map_or((leash::TOO_FAR, leash::ELASTIC), |e| e.mob.leash_reach())
+    }
+
+    /// `Leashable.leashableInArea`: кто привязан к `holder` в кубе 32 блока
+    /// вокруг `center`, и как далеко он от него.
+    pub(super) fn leashed_near(&self, holder: LeashHolder, center: [f64; 3]) -> Vec<(i32, f64)> {
+        let mut out = Vec::new();
+        let mut check = |id: i32, at: [f64; 3], width: f64, height: f64| {
+            let c = leash::center(at, height);
+            let near = |i: usize, size: f64| (c[i] - center[i]).abs() < 16.0 + size / 2.0;
+            if near(0, width) && near(1, height) && near(2, width) {
+                out.push((id, dist(c, center)));
+            }
+        };
+        for (&id, e) in self.sim().mobs.lock().unwrap().iter() {
+            if e.mob.leash.is_some_and(|l| l.holder == holder) {
+                let (w, h) = e.mob.size();
+                check(id, e.mob.pos, w, h);
+            }
+        }
+        for (&id, b) in self.sim().boats.lock().unwrap().iter() {
+            if b.leash.is_some_and(|l| l.holder == holder) {
+                check(id, b.pos, boats::WIDTH, boats::HEIGHT);
+            }
+        }
+        out
+    }
+
+    /// Перевесить (`Some`) или снять (`None`) поводок; место сущности.
+    pub(super) fn set_leash(&self, id: i32, holder: Option<LeashHolder>) -> Option<[f64; 3]> {
+        let leash = holder.map(Leash::to);
+        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            e.mob.leash = leash;
+            return Some(e.mob.pos);
+        }
+        let mut boats = self.sim().boats.lock().unwrap();
+        let b = boats.get_mut(&id)?;
+        b.leash = leash;
+        Some(b.pos)
     }
 
     /// Сущности, привязанные к узлу.
@@ -548,32 +593,37 @@ impl PlayPlan {
         // Держатели-сущности: игроки, мобы, лодки. Нужны только привязям к
         // сущности; раньше словарь всех мобов строился каждый тик, даже когда
         // на поводке не было никого. Порядок вставки тот же: игроки, мобы, лодки.
-        let mut holders: FastMap<Uuid, ([f64; 3], f64)> = FastMap::default();
+        let mut holders: FastMap<Uuid, leash::End> = FastMap::default();
         if leases
             .iter()
             .any(|(_, _, l)| matches!(l.holder, LeashHolder::Entity(_)))
         {
-            holders.extend(
-                self.hub
-                    .players
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .filter(|p| p.dimension == self.active_dim())
-                    .map(|p| (p.entry.uuid, (crate::leash::center(p.pos, 1.8), 0.6))),
-            );
+            let dim = self.active_dim();
+            for p in self.hub.players.lock().unwrap().values() {
+                if p.dimension == dim {
+                    let end = leash::End {
+                        pos: p.pos,
+                        yaw: p.yaw,
+                        width: 0.6,
+                        height: 1.8,
+                        motion: p.known_motion,
+                        quad: false,
+                    };
+                    holders.insert(p.entry.uuid, end);
+                }
+            }
             for e in self.sim().mobs.lock().unwrap().values() {
-                let (w, h) = e.mob.size();
-                holders.insert(
-                    Uuid::from_u128(e.mob.uuid),
-                    (crate::leash::center(e.mob.pos, h), w),
-                );
+                let mut end = mob_end(&e.mob);
+                // `HappyGhast.supportQuadLeashAsHolder`.
+                end.quad = e.mob.species == crate::mobs::Species::HappyGhast;
+                holders.insert(Uuid::from_u128(e.mob.uuid), end);
             }
             for b in self.sim().boats.lock().unwrap().values() {
-                holders.insert(
-                    b.uuid,
-                    (crate::leash::center(b.pos, boats::HEIGHT), boats::WIDTH),
-                );
+                let end = leash::End {
+                    quad: false,
+                    ..boat_end(b)
+                };
+                holders.insert(b.uuid, end);
             }
         }
         // Недостающие узлы создаём заранее и запоминаем блоки.
@@ -592,6 +642,8 @@ impl PlayPlan {
         }
         let mut drops = Vec::new();
         let mut breaks: Vec<[f64; 3]> = Vec::new();
+        // Гасты, на которых висит груз с четырьмя креплениями.
+        let mut carriers: FastSet<Uuid> = FastSet::default();
         // Мобы.
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -607,10 +659,10 @@ impl PlayPlan {
                     LeashHolder::Entity(u) => holders.get(&u).copied(),
                     LeashHolder::Knot(block) => knot_ids.get(&block).map(|_| {
                         used.insert(block);
-                        (knot_pos(block), 0.5)
+                        knot_end(block)
                     }),
                 };
-                let Some((hc, hw)) = holder else {
+                let Some(holder) = holder else {
                     l.lost += 1;
                     if l.lost >= leash::LOST_TICKS {
                         e.mob.leash = None;
@@ -621,23 +673,33 @@ impl PlayPlan {
                     }
                     continue;
                 };
-                let (w, h) = e.mob.size();
-                let ec = crate::leash::center(e.mob.pos, h);
-                let dist = dist(ec, hc);
-                if dist > leash::TOO_FAR {
+                let end = mob_end(&e.mob);
+                if end.quad
+                    && holder.quad
+                    && let LeashHolder::Entity(u) = l.holder
+                {
+                    carriers.insert(u);
+                }
+                let (snap, elastic) = e.mob.leash_reach();
+                let dist = dist(end.center(), holder.center());
+                if dist > snap {
                     e.mob.leash = None;
                     links.push((id, 0));
                     drops.push((id, e.mob.pos, "DISTANCE"));
-                    breaks.push(hc);
+                    breaks.push(holder.pos);
                 } else {
-                    e.mob.leash = Some(l);
-                    if dist > leash::ELASTIC - hw - w
-                        && let Some(p) = leash::pull(ec, hc)
+                    if dist > elastic - holder.width - end.width
+                        && let Some((push, spin)) = leash::spring(&end, &holder, elastic)
                     {
-                        e.mob.vel[0] += p[0];
-                        e.mob.vel[1] += p[1];
-                        e.mob.vel[2] += p[2];
+                        for (v, p) in e.mob.vel.iter_mut().zip(push) {
+                            *v += p;
+                        }
+                        l.spin += spin;
+                        e.mob.elastic_pull();
                     }
+                    e.mob.yaw = (f64::from(e.mob.yaw) - l.spin) as f32;
+                    l.spin *= friction(e.mob.on_ground, e.mob.in_water);
+                    e.mob.leash = Some(l);
                 }
             }
         }
@@ -658,10 +720,10 @@ impl PlayPlan {
                     LeashHolder::Entity(u) => holders.get(&u).copied(),
                     LeashHolder::Knot(block) => knot_ids.get(&block).map(|_| {
                         used.insert(block);
-                        (knot_pos(block), 0.5)
+                        knot_end(block)
                     }),
                 };
-                let Some((hc, hw)) = holder else {
+                let Some(holder) = holder else {
                     l.lost += 1;
                     if l.lost >= leash::LOST_TICKS {
                         b.leash = None;
@@ -672,22 +734,38 @@ impl PlayPlan {
                     }
                     continue;
                 };
-                let ec = crate::leash::center(b.pos, boats::HEIGHT);
-                let dist = dist(ec, hc);
+                let end = boat_end(b);
+                if holder.quad
+                    && let LeashHolder::Entity(u) = l.holder
+                {
+                    carriers.insert(u);
+                }
+                let dist = dist(end.center(), holder.center());
                 if dist > leash::TOO_FAR {
                     b.leash = None;
                     links.push((id, 0));
                     drops.push((id, b.pos, "DISTANCE"));
-                    breaks.push(hc);
+                    breaks.push(holder.pos);
                 } else {
-                    b.leash = Some(l);
-                    if dist > leash::ELASTIC - hw - boats::WIDTH
-                        && let Some(p) = leash::pull(ec, hc)
+                    if dist > leash::ELASTIC - holder.width - boats::WIDTH
+                        && let Some((push, spin)) = leash::spring(&end, &holder, leash::ELASTIC)
                     {
-                        b.vel[0] += p[0];
-                        b.vel[1] += p[1];
-                        b.vel[2] += p[2];
+                        for (v, p) in b.vel.iter_mut().zip(push) {
+                            *v += p;
+                        }
+                        l.spin += spin;
                     }
+                    b.yaw = (f64::from(b.yaw) - l.spin) as f32;
+                    l.spin *= friction(false, false);
+                    b.leash = Some(l);
+                }
+            }
+        }
+        // `Entity.notifyLeashHolder`.
+        if !carriers.is_empty() {
+            for e in self.sim().mobs.lock().unwrap().values_mut() {
+                if carriers.contains(&Uuid::from_u128(e.mob.uuid)) {
+                    e.mob.notify_leash_holder();
                 }
             }
         }
@@ -726,6 +804,55 @@ impl PlayPlan {
             self.remove_knot(id);
         }
     }
+}
+
+/// `supportQuadLeash`: лошади, верблюды и нюхач; ламы — нет.
+fn mob_end(m: &crate::mobs::Mob) -> leash::End {
+    use crate::mobs::Species::*;
+    let (width, height) = m.size();
+    leash::End {
+        pos: m.pos,
+        yaw: m.yaw,
+        width,
+        height,
+        motion: if m.no_ai { [0.0; 3] } else { m.vel },
+        quad: matches!(
+            m.species,
+            Horse | Donkey | Mule | SkeletonHorse | ZombieHorse | Camel | CamelHusk | Sniffer
+        ),
+    }
+}
+
+fn boat_end(b: &boats::Boat) -> leash::End {
+    leash::End {
+        pos: b.pos,
+        yaw: b.yaw,
+        width: boats::WIDTH,
+        height: boats::HEIGHT,
+        motion: b.vel,
+        quad: true,
+    }
+}
+
+fn knot_end(block: [i32; 3]) -> leash::End {
+    leash::End {
+        pos: knot_pos(block),
+        yaw: 0.0,
+        width: 0.375,
+        height: 0.5,
+        motion: [0.0; 3],
+        quad: false,
+    }
+}
+
+/// `Leashable.angularFriction`; скользкость опоры — обычная.
+fn friction(on_ground: bool, in_liquid: bool) -> f64 {
+    let f: f32 = match (on_ground, in_liquid) {
+        (true, _) => 0.6 * 0.91,
+        (_, true) => 0.8,
+        _ => 0.91,
+    };
+    f64::from(f)
 }
 
 /// Позиция узла (`OFFSET_Y` 0.375).

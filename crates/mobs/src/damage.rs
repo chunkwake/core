@@ -339,7 +339,7 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     if dealt > 0.0 {
         // `Mob.playHurtSound` → `resetAmbientSoundTime`: таймер ambient
         // откатывается на `-getAmbientSoundInterval()`.
-        m.ambient = -m.species.ambient_interval();
+        m.ambient = -m.ambient_interval();
     }
     if m.species == Species::CopperGolem && dealt > 0.0 {
         // `CopperGolem.actuallyHurt`: урон сбрасывает задачу в IDLE.

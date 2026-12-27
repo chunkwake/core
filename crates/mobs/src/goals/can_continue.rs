@@ -5,6 +5,8 @@ use super::*;
 pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
         Goal::Spellcast => m.spell_cast > 0,
+        Goal::FloatAround { .. } => false,
+        Goal::GhastTempt { .. } => can_use(g, m, c),
         Goal::Panic { .. } | Goal::Stroll { .. } => !m.nav.is_done(),
         Goal::SilverfishMerge { pos, .. } => pos.is_none() && !m.nav.is_done(),
         // `LlamaFollowCaravanGoal.canContinueToUse`: голова жива, цепочка
