@@ -4372,7 +4372,8 @@ mod tests {
         );
         let (done, all) = features.coverage();
         assert_eq!(done, all, "{done} из {all}");
-        assert_eq!(all, 171);
+        // Разных фич в 57 биомах верхнего мира 26.4.1.
+        assert_eq!(all, 197);
         let structures = features.structures().expect("structures");
         assert_eq!(structures.structure_count(), 48);
         assert_eq!(
