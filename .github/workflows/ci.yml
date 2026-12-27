@@ -81,6 +81,15 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Каждый тест линкуется в свой бинарник; полная отладочная информация
+      # съедает диск раннера, и линковщик падает с «Bus error». Номера строк
+      # в трассировке остаются.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # Версия закреплена: новый stable приносит новые замечания clippy, и
+      # `-D warnings` краснеет без единой правки в коде. Поднимать здесь и в
+      # pr.yml вместе с исправлением замечаний.
+      RUSTUP_TOOLCHAIN: "1.99.1"
     steps:
       - uses: actions/checkout@v5
 
@@ -90,8 +99,9 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: rustfmt, clippy
 
       # `server.jar` кладётся в корень workspace: оттуда его берёт `build.rs`.
@@ -122,9 +132,13 @@ jobs:
       # `CHUNKWAKE_DATA`, поэтому сверки с ванилью видят настоящее дерево.
       # API плагинов сюда не встраивается: `cargo test` и clippy не должны
       # тащить 33 МБ jar'ов и требовать Gradle. Встраивает только job `release`.
+      #
+      # Без примеров: в `crates/bots` больше двухсот проб, и простой
+      # `cargo test` линкует каждую. Что они компилируются, проверяет clippy
+      # (`--all-targets`).
       - name: Build test binaries
         id: vanilla_build
-        run: cargo test --workspace --no-run
+        run: cargo test --workspace --lib --bins --tests --no-run
         env:
           CHUNKWAKE_JAR: ${{ github.workspace }}/server.jar
           CHUNKWAKE_API_BUNDLE: none
@@ -155,7 +169,7 @@ jobs:
           if [ -z "${CHUNKWAKE_DATA:-}" ]; then
             echo "::warning::Нет данных ванили $MC_VERSION. Часть сверок будет пропущена."
           fi
-          cargo test --workspace
+          cargo test --workspace --lib --bins --tests
 
       - name: Vanilla parity report
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.vanilla_build.outcome == 'success' }}
