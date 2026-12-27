@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn known_packs_roundtrip() {
-        let packs = vec![KnownPack::vanilla("26.3")];
+        let packs = vec![KnownPack::vanilla(crate::MC_VERSION)];
         let buf = select_known_packs(0x0e, &packs);
         let mut r = Reader::new(&buf);
         assert_eq!(r.var_int().unwrap(), 0x0e);

@@ -15,7 +15,7 @@ use std::sync::Arc;
 fn data_dir() -> Option<PathBuf> {
     let dir = std::env::var_os("CHUNKWAKE_DATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("../../target/release/generated/26.3"));
+        .unwrap_or_else(|| PathBuf::from("../../target/vanilla-cache/26.4.1"));
     dir.join("reports/light.csv").is_file().then_some(dir)
 }
 

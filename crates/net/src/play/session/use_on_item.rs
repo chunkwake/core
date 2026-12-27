@@ -237,6 +237,9 @@ impl PlayPlan {
                 None,
                 play::level_event(ids.level_event, 1505, grown, 15, false),
             );
+            if let Some((feet, _, _)) = self.player_at(uuid) {
+                self.emit_vibration_from(feet, "minecraft:item_interact_finish", uuid);
+            }
             self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
             conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
                 .await?;
@@ -542,7 +545,7 @@ impl PlayPlan {
                 {
                     self.throw(uuid, feet, yaw, pitch, stack);
                 }
-                if let Some((feet, _, _)) = self.player_at(uuid) {
+                if let (Some(sound), Some((feet, _, _))) = (sound, self.player_at(uuid)) {
                     self.play_sound(None, &sound, crate::sounds::PLAYERS, feet, 1.0, 1.0);
                 }
                 self.hub.send(

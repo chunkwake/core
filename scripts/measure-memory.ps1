@@ -12,7 +12,7 @@ $runDir = Join-Path $root (Join-Path 'memory-measure' $Label)
 if (Test-Path -LiteralPath $runDir) { throw "measurement directory already exists: $runDir" }
 New-Item -ItemType Directory -Path $runDir -Force | Out-Null
 $data = Join-Path $root 'target/release/generated'
-$packets = Join-Path $data '26.3/reports/packets.json'
+$packets = Join-Path $data '26.4.1/reports/packets.json'
 $bot = Join-Path $root 'target/alt/release/examples/fly_probe.exe'
 if (!(Test-Path -LiteralPath $Binary) -or !(Test-Path -LiteralPath $packets) -or !(Test-Path -LiteralPath $bot)) {
     throw 'server binary, packet report, or fly_probe is missing'

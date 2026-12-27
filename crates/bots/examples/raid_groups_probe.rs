@@ -225,9 +225,15 @@ async fn main() {
     let cb_chat = cb("system_chat");
     let cb_boss = cb("boss_event");
     let cb_effect = cb("update_mob_effect");
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![cb_chat, cb_boss, cb_effect];
     let mut p = Probe {
         c,

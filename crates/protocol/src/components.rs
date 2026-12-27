@@ -137,6 +137,9 @@ pub struct Extra {
     /// `minecraft:tooltip_display.hidden_components`: id типов компонентов,
     /// которые клиент не показывает. Пустой список — прятать нечего.
     pub hidden_components: Vec<i32>,
+    /// `minecraft:tooltip_display.split_lines` = false: не переносить длинные
+    /// строки подсказки. Хранится отрицание, чтобы значение по умолчанию было 0.
+    pub keep_long_lines: bool,
     /// `minecraft:enchantment_glint_override`: prinuditelnyy blesk.
     pub glint_override: Option<bool>,
     /// `minecraft:attribute_modifiers`: модификаторы атрибутов предмета.
@@ -291,7 +294,7 @@ pub struct Consumable {
     pub seconds_bits: u32,
     /// `ItemUseAnimation`: 0 none, 1 eat, 2 drink, … 11 spear.
     pub animation: u8,
-    /// `None` — `minecraft:entity.generic.eat`.
+    /// `None` — беззвучно.
     pub sound: Option<String>,
     pub particles: bool,
     pub effects: Vec<ConsumeFx>,
@@ -304,11 +307,7 @@ impl Consumable {
         f32::from_bits(self.seconds_bits)
     }
 
-    pub fn sound_name(&self) -> &str {
-        self.sound.as_deref().unwrap_or(Self::DEFAULT_SOUND)
-    }
-
-    /// Пустой составной тег: 1.6 с, анимация eat, обычный звук, частицы, без эффектов.
+    /// Пустой составной тег: 1.6 с, анимация eat, частицы, без звука и эффектов.
     pub fn vanilla_default() -> Self {
         Self {
             seconds_bits: 1.6f32.to_bits(),
@@ -447,7 +446,7 @@ pub static BUCKET_ENTITY_DATA_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Equippable {
     pub slot: u8,
-    /// `None` — `minecraft:item.armor.equip_generic`.
+    /// `None` — беззвучно.
     pub equip_sound: Option<String>,
     pub asset: Option<String>,
     pub camera_overlay: Option<String>,
@@ -458,25 +457,12 @@ pub struct Equippable {
     pub damage_on_hurt: bool,
     pub equip_on_interact: bool,
     pub can_be_sheared: bool,
-    /// `None` — `minecraft:item.shears.snip`.
+    /// `None` — беззвучно.
     pub shearing_sound: Option<String>,
 }
 
 impl Equippable {
     pub const DEFAULT_EQUIP_SOUND: &'static str = "minecraft:item.armor.equip_generic";
-    pub const DEFAULT_SHEAR_SOUND: &'static str = "minecraft:item.shears.snip";
-
-    pub fn equip_sound_name(&self) -> &str {
-        self.equip_sound
-            .as_deref()
-            .unwrap_or(Self::DEFAULT_EQUIP_SOUND)
-    }
-
-    pub fn shearing_sound_name(&self) -> &str {
-        self.shearing_sound
-            .as_deref()
-            .unwrap_or(Self::DEFAULT_SHEAR_SOUND)
-    }
 }
 
 /// Id слота на проводе. Неизвестное имя — `None`.
@@ -783,6 +769,7 @@ impl Extra {
             && self.entity_data.is_none()
             && !self.hide_tooltip
             && self.hidden_components.is_empty()
+            && !self.keep_long_lines
             && self.glint_override.is_none()
             && self.attribute_modifiers.is_empty()
             && self.potion.is_none()

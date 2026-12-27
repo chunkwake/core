@@ -7,10 +7,11 @@
 //! остаток строки — поэтому права объявлены в одном месте, а не в трёх
 //! (`builtin_level`, `is_builtin_name`, ветки сессии).
 
-use chunkwake_protocol::text::{Node, Parser};
+use chunkwake_protocol::text::{Node, Parser, Suggestion};
 use serde_json::Value;
 
 use super::args::ArgError;
+use super::registry::EVERYONE;
 
 /// Кто выполнил команду.
 #[derive(Clone, Debug)]
@@ -478,21 +479,47 @@ impl Spec {
 
     /// Узел протокола; дети фильтруются по уровню прав.
     pub fn node(&self, level: i32) -> Node {
+        self.node_at(level, EVERYONE, &mut Vec::new())
+    }
+
+    /// `required` — права, которых уже потребовал предок: пометку «нужны
+    /// права» ваниль ставит только узлу, который требует их сам.
+    fn node_at<'a>(&'a self, level: i32, required: i32, path: &mut Vec<&'a str>) -> Node {
+        path.push(&self.name);
         let children = self
             .children
             .iter()
             .filter(|c| level >= c.level)
-            .map(|c| c.node(level))
+            .map(|c| c.node_at(level, required.max(self.level), path))
             .collect();
         let node = match &self.parser {
-            Some(parser) => Node::argument(&self.name, self.exec, parser.clone(), children),
+            Some(parser) => Node::argument(&self.name, self.exec, parser.clone(), children)
+                .suggests(client_suggestion(path)),
             None => Node::literal(&self.name, self.exec, children),
-        };
+        }
+        .restricted(self.level > required);
+        path.pop();
         match &self.redirect {
             Some(target) => node.redirect_to(target),
             None => node,
         }
     }
+}
+
+/// Аргументы, которым ваниль называет свой источник подсказок на клиенте.
+///
+/// `ask_server` здесь нет: сервер отвечает не на все такие аргументы, а с этой
+/// пометкой клиент перестал бы подсказывать и то, что знает сам.
+fn client_suggestion(path: &[&str]) -> Option<Suggestion> {
+    Some(match path {
+        ["playsound" | "stopsound", .., "sound"] => Suggestion::AvailableSounds,
+        ["posteffect", .., "posteffect"] => Suggestion::PostEffects,
+        ["summon", "entity"] | ["execute", "summon", "entity"] => Suggestion::SummonableEntities,
+        ["tick", "rate", "rate"] => Suggestion::Literal(&["20"]),
+        ["tick", "sprint", "time"] => Suggestion::Literal(&["60s", "1d", "3d"]),
+        ["tick", "step", "time"] => Suggestion::Literal(&["1t", "1s"]),
+        _ => return None,
+    })
 }
 
 /// Имя команды и остаток строки.
@@ -755,15 +782,11 @@ impl Tree {
             level >= c.level
                 && matches!(
                     c.parser,
-                    Some(
-                        chunkwake_protocol::text::Parser::ResourceOrTag(_)
-                            | chunkwake_protocol::text::Parser::ResourceOrTagKey(_)
-                    )
+                    Some(chunkwake_protocol::text::Parser::ResourceOrTag(_))
                 )
         })?;
         let reg = match arg.parser.as_ref()? {
-            chunkwake_protocol::text::Parser::ResourceOrTag(r)
-            | chunkwake_protocol::text::Parser::ResourceOrTagKey(r) => *r,
+            chunkwake_protocol::text::Parser::ResourceOrTag(r) => *r,
             _ => return None,
         };
         Some((reg, prefix))

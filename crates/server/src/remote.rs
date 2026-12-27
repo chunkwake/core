@@ -436,7 +436,7 @@ mod tests {
     fn query_answers_have_the_vanilla_layout() {
         let status = QueryStatus {
             motd: "§aHi".into(),
-            version: "26.3".into(),
+            version: chunkwake_protocol::MC_VERSION.into(),
             plugins: "P".into(),
             map: "world".into(),
             online: 1,

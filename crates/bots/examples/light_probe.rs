@@ -16,9 +16,15 @@ async fn main() {
     let loaded_id = id(Direction::Serverbound, "player_loaded");
     let use_on_id = id(Direction::Serverbound, "use_item_on");
     let respawn_id = id(Direction::Clientbound, "respawn");
-    let mut c = Client::connect(&a[1], &a[3], ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        &a[3],
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let t0 = Instant::now();
     let cmd = |line: String| {
         let mut w = Writer::new();

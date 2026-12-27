@@ -548,9 +548,15 @@ async fn main() {
     .collect();
     let (door_open, door_closed) = door_state_ids(&root)
         .unwrap_or_else(|| panic!("нет состояний oak_door в reports/blocks.json"));
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![
         cb_chat,
         cb_meta,

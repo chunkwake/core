@@ -51,7 +51,10 @@ pub fn named_nbt(
         return None;
     }
     let mut c = Compound::from([
-        ("DataVersion".into(), Tag::Int(5023)),
+        (
+            "DataVersion".into(),
+            Tag::Int(chunkwake_protocol::DATA_VERSION),
+        ),
         ("id".into(), Tag::String(name.to_owned())),
         ("count".into(), Tag::Int(s.count)),
     ]);
@@ -171,8 +174,11 @@ pub fn named_nbt(
     if let Some(t) = &e.tooltip_style {
         comps.insert("minecraft:tooltip_style".into(), Tag::String(t.clone()));
     }
-    if e.hide_tooltip || !e.hidden_components.is_empty() {
+    if e.hide_tooltip || e.keep_long_lines || !e.hidden_components.is_empty() {
         let mut display = Compound::new();
+        if e.keep_long_lines {
+            display.insert("split_lines".into(), Tag::Byte(0));
+        }
         display.insert("hide_tooltip".into(), Tag::Byte(i8::from(e.hide_tooltip)));
         let hidden = e
             .hidden_components
@@ -752,6 +758,10 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                 .get("hide_tooltip")
                 .and_then(Tag::as_i64)
                 .is_some_and(|v| v != 0);
+            e.keep_long_lines = display
+                .get("split_lines")
+                .and_then(Tag::as_i64)
+                .is_some_and(|v| v == 0);
             e.hidden_components = display
                 .get("hidden_components")
                 .and_then(Tag::as_list)
@@ -1447,7 +1457,9 @@ fn consumable_tag(item: &components::Consumable) -> Tag {
         "animation".into(),
         Tag::String(animation_name(item.animation).into()),
     );
-    map.insert("sound".into(), Tag::String(item.sound_name().into()));
+    if let Some(sound) = &item.sound {
+        map.insert("sound".into(), Tag::String(sound.clone()));
+    }
     map.insert(
         "has_consume_particles".into(),
         Tag::Byte(i8::from(item.particles)),
@@ -1521,13 +1533,10 @@ fn flag(map: &Compound, key: &str, default: bool) -> Option<bool> {
         Some(value) => Some(crate::snbt::number(value)? != 0.0),
     }
 }
-fn optional_sound(map: &Compound, key: &str, default: &str) -> Option<Option<String>> {
+fn optional_sound(map: &Compound, key: &str) -> Option<Option<String>> {
     match map.get(key) {
         None => Some(None),
-        Some(value) => {
-            let name = sound_name_of(value)?;
-            Some((name != default).then_some(name))
-        }
+        Some(value) => Some(Some(sound_name_of(value)?)),
     }
 }
 /// `minecraft:equippable`. Без `slot` — `None`.
@@ -1541,11 +1550,7 @@ pub fn equippable_from_tag(tag: &Tag) -> Option<components::Equippable> {
     };
     Some(components::Equippable {
         slot,
-        equip_sound: optional_sound(
-            map,
-            "equip_sound",
-            components::Equippable::DEFAULT_EQUIP_SOUND,
-        )?,
+        equip_sound: optional_sound(map, "equip_sound")?,
         asset: match map.get("asset_id") {
             None => None,
             Some(value) => Some(crate::tags::resource_name(value.as_str()?)),
@@ -1560,11 +1565,7 @@ pub fn equippable_from_tag(tag: &Tag) -> Option<components::Equippable> {
         damage_on_hurt: flag(map, "damage_on_hurt", true)?,
         equip_on_interact: flag(map, "equip_on_interact", false)?,
         can_be_sheared: flag(map, "can_be_sheared", false)?,
-        shearing_sound: optional_sound(
-            map,
-            "shearing_sound",
-            components::Equippable::DEFAULT_SHEAR_SOUND,
-        )?,
+        shearing_sound: optional_sound(map, "shearing_sound")?,
     })
 }
 fn equippable_tag(eq: &components::Equippable) -> Tag {
@@ -1577,10 +1578,9 @@ fn equippable_tag(eq: &components::Equippable) -> Tag {
                 .into(),
         ),
     );
-    map.insert(
-        "equip_sound".into(),
-        Tag::String(eq.equip_sound_name().into()),
-    );
+    if let Some(sound) = &eq.equip_sound {
+        map.insert("equip_sound".into(), Tag::String(sound.clone()));
+    }
     if let Some(asset) = &eq.asset {
         map.insert("asset_id".into(), Tag::String(asset.clone()));
     }
@@ -1604,10 +1604,9 @@ fn equippable_tag(eq: &components::Equippable) -> Tag {
         "can_be_sheared".into(),
         Tag::Byte(i8::from(eq.can_be_sheared)),
     );
-    map.insert(
-        "shearing_sound".into(),
-        Tag::String(eq.shearing_sound_name().into()),
-    );
+    if let Some(sound) = &eq.shearing_sound {
+        map.insert("shearing_sound".into(), Tag::String(sound.clone()));
+    }
     Tag::Compound(map)
 }
 fn equippable_line(eq: &components::Equippable) -> Value {
@@ -1884,13 +1883,7 @@ pub fn consumable_from_tag(tag: &Tag) -> Option<components::Consumable> {
         Some(name) => animation_id(name)?,
         None => 1,
     };
-    let sound = match map.get("sound") {
-        Some(value) => {
-            let name = sound_name_of(value)?;
-            (name != components::Consumable::DEFAULT_SOUND).then_some(name)
-        }
-        None => None,
-    };
+    let sound = optional_sound(map, "sound")?;
     let particles = match map.get("has_consume_particles") {
         Some(value) => crate::snbt::number(value)? != 0.0,
         None => true,
@@ -2233,6 +2226,9 @@ fn line_json(s: Stack) -> serde_json::Map<String, Value> {
     }
     if e.hide_tooltip {
         j.insert("hide_tooltip".into(), Value::Bool(true));
+    }
+    if e.keep_long_lines {
+        j.insert("split_lines".into(), Value::Bool(false));
     }
     if !e.hidden_components.is_empty() {
         let names: Vec<Value> = e
@@ -2644,6 +2640,7 @@ fn apply_json(
         .get("hide_tooltip")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    e.keep_long_lines = j.get("split_lines").and_then(Value::as_bool) == Some(false);
     e.hidden_components = j
         .get("hidden_components")
         .and_then(Value::as_array)

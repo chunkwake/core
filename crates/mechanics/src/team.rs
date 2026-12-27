@@ -37,6 +37,18 @@ impl Team {
             members: BTreeSet::new(),
         }
     }
+
+    /// Всё, кроме состава, что видит клиент.
+    pub fn same_look(&self, other: &Self) -> bool {
+        self.display == other.display
+            && self.color == other.color
+            && self.prefix == other.prefix
+            && self.suffix == other.suffix
+            && self.friendly_fire == other.friendly_fire
+            && self.see_friendly_invisibles == other.see_friendly_invisibles
+            && self.nametag == other.nametag
+            && self.collision == other.collision
+    }
 }
 
 /// Все команды мира, по имени.

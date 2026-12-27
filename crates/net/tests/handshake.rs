@@ -20,7 +20,7 @@ async fn start_with_status(
     let addr = listener.local_addr().unwrap();
     let server = Server::new(NetConfig {
         version: GameVersion {
-            name: "26.3".into(),
+            name: chunkwake_protocol::MC_VERSION.into(),
             protocol: PROTOCOL,
         },
         motd: "hello".into(),
@@ -47,7 +47,7 @@ async fn shutdown_stops_accepting_new_connections() {
     let addr = listener.local_addr().unwrap();
     let server = Server::new(NetConfig {
         version: GameVersion {
-            name: "26.3".into(),
+            name: chunkwake_protocol::MC_VERSION.into(),
             protocol: PROTOCOL,
         },
         motd: "hello".into(),
@@ -102,7 +102,7 @@ async fn status_and_ping() {
     assert_eq!(r.var_int().unwrap(), 0x00);
     let json: serde_json::Value = serde_json::from_str(r.string(32767).unwrap()).unwrap();
     assert_eq!(json["version"]["protocol"], PROTOCOL);
-    assert_eq!(json["version"]["name"], "26.3");
+    assert_eq!(json["version"]["name"], chunkwake_protocol::MC_VERSION);
     assert_eq!(json["description"]["text"], "hello");
 
     let mut w = Writer::new();
@@ -124,9 +124,8 @@ async fn offline_login_with_compression() {
 
     let p = c.read_packet().await.unwrap();
     let mut r = Reader::new(&p);
-    assert_eq!(r.var_int().unwrap(), 0x03, "set compression");
+    assert_eq!(r.var_int().unwrap(), 0x03, "setup compression");
     assert_eq!(r.var_int().unwrap(), 64);
-    c.codec.threshold = Some(64);
 
     let p = c.read_packet().await.unwrap();
     let mut r = Reader::new(&p);
@@ -135,11 +134,12 @@ async fn offline_login_with_compression() {
     assert_eq!(r.string(16).unwrap(), "Steve");
     assert_eq!(r.var_int().unwrap(), 0, "no properties");
     let _session_id = r.uuid().unwrap();
-    assert!(r.remaining().is_empty());
+    assert_eq!(r.remaining(), [2], "compression after login_acknowledged");
     assert_eq!(uuid, chunkwake_protocol::packets::offline_uuid("Steve"));
 
     c.send(&[0x03]).await.unwrap(); // login acknowledged
     c.flush().await.unwrap();
+    c.codec.threshold = Some(64);
     let player = rx.recv().await.unwrap();
     assert_eq!(player.name, "Steve");
     assert_eq!(player.uuid, uuid);
@@ -151,7 +151,7 @@ async fn banned_name_is_rejected_at_login() {
     let addr = listener.local_addr().unwrap();
     let server = Server::new(NetConfig {
         version: GameVersion {
-            name: "26.3".into(),
+            name: chunkwake_protocol::MC_VERSION.into(),
             protocol: PROTOCOL,
         },
         motd: "hello".into(),
@@ -196,5 +196,9 @@ async fn wrong_version_is_rejected() {
     let p = c.read_packet().await.unwrap();
     let mut r = Reader::new(&p);
     assert_eq!(r.var_int().unwrap(), 0x00, "login disconnect");
-    assert!(r.string(262144).unwrap().contains("26.3"));
+    assert!(
+        r.string(262144)
+            .unwrap()
+            .contains(chunkwake_protocol::MC_VERSION)
+    );
 }

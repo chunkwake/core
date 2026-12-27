@@ -445,6 +445,10 @@ fn apply_one(
                 .get("hide_tooltip")
                 .and_then(snbt::number)
                 .is_some_and(|n| n != 0.0);
+            extra.keep_long_lines = map
+                .get("split_lines")
+                .and_then(snbt::number)
+                .is_some_and(|n| n == 0.0);
             extra.hidden_components = hidden;
             true
         }

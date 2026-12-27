@@ -67,6 +67,8 @@ pub(super) struct Ids {
     pub(super) set_equipment: i32,
     pub(super) take_item_entity: i32,
     pub(super) set_entity_motion: i32,
+    pub(super) add_entity_motion: i32,
+    pub(super) explode: i32,
     pub(super) set_held_slot: i32,
     pub(super) move_entity_pos_rot: i32,
     pub(super) block_update: i32,

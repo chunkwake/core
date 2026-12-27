@@ -71,7 +71,11 @@ fn main() {
             };
             let col = match b.biomes {
                 Some(ref biomes) => ChunkColumn::from_blocks_with_biomes(
-                    &b.states, biomes, block_bits, biome_bits, true,
+                    &b.states,
+                    ow.generator().block_biomes(x, z, biomes),
+                    block_bits,
+                    biome_bits,
+                    true,
                 ),
                 None => ChunkColumn::from_blocks(&b.states, 0, block_bits, biome_bits, true),
             };

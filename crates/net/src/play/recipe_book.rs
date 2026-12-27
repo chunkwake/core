@@ -2119,7 +2119,8 @@ fn write_slot(w: &mut Writer, slot: &SlotDisp) {
             w.var_int(8);
             write_slot(w, base);
             write_slot(w, material);
-            w.var_int(*pattern);
+            // `Holder<TrimPattern>`: 0 — описание целиком, иначе номер + 1.
+            w.var_int(*pattern + 1);
         }
         SlotDisp::Composite(contents) => {
             w.var_int(10).var_int(contents.len() as i32);
@@ -2227,10 +2228,8 @@ pub fn recipe_book_add(
     for &(display_id, notification, highlight, entry) in entries {
         w.var_int(display_id);
         write_display(&mut w, &entry.display);
-        w.bool(entry.group.is_some());
-        if let Some(group) = entry.group {
-            w.var_int(group);
-        }
+        // `OPTIONAL_VAR_INT`: 0 — группы нет, иначе номер + 1.
+        w.var_int(entry.group.map_or(0, |group| group + 1));
         w.var_int(entry.category);
         w.bool(!entry.requirements.is_empty());
         if !entry.requirements.is_empty() {
@@ -2689,6 +2688,16 @@ mod tests {
         let mut w = Writer::new();
         write_slot(&mut w, &SlotDisp::Stack { item: 12, count: 3 });
         assert_eq!(w.buf, vec![5, 12, 3, 0, 0]);
+        let mut w = Writer::new();
+        write_slot(
+            &mut w,
+            &SlotDisp::SmithingTrim {
+                base: Box::new(SlotDisp::Empty),
+                material: Box::new(SlotDisp::AnyFuel),
+                pattern: 0,
+            },
+        );
+        assert_eq!(w.buf, vec![8, 0, 1, 1]);
     }
 
     fn book(entries: Vec<RecipeEntry>) -> RecipeBookData {
@@ -2717,6 +2726,21 @@ mod tests {
             notification: false,
             special: Some(special),
         }
+    }
+
+    #[test]
+    fn recipe_group_is_optional_var_int() {
+        let mut entry = bare("minecraft:x", SpecialCraft::Repair);
+        entry.category = 9;
+        let tail = |group| {
+            let mut e = entry.clone();
+            e.group = group;
+            let packet = recipe_book_add(0, &[(3, false, false, &e)], false);
+            packet[packet.len() - 5..].to_vec()
+        };
+        // Группа, раздел, без требований, флаги, `replace`.
+        assert_eq!(tail(None), [0, 9, 0, 0, 0]);
+        assert_eq!(tail(Some(4)), [5, 9, 0, 0, 0]);
     }
 
     #[test]

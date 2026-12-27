@@ -217,7 +217,7 @@ mod tests {
     fn sample() -> Snapshot {
         let mut s = Snapshot {
             motd: "Test".into(),
-            version: "26.3".into(),
+            version: "26.4.1".into(),
             uptime: 90,
             ..Snapshot::default()
         };
@@ -243,7 +243,7 @@ mod tests {
     fn component_has_sections_and_flattened_text() {
         let value = render(&sample(), Section::All);
         let flat = chunkwake_flat(&value);
-        assert!(flat.contains("Test · 26.3"), "{flat}");
+        assert!(flat.contains("Test · 26.4.1"), "{flat}");
         assert!(flat.contains("TICK"));
         assert!(flat.contains("CPU"));
         assert!(flat.contains("MEMORY"));

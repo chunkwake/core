@@ -209,12 +209,17 @@ fn main() {
     let t = Instant::now();
     let mut columns: Vec<ChunkColumn> = chunks
         .drain(..)
-        .map(|c| {
+        .zip(&coords)
+        .map(|(c, &(x, z))| {
             if c.biomes.is_empty() {
                 ChunkColumn::from_blocks(&c.states, 0, block_bits, biome_bits, true)
             } else {
                 ChunkColumn::from_blocks_with_biomes(
-                    &c.states, &c.biomes, block_bits, biome_bits, true,
+                    &c.states,
+                    noise.block_biomes(x, z, &c.biomes),
+                    block_bits,
+                    biome_bits,
+                    true,
                 )
             }
         })

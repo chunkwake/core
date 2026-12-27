@@ -41,7 +41,7 @@ import org.bukkit.scheduler.BukkitScheduler;
 
 /** {@link Server} поверх Rust-ядра. Всё вызывается в потоке плагинов. */
 final class ChunkwakeServer implements ServerExtras {
-    static final String VERSION = "26.3";
+    static final String VERSION = "26.4.1";
 
     final Server api = new org.bukkit.craftbukkit.CraftServer(this);
     final Logger logger = Logger.getLogger("Chunkwake");
@@ -343,10 +343,10 @@ final class ChunkwakeServer implements ServerExtras {
             }
             int[] want = java.util.Arrays.stream(version.split("\\.")).mapToInt(Integer::parseInt).toArray();
             return java.util.Arrays.compare(want, new int[] {1, 13}) >= 0
-                    && java.util.Arrays.compare(want, new int[] {26, 3, Integer.MAX_VALUE}) <= 0;
+                    && java.util.Arrays.compare(want, new int[] {26, 4, Integer.MAX_VALUE}) <= 0;
         }
 
-        static final int PROTOCOL = 777;
+        static final int PROTOCOL = 779;
         /**
          * Paper {@code UnsafeValues.get(RegistryKey, NamespacedKey)}:
          * Attribute.valueOf и статические поля Attribute идут сюда.
@@ -382,7 +382,7 @@ final class ChunkwakeServer implements ServerExtras {
         }
 
         public int getProtocolVersion() { return PROTOCOL; }
-        static final int DATA_VERSION = 5023;
+        static final int DATA_VERSION = 5141;
         public int getDataVersion() { return DATA_VERSION; }
 
         /** {@code UnsafeValues#getMainLevelName}: имя основного мира. */

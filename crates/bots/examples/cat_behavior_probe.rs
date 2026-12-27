@@ -206,14 +206,26 @@ async fn main() {
     let ids = Ids::load(&table).unwrap();
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     // Второй онлайн-игрок нужен, чтобы один спящий не пропускал ночь сразу
     // (`players_sleeping_percentage = 100`): владелец остаётся в кровати.
-    let other = Client::connect(&a[1], "sleeper2", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let other = Client::connect(
+        &a[1],
+        "sleeper2",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let cb_meta = cb("set_entity_data");
     let cb_sound = cb("sound");
     let cb_sound_entity = cb("sound_entity");

@@ -294,7 +294,7 @@ impl WorldView<'_> {
         sky.max(column.block_light.get(section).map_or(0, |l| l.get(cell)))
     }
 
-    /// ID биома в клетке (`Level.getBiome`): 4×4×4 ячейка секции.
+    /// ID биома блока (`Level.getBiome`).
     pub(crate) fn biome_at(&self, [x, y, z]: [i32; 3]) -> Option<u32> {
         let ry = y - self.min_y;
         if ry < 0 {
@@ -306,11 +306,7 @@ impl WorldView<'_> {
             .map(|(column, _)| column)
             .or_else(|| self.flat.then_some(self.template))?;
         let section = column.sections.get(ry as usize / 16)?;
-        Some(section.biome_at(
-            (x & 15) as usize / 4,
-            (ry as usize % 16) / 4,
-            (z & 15) as usize / 4,
-        ))
+        Some(section.biome_at((x & 15) as usize, ry as usize % 16, (z & 15) as usize))
     }
 
     /// Состояние блока; `y` — мировая координата. `None` — вне мира по
@@ -735,24 +731,20 @@ impl PlayPlan {
             out.extend_from_slice(&i.to_le_bytes());
         }
 
-        // Биомы: 4x4x4 на секцию; палитра содержит имя и temperature.
+        // Биомы: по одному на блок; палитра содержит имя и temperature.
         let mut biomes: Vec<u32> = Vec::new();
         let mut biome_index: HashMap<u32, u16> = HashMap::new();
-        let mut biome_cells: Vec<u16> = Vec::with_capacity(sections * 64);
+        let mut biome_cells: Vec<u16> = Vec::with_capacity(sections * 4096);
         if flags & 0b110 != 0 {
             for section in column.sections.iter().take(sections) {
-                for cy in 0..4 {
-                    for cz in 0..4 {
-                        for cx in 0..4 {
-                            let id = section.biome_at(cx, cy, cz);
-                            let i = *biome_index.entry(id).or_insert_with(|| {
-                                let i = biomes.len() as u16;
-                                biomes.push(id);
-                                i
-                            });
-                            biome_cells.push(i);
-                        }
-                    }
+                for cell in 0..4096 {
+                    let id = section.biome.get(cell);
+                    let i = *biome_index.entry(id).or_insert_with(|| {
+                        let i = biomes.len() as u16;
+                        biomes.push(id);
+                        i
+                    });
+                    biome_cells.push(i);
                 }
             }
         }
@@ -785,8 +777,7 @@ impl PlayPlan {
                 let section = column.sections.get(ry as usize / 16);
                 for z in 0..16 {
                     for x in 0..16 {
-                        let biome =
-                            section.map_or(0, |s| s.biome_at(x / 4, (ry as usize % 16) / 4, z / 4));
+                        let biome = section.map_or(0, |s| s.biome_at(x, ry as usize % 16, z));
                         let weather = self
                             .survival
                             .weather_biomes

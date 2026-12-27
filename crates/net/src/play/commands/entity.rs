@@ -9,9 +9,6 @@ use crate::live::Control;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// Сколько предметов отдаёт `/give` за раз (ванильный предел).
-const MAX_GIVE: i32 = 6400;
-
 /// Ошибка «цель не найдена» ванильными ключами.
 fn no_targets() -> Outcome {
     Outcome::Feedback(translate("argument.entity.notfound.player", Vec::new()))
@@ -338,9 +335,9 @@ pub(super) fn give(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return usage("/give <targets> <item> [count]");
     };
     let count = match input.word() {
-        Some(token) => match args::int(token, 1, MAX_GIVE) {
+        Some(token) => match args::int(token, 1, i32::MAX) {
             Some(n) => n,
-            None => return usage("/give <targets> <item> [1-6400]"),
+            None => return usage("/give <targets> <item> [count]"),
         },
         None => 1,
     };
@@ -350,9 +347,15 @@ pub(super) fn give(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             vec![Value::String(item.to_owned())],
         ));
     };
-    let name = item.split(['[', '{']).next().unwrap_or(item);
-    let name = args::resource_name(name);
     let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.extra, p));
+    // Не больше ста стопок за раз.
+    let most = ctx.plan.max_stack(parsed.id).saturating_mul(100);
+    if count > most {
+        return Outcome::Feedback(translate(
+            "commands.give.failed.toomanyitems",
+            vec![Value::from(most), ctx.plan.item_description(parsed.id)],
+        ));
+    }
     let mut given = 0;
     for target in &targets {
         if ctx.plan.give_item(
@@ -368,12 +371,11 @@ pub(super) fn give(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if given == 0 {
         return no_targets();
     }
-    let item_text = translate(&format!("item.{}", name.replace(':', ".")), Vec::new());
     success(
         "commands.give.success.single",
         "commands.give.success.multiple",
         &targets[..given.min(targets.len())],
-        vec![item_text, Value::from(count)],
+        vec![Value::from(count), ctx.plan.item_description(parsed.id)],
     )
 }
 
@@ -500,73 +502,91 @@ fn fail(key: &str, with: Vec<Value>) -> Outcome {
     Outcome::Feedback(value)
 }
 
-/// `/effect give|clear`.
+/// `/effect give|clear`: игроки и мобы, один эффект или все из тега.
 ///
-/// Подкоманда — литерал дерева (`/effect give …`), поэтому она приходит в
-/// [`Call::path`], а не в аргументах.
+/// Удача считается по эффектам, а не по целям: в ответе — сколько эффектов
+/// легло (снялось) и на скольких целях (`CommandResponseTracker`).
 pub(super) fn effect(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+    const GIVE: &str =
+        "/effect give <targets> <effect> [seconds|infinite] [amplifier] [hideParticles]";
     let mut input = call.t();
-    let Some(sub) = call.path.first().map(String::as_str) else {
-        return usage("/effect give|clear <targets> [effect] [seconds] [amplifier]");
+    let give = match call.path.first().map(String::as_str) {
+        Some("give") => true,
+        Some("clear") => false,
+        _ => return usage(GIVE),
     };
-    let Some(token) = input.word() else {
-        return usage("/effect give|clear <targets> [effect] [seconds] [amplifier]");
+    let token = match input.word() {
+        Some(token) => token,
+        None if !give => "@s",
+        None => return usage(GIVE),
     };
-    let targets = match ctx.select(call.source, token, false) {
+    let targets = match ctx.select(call.source, token, true) {
         Ok(list) => list,
         Err(e) => return Outcome::Feedback(e.component()),
     };
     let Some(effect) = input.word() else {
-        if sub == "clear" {
-            for target in &targets {
-                ctx.plan.clear_effects(target.uuid, None, true);
-            }
-            return success(
+        if give {
+            return usage(GIVE);
+        }
+        let cleared: Vec<Target> = targets
+            .into_iter()
+            .filter(|t| ctx.plan.has_effect(t.uuid, None))
+            .filter(|t| ctx.plan.clear_effects(t.uuid, None, true))
+            .collect();
+        return match cleared.as_slice() {
+            [] => Outcome::translate("commands.effect.clear.everything.failed"),
+            [one] => Outcome::Feedback(translate(
                 "commands.effect.clear.everything.success.single",
+                vec![one.shown()],
+            )),
+            many => Outcome::Feedback(translate(
                 "commands.effect.clear.everything.success.multiple",
-                &targets,
-                Vec::new(),
-            );
-        }
-        return usage("/effect give <targets> <effect> [seconds] [amplifier]");
+                vec![Value::from(many.len())],
+            )),
+        };
     };
-    let effect = args::resource_name(effect);
-    let Some(&id) = ctx.survival().effects.get(&effect) else {
-        return Outcome::Feedback(translate(
-            "argument.resource.not_found",
-            vec![
-                Value::String(effect),
-                Value::String("minecraft:mob_effect".into()),
-            ],
-        ));
+    let effects = match resolve_effects(ctx, effect) {
+        Ok(ids) => ids,
+        Err(e) => return e,
     };
-    let effect_text = translate(&format!("effect.{}", effect.replace(':', ".")), Vec::new());
-    if sub == "clear" {
-        for target in &targets {
-            ctx.plan.clear_effects(target.uuid, Some(id), true);
-        }
-        return success(
-            "commands.effect.clear.specific.success.single",
-            "commands.effect.clear.specific.success.multiple",
-            &targets,
-            vec![effect_text],
-        );
+    if !give {
+        let all = targets.len();
+        let first = targets.first().map(Target::shown);
+        let mut total = 0;
+        let cleared: Vec<Target> = targets
+            .into_iter()
+            .filter(|t| {
+                let removed = effects
+                    .iter()
+                    .filter(|&&id| {
+                        ctx.plan.has_effect(t.uuid, Some(id))
+                            && ctx.plan.clear_effects(t.uuid, Some(id), true)
+                    })
+                    .count();
+                total += removed;
+                removed > 0
+            })
+            .collect();
+        return effects_result("clear.specific", total, &cleared, (all, first), Vec::new());
     }
     // `seconds | infinite`: `infinite` — литерал дерева, поэтому приходит в
     // путь, а не в аргументы; бесконечность у нас — отрицательная длительность.
-    let ticks = match (call.path.get(1).map(String::as_str), input.word()) {
-        (Some("infinite"), _) => -1,
-        (_, Some("infinite")) => -1,
-        (_, Some(token)) => match args::int(token, 1, 1_000_000) {
-            Some(n) => n * 20,
-            None => return usage("/effect give <targets> <effect> [seconds|infinite] [amplifier]"),
-        },
-        (_, None) => 30 * 20,
+    let ticks = if call.path.get(1).is_some_and(|p| p == "infinite") {
+        -1
+    } else {
+        match input.word() {
+            Some("infinite") => -1,
+            Some(token) => match args::int(token, 1, 1_000_000) {
+                Some(n) => n * 20,
+                None => return usage(GIVE),
+            },
+            None => 30 * 20,
+        }
     };
     let amplifier = match input.word() {
         Some(token) => match args::int(token, 0, 255) {
             Some(n) => n,
-            None => return usage("/effect give <targets> <effect> [seconds|infinite] [amplifier]"),
+            None => return usage(GIVE),
         },
         None => 0,
     };
@@ -575,22 +595,83 @@ pub(super) fn effect(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         None => true,
         Some("true") => false,
         Some("false") => true,
-        Some(_) => {
-            return usage(
-                "/effect give <targets> <effect> [seconds|infinite] [amplifier] [hideParticles]",
-            );
-        }
+        Some(_) => return usage(GIVE),
     };
-    for target in &targets {
-        ctx.plan
-            .give_effect(target.uuid, id, amplifier as u8, ticks, particles);
+    let all = targets.len();
+    let first = targets.first().map(Target::shown);
+    let mut total = 0;
+    let affected: Vec<Target> = targets
+        .into_iter()
+        .filter(|t| {
+            let given = effects
+                .iter()
+                .filter(|&&id| {
+                    ctx.plan
+                        .give_effect(t.uuid, id, amplifier as u8, ticks, particles)
+                })
+                .count();
+            total += given;
+            given > 0
+        })
+        .collect();
+    let asked = vec![Value::from(effects.len())];
+    effects_result("give", total, &affected, (all, first), asked)
+}
+
+/// Эффект по имени или все эффекты тега (`#namespace:tag`).
+fn resolve_effects(ctx: &Context<'_>, token: &str) -> Result<Vec<i32>, Outcome> {
+    let known = &ctx.survival().effects;
+    let registry = || Value::String("minecraft:mob_effect".into());
+    if let Some(tag) = token.strip_prefix('#') {
+        // Своих тегов эффектов у ванили нет, а теги датапаков мы пока не
+        // читаем, поэтому любой тег неизвестен.
+        return Err(Outcome::Feedback(translate(
+            "argument.resource_tag.not_found",
+            vec![Value::String(args::resource_name(tag)), registry()],
+        )));
     }
-    success(
-        "commands.effect.give.success.single",
-        "commands.effect.give.success.multiple",
-        &targets,
-        vec![effect_text],
-    )
+    let name = args::resource_name(token);
+    match known.get(&name) {
+        Some(&id) => Ok(vec![id]),
+        None => Err(Outcome::Feedback(translate(
+            "argument.resource.not_found",
+            vec![Value::String(name), registry()],
+        ))),
+    }
+}
+
+/// Итог `/effect`: `total` эффектов на целях `affected`. Когда не вышло ни
+/// одного, ошибка называет единственную из выбранных целей или их число.
+fn effects_result(
+    action: &str,
+    total: usize,
+    affected: &[Target],
+    (all, first): (usize, Option<Value>),
+    mut asked: Vec<Value>,
+) -> Outcome {
+    let key = |end: &str| format!("commands.effect.{action}.{end}");
+    if let [one] = affected {
+        return Outcome::Feedback(translate(
+            &key("success.single"),
+            vec![Value::from(total), one.shown()],
+        ));
+    }
+    if !affected.is_empty() {
+        return Outcome::Feedback(translate(
+            &key("success.multiple"),
+            vec![Value::from(total), Value::from(affected.len())],
+        ));
+    }
+    match first {
+        Some(name) if all == 1 => {
+            asked.push(name);
+            Outcome::Feedback(translate(&key("failed.single"), asked))
+        }
+        _ => {
+            asked.push(Value::from(all));
+            Outcome::Feedback(translate(&key("failed.multiple"), asked))
+        }
+    }
 }
 
 /// `/xp add|set|query`: алиас `/experience`, подкоманда идёт в [`Call::path`].
@@ -973,7 +1054,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                         .with_children(vec![Spec::arg_leaf(
                             "count",
                             GAMEMASTERS,
-                            int(1, MAX_GIVE),
+                            int(1, i32::MAX),
                             give,
                         )]),
                 ]),
@@ -989,15 +1070,21 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                     "give",
                     GAMEMASTERS,
                     vec![
-                        args_group("targets", GAMEMASTERS, players(), effect).with_children(vec![
-                            Spec::arg_leaf(
-                                "effect",
-                                GAMEMASTERS,
-                                super::registry::mob_effect(),
-                                effect,
-                            )
+                        args_group("targets", GAMEMASTERS, ent(false, false), effect)
                             .with_children(vec![
-                                Spec::arg_leaf("seconds", GAMEMASTERS, int(1, 1_000_000), effect)
+                                Spec::arg_leaf(
+                                    "effect",
+                                    GAMEMASTERS,
+                                    super::registry::mob_effect(),
+                                    effect,
+                                )
+                                .with_children(vec![
+                                    Spec::arg_leaf(
+                                        "seconds",
+                                        GAMEMASTERS,
+                                        int(1, 1_000_000),
+                                        effect,
+                                    )
                                     .with_children(vec![
                                         Spec::arg_leaf(
                                             "amplifier",
@@ -1014,29 +1101,27 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                                             )],
                                         ),
                                     ]),
-                                Spec::exec(
-                                    "infinite",
-                                    GAMEMASTERS,
-                                    effect,
-                                    vec![
-                                        Spec::arg_leaf(
-                                            "amplifier",
-                                            GAMEMASTERS,
-                                            int(0, 255),
-                                            effect,
-                                        )
-                                        .with_children(
-                                            vec![Spec::arg_leaf(
+                                    Spec::exec(
+                                        "infinite",
+                                        GAMEMASTERS,
+                                        effect,
+                                        vec![
+                                            Spec::arg_leaf(
+                                                "amplifier",
+                                                GAMEMASTERS,
+                                                int(0, 255),
+                                                effect,
+                                            )
+                                            .with_children(vec![Spec::arg_leaf(
                                                 "hideParticles",
                                                 GAMEMASTERS,
                                                 super::registry::boolean(),
                                                 effect,
-                                            )],
-                                        ),
-                                    ],
-                                ),
+                                            )]),
+                                        ],
+                                    ),
+                                ]),
                             ]),
-                        ]),
                     ],
                 ),
                 Spec::exec(
@@ -1044,14 +1129,13 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                     GAMEMASTERS,
                     effect,
                     vec![
-                        Spec::arg_leaf("targets", GAMEMASTERS, players(), effect).with_children(
-                            vec![Spec::arg_leaf(
+                        Spec::arg_leaf("targets", GAMEMASTERS, ent(false, false), effect)
+                            .with_children(vec![Spec::arg_leaf(
                                 "effect",
                                 GAMEMASTERS,
                                 super::registry::mob_effect(),
                                 effect,
-                            )],
-                        ),
+                            )]),
                     ],
                 ),
             ],
@@ -1134,13 +1218,18 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
             GAMEMASTERS,
             vec![
                 args_group("target", GAMEMASTERS, single_entity(), damage).with_children(vec![
-                    Spec::arg_leaf("amount", GAMEMASTERS, float(0.0, 3.4e38), damage)
-                        .with_children(vec![Spec::arg_leaf(
-                            "damageType",
-                            GAMEMASTERS,
-                            super::registry::damage_type(),
-                            damage,
-                        )]),
+                    Spec::arg_leaf(
+                        "amount",
+                        GAMEMASTERS,
+                        float(0.0, f64::from(f32::MAX)),
+                        damage,
+                    )
+                    .with_children(vec![Spec::arg_leaf(
+                        "damageType",
+                        GAMEMASTERS,
+                        super::registry::damage_type(),
+                        damage,
+                    )]),
                 ]),
             ],
         ),

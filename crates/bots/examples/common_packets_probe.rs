@@ -29,9 +29,15 @@ async fn main() {
     let pong_response = cb("pong_response");
     let disconnect = cb("disconnect");
 
-    let mut c = Client::connect(&a[1], "Ada", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "Ada",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![pong_response, disconnect];
     loop {
         if let Event::Position(_) = c.next_event().await.unwrap() {

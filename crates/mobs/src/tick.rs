@@ -78,8 +78,24 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         return;
     }
     if m.species == Species::Wither {
-        m.wither_invul = (m.wither_invul - 1).max(0);
+        // `WitherBoss.customServerAiStep`: неуязвимый визер висит и лечится
+        // на 10 каждые полсекунды, потом взрывается.
+        if m.wither_invul > 0 {
+            m.wither_invul -= 1;
+            m.wither_burst = m.wither_invul == 0;
+            m.no_gravity = true;
+            m.vel = [0.0; 3];
+            m.zza = 0.0;
+            m.xxa = 0.0;
+            if m.tick_count.is_multiple_of(10) {
+                m.health = (m.health + 10.0).min(m.max_health());
+            }
+            return;
+        }
         wither_ai_step(m, s);
+        if m.tick_count.is_multiple_of(20) {
+            m.health = (m.health + 1.0).min(m.max_health());
+        }
         return;
     }
     if m.species == Species::EnderDragon {

@@ -140,15 +140,11 @@ impl PlayPlan {
                 .retain(|c| c.1 != id);
             {
                 let mut mobs = self.sim().mobs.lock().unwrap();
-                let near = |d: &super::mobs::MobEntry| crate::mobs::dist2(d.mob.pos, pos);
+                // `EnderDragon.onCrystalDestroyed`: больно только от того
+                // кристалла, который его лечил.
                 if let Some(d) = mobs
                     .values_mut()
-                    .filter(|d| {
-                        d.mob.species == crate::mobs::Species::EnderDragon
-                            && d.mob.alive()
-                            && near(d) <= 32.0 * 32.0
-                    })
-                    .min_by(|a, b| near(a).total_cmp(&near(b)))
+                    .find(|d| d.mob.dragon_crystal == Some(id) && d.mob.alive())
                 {
                     let _ = crate::mobs::hurt(
                         &mut d.mob,
@@ -158,7 +154,8 @@ impl PlayPlan {
                     );
                 }
             }
-            if kind.contains("explosion") {
+            // `EndCrystal.kill` (`/kill`) убирает кристалл без взрыва.
+            if kind.contains("explosion") || kind == "minecraft:generic_kill" {
                 continue;
             }
             let token =

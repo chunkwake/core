@@ -1,5 +1,5 @@
 //! Карверы оверворлда (`WorldCarver`): пещеры `minecraft:cave` и каньоны
-//! `minecraft:canyon`, перенесённые с ванили 26.3 бит в бит. Карвер только
+//! `minecraft:canyon`, перенесённые с ванили бит в бит. Карвер только
 //! размечает маску (`CarvingMask`); блоки по ней меняет генератор.
 
 use crate::random::{Bits, Legacy};
@@ -13,18 +13,22 @@ fn sin_table() -> &'static [f32; 65536] {
         for (i, v) in t.iter_mut().enumerate() {
             *v = (i as f64 / 10430.378350470453).sin() as f32;
         }
+        // Четверти круга точны.
+        (t[0], t[16384], t[32768], t[49152]) = (0.0, 1.0, 0.0, -1.0);
         t
     })
 }
 
-/// `Mth.sin(double)`.
+/// `Mth.sin(double)`: до 26.4 индекс усекался, теперь округляется, а знак
+/// выносится — таблица симметрична.
 pub fn sin(v: f64) -> f32 {
-    sin_table()[((v * 10430.378350470453) as i64 & 65535) as usize]
+    let at = |v: f64| sin_table()[((v * 10430.378350470453 + 0.5) as i64 & 65535) as usize];
+    if v >= 0.0 { at(v) } else { -at(-v) }
 }
 
 /// `Mth.cos(double)`.
 pub fn cos(v: f64) -> f32 {
-    sin_table()[((v * 10430.378350470453 + 16384.0) as i64 & 65535) as usize]
+    sin_table()[((v.abs() * 10430.378350470453 + 16384.0 + 0.5) as i64 & 65535) as usize]
 }
 
 /// `ClampedNormalFloat.sample`: `Mth.clamp(Mth.normal(..))`.
@@ -400,6 +404,9 @@ impl Mask {
     }
 
     pub fn get(&self, x: usize, y: i32, z: usize) -> bool {
+        if !(self.min_y..=self.max_y).contains(&y) {
+            return false;
+        }
         let i = self.index(x, y, z);
         self.bits[i >> 6] >> (i & 63) & 1 != 0
     }
@@ -759,9 +766,13 @@ mod tests {
 
     #[test]
     fn sin_table_matches_mth() {
-        assert_eq!(sin(0.0), 0.0);
-        assert!((sin(std::f64::consts::FRAC_PI_2) - 1.0).abs() < 1e-6);
-        assert!((cos(0.0) - 1.0).abs() < 1e-6);
+        use std::f64::consts::{FRAC_PI_2, PI};
+        // Четверти точны, хотя угол в них с погрешностью.
+        assert_eq!([sin(0.0), sin(FRAC_PI_2), sin(PI)], [0.0, 1.0, 0.0]);
+        assert_eq!([cos(0.0), cos(FRAC_PI_2), cos(PI)], [1.0, 0.0, -1.0]);
+        for v in [0.3, 1.7, 2.9, 400.1] {
+            assert_eq!((sin(-v), cos(-v)), (-sin(v), cos(v)));
+        }
     }
 
     #[test]

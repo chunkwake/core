@@ -401,7 +401,7 @@ impl PlayPlan {
         let world = self.dim_state().edited.read().unwrap();
         let column = world.get(&(cx, cz)).map_or(self.template(), |e| &e.0);
         let ry = ((y - self.min_y()).max(0) as usize).min(column.sections.len() * 16 - 1);
-        Some(column.sections[ry / 16].biome_at(2, (ry % 16) / 4, 2))
+        Some(column.sections[ry / 16].biome_at(8, ry % 16, 8))
     }
 
     /// `animals_spawnable_on` / `EatBlockGoal`: блок травы (любое состояние).

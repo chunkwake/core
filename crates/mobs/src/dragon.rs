@@ -62,6 +62,8 @@ pub(super) fn strafe_angle(pos: [f64; 3], yaw: f32, target: [f64; 3]) -> f64 {
 /// дыхание только в `SITTING_FLAMING` (`DragonSittingFlamingPhase`).
 pub(super) fn dragon_ai_step(m: &mut Mob, s: &mut Senses) {
     m.no_gravity = true;
+    // `EnderDragon` пролетает сквозь блоки (и ломает их, `checkWalls`).
+    m.no_physics = true;
     if m.dragon_cooldown > 0 {
         m.dragon_cooldown -= 1;
     }
@@ -246,6 +248,8 @@ pub(super) fn dragon_ai_step(m: &mut Mob, s: &mut Senses) {
         m.head_yaw = m.yaw;
         m.pitch = -(path::atan2(dy, horizontal.max(1e-4)) * 57.295_776) as f32;
         if horizontal > 1.0 {
+            // `inWall`: сквозь несокрушимое дракон идёт медленнее.
+            let speed = if m.dragon_in_wall { speed * 0.8 } else { speed };
             m.vel[0] = dx / horizontal * speed;
             m.vel[2] = dz / horizontal * speed;
         } else {

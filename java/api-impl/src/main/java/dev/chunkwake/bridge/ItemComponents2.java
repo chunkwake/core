@@ -105,7 +105,7 @@ public final class ItemComponents2 {
     static final class ConsumableBuilder implements Consumable.Builder {
         private float seconds = 1.6f;
         private ItemUseAnimation animation = ItemUseAnimation.EAT;
-        private Key sound;
+        private Key sound = Key.key("minecraft:entity.generic.eat");
         private boolean particles = true;
         private final List<ConsumeEffect> effects = new ArrayList<>();
 
@@ -239,7 +239,7 @@ public final class ItemComponents2 {
 
     static final class EquippableBuilder implements Equippable.Builder {
         private final EquipmentSlot slot;
-        private Key equipSound;
+        private Key equipSound = Key.key("minecraft:item.armor.equip_generic");
         private Key assetId;
         private Key cameraOverlay;
         private RegistryKeySet<EntityType> allowedEntities;
@@ -248,7 +248,7 @@ public final class ItemComponents2 {
         private boolean damageOnHurt = true;
         private boolean equipOnInteract;
         private boolean canBeSheared;
-        private Key shearSound;
+        private Key shearSound = Key.key("minecraft:item.shears.snip");
 
         EquippableBuilder(EquipmentSlot slot) {
             this.slot = slot;

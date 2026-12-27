@@ -300,7 +300,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                     vec![Spec::arg_redirect(
                         "scale",
                         GAMEMASTERS,
-                        super::registry::double(-1.0e300, 1.0e300),
+                        super::registry::double(f64::MIN, f64::MAX),
                         EXECUTE,
                         Vec::new(),
                     )],
@@ -338,7 +338,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                 )],
             ),
             nbt_store("block", super::registry::block_pos()),
-            nbt_store("entity", entities()),
+            nbt_store("entity", ent(false, true)),
         ]
     };
     let on_relations = [
@@ -375,7 +375,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                 vec![Spec::arg_redirect(
                     "target",
                     GAMEMASTERS,
-                    super::registry::score_holder(true),
+                    super::registry::score_holder(false),
                     EXECUTE,
                     vec![Spec::arg_redirect(
                         "targetObjective",
@@ -391,7 +391,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                                     vec![Spec::arg_redirect(
                                         "source",
                                         GAMEMASTERS,
-                                        super::registry::score_holder(true),
+                                        super::registry::score_holder(false),
                                         EXECUTE,
                                         vec![condition_leaf(
                                             "sourceObjective",
@@ -514,7 +514,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             vec![Spec::arg(
                                 "slots",
                                 GAMEMASTERS,
-                                chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
+                                crate::play::commands::registry::slot_source(),
                                 vec![condition_leaf(
                                     "item_predicate",
                                     super::registry::item_predicate(),
@@ -532,7 +532,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             vec![Spec::arg(
                                 "slots",
                                 GAMEMASTERS,
-                                chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
+                                crate::play::commands::registry::slot_source(),
                                 vec![condition_leaf(
                                     "item_predicate",
                                     super::registry::item_predicate(),
@@ -557,7 +557,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                 let mut node = Spec::arg_redirect(
                     "predicate",
                     GAMEMASTERS,
-                    chunkwake_protocol::text::Parser::LootPredicate,
+                    crate::play::commands::registry::loot_predicate(),
                     EXECUTE,
                     Vec::new(),
                 );
@@ -577,7 +577,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             super::registry::block_pos(),
                             vec![condition_leaf(
                                 "slots",
-                                chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
+                                crate::play::commands::registry::slot_source(),
                                 Vec::new(),
                             )],
                         )],
@@ -590,7 +590,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             entities(),
                             vec![condition_leaf(
                                 "slots",
-                                chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
+                                crate::play::commands::registry::slot_source(),
                                 Vec::new(),
                             )],
                         )],

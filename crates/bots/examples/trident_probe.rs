@@ -157,9 +157,15 @@ async fn main() {
     let (trident_ty, item_ty) = (ty("minecraft:trident"), ty("minecraft:item"));
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let _spawn = loop {
         if let Event::Position(p) = c.next_event().await.unwrap() {
             break p;

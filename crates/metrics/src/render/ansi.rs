@@ -315,7 +315,7 @@ mod tests {
     fn sample() -> Snapshot {
         let mut s = Snapshot {
             motd: "Test".into(),
-            version: "26.3".into(),
+            version: "26.4.1".into(),
             uptime: 3_725,
             ..Snapshot::default()
         };
@@ -352,7 +352,7 @@ mod tests {
     fn plain_text_has_no_escape_codes() {
         let text = render(&sample(), Section::All, false);
         assert!(!text.contains('\x1b'));
-        assert!(text.contains("Test · 26.3"));
+        assert!(text.contains("Test · 26.4.1"));
         assert!(text.contains("up 01:02:05"));
         assert!(text.contains("19.9"));
         assert!(text.contains("players 2/20"));

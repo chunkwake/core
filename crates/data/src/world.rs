@@ -270,6 +270,8 @@ pub struct ItemInfo {
     pub consume: &'static [ConsumeEffect],
     /// Слот `minecraft:equippable`: `head`, `chest`, `legs`, `feet`, `offhand`…
     pub equip: Option<&'static str>,
+    /// `equippable.equip_sound`; `None` — беззвучно.
+    pub equip_sound: Option<&'static str>,
     /// `minecraft:max_damage` (0 — предмет не изнашивается).
     pub max_damage: i32,
     pub fuel: Option<Fuel>,
@@ -310,6 +312,7 @@ impl Default for ItemInfo {
             drink: None,
             consume: &[],
             equip: None,
+            equip_sound: None,
             max_damage: 0,
             fuel: None,
             armor: 0.0,
@@ -631,6 +634,7 @@ pub fn load_items(root: &Path, items: &HashMap<String, i32>) -> Result<Vec<ItemI
             out[id as usize].equip = c["minecraft:equippable"]["slot"]
                 .as_str()
                 .and_then(equip_slot);
+            out[id as usize].equip_sound = parse_sound(&c["minecraft:equippable"]["equip_sound"]);
             let (armor, toughness) = parse_armor(c);
             out[id as usize].armor = armor;
             out[id as usize].toughness = toughness;
@@ -1639,12 +1643,12 @@ impl Drop for MarkReady {
     }
 }
 
-/// `load_items` через сводку `items.v10.tsv`: имя, стопка, питьё, броня, урон, копья, щит, тотем, оружие, эффекты поедания, перезарядка и для еды — сытость.
+/// `load_items` через сводку `items.v11.tsv`: имя, стопка, питьё, броня, урон, копья, щит, тотем, оружие, эффекты поедания, перезарядка и для еды — сытость.
 pub fn load_items_cached(
     root: &Path,
     items: &HashMap<String, i32>,
 ) -> Result<Vec<ItemInfo>, DataError> {
-    let path = derived(root, "items.v10.tsv");
+    let path = derived(root, "items.v11.tsv");
     let len = items.values().max().map_or(0, |&m| m as usize + 1);
     if let Ok(text) = std::fs::read_to_string(&path) {
         let mut out = vec![ItemInfo::default(); len];
@@ -1796,7 +1800,11 @@ fn item_line(name: &str, i: &ItemInfo) -> String {
     let head = format!(
         "{name}\t{}\t{}\t{}\t{fuel}\t{drink}\t{}\t{}\t{}\t{}\t{},{}",
         i.max_stack,
-        i.equip.unwrap_or("-"),
+        format_args!(
+            "{};{}",
+            i.equip.unwrap_or("-"),
+            i.equip_sound.unwrap_or_default()
+        ),
         i.max_damage,
         i.armor,
         i.toughness,
@@ -1925,7 +1933,9 @@ fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, I
     let mut f = line.split('\t');
     let id = *items.get(f.next()?)? as usize;
     let max_stack = f.next()?.parse().ok()?;
-    let equip = equip_slot(f.next()?);
+    let (equip, equip_sound) = f.next()?.split_once(';')?;
+    let equip = equip_slot(equip);
+    let equip_sound = (!equip_sound.is_empty()).then(|| leak_str(equip_sound.to_owned()));
     let max_damage = f.next()?.parse().ok()?;
     let fuel = match f.next()? {
         "-" => None,
@@ -2150,6 +2160,7 @@ fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, I
             drink,
             consume,
             equip,
+            equip_sound,
             max_damage,
             fuel,
             armor,
@@ -2350,7 +2361,7 @@ mod loot_tests {
         assert_eq!(milk_drink.remainder, 9);
         assert_eq!(parse_consume(&milk)[0].kind, ConsumeKind::Clear);
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/release/generated/26.3");
+            .join("../../target/vanilla-cache/26.4.1");
         let file = root.join("reports/minecraft/components/item/ominous_bottle.json");
         if !file.is_file() {
             return;
@@ -2453,6 +2464,7 @@ mod loot_tests {
                 }),
                 consume: &[],
                 equip: Some("head"),
+                equip_sound: Some("minecraft:item.armor.equip_turtle"),
                 max_damage: 165,
                 fuel: Some(Fuel {
                     burn: [1600, 800, 800],
@@ -2544,7 +2556,7 @@ mod loot_tests {
         let report = r#"{"components": {"minecraft:max_damage": 1561}}"#;
         std::fs::write(reports.join("diamond_pickaxe.json"), report).unwrap();
         let items = HashMap::from([("minecraft:diamond_pickaxe".to_owned(), 0)]);
-        let cache = derived(&root, "items.v10.tsv");
+        let cache = derived(&root, "items.v11.tsv");
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
         std::fs::write(&cache, "minecraft:diamond_pickaxe\t1\t-\t1561\n").unwrap();
         let loaded = load_items_cached(&root, &items).unwrap();

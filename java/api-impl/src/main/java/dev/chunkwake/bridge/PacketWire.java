@@ -13,16 +13,16 @@ import net.minecraft.network.syncher.SynchedEntityData;
 /**
  * NMS {@link Packet} → сетевые байты для Rust-транспорта.
  *
- * <p>Id пакетов и сериализаторов — протокол 26.3 (из reports/packets.json и
+ * <p>Id пакетов и сериализаторов — протокол 26.4.1 (из reports/packets.json и
  * реального реестра EntityDataSerializers).
  */
 final class PacketWire {
-    private static final int ID_ADD_ENTITY = 1;
-    private static final int ID_CUSTOM_PAYLOAD = 24;
-    private static final int ID_REMOVE_ENTITIES = 78;
-    private static final int ID_SET_ENTITY_DATA = 101;
-    private static final int ID_SET_PASSENGERS = 109;
-    private static final int ID_TELEPORT_ENTITY = 128;
+    static final int ID_ADD_ENTITY = 1;
+    static final int ID_CUSTOM_PAYLOAD = 25;
+    static final int ID_REMOVE_ENTITIES = 79;
+    static final int ID_SET_ENTITY_DATA = 102;
+    static final int ID_SET_PASSENGERS = 110;
+    static final int ID_TELEPORT_ENTITY = 129;
 
     private PacketWire() {
     }

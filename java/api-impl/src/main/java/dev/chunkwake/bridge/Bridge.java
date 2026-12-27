@@ -385,6 +385,7 @@ public final class Bridge {
             server.scheduler().tick();
             ChunkEvents.tick(server.api.getPluginManager());
             MapViewImpl.tick();
+            ScoreboardImpl.flush(server);
             if (tickNumber % PLUGIN_DATA_SAVE_TICKS == 0) {
                 net.minecraft.server.MinecraftServer.getServer().savePluginData();
             }

@@ -504,7 +504,10 @@ mod tests {
         let mut inner = Compound::new();
         inner.insert("Name".into(), Tag::String("minecraft:stone".into()));
         let mut root = Compound::new();
-        root.insert("DataVersion".into(), Tag::Int(5023));
+        root.insert(
+            "DataVersion".into(),
+            Tag::Int(chunkwake_protocol::DATA_VERSION),
+        );
         root.insert("Y".into(), Tag::Byte(-4));
         root.insert("data".into(), Tag::LongArray(vec![1, -1]));
         root.insert(

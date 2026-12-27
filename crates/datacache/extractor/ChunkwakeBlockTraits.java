@@ -5,7 +5,9 @@
 // Флаги (биты): 0 solid, 1 горит от лавы, 2 заменяемый, 3 нужен инструмент,
 // 4 есть коллизия, 5 непрозрачный, 6 душит, 7 источник редстоуна, 8 проводник,
 // 9 блок-сущность, 10 случайные тики, 11 полный куб коллизии.
-// Группы звуков — отдельными строками в начале: `S громкость тон break step place hit fall`.
+// Группы звуков — отдельными строками в начале: `S громкость тон break step place hit fall`,
+// `-` вместо имени — звука нет. С 26.4 это реестр `block_sound_set`: у блока только ключ,
+// а сами звуки лежат в данных рядом с отчётами.
 //
 // Только рефлексия и java.base, как у `ChunkwakeShapes`.
 
@@ -17,6 +19,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class ChunkwakeBlockTraits {
     private static Method find(Class<?> owner, String name, Class<?>... args) throws Exception {
@@ -63,7 +68,7 @@ public final class ChunkwakeBlockTraits {
         Method mapColor = find(base, "getMapColor", getter, blockPos);
         Method destroy = find(base, "getDestroySpeed", getter, blockPos);
         Method piston = find(base, "getPistonPushReaction");
-        Method sound = find(base, "getSoundType");
+        Method sound = find(base, "getSounds");
         Method resistance = find(block, "getExplosionResistance");
         Field hasCollision = behaviour.getDeclaredField("hasCollision");
         hasCollision.setAccessible(true);
@@ -75,6 +80,7 @@ public final class ChunkwakeBlockTraits {
             f[i] = aabb.getField(names[i]);
         }
 
+        Path data = Path.of(args[0]).toAbsolutePath().getParent().getParent().resolve("data");
         Map<Object, Integer> sounds = new LinkedHashMap<>();
         List<String> soundLines = new ArrayList<>();
         int n = (Integer) size.invoke(registry);
@@ -99,12 +105,13 @@ public final class ChunkwakeBlockTraits {
                 }
             }
             Object color = mapColor.invoke(state, empty, zero);
-            Object type = sound.invoke(state);
+            Object key = ((Optional<?>) sound.invoke(state)).orElse(null);
+            Object type = key == null ? "" : find(key.getClass(), "identifier").invoke(key).toString();
             Integer group = sounds.get(type);
             if (group == null) {
                 group = sounds.size();
                 sounds.put(type, group);
-                soundLines.add("S " + soundLine(type));
+                soundLines.add("S " + soundLine(data, (String) type));
             }
             states.append(bits).append(';')
                     .append(color.getClass().getField("col").getInt(color)).append(';')
@@ -135,15 +142,25 @@ public final class ChunkwakeBlockTraits {
         return out.toString();
     }
 
-    private static String soundLine(Object type) throws Exception {
+    /** Строка группы из `data/<ns>/block_sound_set/<путь>.json`. */
+    private static String soundLine(Path data, String id) throws Exception {
+        String json = "{}";
+        if (!id.isEmpty()) {
+            String[] name = id.split(":", 2);
+            json = Files.readString(data.resolve(name[0]).resolve("block_sound_set").resolve(name[1] + ".json"));
+        }
         StringBuilder out = new StringBuilder();
-        out.append(find(type.getClass(), "getVolume").invoke(type)).append(' ')
-                .append(find(type.getClass(), "getPitch").invoke(type));
-        for (String name : new String[] {"getBreakSound", "getStepSound", "getPlaceSound", "getHitSound",
-                "getFallSound"}) {
-            Object event = find(type.getClass(), name).invoke(type);
-            out.append(' ').append(find(event.getClass(), "location").invoke(event));
+        out.append(Float.parseFloat(field(json, "volume", "1.0"))).append(' ')
+                .append(Float.parseFloat(field(json, "pitch", "1.0")));
+        for (String kind : new String[] {"break", "step", "place", "hit", "fall"}) {
+            out.append(' ').append(field(json, kind + "_sound", "-"));
         }
         return out.toString();
+    }
+
+    /** Простое поле плоского JSON: число или строка. */
+    private static String field(String json, String name, String fallback) {
+        Matcher m = Pattern.compile("\"" + name + "\"\\s*:\\s*\"?([^\",}\\s]+)").matcher(json);
+        return m.find() ? m.group(1) : fallback;
     }
 }

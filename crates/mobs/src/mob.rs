@@ -81,6 +81,15 @@ pub struct Mob {
     pub piglin_charging: bool,
     /// `WitherBoss.invulnerableTicks`.
     pub wither_invul: i32,
+    /// `WitherBoss.destroyBlocksTick`: через сколько тиков после удара визер
+    /// сломает блоки вокруг себя.
+    pub wither_break: i32,
+    /// Неуязвимость после ритуала кончилась: пора взорваться.
+    pub wither_burst: bool,
+    /// `EnderDragon.inWall`: дракон задел то, чего не может сломать.
+    pub dragon_in_wall: bool,
+    /// `EnderDragon.nearestCrystal`: id кристалла, который его лечит.
+    pub dragon_crystal: Option<i32>,
     /// > 0 — умирает (тики анимации).
     pub death_time: u16,
     /// Возраст: < 0 — детёныш; > 0 — пауза после размножения.
@@ -788,6 +797,10 @@ impl Mob {
             piglin_dancing: false,
             piglin_charging: false,
             wither_invul: 0,
+            wither_break: 0,
+            wither_burst: false,
+            dragon_in_wall: false,
+            dragon_crystal: None,
             last_damage: 0.0,
             death_time: 0,
             age: 0,

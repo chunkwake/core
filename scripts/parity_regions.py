@@ -68,7 +68,7 @@ def main():
     args = parser.parse_args()
     text = args.log.read_text(encoding='utf-8', errors='replace') if args.log.is_file() else ''
     result = parse(text, args.exit_code)
-    result.update(version='26.3', seed=12345, radius=1, commit=os.getenv('GITHUB_SHA'), sample_id=args.sample_id)
+    result.update(version='26.4.1', seed=12345, radius=1, commit=os.getenv('GITHUB_SHA'), sample_id=args.sample_id)
     if args.history:
         try:
             track(result, args.history)
@@ -76,7 +76,7 @@ def main():
             result.update(status='unverified', reason=f'region history: {error}')
     args.log.parent.mkdir(parents=True, exist_ok=True)
     args.log.with_suffix('.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
-    summary = '## Vanilla regions — 26.3 / 12345\n\n' + '\n'.join(
+    summary = '## Vanilla regions — 26.4.1 / 12345\n\n' + '\n'.join(
         f'- {key}: {value}' for key, value in result.items() if key != 'top_pairs') + '\n'
     if result.get('top_pairs'):
         summary += '\n| Count | Chunkwake | Vanilla |\n|---:|---|---|\n'

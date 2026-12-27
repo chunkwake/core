@@ -43,6 +43,10 @@ pub trait Level {
     fn schedule_fluid(&mut self, _x: i32, _y: i32, _z: i32) {}
     /// `scheduleTick(pos, block, 1)` блока, поставленного фичей.
     fn schedule_block(&mut self, _x: i32, _y: i32, _z: i32) {}
+    /// `level.getRandom().nextBoolean()`: случайность региона, а не фичи.
+    fn region_bool(&mut self) -> bool {
+        false
+    }
     /// `Level.setBlockEntity` для сундуков структур: ванила пишет в них
     /// `LootTable` и `LootTableSeed`, а не готовые предметы.
     fn set_block_entity(
@@ -101,8 +105,8 @@ impl Heightmap {
     }
 }
 
-/// Жидкость состояния (`getFluidState`): источник и течение различаются,
-/// как `minecraft:water` и `minecraft:flowing_water`.
+/// Жидкость состояния (`getFluidState`): источник и течение различаются
+/// свойством `source`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Fluid {
     #[default]
@@ -152,6 +156,8 @@ enum Survive {
     SporeBlossom,
     SeaPickle,
     SoulFire,
+    /// `AbstractCrystalClusterBlock`: прочная грань со стороны, обратной `facing`.
+    Crystal,
 }
 
 impl Survive {
@@ -190,6 +196,7 @@ impl Survive {
             "SporeBlossomBlock" => Self::SporeBlossom,
             "SeaPickleBlock" => Self::SeaPickle,
             "SoulFireBlock" => Self::SoulFire,
+            "IceCrystalBlock" | "AmethystClusterBlock" => Self::Crystal,
             _ => Self::Always,
         }
     }
@@ -288,6 +295,8 @@ pub struct Palette {
     /// `Block.canSupportCenter(..., DOWN)`: низ формы опоры закрывает
     /// квадрат 7..9 в центре (столб забора, цепь, стена).
     center_down: Arc<StateSet>,
+    /// Опора по центру верхней грани: `Block.canSupportCenter(.., UP)`.
+    center_up: Arc<StateSet>,
     survive: Arc<Vec<Survive>>,
     edge: Arc<Vec<shape::Edge>>,
     /// Теги карт высот: `blocks_motion_in_heightmap` и без листвы.
@@ -298,7 +307,7 @@ pub struct Palette {
     /// Теги, которые читает `canSurvive`.
     support: Support,
     /// Сид мира: шумы фич вроде жеод строятся от него.
-    world_seed: i64,
+    pub(crate) world_seed: i64,
     /// Климат биомов для `Biome.getTemperature`. Индекс — сетевой ID биома;
     /// до заполнения в `Features::load` — пусто.
     climate: Arc<Vec<Climate>>,
@@ -478,7 +487,6 @@ struct Support {
     cane_adjacent: Arc<StateSet>,
     cactus: Arc<StateSet>,
     no_seagrass: Arc<StateSet>,
-    mushroom: Arc<StateSet>,
     no_snow: Arc<StateSet>,
     snow: Arc<StateSet>,
     lily_pad: Arc<StateSet>,
@@ -526,6 +534,7 @@ impl Palette {
             + self.liquid.heap_bytes()
             + self.full_cube.heap_bytes()
             + self.center_down.heap_bytes()
+            + self.center_up.heap_bytes()
             + self.sturdy.capacity()
             + self.survive.capacity() * std::mem::size_of::<Survive>()
             + self.edge.capacity() * std::mem::size_of::<shape::Edge>()
@@ -585,6 +594,7 @@ impl Palette {
             full_cube: none.clone(),
             sturdy: Arc::new(vec![0; n]),
             center_down: none.clone(),
+            center_up: none.clone(),
             survive: Arc::new(vec![Survive::Always; n]),
             edge: Arc::new(vec![shape::Edge::Fixed; n]),
             motion: Arc::default(),
@@ -677,18 +687,21 @@ impl Palette {
                 continue;
             }
             let boxes = line.splitn(4, ',').nth(3).unwrap_or("");
-            Arc::make_mut(&mut p.center_down).set(
-                id,
-                boxes.split('|').any(|b| {
-                    let v: Vec<f64> = b.split(' ').filter_map(|x| x.parse().ok()).collect();
-                    v.len() == 6
-                        && v[1] <= 0.0
-                        && v[0] <= 7.0 / 16.0
-                        && v[2] <= 7.0 / 16.0
-                        && v[3] >= 9.0 / 16.0
-                        && v[5] >= 9.0 / 16.0
-                }),
-            );
+            // У верхней грани полная опора засчитана и там, где коллизия ниже:
+            // песок душ, грязь, восьмой слой снега.
+            let (mut down, mut up) = (false, p.sturdy[id] >> 1 & 1 != 0);
+            for b in boxes.split('|') {
+                let v: Vec<f64> = b.split(' ').filter_map(|x| x.parse().ok()).collect();
+                let center = v.len() == 6
+                    && v[0] <= 7.0 / 16.0
+                    && v[2] <= 7.0 / 16.0
+                    && v[3] >= 9.0 / 16.0
+                    && v[5] >= 9.0 / 16.0;
+                down |= center && v[1] <= 0.0;
+                up |= center && v[4] >= 1.0;
+            }
+            Arc::make_mut(&mut p.center_down).set(id, down);
+            Arc::make_mut(&mut p.center_up).set(id, up);
         }
         p.motion = p
             .tag("minecraft:blocks_motion_in_heightmap")
@@ -704,7 +717,6 @@ impl Palette {
             cane_adjacent: tag("minecraft:supports_sugar_cane_adjacently"),
             cactus: tag("minecraft:supports_cactus"),
             no_seagrass: tag("minecraft:cannot_support_seagrass"),
-            mushroom: tag("minecraft:overrides_mushroom_light_requirement"),
             no_snow: tag("minecraft:cannot_support_snow_layer"),
             snow: tag("minecraft:support_override_snow_layer"),
             lily_pad: tag("minecraft:supports_lily_pad"),
@@ -1123,8 +1135,9 @@ enum Feature {
     RootSystem(Arc<misc::RootSystem>),
     Multiface(Arc<misc::Multiface>),
     Speleothem(Arc<misc::Speleothem>),
-    LargeDripstone(Arc<misc::LargeDripstone>),
+    LargeSpeleothem(Arc<misc::LargeSpeleothem>),
     SpeleothemCluster(Arc<misc::SpeleothemCluster>),
+    Crevasse(Arc<misc::Crevasse>),
     /// `sequence`: фичи по порядку в одной точке.
     Sequence(Vec<Arc<Placed>>),
     /// `freeze_top_layer`: лёд и снег на поверхности холодных биомов.
@@ -1180,13 +1193,16 @@ enum Feature {
 pub mod end;
 pub(crate) mod end_city;
 mod fortress;
+mod java_set;
 pub(crate) mod mansion;
 pub(crate) mod mineshaft;
 pub(crate) mod monument;
 mod nether;
 pub(crate) mod ocean_ruin;
 pub(crate) mod portal;
+use java_set::JavaSet;
 mod pyramid;
+pub(crate) use pyramid::region_random;
 mod shape;
 mod shore;
 pub(crate) mod stronghold;
@@ -2129,6 +2145,7 @@ impl Features {
         match f {
             Feature::Tree(t) => t.place(self, level, r, pos),
             Feature::SculkPatch(s) => s.place(self, level, r, pos),
+            Feature::Ore(ore) => self.ore(level, ore, r, pos),
             Feature::SimpleBlock(p, tick) => self.simple_block(level, p, *tick, r, pos),
             Feature::Sequence(list) => list.iter().all(|p| self.place(level, p, None, r, pos)),
             Feature::Overlay(list) => {
@@ -2172,10 +2189,10 @@ impl Features {
 
     fn feature_rest(&self, level: &mut dyn Level, f: &Feature, r: &mut Worldgen, pos: [i32; 3]) {
         match f {
-            Feature::Ore(ore) => self.ore(level, ore, r, pos),
             Feature::ScatteredOre(ore) => self.scattered_ore(level, ore, r, pos),
             // Ответ этих фич нужен ходу генерации — их ставит `feature`.
             Feature::SimpleBlock(..)
+            | Feature::Ore(..)
             | Feature::RandomSelector(..)
             | Feature::WeightedSelector(..)
             | Feature::BooleanSelector(..)
@@ -2215,7 +2232,8 @@ impl Features {
             }
             Feature::Multiface(m) => m.place(self, level, r, pos),
             Feature::Speleothem(s) => s.place(self, level, r, pos),
-            Feature::LargeDripstone(d) => d.place(self, level, r, pos),
+            Feature::LargeSpeleothem(d) => d.place(self, level, r, pos),
+            Feature::Crevasse(c) => c.place(self, level, r, pos),
             Feature::SpeleothemCluster(s) => s.place(self, level, r, pos),
             Feature::BlockColumn(layers, dir, allowed, tip) => {
                 self.block_column(level, layers, *dir, allowed, *tip, r, pos)
@@ -2310,7 +2328,7 @@ impl Features {
                 }
             }
         }
-        let mut surface = java_set_order(surface);
+        let mut surface: Vec<[i32; 3]> = JavaSet::from_iter(surface).iter().copied().collect();
         if p.waterlogged {
             let exposed = |level: &dyn Level, at: [i32; 3]| {
                 [2usize, 5, 3, 4, 0].iter().any(|&d| {
@@ -2318,12 +2336,10 @@ impl Features {
                     !pal.sturdy(level.get(x, y, z), d ^ 1)
                 })
             };
-            surface = java_set_order(
-                surface
-                    .into_iter()
-                    .filter(|&at| !exposed(&*level, at))
-                    .collect(),
-            );
+            surface = JavaSet::from_iter(surface.into_iter().filter(|&at| !exposed(&*level, at)))
+                .iter()
+                .copied()
+                .collect();
             let water = pal.defaults.get("minecraft:water").copied().unwrap_or(0);
             for &[x, y, z] in &surface {
                 if level.can_write(x, z) {
@@ -2611,6 +2627,8 @@ impl Features {
             let (lower, upper) = (half("lower", pos), half("upper", [x, y + 1, z]));
             level.set(x, y, z, lower);
             level.set(x, y + 1, z, upper);
+        } else if pal.survive.get(state as usize) == Some(&Survive::MossyCarpet) {
+            shape::place_mossy_carpet(level, pal, state, pos);
         } else {
             level.set(x, y, z, state);
             if schedule_tick {
@@ -2620,19 +2638,40 @@ impl Features {
         true
     }
 
-    /// `AbstractOreFeature.canPlaceOre`.
-    fn can_place_ore(
+    /// Клетка руды: первая подошедшая цель решает, и у воздуха она же может
+    /// отказаться — до следующих целей дело уже не доходит.
+    fn replace_with_ore(
+        &self,
+        level: &mut dyn Level,
+        ore: &Ore,
+        r: &mut Worldgen,
+        [x, y, z]: [i32; 3],
+    ) -> bool {
+        let inside = (level.min_y()..level.min_y() + level.height()).contains(&y);
+        let state = if inside { level.get(x, y, z) } else { u32::MAX };
+        let target = ore
+            .targets
+            .iter()
+            .find(|(rule, _)| rule.test(state, y, &self.palette, r));
+        if let Some(&(_, to)) = target
+            && self.passes_air_check(&*level, ore.discard, r, [x, y, z])
+            && inside
+            && level.can_write(x, z)
+        {
+            level.set(x, y, z, to);
+            return true;
+        }
+        false
+    }
+
+    /// `AbstractOreFeature.checkAirExposure`.
+    fn passes_air_check(
         &self,
         level: &dyn Level,
-        state: u32,
-        rule: &Rule,
         discard: f32,
         r: &mut Worldgen,
         [x, y, z]: [i32; 3],
     ) -> bool {
-        if !rule.test(state, y, &self.palette, r) {
-            return false;
-        }
         // `shouldSkipAirCheck`.
         let skip = if discard <= 0.0 {
             true
@@ -2658,8 +2697,15 @@ impl Features {
             .any(|&[a, b, c]| self.palette.is_air(level.get(a, b, c)))
     }
 
-    /// `OreFeature.place`.
-    fn ore(&self, level: &mut dyn Level, ore: &Ore, r: &mut Worldgen, [ox, oy, oz]: [i32; 3]) {
+    /// `OreFeature.place`: `false`, если ни один блок не заменён, —
+    /// на этом `SequenceFeature` ледяных пещер обрывает цепочку.
+    fn ore(
+        &self,
+        level: &mut dyn Level,
+        ore: &Ore,
+        r: &mut Worldgen,
+        [ox, oy, oz]: [i32; 3],
+    ) -> bool {
         let size = ore.size;
         let dir = r.next_float() * std::f32::consts::PI;
         let spread = size as f32 / 8.0;
@@ -2677,12 +2723,11 @@ impl Features {
         let ys = oy - 2 - max_radius;
         let zs = oz - ceil_spread - max_radius;
         let size_xz = 2 * (ceil_spread + max_radius);
-        let size_y = 2 * (2 + max_radius);
-        let reachable = (xs..=xs + size_xz).any(|x| {
-            (zs..=zs + size_xz).any(|z| ys <= level.surface(Heightmap::OceanFloorWg, x, z))
+        let reachable = (xs..xs + size_xz).any(|x| {
+            (zs..zs + size_xz).any(|z| ys <= level.surface(Heightmap::OceanFloorWg, x, z))
         });
         if !reachable {
-            return;
+            return false;
         }
         // `doPlace`.
         let n = size as usize;
@@ -2700,6 +2745,10 @@ impl Features {
                 / 2.0;
             *d = [xx, yy, zz, rad];
         }
+        // Шары стоят на прямой через равный шаг; поглощённый соседом выпадает.
+        let largest = data.iter().map(|d| d[3]).fold(0.0, f64::max);
+        let spacing =
+            ((x1 - x0).powi(2) + (y1 - y0).powi(2) + (z1 - z0).powi(2)).sqrt() / f64::from(size);
         for a in 0..n.saturating_sub(1) {
             if data[a][3] <= 0.0 {
                 continue;
@@ -2708,70 +2757,66 @@ impl Features {
                 if data[b][3] <= 0.0 {
                     continue;
                 }
-                let dx = data[a][0] - data[b][0];
-                let dy = data[a][1] - data[b][1];
-                let dz = data[a][2] - data[b][2];
+                let apart = (b - a) as f64 * spacing;
                 let dr = data[a][3] - data[b][3];
-                if dr * dr > dx * dx + dy * dy + dz * dz {
+                if dr * dr > apart * apart {
                     if dr > 0.0 {
                         data[b][3] = -1.0;
                     } else {
                         data[a][3] = -1.0;
+                        break;
                     }
+                }
+                if apart > largest {
+                    break;
                 }
             }
         }
-        let (min_y, max_y) = (level.min_y(), level.min_y() + level.height());
-        let mut tested = vec![false; (size_xz * size_y * size_xz) as usize];
+        // Шары сливаются в столбцы: на каждый — нижняя и верхняя клетка.
+        let (min_y, max_y) = (level.min_y(), level.min_y() + level.height() - 1);
+        let side = size_xz as usize;
+        let mut columns = vec![(i32::MAX, i32::MIN); side * side];
         for &[xx, yy, zz, rad] in &data {
             if rad < 0.0 {
                 continue;
             }
             let x_min = ((xx - rad).floor() as i32).max(xs);
-            let y_min = ((yy - rad).floor() as i32).max(ys);
             let z_min = ((zz - rad).floor() as i32).max(zs);
-            let x_max = ((xx + rad).floor() as i32).max(x_min);
-            let y_max = ((yy + rad).floor() as i32).max(y_min);
-            let z_max = ((zz + rad).floor() as i32).max(z_min);
+            let x_max = ((xx + rad).floor() as i32).clamp(x_min, xs + size_xz - 1);
+            let z_max = ((zz + rad).floor() as i32).clamp(z_min, zs + size_xz - 1);
             for x in x_min..=x_max {
-                let xd = (x as f64 + 0.5 - xx) / rad;
-                if xd * xd >= 1.0 {
+                let xd = f64::from(x) + 0.5 - xx;
+                let left = rad * rad - xd * xd;
+                if left <= 0.0 {
                     continue;
                 }
-                for y in y_min..=y_max {
-                    let yd = (y as f64 + 0.5 - yy) / rad;
-                    if xd * xd + yd * yd >= 1.0 {
+                for z in z_min..=z_max {
+                    let zd = f64::from(z) + 0.5 - zz;
+                    let left = left - zd * zd;
+                    if left <= 0.0 {
                         continue;
                     }
-                    for z in z_min..=z_max {
-                        let zd = (z as f64 + 0.5 - zz) / rad;
-                        if xd * xd + yd * yd + zd * zd >= 1.0 || y < min_y || y >= max_y {
-                            continue;
-                        }
-                        let bit =
-                            (x - xs + (y - ys) * size_xz + (z - zs) * size_xz * size_y) as usize;
-                        // Индекс может выйти за набор у краёв: `BitSet` растёт сам.
-                        if bit >= tested.len() {
-                            tested.resize(bit + 1, false);
-                        }
-                        if tested[bit] {
-                            continue;
-                        }
-                        tested[bit] = true;
-                        if !level.can_write(x, z) {
-                            continue;
-                        }
-                        let state = level.get(x, y, z);
-                        for (rule, to) in &ore.targets {
-                            if self.can_place_ore(&*level, state, rule, ore.discard, r, [x, y, z]) {
-                                level.set(x, y, z, *to);
-                                break;
-                            }
-                        }
+                    let half = left.sqrt();
+                    let low = ((yy - 0.5 - half).floor() as i32 + 1).max(min_y);
+                    let high = ((yy - 0.5 + half).ceil() as i32 - 1).min(max_y);
+                    if low <= high {
+                        let column = &mut columns[(x - xs) as usize * side + (z - zs) as usize];
+                        *column = (column.0.min(low), column.1.max(high));
                     }
                 }
             }
         }
+        let mut placed = false;
+        for (i, &(low, high)) in columns.iter().enumerate() {
+            let (x, z) = (xs + (i / side) as i32, zs + (i % side) as i32);
+            if low > high || !level.can_write(x, z) {
+                continue;
+            }
+            for y in low..=high {
+                placed |= self.replace_with_ore(level, ore, r, [x, y, z]);
+            }
+        }
+        placed
     }
 
     /// `ScatteredOreFeature.place`.
@@ -2787,20 +2832,7 @@ impl Features {
             let d = i.min(7) as f32;
             let mut axis = || ((r.next_float() - r.next_float()) * d + 0.5).floor() as i32;
             let (x, y, z) = (ox + axis(), oy + axis(), oz + axis());
-            let (min_y, max_y) = (level.min_y(), level.min_y() + level.height());
-            let state = if (min_y..max_y).contains(&y) {
-                level.get(x, y, z)
-            } else {
-                u32::MAX
-            };
-            for (rule, to) in &ore.targets {
-                if self.can_place_ore(&*level, state, rule, ore.discard, r, [x, y, z]) {
-                    if (min_y..max_y).contains(&y) && level.can_write(x, z) {
-                        level.set(x, y, z, *to);
-                    }
-                    break;
-                }
-            }
+            self.replace_with_ore(level, ore, r, [x, y, z]);
         }
     }
 }
@@ -2850,32 +2882,6 @@ pub(crate) fn bubble_columns(pal: &Palette, states: &mut [u32]) {
 }
 
 type Read<'a> = dyn Fn(&str, &str) -> Result<Value, String> + 'a;
-
-/// Порядок обхода `HashSet<BlockPos>` Java после вставки точек по порядку:
-/// корзины по `hashCode` при итоговой ёмкости, внутри корзины — порядок
-/// вставки (деревья корзин не моделируются).
-fn java_set_order(points: Vec<[i32; 3]>) -> Vec<[i32; 3]> {
-    let mut seen = HashSet::new();
-    let points: Vec<[i32; 3]> = points.into_iter().filter(|p| seen.insert(*p)).collect();
-    let mut cap = 16usize;
-    while points.len() > cap * 3 / 4 {
-        cap *= 2;
-    }
-    let bucket = |&[x, y, z]: &[i32; 3]| {
-        let h = (y.wrapping_add(z.wrapping_mul(31)))
-            .wrapping_mul(31)
-            .wrapping_add(x);
-        let h = h ^ ((h as u32) >> 16) as i32;
-        h as u32 as usize & (cap - 1)
-    };
-    let mut order: Vec<(usize, usize)> = points
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (bucket(p), i))
-        .collect();
-    order.sort_unstable();
-    order.into_iter().map(|(_, i)| points[i]).collect()
-}
 
 /// `PlacementUtils.BIOME_INFO_NOISE`: шум счётчиков по шуму биома.
 fn biome_info_noise() -> &'static Simplex {
@@ -2959,6 +2965,8 @@ enum Predicate {
     Volume([i32; 3], [i32; 3], Box<Predicate>),
     /// `height_range`: y между якорями включительно.
     HeightRange(Anchor, Anchor),
+    /// `below_heightmap`: точка ниже карты высот.
+    BelowHeightmap(Heightmap),
 }
 
 /// `VerticalAnchor`, который разрешается по уровню (`WorldGenerationContext`).
@@ -3035,18 +3043,25 @@ impl Predicate {
                         .filter_map(Value::as_str)
                         .collect(),
                 };
+                // Течение — та же жидкость с `source=false`.
+                let source = v["state"]["source"].as_str();
                 let mut fluids = Vec::new();
                 for n in names {
-                    fluids.extend_from_slice(match n {
-                        "minecraft:empty" => &[Fluid::None][..],
-                        "minecraft:water" => &[Fluid::Water],
-                        "minecraft:flowing_water" => &[Fluid::FlowingWater],
-                        "minecraft:lava" => &[Fluid::Lava],
-                        "minecraft:flowing_lava" => &[Fluid::FlowingLava],
-                        "#minecraft:water" => &[Fluid::Water, Fluid::FlowingWater],
-                        "#minecraft:lava" => &[Fluid::Lava, Fluid::FlowingLava],
+                    let (still, flowing) = match n.trim_start_matches('#') {
+                        "minecraft:empty" => {
+                            fluids.push(Fluid::None);
+                            continue;
+                        }
+                        "minecraft:water" => (Fluid::Water, Fluid::FlowingWater),
+                        "minecraft:lava" => (Fluid::Lava, Fluid::FlowingLava),
                         other => return Err(format!("fluid {other} is not supported")),
-                    });
+                    };
+                    if source != Some("false") {
+                        fluids.push(still);
+                    }
+                    if source != Some("true") {
+                        fluids.push(flowing);
+                    }
                 }
                 Ok(Self::Fluids(o, fluids))
             }
@@ -3062,6 +3077,9 @@ impl Predicate {
                 Ok(Self::Sturdy(o, d))
             }
             "minecraft:inside_world_bounds" => Ok(Self::InsideWorld(o)),
+            "minecraft:below_heightmap" => Ok(Self::BelowHeightmap(Heightmap::parse(
+                v["heightmap"].as_str().unwrap_or(""),
+            )?)),
             "minecraft:height_range" => Ok(Self::HeightRange(
                 Anchor::parse(&v["min_inclusive"])?,
                 Anchor::parse(&v["max_inclusive"])?,
@@ -3093,6 +3111,7 @@ impl Predicate {
             Self::AllOf(list) => list.iter().all(|p| p.test(level, pal, pos)),
             Self::AnyOf(list) => list.iter().any(|p| p.test(level, pal, pos)),
             Self::Not(p) => !p.test(level, pal, pos),
+            Self::BelowHeightmap(map) => pos[1] < level.surface(*map, pos[0], pos[2]),
             Self::HeightRange(min, max) => {
                 min.resolve(level) <= pos[1] && pos[1] <= max.resolve(level)
             }
@@ -3483,11 +3502,15 @@ fn can_survive(level: &dyn Level, pal: &Palette, state: u32, [x, y, z]: [i32; 3]
                 pal.same_block(below, state) && pal.prop(below, "bottom") == Some("true")
             }
         }
-        // Свет на генерации ещё не посчитан, и `getRawBrightness` отвечает
-        // 15 везде, где в мире есть небо: там гриб встаёт только на подзол,
-        // мицелий и нилий. В Аду неба нет, и решает опора (`isSolidRender`).
-        Survive::Mushroom => {
-            flag(&sup.mushroom, below) || (!level.has_skylight() && pal.solid_render(below))
+        // Свет больше не проверяется: хватает опоры по центру.
+        Survive::Mushroom => flag(&pal.center_up, below),
+        Survive::Crystal => {
+            let facing = pal.prop(state, "facing").unwrap_or("up");
+            let d = DIRECTION_NAMES.iter().position(|n| *n == facing);
+            d.is_some_and(|d| {
+                let [dx, dy, dz] = DIRS[d ^ 1];
+                pal.sturdy(level.get(x + dx, y + dy, z + dz), d)
+            })
         }
         // Своя клетка без жидкости, снизу источник воды или лёд.
         Survive::LilyPad => {
@@ -3745,8 +3768,11 @@ fn parse_feature(
         "minecraft:multiface_growth" => Ok(Feature::Multiface(Arc::new(misc::Multiface::parse(
             v, palette,
         )?))),
-        "minecraft:large_dripstone" => Ok(Feature::LargeDripstone(Arc::new(
-            misc::LargeDripstone::parse(v, palette)?,
+        "minecraft:crevasse" => Ok(Feature::Crevasse(Arc::new(misc::Crevasse::parse(
+            v, read, palette,
+        )?))),
+        "minecraft:large_speleothem" => Ok(Feature::LargeSpeleothem(Arc::new(
+            misc::LargeSpeleothem::parse(v, palette)?,
         ))),
         "minecraft:speleothem" => Ok(Feature::Speleothem(Arc::new(misc::Speleothem::parse(
             v, palette,

@@ -1,4 +1,4 @@
-# Архитектура Chunkwake (Minecraft 26.3)
+# Архитектура Chunkwake (Minecraft 26.4.1)
 
 ## Приоритеты
 
@@ -159,7 +159,7 @@ Folia делит мир на сетку фиксированного разме�
 
 ## Устройство workspace
 
-- `crates/protocol` — пакеты 26.3, VarInt, NBT, текстовые компоненты, сжатие,
+- `crates/protocol` — пакеты 26.4.1, VarInt, NBT, текстовые компоненты, сжатие,
   шифрование. Данные пакетов генерируются из `server.jar`
   (`java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --all`).
 - `crates/datacache` — сборка кэша ванильных данных из `server.jar` и упаковка

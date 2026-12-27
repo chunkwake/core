@@ -33,8 +33,8 @@ $serverAffinity = [IntPtr]([Convert]::ToInt64($ServerMask, 16))
 $botAffinity = [IntPtr]([Convert]::ToInt64($BotMask, 16))
 $serverExe = Join-Path $Root 'target\release\chunkwake.exe'
 $loadExe = Join-Path $Root 'target\release\examples\region_load.exe'
-$packets = Join-Path $Root 'target\release\generated\26.3\reports\packets.json'
-$registries = Join-Path $Root 'target\release\generated\26.3\reports\registries.json'
+$packets = Join-Path $Root 'target\release\generated\26.4.1\reports\packets.json'
+$registries = Join-Path $Root 'target\release\generated\26.4.1\reports\registries.json'
 
 function PortOpen([int]$p) {
     $c = New-Object System.Net.Sockets.TcpClient

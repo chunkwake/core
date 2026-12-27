@@ -11,7 +11,7 @@ import net.minecraft.server.network.ServerConnectionListener;
  * служат точкой опоры для рефлексии.
  */
 public class MinecraftServer {
-    public static final String VERSION = "26.3";
+    public static final String VERSION = "26.4.1";
     public static final MinecraftServer SERVER = new net.minecraft.server.dedicated.DedicatedServer();
 
     public final ServerConnectionListener connection = new ServerConnectionListener();
@@ -70,7 +70,7 @@ public class MinecraftServer {
         return SERVER;
     }
 
-    /** Paper: {@code SharedConstants.getCurrentVersion().name()} = "26.3". */
+    /** Paper: {@code SharedConstants.getCurrentVersion().name()} = "26.4.1". */
     public String getServerVersion() {
         return VERSION;
     }

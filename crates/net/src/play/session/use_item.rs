@@ -826,7 +826,7 @@ impl PlayPlan {
                     {
                         self.throw(uuid, feet, yaw, pitch, stack);
                     }
-                    if let Some((feet, _, _)) = self.player_at(uuid) {
+                    if let (Some(sound), Some((feet, _, _))) = (sound, self.player_at(uuid)) {
                         self.play_sound(None, &sound, crate::sounds::PLAYERS, feet, 1.0, 1.0);
                     }
                     self.hub.send(

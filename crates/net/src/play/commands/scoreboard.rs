@@ -241,6 +241,18 @@ impl Scoreboard {
         Some(out)
     }
 
+    /// Цели, показанные хотя бы в одном слоте: только о них знает клиент.
+    pub fn tracked(&self) -> impl Iterator<Item = &str> {
+        self.display
+            .values()
+            .filter(|name| self.objectives.contains_key(*name))
+            .map(String::as_str)
+    }
+
+    pub fn is_tracked(&self, name: &str) -> bool {
+        self.tracked().any(|shown| shown == name)
+    }
+
     /// Значение счёта; `None` — нет такого держателя или цели.
     pub fn get(&self, holder: &str, objective: &str) -> Option<i32> {
         self.scores
@@ -263,6 +275,7 @@ impl Scoreboard {
                 let key = (holder.to_owned(), objective.to_owned());
                 self.primed.remove(&key);
                 self.custom_names.remove(&key);
+                self.score_formats.remove(&key);
                 entry.remove(holder).is_some()
             }
         }
@@ -1727,10 +1740,11 @@ mod tests {
         let mut reader = chunkwake_protocol::Reader::new(&plain);
         assert_eq!(reader.var_int().unwrap(), 7);
         assert_eq!(reader.string(64).unwrap(), "Ada");
+        assert_eq!(reader.string(64).unwrap(), "kills");
         assert_eq!(reader.var_int().unwrap(), 3);
         assert!(!reader.bool().unwrap());
         assert!(!reader.bool().unwrap());
-        assert_eq!(reader.string(64).unwrap(), "kills");
+        assert!(reader.remaining().is_empty());
 
         board.score_formats.insert(
             ("Ada".into(), "kills".into()),
@@ -1740,11 +1754,12 @@ mod tests {
         let mut reader = chunkwake_protocol::Reader::new(&formatted);
         assert_eq!(reader.var_int().unwrap(), 7);
         assert_eq!(reader.string(64).unwrap(), "Ada");
+        assert_eq!(reader.string(64).unwrap(), "kills");
         assert_eq!(reader.var_int().unwrap(), 3);
         assert!(!reader.bool().unwrap());
         assert!(reader.bool().unwrap());
         assert_eq!(reader.var_int().unwrap(), 0);
-        assert_eq!(reader.string(64).unwrap(), "kills");
+        assert!(reader.remaining().is_empty());
     }
 
     #[test]
@@ -1756,6 +1771,7 @@ mod tests {
         let mut reader = chunkwake_protocol::Reader::new(&packet);
         assert_eq!(reader.var_int().unwrap(), 7);
         assert_eq!(reader.string(64).unwrap(), "Ada");
+        assert_eq!(reader.string(64).unwrap(), "kills");
         assert_eq!(reader.var_int().unwrap(), 3);
         assert!(reader.bool().unwrap());
         let name = chunkwake_protocol::text::read_component(&mut reader).unwrap();

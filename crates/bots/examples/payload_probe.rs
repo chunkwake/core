@@ -23,9 +23,15 @@ async fn main() {
     let cb = table
         .id(State::Play, Direction::Clientbound, "custom_payload")
         .unwrap();
-    let mut c = Client::connect(&a[1], "payload", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "payload",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![cb];
     let send = |ch: &str, data: &[u8]| {
         let mut w = Writer::new();

@@ -1,4 +1,4 @@
-//! chunkwake-protocol — сетевой протокол Minecraft 26.3: примитивы, фрейминг, пакеты.
+//! chunkwake-protocol — сетевой протокол Minecraft 26.4.1: примитивы, фрейминг, пакеты.
 
 pub mod codec;
 pub mod components;
@@ -8,8 +8,10 @@ pub mod inventory;
 pub mod packets;
 pub mod play;
 pub mod text;
+mod version;
 
 pub use codec::{Reader, Writer};
+pub use version::{DATA_VERSION, MC_VERSION, PROTOCOL_VERSION};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtocolError {

@@ -185,9 +185,15 @@ async fn main() {
     let cb_health = cb("set_health");
     let cb_sound = cb("sound");
     let cb_content = cb("container_set_content");
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![cb_add, cb_meta, cb_health, cb_sound, cb_content];
     let mut p = Probe {
         c,

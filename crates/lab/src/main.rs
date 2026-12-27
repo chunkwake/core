@@ -17,7 +17,7 @@ mod progress;
 mod report_html;
 mod tui;
 
-const VERSION: &str = "26.3";
+const VERSION: &str = "26.4.1";
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 const REDSTONE_SIDE: i32 = 8;
@@ -2179,7 +2179,7 @@ mod tests {
         let mut zip = zip::ZipWriter::new(file);
         zip.start_file("version.json", zip::write::SimpleFileOptions::default())
             .unwrap();
-        zip.write_all(br#"{"name":"26.3","protocol_version":777}"#)
+        zip.write_all(br#"{"name":"26.4.1","protocol_version":779}"#)
             .unwrap();
         zip.start_file(
             "net/minecraft/bundler/Main.class",
@@ -2188,7 +2188,7 @@ mod tests {
         .unwrap();
         zip.write_all(b"\xca\xfe\xba\xbe\x00\x00\x00\x45").unwrap();
         zip.finish().unwrap();
-        assert_eq!(jar_version(&path).unwrap(), ("26.3".into(), 777));
+        assert_eq!(jar_version(&path).unwrap(), ("26.4.1".into(), 779));
         assert_eq!(jar_main_class_major(&path).unwrap(), 69);
         fs::remove_file(path).unwrap();
     }

@@ -47,9 +47,15 @@ async fn main() {
         .unwrap() as i32;
     let sb = |name| table.id(State::Play, Direction::Serverbound, name).unwrap();
     let ids = Ids::load(&table).unwrap();
-    let mut c = Client::connect(&a[1], "framer", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "framer",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     // Проверка после перезапуска: стойка и её шлем должны прийти из NBT.
     if std::env::var("ARMOR_STAND_MODE").as_deref() == Ok("check") {
         let equip = table

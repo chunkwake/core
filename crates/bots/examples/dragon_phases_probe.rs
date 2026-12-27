@@ -161,9 +161,15 @@ async fn main() {
     let cb_add = cb("add_entity");
     let cb_meta = cb("set_entity_data");
     let cb_chat = cb("system_chat");
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![cb_add, cb_meta, cb_chat];
     let mut p = Probe {
         c,

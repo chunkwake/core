@@ -22,7 +22,7 @@ $jdk = (Get-ChildItem "$env:USERPROFILE\.gradle\jdks" -Directory |
     Where-Object { $_.Name -like '*25*' } | Select-Object -First 1).FullName
 $java = Join-Path $jdk 'bin\java.exe'
 $bot = Join-Path $root 'target\release\examples\opcmd_probe.exe'
-$packets = Join-Path $root 'target\release\generated\26.3\reports\packets.json'
+$packets = Join-Path $root 'target\release\generated\26.4.1\reports\packets.json'
 $ab = Join-Path $root 'target\ab'
 $paperDir = Join-Path $ab 'paper'
 $cwDir = Join-Path $ab 'chunkwake'

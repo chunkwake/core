@@ -839,8 +839,14 @@ mod tests {
 
     #[test]
     fn version_json() {
-        let v =
-            parse_version_json(r#"{"id":"26.3","name":"26.3","protocol_version":777}"#).unwrap();
-        assert_eq!((v.name.as_str(), v.protocol), ("26.3", 777));
+        let v = parse_version_json(r#"{"id":"26.4.1","name":"26.4.1","protocol_version":779}"#)
+            .unwrap();
+        assert_eq!(
+            (v.name.as_str(), v.protocol),
+            (
+                chunkwake_protocol::MC_VERSION,
+                chunkwake_protocol::PROTOCOL_VERSION
+            )
+        );
     }
 }

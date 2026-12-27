@@ -178,9 +178,15 @@ async fn main() {
             .as_i64()
             .unwrap() as i32
     };
-    let client = Client::connect(&args[1], "rider", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let client = Client::connect(
+        &args[1],
+        "rider",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut p = Probe { client, table };
     p.client.capture_also = [
         "add_entity",

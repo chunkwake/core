@@ -223,7 +223,7 @@ fn raids_survive_a_restart() {
         next_id: 9,
         tick: 41,
     };
-    let root = store::raids_nbt([&r].into_iter(), clock, 5023);
+    let root = store::raids_nbt([&r].into_iter(), clock, chunkwake_protocol::DATA_VERSION);
     let (back, read) = store::parse_raids(&root, Dimension::Overworld, 1);
     assert_eq!(read, clock);
     let [b] = &back[..] else {

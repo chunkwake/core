@@ -184,8 +184,8 @@ class ComponentCodecTest {
             seen.add(key);
             check("", key, ItemWire.value(snbt), bad);
         });
-        Path items = Stream.of("../../target/vanilla-cache/26.3", "../../target/debug/generated/26.3",
-                "../../target/release/generated/26.3").map(p -> Path.of(p, "reports/minecraft/components/item"))
+        Path items = Stream.of("../../target/vanilla-cache/26.4.1", "../../target/debug/generated/26.4.1",
+                "../../target/release/generated/26.4.1").map(p -> Path.of(p, "reports/minecraft/components/item"))
                 .filter(Files::isDirectory).findFirst().orElseThrow();
         TreeSet<String> done = new TreeSet<>();
         try (Stream<Path> files = Files.list(items)) {

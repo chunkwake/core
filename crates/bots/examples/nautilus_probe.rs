@@ -45,9 +45,15 @@ async fn main() {
         cb("set_equipment"),
         cb("set_passengers"),
     );
-    let mut c = Client::connect(&args[1], "rider", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &args[1],
+        "rider",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![add, meta, gear, ride];
     // Команды до готовности клиента сервер может обработать позже, чем мы
     // начнём следующую серию: ждём вход в игру и сброс позиции.

@@ -36,7 +36,7 @@ $jdk = (Get-ChildItem "$env:USERPROFILE\.gradle\jdks" -Directory |
 if (-not $jdk) { throw "JDK 25 not found in $env:USERPROFILE\.gradle\jdks" }
 $java = Join-Path $jdk 'bin\java.exe'
 $bot = Join-Path $root 'target\release\examples\opcmd_probe.exe'
-$packets = Join-Path $root 'target\release\generated\26.3\reports\packets.json'
+$packets = Join-Path $root 'target\release\generated\26.4.1\reports\packets.json'
 $probe = Join-Path $root 'java\perf-probe\build\libs\chunkwake-perf-probe.jar'
 $server = Join-Path $root 'target\release\chunkwake.exe'
 $apiJar = Join-Path $root 'java\dist\chunkwake-api.jar'

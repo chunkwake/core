@@ -12,10 +12,8 @@ pub struct SpawnInfo {
     pub dimension_type: i32,
     /// Ключ измерения (`minecraft:overworld`).
     pub dimension: String,
-    pub hashed_seed: i64,
     pub game_mode: u8,
     pub previous_game_mode: Option<u8>,
-    pub is_debug: bool,
     pub is_flat: bool,
     /// Измерение и блок последней смерти: на них указывает компас восстановления.
     pub last_death: Option<(String, [i32; 3])>,
@@ -63,11 +61,9 @@ pub fn login(id: i32, l: &Login) -> Vec<u8> {
 pub fn write_spawn_info(w: &mut Writer, s: &SpawnInfo) {
     w.var_int(s.dimension_type)
         .string(&s.dimension)
-        .i64(s.hashed_seed)
         .var_int(s.game_mode as i32)
         // OPTIONAL_VAR_INT: 0 — нет значения, иначе значение + 1.
         .var_int(s.previous_game_mode.map_or(0, |g| g as i32 + 1))
-        .bool(s.is_debug)
         .bool(s.is_flat)
         .bool(s.last_death.is_some());
     if let Some((dimension, pos)) = &s.last_death {
@@ -419,10 +415,8 @@ mod tests {
             spawn: SpawnInfo {
                 dimension_type: 0,
                 dimension: "minecraft:overworld".into(),
-                hashed_seed: 0,
                 game_mode: 1,
                 previous_game_mode: None,
-                is_debug: false,
                 is_flat: true,
                 last_death: None,
                 portal_cooldown: 0,
@@ -443,6 +437,39 @@ mod tests {
             died.len(),
             some.len() + 1 + "minecraft:the_nether".len() + 8
         );
+    }
+
+    /// `ClientboundExplodePacket` и `ClientboundAddEntityMotionPacket` 26.4.1.
+    #[test]
+    fn explosion_packets() {
+        let packet = explode(
+            0x25,
+            &Explode {
+                center: [1.0, 2.0, 3.0],
+                radius: 4.0,
+                blocks: 17,
+                particle: Some(9),
+                sound: None,
+                block_particles: &[(5, 0.5, 1.0, 1)],
+            },
+        );
+        let mut r = Reader::new(&packet);
+        assert_eq!(r.var_int().unwrap(), 0x25);
+        let center = [r.f64().unwrap(), r.f64().unwrap(), r.f64().unwrap()];
+        assert_eq!(center, [1.0, 2.0, 3.0]);
+        assert_eq!(r.f32().unwrap(), 4.0);
+        assert_eq!(r.i32().unwrap(), 17);
+        assert_eq!((r.u8().unwrap(), r.var_int().unwrap()), (1, 9));
+        assert_eq!(r.u8().unwrap(), 0, "звука нет");
+        assert_eq!((r.var_int().unwrap(), r.var_int().unwrap()), (1, 5));
+        assert_eq!((r.f32().unwrap(), r.f32().unwrap()), (0.5, 1.0));
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert!(r.remaining().is_empty());
+
+        let push = add_entity_motion(2, 40, [0.0, 0.5, 0.0]);
+        let mut r = Reader::new(&push);
+        assert_eq!((r.var_int().unwrap(), r.var_int().unwrap()), (2, 40));
+        assert!((read_lp_vec3(&mut r).unwrap()[1] - 0.5).abs() < 1.0e-4);
     }
 
     #[test]
@@ -1476,6 +1503,51 @@ pub fn set_entity_motion(id: i32, entity_id: i32, movement: [f64; 3]) -> Vec<u8>
     w.buf
 }
 
+/// `add_entity_motion`: прибавка к скорости (толчок взрывом), а не новая скорость.
+pub fn add_entity_motion(id: i32, entity_id: i32, impulse: [f64; 3]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(entity_id);
+    lp_vec3(&mut w, impulse);
+    w.buf
+}
+
+/// Взрыв для клиента (`ClientboundExplodePacket`): звук, вспышку и дым от
+/// выбитых блоков он рисует сам.
+pub struct Explode<'a> {
+    pub center: [f64; 3],
+    pub radius: f32,
+    /// Сколько блоков задето: от этого зависит число частиц.
+    pub blocks: i32,
+    /// Частица вспышки и звук — ID в реестрах; `None` — без них.
+    pub particle: Option<i32>,
+    pub sound: Option<i32>,
+    /// Частицы блоков: ID, масштаб, скорость, вес.
+    pub block_particles: &'a [(i32, f32, f32, i32)],
+}
+
+pub fn explode(id: i32, e: &Explode<'_>) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id);
+    for v in e.center {
+        w.f64(v);
+    }
+    w.f32(e.radius).i32(e.blocks);
+    w.bool(e.particle.is_some());
+    if let Some(particle) = e.particle {
+        w.var_int(particle);
+    }
+    w.bool(e.sound.is_some());
+    if let Some(sound) = e.sound {
+        // `Holder`: 0 — значение целиком, иначе ID + 1.
+        w.var_int(sound + 1);
+    }
+    w.var_int(e.block_particles.len() as i32);
+    for &(particle, scaling, speed, weight) in e.block_particles {
+        w.var_int(particle).f32(scaling).f32(speed).var_int(weight);
+    }
+    w.buf
+}
+
 /// `teleport_entity`: абсолютная позиция (PositionMoveRotation), без относительных флагов.
 pub fn teleport_entity(
     id: i32,
@@ -1787,7 +1859,11 @@ pub fn open_sign_editor(id: i32, pos: [i32; 3], front: bool) -> Vec<u8> {
 /// `ClientboundTransferPacket`: клиент переподключается к `host:port`.
 pub fn transfer(id: i32, host: &str, port: u16) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id).string(host).var_int(i32::from(port));
+    // Свойства для нового сервера (`properties`): передавать нечего.
+    w.var_int(id)
+        .string(host)
+        .var_int(i32::from(port))
+        .var_int(0);
     w.buf
 }
 
@@ -1971,24 +2047,16 @@ pub fn clear_titles(id: i32, reset: bool) -> Vec<u8> {
 /// `ClientboundStopSoundPacket`: остановить звук (`sound` — `None` значит все).
 ///
 /// Источник `Some(0)` — категория `master`. `None` — категория не задана.
-pub fn stop_sound(id: i32, sound: Option<i32>, source: Option<i32>) -> Vec<u8> {
+pub fn stop_sound(id: i32, sound: Option<&str>, source: Option<i32>) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id);
-    // Флаги: 1 — есть источник, 2 — есть звук.
-    let mut flags = 0u8;
-    if source.is_some() {
-        flags |= 1;
-    }
-    if sound.is_some() {
-        flags |= 2;
-    }
-    w.u8(flags);
+    // Флаги: 1 — есть источник, 2 — есть имя звука.
+    w.var_int(id)
+        .u8(u8::from(source.is_some()) | (u8::from(sound.is_some()) << 1));
     if let Some(source) = source {
         w.var_int(source);
     }
     if let Some(sound) = sound {
-        // Реестровые ID звуков сдвинуты на 1: 0 у ванилы значит «нет звука».
-        w.var_int(sound + 1);
+        w.string(sound);
     }
     w.buf
 }
@@ -2047,26 +2115,23 @@ pub fn set_objective(
     display_name: &serde_json::Value,
     render_type: i32,
     format: Option<&NumberFormat>,
-    has_display_name: bool,
 ) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).string(name).u8(mode);
     if mode != 1 {
         crate::text::write_component(&mut w, display_name);
         w.var_int(render_type);
-        // OPTIONAL_NUMBER_FORMAT: 0 — нет формата. Тело идёт сразу за флагом.
-        match format {
-            Some(format) => {
-                w.bool(true);
-                write_number_format(&mut w, format);
-            }
-            None => {
-                w.bool(false);
-            }
-        }
+        write_optional_format(&mut w, format);
     }
-    w.bool(!has_display_name || mode != 1);
     w.buf
+}
+
+/// `NumberFormatTypes.OPTIONAL_STREAM_CODEC`: флаг и тело.
+fn write_optional_format(w: &mut Writer, format: Option<&NumberFormat>) {
+    w.bool(format.is_some());
+    if let Some(format) = format {
+        write_number_format(w, format);
+    }
 }
 
 fn write_number_format(w: &mut Writer, format: &NumberFormat) {
@@ -2085,7 +2150,7 @@ fn write_number_format(w: &mut Writer, format: &NumberFormat) {
     }
 }
 
-/// `ClientboundSetScorePacket`: значение счёта держателя.
+/// `ClientboundSetScorePacket`: держатель, цель, значение, подпись и формат.
 pub fn set_score(
     id: i32,
     holder: &str,
@@ -2095,26 +2160,15 @@ pub fn set_score(
     format: Option<&NumberFormat>,
 ) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id).string(holder).var_int(value);
-    match display_name {
-        Some(name) => {
-            w.bool(true);
-            crate::text::write_component(&mut w, name);
-        }
-        None => {
-            w.bool(false);
-        }
+    w.var_int(id)
+        .string(holder)
+        .string(objective)
+        .var_int(value);
+    w.bool(display_name.is_some());
+    if let Some(name) = display_name {
+        crate::text::write_component(&mut w, name);
     }
-    match format {
-        Some(format) => {
-            w.bool(true);
-            write_number_format(&mut w, format);
-        }
-        None => {
-            w.bool(false);
-        }
-    }
-    w.string(objective);
+    write_optional_format(&mut w, format);
     w.buf
 }
 
@@ -2134,10 +2188,43 @@ pub fn reset_score(id: i32, holder: &str, objective: Option<&str>) -> Vec<u8> {
     w.buf
 }
 
-/// `ClientboundSetDisplayObjectivePacket`: цель в слоте (`sidebar`, `list`, `below_name`).
+/// `DisplaySlot.id` по имени слота.
+pub fn display_slot_id(slot: &str) -> Option<i32> {
+    const TEAMS: [&str; 16] = [
+        "black",
+        "dark_blue",
+        "dark_green",
+        "dark_aqua",
+        "dark_red",
+        "dark_purple",
+        "gold",
+        "gray",
+        "dark_gray",
+        "blue",
+        "green",
+        "aqua",
+        "red",
+        "light_purple",
+        "yellow",
+        "white",
+    ];
+    Some(match slot {
+        "list" => 0,
+        "sidebar" => 1,
+        "below_name" => 2,
+        _ => {
+            let color = slot.strip_prefix("sidebar.team.")?;
+            TEAMS.iter().position(|name| *name == color)? as i32 + 3
+        }
+    })
+}
+
+/// `ClientboundSetDisplayObjectivePacket`: цель в слоте; пустое имя — слот пуст.
 pub fn set_display_objective(id: i32, slot: &str, objective: &str) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id).string(slot).string(objective);
+    w.var_int(id)
+        .var_int(display_slot_id(slot).unwrap_or(1))
+        .string(objective);
     w.buf
 }
 
@@ -2250,9 +2337,11 @@ pub const STOP_DESTROY_BLOCK: i32 = 3;
 pub const DROP_ALL_ITEMS: i32 = 4;
 pub const DROP_ITEM: i32 = 5;
 pub const RELEASE_USE_ITEM: i32 = 6;
-pub const SWAP_ITEM_WITH_OFFHAND: i32 = 7;
+/// `CANCEL_USE_ITEM`: прервать использование без выстрела (с 26.4).
+pub const CANCEL_USE_ITEM: i32 = 7;
+pub const SWAP_ITEM_WITH_OFFHAND: i32 = 8;
 /// `STAB`: удар копьём (`PiercingWeapon.attack`).
-pub const STAB: i32 = 8;
+pub const STAB: i32 = 9;
 
 /// `ServerboundPlayerCommandPacket.Action` (26.3, после ID сущности).
 /// 0 — встать с кровати, 3/4 — прыжок на скакуне, 5 — инвентарь скакуна.

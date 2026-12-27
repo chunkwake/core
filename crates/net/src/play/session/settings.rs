@@ -10,11 +10,18 @@ impl PlayPlan {
         let ids = &self.ids;
         // `handleSetGameRule`: права 2, список (ключ, значение).
         let n = r.var_int()?;
-        if self.op_level(uuid) >= 2 && (0..=64).contains(&n) {
+        if self.op_level(uuid) >= 2 && (0..=256).contains(&n) {
             for _ in 0..n {
-                let key = r.string(32767)?.to_owned();
-                let text = r.string(32767)?.to_owned();
-                let name = key.strip_prefix("minecraft:").unwrap_or(&key);
+                // Правило приходит номером из реестра `game_rule`.
+                let rule = r.var_int()?;
+                let text = r.string(64)?.to_owned();
+                let Some(name) = usize::try_from(rule)
+                    .ok()
+                    .and_then(|i| self.survival.game_rules.get(i))
+                else {
+                    continue;
+                };
+                let name = name.strip_prefix("minecraft:").unwrap_or(name);
                 let Some(current) = self.vars.rule(name) else {
                     continue;
                 };

@@ -20,5 +20,5 @@
 - [ ] Тесты на новое поведение есть, `cargo test --workspace` проходит
 - [ ] Если затронут мост: `cd java && ./gradlew :api-impl:test` проходит
 - [ ] У механики есть событие Paper — оно стреляет в том же месте и с той же отменой
-- [ ] Строка в [docs/feature-matrix.md](https://github.com/chunkwake/core/blob/ver/26.3/docs/feature-matrix.md) обновлена
+- [ ] Строка в [docs/feature-matrix.md](https://github.com/chunkwake/core/blob/ver/26.4.1/docs/feature-matrix.md) обновлена
 - [ ] Хэш генерации мира не изменился (или изменение объяснено)

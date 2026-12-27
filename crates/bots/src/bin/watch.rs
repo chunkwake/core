@@ -8,8 +8,8 @@ use chunkwake_bots::{Client, Entities, Event, Ids};
 use chunkwake_data::packets::PacketTable;
 use std::time::{Duration, Instant};
 
-const PROTOCOL: i32 = 777;
-const VERSION: &str = "26.3";
+const PROTOCOL: i32 = chunkwake_protocol::PROTOCOL_VERSION;
+const VERSION: &str = chunkwake_protocol::MC_VERSION;
 
 #[tokio::main]
 async fn main() {
@@ -21,7 +21,7 @@ async fn main() {
     let table = args
         .get(2)
         .cloned()
-        .unwrap_or("target/debug/generated/26.3/reports/packets.json".into());
+        .unwrap_or("target/vanilla-cache/26.4.1/reports/packets.json".into());
     let seconds = args
         .get(3)
         .and_then(|n| n.parse::<u64>().ok())

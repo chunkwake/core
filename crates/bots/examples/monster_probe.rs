@@ -95,9 +95,15 @@ async fn main() {
     let mob_ty = ty(species);
     let arrow_ty = ty("minecraft:arrow");
     let name = std::env::var("CHUNKWAKE_BOT_NAME").unwrap_or_else(|_| "pather".into());
-    let mut c = Client::connect(&a[1], &name, ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        &name,
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let (data_id, equip_id) = (cb("set_entity_data"), cb("set_equipment"));
     c.capture_also = vec![data_id, equip_id];
     let spawn = wait(&mut c, 30.0, |e| match e {

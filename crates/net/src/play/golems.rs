@@ -279,17 +279,19 @@ impl PlayPlan {
             f64::from(bottom[2]) + 0.5,
         ];
         let yaw = if axis[0] != 0 { 0.0 } else { 90.0 };
-        if self
-            .spawn_mob(
-                crate::mobs::Species::Wither,
-                pos,
-                yaw,
-                false,
-                Some("TRIGGERED"),
-            )
-            .is_none()
-        {
+        let Some(id) = self.spawn_mob(
+            crate::mobs::Species::Wither,
+            pos,
+            yaw,
+            false,
+            Some("TRIGGERED"),
+        ) else {
             return true;
+        };
+        // `WitherBoss.makeInvulnerable`: 220 тиков с третью здоровья.
+        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            e.mob.wither_invul = crate::mobs::WITHER_SPAWN_TICKS;
+            e.mob.health = e.mob.max_health() / 3.0;
         }
         self.trigger_summoned_entity(pos, crate::mobs::Species::Wither, 50.0);
         true

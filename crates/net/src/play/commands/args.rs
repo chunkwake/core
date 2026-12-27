@@ -622,7 +622,7 @@ pub fn accepts(parser: &Parser, token: &str) -> bool {
         Parser::Long(..) => token.parse::<i64>().is_ok(),
         Parser::Double(..) | Parser::Float(..) => token.parse::<f64>().is_ok(),
         Parser::Bool => matches!(token, "true" | "false"),
-        Parser::BlockPos | Parser::ColumnPos | Parser::Vec3 | Parser::Vec2 => {
+        Parser::BlockPos | Parser::ColumnPos | Parser::Vec3(_) | Parser::Vec2(_) => {
             token.split_whitespace().all(|t| Coord::parse(t).is_some())
         }
         Parser::Angle | Parser::Time(_) => time_ticks(token).is_some() || is_coord(token),
@@ -632,7 +632,7 @@ pub fn accepts(parser: &Parser, token: &str) -> bool {
                 || (!token.starts_with('@') && !*players_only || !is_coord(token))
         }
         Parser::ScoreHolder { .. } => token == "*" || !is_coord(token),
-        Parser::String(_) | Parser::GreedyStringAsk | Parser::Message | Parser::Component => true,
+        Parser::String(_) | Parser::Message | Parser::Component => true,
         Parser::ItemStack | Parser::ItemPredicate | Parser::ResourceLocation => !token.is_empty(),
         Parser::Rotation => {
             let mut it = token.split_whitespace();

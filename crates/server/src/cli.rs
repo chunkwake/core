@@ -146,7 +146,7 @@ fn parse_top(args: &[String]) -> Result<Command, String> {
 }
 
 fn help() -> &'static str {
-    "Chunkwake  ·  Minecraft 26.3 server
+    "Chunkwake  ·  Minecraft 26.4.1 server
 
 USAGE
   chunkwake [--dir PATH] [COMMAND]
@@ -981,7 +981,7 @@ mod tests {
         let mut zip = zip::ZipWriter::new(file);
         zip.start_file("version.json", SimpleFileOptions::default())
             .unwrap();
-        zip.write_all(br#"{"name":"26.3","protocol_version":777}"#)
+        zip.write_all(br#"{"name":"26.4.1","protocol_version":779}"#)
             .unwrap();
         zip.finish().unwrap();
         let props = Properties::parse(&format!(

@@ -57,9 +57,15 @@ async fn main() {
     }
 
     let name = a.get(3).map(String::as_str).unwrap_or("effects");
-    let mut c = Client::connect(&a[1], name, ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        name,
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = capture;
     joined(&mut c).await;
     drain(&mut c, 8000).await;

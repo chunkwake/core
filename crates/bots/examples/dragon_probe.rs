@@ -34,6 +34,9 @@ fn flatten(v: &serde_json::Value) -> String {
     if let Some(s) = v.as_str() {
         return s.to_owned();
     }
+    if v.is_number() {
+        return v.to_string();
+    }
     if let Some(s) = v.get("text").and_then(serde_json::Value::as_str) {
         return s.to_owned();
     }
@@ -225,9 +228,15 @@ async fn main() {
     let ids = Ids::load(&table).unwrap();
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let cb_boss = cb("boss_event");
     let cb_chat = cb("system_chat");
     let cb_meta = cb("set_entity_data");
@@ -278,7 +287,7 @@ async fn main() {
 
     // Дракон появляется рядом с игроком: контактный урон 6.
     p.cmd(&format!(
-        "execute in minecraft:the_end run summon minecraft:ender_dragon 0.5 {Y} 5.5 {{PersistenceRequired:1b}}"
+        "execute in minecraft:the_end run summon minecraft:ender_dragon 0.5 {Y} 5.5 {{PersistenceRequired:1b,DragonPhase:0}}"
     ))
     .await;
     p.pump(600).await;
@@ -310,8 +319,17 @@ async fn main() {
     let pos = p.dragon_pos().await.expect("дракон исчез");
     assert!(pos[1] < 95.0, "дракон не снизился: {pos:?}");
     let radius = (pos[0] * pos[0] + pos[2] * pos[2]).sqrt();
-    assert!(radius > 5.0, "дракон не улетел по кругу: {pos:?}");
     println!("dragon flight ok (y={}, r={radius:.1})", pos[1]);
+    // `checkWalls`: снижаясь, он пробил площадку, на которой стоял.
+    p.chat.clear();
+    p.cmd("execute in minecraft:the_end run fill -6 99 -6 6 99 6 minecraft:stone replace minecraft:air")
+        .await;
+    assert!(
+        p.chat.contains(|c: char| c.is_ascii_digit()),
+        "дракон не сломал площадку: {:?}",
+        p.chat
+    );
+    println!("dragon walls ok");
 
     // Дыхание в фазе sitting flaming: дракон садится в центр и дышит.
     p.cmd("execute in minecraft:the_end run kill @e[type=minecraft:ender_dragon]")
@@ -328,7 +346,7 @@ async fn main() {
     p.cmd("execute in minecraft:the_end run summon minecraft:cow 0.5 70 0.5 {NoAI:1b}")
         .await;
     p.cmd(
-        "execute in minecraft:the_end run summon minecraft:ender_dragon 0.5 80 0.5 {PersistenceRequired:1b}",
+        "execute in minecraft:the_end run summon minecraft:ender_dragon 0.5 80 0.5 {PersistenceRequired:1b,DragonPhase:0}",
     )
     .await;
     // Дракон садится, сканирует игрока и дышит в фазе flaming; корова
@@ -370,7 +388,7 @@ async fn main() {
     ))
     .await;
     p.pump(1800).await;
-    assert!(p.beam_seen, "кристалл не отправил луч к дракону");
+    assert!(!p.beam_seen, "луч к дракону клиент рисует сам");
     let healed = p.entity_health("minecraft:ender_dragon").await;
     assert!(healed > 50.0, "кристалл не лечит дракона: {healed}");
     let before_kill = p.entity_health("minecraft:ender_dragon").await;

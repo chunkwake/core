@@ -75,9 +75,15 @@ async fn main() {
         }
     }
     let bot_name = std::env::var("PROBE_NAME").unwrap_or_else(|_| "Ada".into());
-    let c = Client::connect(&a[1], &bot_name, ids, 777, "26.3")
-        .await
-        .unwrap();
+    let c = Client::connect(
+        &a[1],
+        &bot_name,
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut p = Probe {
         c,
         sb_command,

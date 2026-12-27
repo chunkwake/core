@@ -133,10 +133,9 @@ impl PlayPlan {
             .map(|(_, _, kind)| kind.clone())
             .unwrap_or_else(|| v.kind.clone());
         // `Villager.getBreedOffspring`: 50% биом, 25% родитель, 25% партнёр.
-        // Биомы в симуляции не моделируются, поэтому ветка биома — plains.
         let kind = offspring_kind(
             rand::random::<f64>(),
-            "minecraft:plains",
+            self.villager_type_at(v.pos),
             &v.kind,
             &partner_kind,
         );

@@ -1,4 +1,4 @@
-//! Какие serverbound play-пакеты 26.3 сервер обрабатывает.
+//! Какие serverbound play-пакеты 26.4.1 сервер обрабатывает.
 //!
 //! Оракул — `reports/packets.json` из кэша данных; наша сторона — таблица
 //! `sb("…")` в `play/plan.rs`. Необработанные пакеты перечислены явно в
@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 /// Пакеты, которые клиент шлёт, а сервер пока молча пропускает.
-/// Сейчас список пуст: обработаны все 69 serverbound play-пакетов 26.3.
+/// Сейчас список пуст: обработаны все 69 serverbound play-пакетов 26.4.1.
 /// Матрица: `docs/feature-matrix.md`, строка «Пакеты клиента».
 const UNHANDLED: &[&str] = &[];
 
@@ -25,9 +25,15 @@ fn packets_json() -> Option<String> {
                     .join("target")
                     .join(profile)
                     .join("generated")
-                    .join("26.3"),
+                    .join(chunkwake_protocol::MC_VERSION),
             );
         }
+        // Данные, извлечённые для разработки (`examples/generate.rs`).
+        candidates.push(
+            std::path::Path::new(root)
+                .join("target/vanilla-cache")
+                .join(chunkwake_protocol::MC_VERSION),
+        );
     }
     candidates
         .into_iter()
@@ -69,7 +75,7 @@ fn serverbound_play_packets_are_accounted_for() {
     );
 
     let unknown: Vec<_> = handled.difference(&vanilla).collect();
-    assert!(unknown.is_empty(), "sb(…) без пакета в 26.3: {unknown:?}");
+    assert!(unknown.is_empty(), "sb(…) без пакета в 26.4.1: {unknown:?}");
 
     let missing: Vec<_> = vanilla
         .iter()
@@ -77,12 +83,12 @@ fn serverbound_play_packets_are_accounted_for() {
         .collect();
     assert!(
         missing.is_empty(),
-        "новые пакеты 26.3 без решения: {missing:?}"
+        "новые пакеты 26.4.1 без решения: {missing:?}"
     );
 
     let gone: Vec<_> = unhandled.difference(&vanilla).collect();
     assert!(
         gone.is_empty(),
-        "в UNHANDLED пакеты, которых нет в 26.3: {gone:?}"
+        "в UNHANDLED пакеты, которых нет в 26.4.1: {gone:?}"
     );
 }

@@ -709,7 +709,7 @@ mod tests {
             tags: Vec::new(),
         };
         let codes = [("en_us".to_owned(), "rules".to_owned())];
-        let plan = ConfigurationPlan::build(&packets, &registries, "26.3")
+        let plan = ConfigurationPlan::build(&packets, &registries, chunkwake_protocol::MC_VERSION)
             .unwrap()
             .with_code_of_conduct(codes.into_iter().collect());
 
@@ -735,7 +735,9 @@ mod tests {
             expect(&mut client, cb("select_known_packs")).await;
             let mut w = chunkwake_protocol::Writer::new();
             w.var_int(sb("select_known_packs")).var_int(1);
-            w.string("minecraft").string("core").string("26.3");
+            w.string("minecraft")
+                .string("core")
+                .string(chunkwake_protocol::MC_VERSION);
             client.send(&w.buf).await.unwrap();
             expect(&mut client, cb("update_tags")).await;
             expect(&mut client, cb("code_of_conduct")).await;

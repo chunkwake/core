@@ -8,12 +8,12 @@ public interface WorldVersion {
 
     int protocolVersion();
 
-    /** Paper 26.3: формат ресурсов и датапаков текущей версии. */
+    /** Формат 26.4.1: формат ресурсов и датапаков текущей версии. */
     default net.minecraft.server.packs.metadata.pack.PackFormat packVersion(
             net.minecraft.server.packs.PackType type) {
         return type == net.minecraft.server.packs.PackType.SERVER_DATA
-                ? net.minecraft.server.packs.metadata.pack.PackFormat.of(121, 0)
-                : net.minecraft.server.packs.metadata.pack.PackFormat.of(97, 1);
+                ? net.minecraft.server.packs.metadata.pack.PackFormat.of(129, 0)
+                : net.minecraft.server.packs.metadata.pack.PackFormat.of(104, 0);
     }
 
     default String getName() {
@@ -28,7 +28,7 @@ public interface WorldVersion {
         return this.protocolVersion();
     }
 
-    /** Текущая версия мира (26.3). */
+    /** Текущая версия мира (26.4.1). */
     final class Current implements WorldVersion {
         public static final Current INSTANCE = new Current();
 
@@ -42,7 +42,7 @@ public interface WorldVersion {
 
         @Override
         public net.minecraft.world.level.storage.DataVersion dataVersion() {
-            return new net.minecraft.world.level.storage.DataVersion(5023);
+            return new net.minecraft.world.level.storage.DataVersion(SharedConstants.WORLD_VERSION);
         }
 
         @Override

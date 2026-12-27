@@ -16,9 +16,15 @@ async fn main() {
     let finished = table
         .id(State::Play, Direction::Clientbound, "chunk_batch_finished")
         .unwrap();
-    let mut c = Client::connect(&a[1], "batcher", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "batcher",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture = Some(finished);
     let start = Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(12);

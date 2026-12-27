@@ -88,7 +88,7 @@ fn main() {
         }
     }
     let format = Format {
-        data_version: 5023,
+        data_version: 5141,
         min_section: 0,
     };
     let empty = vec![0u32; 128 * 256];

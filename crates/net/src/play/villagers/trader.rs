@@ -52,8 +52,14 @@ impl PlayPlan {
         None
     }
 
-    pub(super) fn villager_type_id(&self, name: &str) -> i32 {
+    pub(in crate::play) fn villager_type_id(&self, name: &str) -> i32 {
         self.survival.villager_types.get(name).copied().unwrap_or(0)
+    }
+
+    /// `VillagerDataHolder.finalizeVillagerType`: вид по биому в точке.
+    pub(in crate::play) fn villager_type_at(&self, pos: [f64; 3]) -> &'static str {
+        self.biome_name_at(pos.map(|v| v.floor() as i32))
+            .map_or("minecraft:plains", |name| villager_type_for_biome(&name))
     }
 
     /// `WanderingTrader.updateTrades`: `WANDERING_TRADER_BUYING`,
@@ -118,7 +124,7 @@ impl PlayPlan {
             yaw: 0.0,
             uuid: Uuid::from_u128(rand::random()),
             trader,
-            kind: "minecraft:plains".into(),
+            kind: self.villager_type_at(pos).into(),
             profession: if trader == TraderKind::Wandering {
                 "minecraft:wandering_trader".into()
             } else {

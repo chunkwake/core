@@ -180,7 +180,7 @@ final class ProfileSession {
         try {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(10))
-                    .header("User-Agent", "Chunkwake/26.3")
+                    .header("User-Agent", "Chunkwake/26.4.1")
                     .GET()
                     .build();
             HttpResponse<String> response =

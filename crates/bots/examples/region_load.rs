@@ -107,7 +107,7 @@ async fn main() {
             // таймаут не должен срывать весь замер, поэтому retry.
             let mut attempt = 0u32;
             let mut c = loop {
-                match Client::connect(&addr, &name, ids, 777, "26.3").await {
+                match Client::connect(&addr, &name, ids, chunkwake_protocol::PROTOCOL_VERSION, chunkwake_protocol::MC_VERSION).await {
                     Ok(c) => break c,
                     Err(e) if attempt < 2 => {
                         println!("{name}: connect failed: {e} (retry {})", attempt + 1);

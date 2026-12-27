@@ -26,9 +26,15 @@ async fn main() {
         custom("minecraft:traded_with_villager"),
         custom("minecraft:fish_caught"),
     );
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut stats: HashMap<(i32, i32), i32> = HashMap::new();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(3500);
     while let Ok(Ok(ev)) = tokio::time::timeout_at(deadline, c.next_event()).await {

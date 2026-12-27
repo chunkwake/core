@@ -1062,8 +1062,7 @@ impl Multiface {
         d: usize,
         existing: u32,
     ) -> bool {
-        let default =
-            pal.is_air(existing) || self.is(pal, existing) || Self::water_source(pal, existing);
+        let default = pal.is_air(existing) || self.is(pal, existing) || still_water(pal, existing);
         if !self.sculk {
             return default;
         }
@@ -1247,6 +1246,7 @@ impl SpeleoBlocks {
     }
 
     /// `SpeleothemUtils.growSpeleothem`: `d` — направление острия.
+    #[allow(clippy::too_many_arguments)]
     fn grow(
         &self,
         pal: &Palette,
@@ -1255,6 +1255,7 @@ impl SpeleoBlocks {
         d: usize,
         height: i32,
         merged: bool,
+        attached: bool,
     ) {
         if !self.is_base(pal, get(level, add(start, DIRS[d ^ 1]))) {
             return;
@@ -1271,12 +1272,15 @@ impl SpeleoBlocks {
             parts.push(if merged { "tip_merge" } else { "tip" });
         }
         let face = ["down", "up"][d];
-        let pointed = self.pointed;
+        // `BaseBlockTransformer.SET_ATTACHED`: у корня блок помечен прикреплённым.
+        let mut root = attached;
         let mut p = start;
         for thickness in parts {
-            let mut s = pal
-                .with_prop(pointed, "vertical_direction", face)
-                .unwrap_or(pointed);
+            let mut s = self.pointed;
+            if std::mem::take(&mut root) {
+                s = pal.with_prop(s, "attached", "true").unwrap_or(s);
+            }
+            s = pal.with_prop(s, "vertical_direction", face).unwrap_or(s);
             s = pal.with_prop(s, "thickness", thickness).unwrap_or(s);
             let water = pal.fluid(get(level, p)).is_water();
             s = pal
@@ -1346,7 +1350,7 @@ impl Speleothem {
         } else {
             1
         };
-        self.b.grow(pal, level, o, d, height, false);
+        self.b.grow(pal, level, o, d, height, false, false);
     }
 }
 
@@ -1378,6 +1382,12 @@ pub(super) struct SpeleothemCluster {
     edge: i32,
     center: i32,
     base_stone: Arc<super::StateSet>,
+    /// `placement_options`: какие стороны растут, можно ли в воде и
+    /// помечать ли корень прикреплённым.
+    floor: bool,
+    ceiling: bool,
+    in_water: bool,
+    attached: bool,
 }
 
 impl SpeleothemCluster {
@@ -1387,7 +1397,13 @@ impl SpeleothemCluster {
                 .map(|x| x as i32)
                 .ok_or(format!("speleothem_cluster: {k}"))
         };
+        let options = &v["placement_options"];
+        let mode = options["placement_mode"].as_str().unwrap_or("");
         Ok(Self {
+            floor: mode != "ceiling_only",
+            ceiling: mode != "floor_only",
+            in_water: options["allow_water_placement"].as_bool().unwrap_or(true),
+            attached: options["base_block_transformer"] == "set_attached",
             b: SpeleoBlocks::parse(v, pal)?,
             search: int("floor_to_ceiling_search_range")?,
             height: IntP::parse(&v["height"])?,
@@ -1444,9 +1460,29 @@ impl SpeleothemCluster {
         }
     }
 
-    /// `Column.scan` с `isEmptyOrWater` внутри и `isNeitherEmptyNorWater` на краю.
+    /// `canPlaceAt`.
+    fn open(&self, pal: &Palette, s: u32) -> bool {
+        if self.in_water {
+            self.b.empty_or_water(pal, s)
+        } else {
+            pal.is_air(s)
+        }
+    }
+
+    /// `getAvailableSpeleothemHeight`: сколько клеток подряд свободно.
+    fn room(&self, pal: &Palette, level: &dyn Level, start: Pos, d: usize, height: i32) -> i32 {
+        let mut p = start;
+        let mut free = 0;
+        while free < height && self.open(pal, get(level, p)) {
+            free += 1;
+            p = add(p, DIRS[d]);
+        }
+        free
+    }
+
+    /// `Column.scan` с `canPlaceAt` внутри и `isNeitherEmptyNorWater` на краю.
     fn scan(&self, pal: &Palette, level: &dyn Level, p: Pos) -> Option<(Option<i32>, Option<i32>)> {
-        let inside = |y: i32| self.b.empty_or_water(pal, get(level, [p[0], y, p[2]]));
+        let inside = |y: i32| self.open(pal, get(level, [p[0], y, p[2]]));
         if !inside(p[1]) {
             return None;
         }
@@ -1457,7 +1493,7 @@ impl SpeleothemCluster {
                 y += step;
                 i += 1;
             }
-            (!inside(y)).then_some(y)
+            (!self.b.empty_or_water(pal, get(level, [p[0], y, p[2]]))).then_some(y)
         };
         let ceiling = dir(1);
         let floor = dir(-1);
@@ -1481,6 +1517,13 @@ impl SpeleothemCluster {
         let Some((base_floor, ceiling)) = self.scan(pal, &*level, p) else {
             return;
         };
+        // `getMaxHeightForThisColumn`: односторонние скопления не выше пещеры.
+        let limit = match (base_floor, ceiling) {
+            (Some(fl), Some(c)) if !(self.floor && self.ceiling) => cluster.min(c - fl - 1),
+            _ => cluster,
+        };
+        let base_floor = base_floor.filter(|_| self.floor);
+        let ceiling = ceiling.filter(|_| self.ceiling);
         if ceiling.is_none() && base_floor.is_none() {
             return;
         }
@@ -1502,7 +1545,7 @@ impl SpeleothemCluster {
                 self.replace_with_base(level, at(c), t, 1);
                 let max = match floor {
                     Some(fl) => cluster.min(c - fl),
-                    None => cluster,
+                    None => limit,
                 };
                 self.height_for(r, dx, dz, density, max)
             }
@@ -1516,7 +1559,7 @@ impl SpeleothemCluster {
                 if ceiling.is_some() {
                     0.max(stalactite + r.between_inclusive(-self.max_diff, self.max_diff))
                 } else {
-                    self.height_for(r, dx, dz, density, cluster)
+                    self.height_for(r, dx, dz, density, limit)
                 }
             }
             _ => 0,
@@ -1531,6 +1574,12 @@ impl SpeleothemCluster {
             down_h = c - bottom;
             up_h = bottom - 1 - fl;
         }
+        if let Some(c) = ceiling {
+            down_h = self.room(pal, &*level, at(c - 1), 0, down_h);
+        }
+        if let Some(fl) = floor {
+            up_h = self.room(pal, &*level, at(fl + 1), 1, up_h);
+        }
         // `Column.Range.height`: только когда есть и пол, и потолок.
         let col_height = match (ceiling, floor) {
             (Some(c), Some(fl)) => Some(c - fl - 1),
@@ -1538,10 +1587,12 @@ impl SpeleothemCluster {
         };
         let merge = r.next_bool() && down_h > 0 && up_h > 0 && col_height == Some(down_h + up_h);
         if let Some(c) = ceiling {
-            self.b.grow(pal, level, at(c - 1), 0, down_h, merge);
+            self.b
+                .grow(pal, level, at(c - 1), 0, down_h, merge, self.attached);
         }
         if let Some(fl) = floor {
-            self.b.grow(pal, level, at(fl + 1), 1, up_h, merge);
+            self.b
+                .grow(pal, level, at(fl + 1), 1, up_h, merge, self.attached);
         }
     }
 
@@ -1595,7 +1646,7 @@ fn speleothem_height(dist: f64, radius: f64, scale: f64, bluntness: f64) -> f64 
     h / 0.384 * radius
 }
 
-/// `LargeDripstoneFeature.WindOffsetter`.
+/// `LargeSpeleothemFeature.WindOffsetter`.
 struct Wind {
     origin_y: i32,
     speed: Option<(f64, f64)>,
@@ -1614,7 +1665,7 @@ impl Wind {
     }
 }
 
-/// `LargeDripstoneFeature.LargeDripstone`.
+/// `LargeSpeleothemFeature.LargeSpeleothem`.
 struct Large {
     root: Pos,
     up: bool,
@@ -1633,9 +1684,9 @@ impl Large {
     }
 }
 
-/// `LargeDripstoneFeature`.
+/// `LargeSpeleothemFeature`: большой столб капельника или льда.
 #[derive(Debug)]
-pub(super) struct LargeDripstone {
+pub(super) struct LargeSpeleothem {
     replaceable: Arc<super::StateSet>,
     search: i32,
     radius: (i32, i32),
@@ -1646,18 +1697,18 @@ pub(super) struct LargeDripstone {
     wind: FloatP,
     wind_radius: i32,
     wind_bluntness: f32,
-    dripstone: u32,
+    base: u32,
     water: u32,
     lava: u32,
     base_stone: Arc<super::StateSet>,
 }
 
-impl LargeDripstone {
+impl LargeSpeleothem {
     pub(super) fn parse(v: &Value, pal: &mut Palette) -> Result<Self, String> {
         let flt = |k: &str| {
             v[k].as_f64()
                 .map(|x| x as f32)
-                .ok_or(format!("large_dripstone: {k}"))
+                .ok_or(format!("large_speleothem: {k}"))
         };
         Ok(Self {
             replaceable: block_set(&v["replaceable_blocks"], pal)?,
@@ -1670,7 +1721,7 @@ impl LargeDripstone {
             wind: FloatP::parse(&v["wind_speed"])?,
             wind_radius: v["min_radius_for_wind"].as_i64().unwrap_or(0) as i32,
             wind_bluntness: flt("min_bluntness_for_wind")?,
-            dripstone: block(pal, "minecraft:dripstone_block")?,
+            base: pal.state(&v["base_block"])?,
             water: block(pal, "minecraft:water")?,
             lava: block(pal, "minecraft:lava")?,
             base_stone: pal.tag("minecraft:base_stone_overworld")?,
@@ -1692,7 +1743,7 @@ impl LargeDripstone {
         }
         // `Column.scan`: края — основание (капельник или заменяемое) или лава.
         let edge = |s: u32| {
-            pal.same_block(s, self.dripstone)
+            pal.same_block(s, self.base)
                 || Palette::flag(&self.replaceable, s)
                 || pal.same_block(s, self.lava)
         };
@@ -1832,7 +1883,7 @@ impl LargeDripstone {
                     let s = get(level, at);
                     if self.empty_water_lava(pal, s) {
                         out = true;
-                        put(level, at, self.dripstone);
+                        put(level, at, self.base);
                     } else if out && Palette::flag(&self.base_stone, s) {
                         break;
                     }
@@ -1840,6 +1891,253 @@ impl LargeDripstone {
                     i += 1;
                 }
             }
+        }
+    }
+}
+
+/// Столбец трещины `CrevasseFeature.CarveColumn`: верх, его блок и глубина.
+#[derive(Clone, Copy)]
+struct CarveColumn {
+    top: i32,
+    block: u32,
+    depth: i32,
+}
+
+/// Столбцы по `(x, z)`: порядок ключей — порядок `CarveColumn.compareTo`.
+type CarveColumns = std::collections::BTreeMap<(i32, i32), CarveColumn>;
+
+/// `CrevasseFeature`: трещина во льду, залитая водой и прикрытая хрупким льдом.
+#[derive(Debug)]
+pub(super) struct Crevasse {
+    max_width: i32,
+    max_length: i32,
+    min_footprint: usize,
+    cursor_range: i32,
+    column_range: i32,
+    twistiness: f32,
+    tapering: f32,
+    turn: f32,
+    carve_depth: IntP,
+    fill_depth: IntP,
+    surface: Provider,
+    fill: Provider,
+    carvable: Predicate,
+    barrier: Predicate,
+}
+
+impl Crevasse {
+    pub(super) fn parse(v: &Value, read: &super::Read, pal: &mut Palette) -> Result<Self, String> {
+        let int = |k: &str| {
+            v[k].as_i64()
+                .map(|x| x as i32)
+                .ok_or(format!("crevasse: {k}"))
+        };
+        let float = |k: &str| {
+            v[k].as_f64()
+                .map(|x| x as f32)
+                .ok_or(format!("crevasse: {k}"))
+        };
+        Ok(Self {
+            max_width: int("max_width")?,
+            max_length: int("max_length")?,
+            min_footprint: int("min_footprint")?.max(0) as usize,
+            cursor_range: int("cursor_surface_search_range")?,
+            column_range: int("column_surface_search_range")?,
+            twistiness: float("twistiness")?,
+            tapering: float("tapering")?,
+            turn: float("turn_factor")?,
+            carve_depth: IntP::parse(&v["carve_depth"])?,
+            fill_depth: IntP::parse(&v["fill_depth"])?,
+            surface: Provider::parse(&v["surface_block"], read, pal)?,
+            fill: Provider::parse(&v["fill_block"], read, pal)?,
+            carvable: Predicate::parse(&v["carvable_blocks"], pal)?,
+            barrier: Predicate::parse(&v["acceptable_barrier"], pal)?,
+        })
+    }
+
+    pub(super) fn place(&self, f: &Features, level: &mut dyn Level, r: &mut Worldgen, o: Pos) {
+        let pal = &f.palette;
+        let depth = self.carve_depth.sample(r);
+        if o[1] <= level.min_y() + depth {
+            return;
+        }
+        let steps = self.max_length / 2;
+        let angle = r.next_float() * (std::f32::consts::PI * 2.0);
+        let fill_depth = self.fill_depth.sample(r);
+        let mut columns = CarveColumns::new();
+        for side in [0.0, std::f32::consts::PI] {
+            self.branch(pal, &*level, r, &mut columns, o, steps, depth, angle + side);
+        }
+        let columns = Self::connected(&columns, (o[0], o[2]));
+        if columns.len() < self.min_footprint {
+            return;
+        }
+        let Some(lowest) = columns.values().map(|c| c.top).min() else {
+            return;
+        };
+        let fill_level = (o[1] - fill_depth).min(lowest - 1);
+        for (&(x, z), column) in &columns {
+            self.carve(pal, level, r, &columns, (x, z), column, fill_level);
+        }
+    }
+
+    /// `findCarvableSurface`: верхний годный блок под воздухом.
+    fn surface_at(
+        &self,
+        pal: &Palette,
+        level: &dyn Level,
+        [x, y, z]: Pos,
+        range: i32,
+    ) -> Option<(i32, u32)> {
+        let start = y + range / 2;
+        let mut open = pal.is_air(get(level, [x, start + 1, z]));
+        for y in (level.min_y().max(start - range)..=start).rev() {
+            let here = get(level, [x, y, z]);
+            if self.carvable.test(level, pal, [x, y, z]) && open {
+                return Some((y, here));
+            }
+            open = pal.is_air(here);
+        }
+        None
+    }
+
+    /// `appendBranchColumns`: извилистая ветка, сужающаяся к концу.
+    #[allow(clippy::too_many_arguments)]
+    fn branch(
+        &self,
+        pal: &Palette,
+        level: &dyn Level,
+        r: &mut Worldgen,
+        columns: &mut CarveColumns,
+        o: Pos,
+        steps: i32,
+        depth: i32,
+        mut angle: f32,
+    ) {
+        let (mut cx, mut cz) = (f64::from(o[0]), f64::from(o[2]));
+        let mut cy = o[1];
+        let mut bend = 0.0f32;
+        for i in 0..steps {
+            cx += f64::from(angle).cos();
+            cz += f64::from(angle).sin();
+            let turn = r.next_gaussian() as f32;
+            let strength = r.next_float();
+            bend *= 0.5;
+            bend += turn * strength * self.twistiness;
+            angle += bend * self.turn;
+            let (x0, z0) = (cx.floor() as i32, cz.floor() as i32);
+            let Some((surface, _)) = self.surface_at(pal, level, [x0, cy, z0], self.cursor_range)
+            else {
+                continue;
+            };
+            let taper = 1.0 - i as f32 / steps as f32 * self.tapering;
+            let radius = (self.max_width as f32 * 0.5 * taper).max(0.5);
+            let limit = ((depth as f32 * taper) as i32).max(1);
+            let reach = radius.ceil() as i32;
+            for x in x0 - reach..=x0 + reach {
+                for z in z0 - reach..=z0 + reach {
+                    let (dx, dz) = ((x - x0) as f32, (z - z0) as f32);
+                    if dx * dx + dz * dz > radius * radius || columns.contains_key(&(x, z)) {
+                        continue;
+                    }
+                    let Some((top, block)) =
+                        self.surface_at(pal, level, [x, surface, z], self.column_range)
+                    else {
+                        continue;
+                    };
+                    let mut cells = 1;
+                    while cells < limit && self.carvable.test(level, pal, [x, top - cells, z]) {
+                        cells += 1;
+                    }
+                    let depth = cells - 1;
+                    columns.insert((x, z), CarveColumn { top, block, depth });
+                }
+            }
+            cy = surface;
+        }
+    }
+
+    /// `removeDisconnectedColumns`: связная с началом часть без крутых ступеней.
+    fn connected(columns: &CarveColumns, start: (i32, i32)) -> CarveColumns {
+        let near = |(x, z): (i32, i32)| HORIZONTAL.map(|h| (x + h[0], z + h[2]));
+        let steep = |at: (i32, i32), top: i32| {
+            near(at)
+                .iter()
+                .filter_map(|n| columns.get(n))
+                .any(|c| (top - c.top).abs() > 1)
+        };
+        let mut kept = CarveColumns::new();
+        let mut queue = vec![start];
+        while let Some(at) = queue.pop() {
+            if kept.contains_key(&at) {
+                continue;
+            }
+            if let Some(c) = columns.get(&at).filter(|c| !steep(at, c.top)) {
+                kept.insert(at, *c);
+                queue.extend(near(at));
+            }
+        }
+        kept
+    }
+
+    /// `carveColumn`: сверху вниз до дна или до чужой жидкости сбоку.
+    #[allow(clippy::too_many_arguments)]
+    fn carve(
+        &self,
+        pal: &Palette,
+        level: &mut dyn Level,
+        r: &mut Worldgen,
+        columns: &CarveColumns,
+        (x, z): (i32, i32),
+        column: &CarveColumn,
+        fill_level: i32,
+    ) {
+        let bottom = column.top - column.depth;
+        let mut carved = false;
+        for y in (bottom..=column.top).rev() {
+            let p = [x, y, z];
+            let fill = self
+                .fill
+                .get(&*level, pal, r, p)
+                .filter(|_| y <= fill_level);
+            let wet = |h: &Pos| pal.fluid(get(&*level, add(p, *h))) != Fluid::None;
+            if fill.is_none() && HORIZONTAL.iter().any(wet) {
+                break;
+            }
+            let to = fill.unwrap_or(pal.defaults["minecraft:air"]);
+            // `sealExternalSides`: бок наружу закрывает прежний верхний блок.
+            for h in HORIZONTAL {
+                let q = add(p, h);
+                let inside = columns
+                    .get(&(q[0], q[2]))
+                    .is_some_and(|c| (c.top - c.depth..=c.top).contains(&y));
+                self.seal(pal, level, q, to, column.block, inside);
+            }
+            put(level, p, to);
+            if fill.is_some() && y == bottom {
+                self.seal(pal, level, [x, y - 1, z], to, column.block, false);
+            }
+            carved = true;
+        }
+        let top = [x, column.top, z];
+        if carved && let Some(s) = self.surface.get(&*level, pal, r, top) {
+            put(level, top, s);
+        }
+    }
+
+    /// Блок `with` там, где содержимое трещины `inner` вытекло бы наружу.
+    fn seal(
+        &self,
+        pal: &Palette,
+        level: &mut dyn Level,
+        p: Pos,
+        inner: u32,
+        with: u32,
+        carved: bool,
+    ) {
+        if !carved && !self.barrier.test(&*level, pal, p) && !pal.same_block(get(&*level, p), inner)
+        {
+            put(level, p, with);
         }
     }
 }
@@ -2675,6 +2973,11 @@ struct Cursor {
     facings: Option<Vec<usize>>,
 }
 
+/// Сам блок воды и только источник: вода внутри другого блока не считается.
+fn still_water(pal: &Palette, s: u32) -> bool {
+    pal.defaults.get("minecraft:water") == Some(&s)
+}
+
 /// `ChargeCursor.NON_CORNER_NEIGHBOURS`: куб 3×3×3 без углов и центра,
 /// обход `betweenClosed` (x быстрее всех, потом y, потом z).
 fn non_corner() -> Vec<Pos> {
@@ -2784,9 +3087,7 @@ impl SculkPatch {
             return true;
         }
         // Воздух или стоячая вода; текущая вода не годится.
-        let still =
-            pal.block_name(s) == Some("minecraft:water") && pal.prop(s, "level") == Some("0");
-        if !pal.is_air(s) && !still {
+        if !pal.is_air(s) && !still_water(pal, s) {
             return false;
         }
         DIRS.iter()
@@ -3013,7 +3314,7 @@ impl SculkPatch {
     /// `SculkBlock.canPlaceGrowth`.
     fn can_place_growth(&self, pal: &Palette, level: &dyn Level, p: Pos) -> bool {
         let above = get(level, add(p, [0, 1, 0]));
-        if !pal.is_air(above) && pal.fluid(above) != Fluid::Water {
+        if !pal.is_air(above) && !still_water(pal, above) {
             return false;
         }
         let mut found = 0;

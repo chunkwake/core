@@ -18,7 +18,7 @@ async fn start() -> (std::net::SocketAddr, mpsc::UnboundedReceiver<LoggedIn>) {
     let addr = listener.local_addr().unwrap();
     let server = Server::new(NetConfig {
         version: GameVersion {
-            name: "26.3".into(),
+            name: chunkwake_protocol::MC_VERSION.into(),
             protocol: PROTOCOL,
         },
         motd: "velocity".into(),
@@ -103,7 +103,7 @@ async fn velocity_forwarding_logs_in() {
     assert!(r.bool().unwrap());
     assert_eq!(r.string(1024).unwrap(), "c2ln");
     let _session_id = r.uuid().unwrap();
-    assert!(r.remaining().is_empty());
+    assert_eq!(r.remaining(), [0], "no options without compression");
 
     c.send(&[0x03]).await.unwrap();
     c.flush().await.unwrap();

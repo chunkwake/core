@@ -103,9 +103,10 @@ pub enum LoginC2S<'a> {
         name: &'a str,
         uuid: Uuid,
     },
-    EncryptionResponse {
-        shared_secret: &'a [u8],
-        verify_token: &'a [u8],
+    /// Ключ клиента (X.509 DER) и подпись переговоров.
+    Key {
+        public_key: &'a [u8],
+        signature: &'a [u8],
     },
     PluginResponse {
         message_id: i32,
@@ -113,6 +114,8 @@ pub enum LoginC2S<'a> {
     },
     Acknowledged,
     CookieResponse,
+    /// Клиент включил то, что просил `apply_options`.
+    OptionsApplied,
 }
 
 impl<'a> LoginC2S<'a> {
@@ -125,14 +128,11 @@ impl<'a> LoginC2S<'a> {
             }),
             0x01 => {
                 let n = r.var_int()?;
-                let shared_secret =
+                let public_key =
                     r.bytes(usize::try_from(n).map_err(|_| ProtocolError::BadLength(n))?)?;
-                let n = r.var_int()?;
-                let verify_token =
-                    r.bytes(usize::try_from(n).map_err(|_| ProtocolError::BadLength(n))?)?;
-                Ok(Self::EncryptionResponse {
-                    shared_secret,
-                    verify_token,
+                Ok(Self::Key {
+                    public_key,
+                    signature: r.bytes(32)?,
                 })
             }
             0x02 => {
@@ -142,6 +142,7 @@ impl<'a> LoginC2S<'a> {
             }
             0x03 => Ok(Self::Acknowledged),
             0x04 => Ok(Self::CookieResponse),
+            0x05 => Ok(Self::OptionsApplied),
             id => Err(ProtocolError::UnknownPacket { id, state: "login" }),
         }
     }
@@ -171,13 +172,20 @@ pub struct ProfileProperty {
     pub signature: Option<String>,
 }
 
-/// `login_finished`: GameProfile, затем (с 26.x) `sessionId` — общий UUID
-/// сессии сервера (`ServerConnectionListener.getSessionId`).
+/// Флаг `ConnectionOptionsPacket`: шифрование.
+pub const OPTION_ENCRYPTION: u8 = 1;
+/// Флаг `ConnectionOptionsPacket`: сжатие с порогом из `setup_compression`.
+pub const OPTION_COMPRESSION: u8 = 2;
+
+/// `login_finished`: GameProfile, `sessionId` — общий UUID сессии сервера
+/// (`ServerConnectionListener.getSessionId`) — и что клиент включает, прежде
+/// чем ответить `login_acknowledged`.
 pub fn login_success(
     uuid: Uuid,
     name: &str,
     properties: &[ProfileProperty],
     session_id: Uuid,
+    options: u8,
 ) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(0x02)
@@ -192,56 +200,31 @@ pub fn login_success(
             w.string(sig);
         }
     }
-    w.uuid(session_id);
+    w.uuid(session_id).u8(options);
     w.buf
 }
 
-/// Encryption Request: пустой server id, публичный ключ (DER SPKI), verify token.
-pub fn encryption_request(
-    public_key_der: &[u8],
-    verify_token: &[u8],
-    authenticate: bool,
-) -> Vec<u8> {
+/// `key`: соль и ключ X25519 сервера (X.509 DER) для обмена ключами.
+pub fn login_key(salt: i64, server: &str, public_key_der: &[u8], authenticate: bool) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(0x01)
-        .string("")
+        .i64(salt)
+        .string(server)
         .byte_array(public_key_der)
-        .byte_array(verify_token)
         .bool(authenticate);
     w.buf
 }
 
-/// Хэш для session server: SHA-1 как знаковое big-endian число в hex (как в ваниле).
-pub fn server_hash(server_id: &str, shared_secret: &[u8], public_key_der: &[u8]) -> String {
-    let mut sha = sha1_smol::Sha1::new();
-    sha.update(server_id.as_bytes());
-    sha.update(shared_secret);
-    sha.update(public_key_der);
-    let mut digest = sha.digest().bytes();
-    let negative = digest[0] & 0x80 != 0;
-    if negative {
-        // Дополнение до двух: инвертировать и прибавить 1.
-        let mut carry = true;
-        for b in digest.iter_mut().rev() {
-            *b = !*b;
-            if carry {
-                let (v, c) = b.overflowing_add(1);
-                *b = v;
-                carry = c;
-            }
-        }
-    }
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    let trimmed = hex.trim_start_matches('0');
-    let trimmed = if trimmed.is_empty() { "0" } else { trimmed };
-    if negative {
-        format!("-{trimmed}")
-    } else {
-        trimmed.to_owned()
-    }
+/// `apply_options`: клиент включает названное и отвечает `options_applied`.
+pub fn apply_options(options: u8) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(0x06).u8(options);
+    w.buf
 }
 
-pub fn set_compression(threshold: i32) -> Vec<u8> {
+/// `setup_compression`: только порог. Сжатие начинается после
+/// `login_finished` с [`OPTION_COMPRESSION`] и ответа клиента.
+pub fn setup_compression(threshold: i32) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(0x03).var_int(threshold);
     w.buf
@@ -344,15 +327,6 @@ mod tests {
         assert_eq!(u.get_version_num(), 3);
         assert_eq!(u, offline_uuid("Notch"));
         assert_ne!(u, offline_uuid("notch"));
-    }
-
-    #[test]
-    fn server_hash_vectors() {
-        // Эталонные значения из документации протокола (wiki.vg).
-        let h = |s: &str| server_hash(s, &[], &[]);
-        assert_eq!(h("Notch"), "4ed1f46bbe04bc756bcb17c0c7ce3e4632f06a48");
-        assert_eq!(h("jeb_"), "-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1");
-        assert_eq!(h("simon"), "88e16a1019277b15d58faf0541e11910eb756f6");
     }
 
     #[test]

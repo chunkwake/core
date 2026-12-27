@@ -29,9 +29,15 @@ async fn main() {
         .iter()
         .map(|(k, v)| (v["protocol_id"].as_i64().unwrap() as i32, k.clone()))
         .collect();
-    let mut c = Client::connect(&a[1], "carter", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "carter",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let spawn = loop {
         if let Event::Position(p) = c.next_event().await.unwrap() {
             break p;

@@ -22,6 +22,7 @@ else
   rm -rf "$dir"
 fi
 mkdir -p "$dir/plugins"
+LIVE_DIR=$(cygpath -m "$dir"); export LIVE_DIR
 cp $plugins "$dir/plugins/"
 if [ -n "${EXTRA:-}" ]; then mkdir -p "$dir/extra"; cp $EXTRA "$dir/extra/"; fi
 # Работающий exe Windows не даёт перезаписать: запускаем копию, чтобы сборка
@@ -66,7 +67,7 @@ for _ in $(seq 1 240); do
   sleep 0.25
 done
 if [ $# -gt 0 ]; then
-  args=(); for a in "$@"; do a=${a//\{addr\}/127.0.0.1:$port}; args+=("${a//\{packets\}/$root/target/debug/generated/26.3/reports/packets.json}"); done
+  args=(); for a in "$@"; do a=${a//\{addr\}/127.0.0.1:$port}; args+=("${a//\{packets\}/$root/target/vanilla-cache/26.4.1/reports/packets.json}"); done
   timeout "$wait_s" "${args[@]}" > "$dir/bot.log" 2>&1 & bot=$!
   if [ -n "${DURING:-}" ]; then
     sleep "${DURING_AFTER:-5}"; printf '%s\n' "$DURING" | tr ';' '\n' > "$dir/cmd"

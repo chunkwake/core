@@ -68,9 +68,15 @@ async fn main() {
         .id(State::Play, Direction::Clientbound, "player_info_update")
         .unwrap();
 
-    let mut watcher = Client::connect(&a[1], "watcher", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut watcher = Client::connect(
+        &a[1],
+        "watcher",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     watcher.capture_also = vec![entity_data, info];
     joined(&mut watcher).await;
     let watch = tokio::spawn(async move {
@@ -78,9 +84,15 @@ async fn main() {
         watcher.captured_by
     });
 
-    let mut changer = Client::connect(&a[1], "changer", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut changer = Client::connect(
+        &a[1],
+        "changer",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     changer.capture_also = vec![entity_data, info];
     joined(&mut changer).await;
     drain(&mut changer, 3000).await;

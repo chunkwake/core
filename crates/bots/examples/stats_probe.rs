@@ -206,9 +206,15 @@ async fn main() {
     );
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     loop {
         if let Event::Position(_) = c.next_event().await.unwrap() {
             break;
@@ -351,9 +357,15 @@ async fn main() {
     let before: HashMap<(i32, i32), i32> = p.stats.clone();
     drop(p);
     tokio::time::sleep(Duration::from_millis(2000)).await;
-    let mut c2 = Client::connect(&a[1], "boater", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut c2 = Client::connect(
+        &a[1],
+        "boater",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut after: HashMap<(i32, i32), i32> = HashMap::new();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
     while let Ok(Ok(ev)) = tokio::time::timeout_at(deadline, c2.next_event()).await {

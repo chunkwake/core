@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Сначала загляните в [фич-матрицу](https://github.com/chunkwake/core/blob/ver/26.3/docs/feature-matrix.md):
+        Сначала загляните в [фич-матрицу](https://github.com/chunkwake/core/blob/ver/26.4.1/docs/feature-matrix.md):
         возможно, механика уже в списке «частично» или «нет».
   - type: textarea
     id: what

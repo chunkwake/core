@@ -63,14 +63,14 @@ class ParityTest(unittest.TestCase):
 
     def test_capture_replays_server_batches(self):
         directory = Path(__file__).resolve().parents[1] / 'benchmarks'
-        recording = parity.load(directory / 'vanilla-live-26.3.json')
+        recording = parity.load(directory / 'vanilla-live-26.4.1.json')
         text = (directory / recording['log']).read_text(encoding='utf8')
         batches = iter(text.split('CW_BATCH_END')[:-1])
         self.assertEqual(vanilla_live.capture(lambda commands: next(batches)), recording['observations'])
         self.assertIsNone(next(batches, None))
 
     def test_nbt_cannot_cross_selector_boundaries(self):
-        lines = (Path(__file__).resolve().parents[1] / 'benchmarks/vanilla-live-26.3.txt').read_text(
+        lines = (Path(__file__).resolve().parents[1] / 'benchmarks/vanilla-live-26.4.1.txt').read_text(
             encoding='utf8').splitlines(keepends=True)
         first = next(i for i, line in enumerate(lines) if 'Cow has the following entity data:' in line)
         # Move a selector, preserving the complete ordered list of NBT values.
@@ -79,7 +79,7 @@ class ParityTest(unittest.TestCase):
             vanilla_live.observations_from_log(''.join(lines))
 
     def test_live_vanilla_recording_compares_rust_trace(self):
-        recording = parity.load(Path(__file__).resolve().parents[1] / 'benchmarks/vanilla-live-26.3.json')
+        recording = parity.load(Path(__file__).resolve().parents[1] / 'benchmarks/vanilla-live-26.4.1.json')
         root = Path(__file__).resolve().parents[1]
         text = (root / 'benchmarks' / recording['log']).read_text(encoding='utf8')
         log_observations = vanilla_live.observations_from_log(text)
@@ -132,9 +132,9 @@ class ParityTest(unittest.TestCase):
 
     def test_live_snapshot_is_atomic_with_static_report(self):
         root = Path(__file__).resolve().parents[1]
-        recording = parity.load(root / 'benchmarks/vanilla-live-26.3.json')
+        recording = parity.load(root / 'benchmarks/vanilla-live-26.4.1.json')
         trace = parity.mob_cases([])
-        baseline = dict(version='26.3', known={}, fixed=[], required=[])
+        baseline = dict(version='26.4.1', known={}, fixed=[], required=[])
         checks = {key: [value, value] for key, value in trace.items()}
         for key, pair in parity.load(parity.BASE)['known'].items():
             if key.startswith('mob/'):
@@ -147,8 +147,8 @@ class ParityTest(unittest.TestCase):
             reference_dir = Path(tmp) / 'reference'
             reference_dir.mkdir()
             reference = reference_dir / 'live.json'
-            shutil.copy(root / 'benchmarks/vanilla-live-26.3.json', reference)
-            shutil.copy(root / 'benchmarks/vanilla-live-26.3.txt', reference_dir / 'vanilla-live-26.3.txt')
+            shutil.copy(root / 'benchmarks/vanilla-live-26.4.1.json', reference)
+            shutil.copy(root / 'benchmarks/vanilla-live-26.4.1.txt', reference_dir / 'vanilla-live-26.4.1.txt')
             args = ['test', '--data', tmp, '--probe', 'unused', '--out', tmp,
                     '--history', str(history), '--live-reference', str(reference)]
             with patch('sys.argv', args), patch('builtins.print'), patch.dict(os.environ, {'GITHUB_SHA': 'unit-sha'}), \
@@ -259,8 +259,8 @@ class ParityTest(unittest.TestCase):
             base = directory / 'baseline.json'
             base.write_text(json.dumps(dict(version=parity.VERSION, known={key: pair}, fixed=[], required=[])))
             reference = directory / 'live.json'
-            shutil.copy(root / 'benchmarks/vanilla-live-26.3.json', reference)
-            shutil.copy(root / 'benchmarks/vanilla-live-26.3.txt', directory)
+            shutil.copy(root / 'benchmarks/vanilla-live-26.4.1.json', reference)
+            shutil.copy(root / 'benchmarks/vanilla-live-26.4.1.txt', directory)
             history = directory / 'last.json'
             snapshot = directory / 'previous.json'
             args = ['test', '--data', tmp, '--probe', 'unused', '--out', tmp,
@@ -298,8 +298,8 @@ class ParityTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
             artifact = Path(tmp)
-            shutil.copy(root / 'benchmarks/vanilla-live-26.3.json', artifact / 'live.json')
-            shutil.copy(root / 'benchmarks/vanilla-live-26.3.txt', artifact / 'vanilla-live-26.3.txt')
+            shutil.copy(root / 'benchmarks/vanilla-live-26.4.1.json', artifact / 'live.json')
+            shutil.copy(root / 'benchmarks/vanilla-live-26.4.1.txt', artifact / 'vanilla-live-26.4.1.txt')
             capture = verify_parity_report.load_capture(artifact)
             self.assertEqual(capture['observations'], parity.load(artifact / 'live.json')['observations'])
             fresh = dict(capture, server_sha256=capture['server']['sha256'], java='test java')
@@ -322,7 +322,7 @@ class ParityTest(unittest.TestCase):
                 verify_parity_report.load_capture(artifact)
 
     def test_resolved_live_trace_stays_fixed_then_returns(self):
-        baseline = dict(version='26.3', known={'k': [1, 2]}, fixed=[])
+        baseline = dict(version='26.4.1', known={'k': [1, 2]}, fixed=[])
         checks = {'k': [1, 1]}
         status = parity.classify(checks, baseline)
         self.assertEqual(status['k'], 'resolved')
@@ -336,7 +336,7 @@ class ParityTest(unittest.TestCase):
 
     def test_live_known_difference_resolves_and_returns(self):
         root = Path(__file__).resolve().parents[1]
-        capture = parity.load(root / 'benchmarks/vanilla-live-26.3.json')
+        capture = parity.load(root / 'benchmarks/vanilla-live-26.4.1.json')
         baseline = parity.load(parity.BASE)
         expected = parity.mob_cases([])
         checks = {key: [value, value] for key, value in expected.items()}
@@ -364,10 +364,10 @@ class ParityTest(unittest.TestCase):
 
     def test_live_history_transitions_persist_across_runs(self):
         root = Path(__file__).resolve().parents[1]
-        capture = parity.load(root / 'benchmarks/vanilla-live-26.3.json')
+        capture = parity.load(root / 'benchmarks/vanilla-live-26.4.1.json')
         key = 'mob/cow/cooldown_love/1'
         live_key = 'live/cow/cooldown_love/1'
-        baseline = dict(version='26.3', required=[], fixed=[], known={key: list(parity.load(parity.BASE)['known'][key])})
+        baseline = dict(version='26.4.1', required=[], fixed=[], known={key: list(parity.load(parity.BASE)['known'][key])})
         expected = parity.mob_cases([])
         checks = {case: [value, value] for case, value in expected.items()}
         checks[key][1] = baseline['known'][key][1]
@@ -378,8 +378,8 @@ class ParityTest(unittest.TestCase):
             reference_dir = tmp / 'reference'
             reference_dir.mkdir()
             reference = reference_dir / 'live.json'
-            shutil.copy(root / 'benchmarks/vanilla-live-26.3.json', reference)
-            shutil.copy(root / 'benchmarks/vanilla-live-26.3.txt', reference_dir / capture['log'])
+            shutil.copy(root / 'benchmarks/vanilla-live-26.4.1.json', reference)
+            shutil.copy(root / 'benchmarks/vanilla-live-26.4.1.txt', reference_dir / capture['log'])
             history = tmp / 'history.json'
             args = ['test', '--data', str(tmp), '--probe', 'unused', '--out', str(tmp),
                     '--history', str(history), '--live-reference', str(reference)]
@@ -408,7 +408,7 @@ class ParityTest(unittest.TestCase):
             root = Path(tmp)
             history = root / 'last.json'
             base = root / 'base.json'
-            base.write_text(json.dumps(dict(version='26.3', known={}, fixed=[])))
+            base.write_text(json.dumps(dict(version='26.4.1', known={}, fixed=[])))
             args = ['test', '--data', tmp, '--probe', 'unused', '--out', tmp, '--history', str(history)]
             checks = {'old': [1, 1]}
             with patch('sys.argv', args), patch('builtins.print'), patch.object(parity, 'BASE', base), \
@@ -440,7 +440,7 @@ class ParityTest(unittest.TestCase):
             root = Path(tmp)
             history = root / 'last.json'
             base = root / 'base.json'
-            base.write_text(json.dumps(dict(version='26.3', known={}, fixed=[])))
+            base.write_text(json.dumps(dict(version='26.4.1', known={}, fixed=[])))
             args = ['test', '--data', tmp, '--probe', 'unused', '--out', tmp, '--history', str(history)]
 
             def run(keys, code):
@@ -468,9 +468,9 @@ class ParityTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             history = root / 'last.json'
-            history.write_text(json.dumps(dict(version='26.3', cases={'old': [1, 2]})))
+            history.write_text(json.dumps(dict(version='26.4.1', cases={'old': [1, 2]})))
             base = root / 'base.json'
-            base.write_text(json.dumps(dict(version='26.3', known={}, fixed=[])))
+            base.write_text(json.dumps(dict(version='26.4.1', known={}, fixed=[])))
             args = ['test', '--data', tmp, '--probe', 'unused', '--out', tmp, '--history', str(history)]
             checks = {'old': [1, 2], 'optional': [1, 1]}
             with patch('sys.argv', args), patch('builtins.print'), patch.object(parity, 'BASE', base), \
@@ -487,7 +487,7 @@ class ParityTest(unittest.TestCase):
             history = root / 'last.json'
             args = ['test', '--data', tmp, '--probe', 'unused', '--out', tmp, '--history', str(history)]
             base = root / 'base.json'
-            base.write_text(json.dumps(dict(version='26.3', known={}, fixed=[], required=['case'])))
+            base.write_text(json.dumps(dict(version='26.4.1', known={}, fixed=[], required=['case'])))
             runs = [(2, 'new', 1), (2, 'persistent', 1), (None, 'unverified', 2),
                     (3, 'changed', 1), (3, 'persistent', 1), (1, 'resolved', 0),
                     (1, 'match', 0), (2, 'returned', 1), (2, 'persistent', 1)]
@@ -506,7 +506,7 @@ class ParityTest(unittest.TestCase):
                         self.assertEqual(history.read_bytes(), before)
 
     def test_acceptance_and_legacy_history(self):
-        base = dict(version='26.3', known={'a': [1, 2]}, fixed=[])
+        base = dict(version='26.4.1', known={'a': [1, 2]}, fixed=[])
         checks = {'a': [1, 2]}
         self.assertEqual(parity.classify(checks, base, {'a': [1, 2]})['a'], 'known')
         self.assertEqual(parity.classify(checks, base, {'a': 'different'})['a'], 'known')
@@ -523,7 +523,7 @@ class ParityTest(unittest.TestCase):
         self.assertEqual(parity.classify(checks, baseline)[key], 'unverified')
 
     def test_automatic_history_survives_incomplete_run(self):
-        baseline = dict(version='26.3', known={'a': [1, 2]}, fixed=[], required=[])
+        baseline = dict(version='26.4.1', known={'a': [1, 2]}, fixed=[], required=[])
         with tempfile.TemporaryDirectory() as tmp:
             history = Path(tmp) / 'last.json'
             args = ['test', '--data', tmp, '--probe', 'unused', '--out', tmp, '--history', str(history)]
@@ -549,7 +549,7 @@ class ParityTest(unittest.TestCase):
     def test_region_history_estimates_same_build_noise(self):
         with tempfile.TemporaryDirectory() as tmp:
             history = Path(tmp) / 'regions.json'
-            scope = dict(version='26.3', seed=12345, radius=1, chunks=4)
+            scope = dict(version='26.4.1', seed=12345, radius=1, chunks=4)
             first = dict(scope, status='different', block_differences=1933, biome_differences=0,
                          commit='build-a', sample_id='100-1')
             second = dict(scope, status='different', block_differences=1900, biome_differences=1,
@@ -585,18 +585,18 @@ class ParityTest(unittest.TestCase):
             self.assertEqual(parity_regions.parse(text, code)['status'], 'unverified')
 
     def test_motion_tolerance(self):
-        base = dict(version='26.3', known={}, fixed=[])
+        base = dict(version='26.4.1', known={}, fixed=[])
         result = parity.classify({'air/drop/1': [[1.], [1.0000001]], 'air/drop/5': [[1.], [0.99]]}, base)
         self.assertEqual(result, {'air/drop/1': 'match', 'air/drop/5': 'new'})
 
     def test_same_total_can_hide_regression(self):
-        baseline = dict(version='26.3', known={'a': [1, 2], 'b': [2, 3]}, fixed=['c'])
+        baseline = dict(version='26.4.1', known={'a': [1, 2], 'b': [2, 3]}, fixed=['c'])
         checks = {'a': [1, 1], 'b': [2, 4], 'c': [3, 2]}
         self.assertEqual(parity.classify(checks, baseline),
                          {'a': 'resolved', 'b': 'changed', 'c': 'returned'})
 
     def test_missing_is_not_fixed(self):
-        baseline = dict(version='26.3', known={'a': [1, 2]}, fixed=['c'], required=['b'])
+        baseline = dict(version='26.4.1', known={'a': [1, 2]}, fixed=['c'], required=['b'])
         self.assertEqual(parity.classify({'d': [3, 2]}, baseline),
                          {'a': 'unverified', 'b': 'unverified', 'c': 'unverified', 'd': 'new'})
 
@@ -610,7 +610,7 @@ class ParityTest(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text())['status'], 'unverified')
 
     def test_resolved_then_returned(self):
-        baseline = dict(version='26.3', known={'a': [1, 2]}, fixed=[], required=[])
+        baseline = dict(version='26.4.1', known={'a': [1, 2]}, fixed=[], required=[])
         with tempfile.TemporaryDirectory() as tmp:
             args = ['test', '--data', tmp, '--probe', 'unused', '--out', tmp]
             with patch('sys.argv', args), patch('builtins.print'), \

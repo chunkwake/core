@@ -565,18 +565,22 @@ fn playsound_spec() -> super::dispatch::Spec {
         "voice", "weather",
     ] {
         let pos = Spec::arg_leaf("pos", GAMEMASTERS, vec3(), playsound).with_children(vec![
-            Spec::arg_leaf("volume", GAMEMASTERS, float(0.0, 3.4e38), playsound).with_children(
-                vec![
-                    Spec::arg_leaf("pitch", GAMEMASTERS, float(0.0, 2.0), playsound).with_children(
-                        vec![Spec::arg_leaf(
-                            "minVolume",
-                            GAMEMASTERS,
-                            float(0.0, 1.0),
-                            playsound,
-                        )],
-                    ),
-                ],
-            ),
+            Spec::arg_leaf(
+                "volume",
+                GAMEMASTERS,
+                float(0.0, f64::from(f32::MAX)),
+                playsound,
+            )
+            .with_children(vec![
+                Spec::arg_leaf("pitch", GAMEMASTERS, float(0.0, 2.0), playsound).with_children(
+                    vec![Spec::arg_leaf(
+                        "minVolume",
+                        GAMEMASTERS,
+                        float(0.0, 1.0),
+                        playsound,
+                    )],
+                ),
+            ]),
         ]);
         // `targets` исполняемый: `pos` и дальше необязательны.
         let targets = Spec::arg_leaf("targets", GAMEMASTERS, ent(true, false), playsound)

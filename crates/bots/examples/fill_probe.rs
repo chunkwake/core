@@ -19,9 +19,15 @@ async fn main() {
     let chat = id(Direction::Clientbound, "system_chat");
     let area = &a[4];
     let runs: usize = a.get(5).and_then(|n| n.parse().ok()).unwrap_or(20);
-    let mut c = Client::connect(&a[1], &a[3], ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        &a[3],
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also.push(chat);
     loop {
         if let Event::Position(_) = c.next_event().await.unwrap() {

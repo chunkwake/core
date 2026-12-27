@@ -316,6 +316,8 @@ impl PlayPlan {
             }
             let dest = [x, gy, z];
             if self.player_space_free(dest) && self.teleport_player(uuid, dest, yaw, pitch) {
+                // Из команд и жемчуга вибрации нет: она только здесь, на прежнем месте.
+                self.emit_vibration_from(feet, "minecraft:teleport", uuid);
                 self.player_sound(uuid, "minecraft:item.chorus_fruit.teleport", 1.0, 1.0);
                 return true;
             }

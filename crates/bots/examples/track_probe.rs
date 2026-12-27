@@ -24,9 +24,15 @@ async fn main() {
         id("add_entity"),
     );
 
-    let mut resident = Client::connect(&a[1], "resident", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut resident = Client::connect(
+        &a[1],
+        "resident",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let home = loop {
         if let Event::Position(p) = resident.next_event().await.unwrap() {
             break p;
@@ -36,9 +42,15 @@ async fn main() {
     let target = ((home[0].floor() as i32) >> 4, (home[2].floor() as i32) >> 4);
     println!("resident chunk {target:?}");
 
-    let mut arrival = Client::connect(&a[1], "arrival", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut arrival = Client::connect(
+        &a[1],
+        "arrival",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     arrival.capture_also = vec![chunk, finished, add];
     drain(&mut arrival, 4000).await;
     keep.await.unwrap();

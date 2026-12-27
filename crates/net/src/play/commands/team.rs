@@ -202,26 +202,7 @@ impl PlayPlan {
     }
 
     fn team_broadcast(&self, team: &Team, mode: u8, players: &[String]) {
-        let packet = self.team_packet(team, mode, players);
-        self.hub.send(None, packet);
-    }
-
-    pub(crate) fn team_packet(&self, team: &Team, mode: u8, players: &[String]) -> Vec<u8> {
-        let flags = u8::from(team.friendly_fire) | (u8::from(team.see_friendly_invisibles) << 1);
-        let color = team_color_id(&team.color);
-        chunkwake_protocol::play::set_player_team(
-            self.ids.set_player_team,
-            &team.name,
-            mode,
-            &team.display,
-            flags,
-            &team.nametag,
-            &team.collision,
-            color,
-            &team.prefix,
-            &team.suffix,
-            players,
-        )
+        self.send_main_board(team_packet(self.ids.set_player_team, team, mode, players));
     }
 
     /// Игроки онлайн из команды `name`. `None` — отправитель ни в одной команде.
@@ -253,6 +234,25 @@ impl PlayPlan {
     pub(crate) fn allied(&self, a: &str, b: &str) -> bool {
         self.teams.lock().unwrap().allied(a, b)
     }
+}
+
+/// `ClientboundSetPlayerTeamPacket`: `mode` 0 — создать, 1 — убрать, 2 — вид,
+/// 3 — добавить игроков, 4 — убрать игроков.
+pub(crate) fn team_packet(id: i32, team: &Team, mode: u8, players: &[String]) -> Vec<u8> {
+    let flags = u8::from(team.friendly_fire) | (u8::from(team.see_friendly_invisibles) << 1);
+    chunkwake_protocol::play::set_player_team(
+        id,
+        &team.name,
+        mode,
+        &team.display,
+        flags,
+        &team.nametag,
+        &team.collision,
+        team_color_id(&team.color),
+        &team.prefix,
+        &team.suffix,
+        players,
+    )
 }
 
 pub(super) fn specs() -> Vec<super::dispatch::Spec> {
@@ -361,16 +361,21 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
 fn team(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let sub = call.path.first().map(String::as_str).unwrap_or("");
     let mut input = call.t();
-    match sub {
+    if sub == "list" {
+        return list(ctx, &mut input);
+    }
+    let before = ctx.plan.team_board();
+    let outcome = match sub {
         "add" => add(ctx, &mut input),
         "remove" => remove(ctx, &mut input),
         "empty" => empty(ctx, &mut input),
         "join" => join(ctx, call, &mut input),
         "leave" => leave(ctx, call, &mut input),
-        "list" => list(ctx, &mut input),
         "modify" => modify(ctx, &mut input),
         _ => usage("/team <add|remove|empty|join|leave|list|modify>"),
-    }
+    };
+    ctx.plan.send_team_changes(&before);
+    outcome
 }
 
 fn add(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {

@@ -101,6 +101,11 @@ impl PlayPlan {
         if m.species == Species::Phantom {
             phantom_merge_nbt(m, nbt);
         }
+        if m.species == Species::EnderDragon
+            && let Some(phase) = super::nbt::dragon_phase_of(nbt)
+        {
+            m.dragon_phase = phase;
+        }
         if m.species == Species::Ravager {
             if let Some(v) = nbt
                 .get("AttackTick")

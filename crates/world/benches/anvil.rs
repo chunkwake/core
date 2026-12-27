@@ -58,7 +58,7 @@ impl Names for Test {
 }
 
 const FORMAT: Format = Format {
-    data_version: 5023,
+    data_version: chunkwake_protocol::DATA_VERSION,
     min_section: -4,
 };
 
@@ -77,7 +77,7 @@ fn save(c: &mut Criterion) {
         b.iter(|| black_box(anvil::chunk_to_nbt(&column, (3, -2), FORMAT, &names).unwrap()));
     });
     let mut mixed = column.clone();
-    let cells: [u32; 64] = std::array::from_fn(|i| (i % 4).min(2) as u32);
+    let cells: [u32; 4096] = std::array::from_fn(|i| (i % 4).min(2) as u32);
     let boundary = Biomes::from_cells(&cells);
     for section in mixed.sections.iter_mut().step_by(2) {
         section.biome = boundary.clone();

@@ -216,9 +216,15 @@ async fn main() {
     let section_blocks_update = cb("section_blocks_update");
     let test_status = cb("test_instance_block_status");
 
-    let mut c = Client::connect(&a[1], "Ada", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "Ada",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![
         be_data,
         system_chat,

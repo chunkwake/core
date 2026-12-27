@@ -4,7 +4,7 @@
 //! по-разному, а кэши (`SamplerContext`) отдают точкам значения из объёма, поэтому
 //! порядок вызовов повторяет ванильный.
 
-use crate::noise::{self, NormalNoise, Stack, lerp, lerp3};
+use crate::noise::{self, NormalNoise, Stack, lerp};
 use crate::random::Positional;
 use crate::volume::Volume;
 use serde_json::Value;
@@ -105,7 +105,8 @@ pub enum Df {
     IntervalSelect(Box<Df>, Vec<f32>, Vec<Df>),
     Lerp(Box<[Df; 3]>),
     Cache(Box<Df>),
-    Interpolated(Box<Df>, i32, i32),
+    /// Переход между узлами сетки: размер клетки по осям.
+    Upscale(Box<Df>, [i32; 3]),
     Slice(usize, i32, Box<Df>),
     FindTop(Box<[Df; 2]>, i32, i32),
     Spline(Box<SplineDf>),
@@ -252,9 +253,10 @@ impl Df {
                     ),
                     "lerp" => Df::Lerp(Box::new([pp("alpha")?, pp("first")?, pp("second")?])),
                     "cache" => Df::Cache(p("input")?),
-                    "interpolated" => {
-                        Df::Interpolated(p("input")?, i(v, "cell_size_xz")?, i(v, "cell_size_y")?)
-                    }
+                    "upscale" => Df::Upscale(
+                        p("input")?,
+                        [cell(&v["x"])?, cell(&v["y"])?, cell(&v["z"])?],
+                    ),
                     "slice" => Df::Slice(axis(&v["axis"])?, i(v, "coordinate")?, p("input")?),
                     "find_top_surface" => Df::FindTop(
                         Box::new([pp("density")?, pp("upper_bound")?]),
@@ -339,7 +341,7 @@ impl Df {
                 Df::Lerp(Box::new([a, bb, cc]))
             }
             Df::Cache(x) => Df::Cache(b(x, g)),
-            Df::Interpolated(x, a, c) => Df::Interpolated(b(x, g), a, c),
+            Df::Upscale(x, cells) => Df::Upscale(b(x, g), cells),
             Df::Slice(a, c, x) => Df::Slice(a, c, b(x, g)),
             Df::FindTop(c, lo, h) => {
                 let [d, u] = *c;
@@ -350,6 +352,14 @@ impl Df {
             Df::BlendDensity(x) => Df::BlendDensity(b(x, g)),
             other => other,
         }
+    }
+}
+
+/// Ось `upscale`: размер клетки. Ваниль пользуется только линейным переходом.
+fn cell(v: &Value) -> Result<i32, String> {
+    match v["mode"].as_str() {
+        Some("interpolate_linear") => i(v, "cell_size"),
+        mode => Err(format!("upscale: mode {mode:?} is not supported")),
     }
 }
 
@@ -439,7 +449,7 @@ fn domain_axes(d: &Df) -> u8 {
         Df::EndIslands => AXIS_X | AXIS_Z,
         Df::ShiftA(_) | Df::ShiftB(_) | Df::BlendAlpha | Df::BlendOffset => AXIS_X | AXIS_Z,
         Df::Gradient { axis, .. } => 1 << axis,
-        Df::Unary(_, x) | Df::Clamp(x, ..) | Df::Interpolated(x, ..) | Df::BlendDensity(x) => {
+        Df::Unary(_, x) | Df::Clamp(x, ..) | Df::Upscale(x, _) | Df::BlendDensity(x) => {
             domain_axes(x)
         }
         Df::Binary(_, l, r) => domain_axes(l) | domain_axes(r),
@@ -527,7 +537,7 @@ pub enum S {
     IntervalSelect(Box<S>, Vec<f32>, Vec<S>),
     Lerp(Box<[S; 3]>),
     Gradient(usize, Grad, f32, f32),
-    Interpolated(Box<S>, i32, i32),
+    Upscale(Box<S>, [i32; 3]),
     SliceX(Box<S>, i32),
     SliceY(Box<S>, i32),
     SliceZ(Box<S>, i32),
@@ -878,7 +888,7 @@ impl Compiler {
                 self.compile(&ch[1])?,
                 self.compile(&ch[2])?,
             ])),
-            Df::Interpolated(x, xz, y) => S::Interpolated(Box::new(self.compile(x)?), *xz, *y),
+            Df::Upscale(x, cells) => S::Upscale(Box::new(self.compile(x)?), *cells),
             Df::Slice(a, coord, x) => {
                 if let Df::Slice(b, inner, xx) = &**x
                     && matches!((a, b), (0, 2) | (2, 0))
@@ -1178,7 +1188,7 @@ impl S {
             | S::ShiftB(..)
             | S::Spline(..)
             | S::FindTop(..)
-            | S::Interpolated(..)
+            | S::Upscale(..)
             | S::Cached(..) => None,
             // Ветки, которые не меняют `y`-зависимость.
             S::ConstAdd(s, _)
@@ -1279,30 +1289,21 @@ impl S {
             S::Gradient(axis, g, from, factor) => g.compute([x, y, z][*axis], *from, *factor),
             S::Distance(p, m) => m.compute((p[0] - x) as f32, (p[1] - y) as f32, (p[2] - z) as f32),
             S::EndIslands(n) => (end_height(n, x / 8, z / 8) - 8.0) / 128.0,
-            S::Interpolated(input, cxz, cy) => {
-                let xi = x.rem_euclid(*cxz);
-                let yi = y.rem_euclid(*cy);
-                let zi = z.rem_euclid(*cxz);
-                if xi == 0 && yi == 0 && zi == 0 {
+            S::Upscale(input, cells) => {
+                let at = [x, y, z];
+                let i = [0, 1, 2].map(|a| at[a].rem_euclid(cells[a]));
+                if i == [0; 3] {
                     return input.value(ctx, x, y, z);
                 }
-                let v = Volume::new([2, 2, 2], [x - xi, y - yi, z - zi], [*cxz, *cy, *cxz]);
+                let v = Volume::new([2; 3], [x - i[0], y - i[1], z - i[2]], *cells);
                 // Стек вместо `vec![0f32; 8]`: вызов идёт на каждую клетку.
                 let mut b = [0f32; 8];
                 input.volume(ctx, &mut b, &v);
-                lerp3(
-                    xi as f32 / *cxz as f32,
-                    yi as f32 / *cy as f32,
-                    zi as f32 / *cxz as f32,
-                    b[v.index(0, 0, 0)],
-                    b[v.index(1, 0, 0)],
-                    b[v.index(0, 1, 0)],
-                    b[v.index(1, 1, 0)],
-                    b[v.index(0, 0, 1)],
-                    b[v.index(1, 0, 1)],
-                    b[v.index(0, 1, 1)],
-                    b[v.index(1, 1, 1)],
-                )
+                let t = [0, 1, 2].map(|a| i[a] as f32 / cells[a] as f32);
+                // `PolymorphicUpscaler.upscaleValue`: X, затем Z, затем Y.
+                let along_x = |y, z| blend(t[0], b[v.index(0, y, z)], b[v.index(1, y, z)]);
+                let along_z = |y| blend(t[2], along_x(y, 0), along_x(y, 1));
+                blend(t[1], along_z(0), along_z(1))
             }
             S::SliceX(s, c) => s.value(ctx, *c, y, z),
             S::SliceY(s, c) => s.value(ctx, x, *c, z),
@@ -1549,7 +1550,7 @@ impl S {
                     }
                 }
             }
-            S::Interpolated(input, cxz, cy) => interpolate(input, *cxz, *cy, ctx, out, v),
+            S::Upscale(input, cells) => upscale(input, *cells, ctx, out, v),
             S::SliceX(s, c) => {
                 if v.size[0] == 1 && v.min[0] == *c {
                     return s.volume(ctx, out, v);
@@ -1679,30 +1680,78 @@ fn find_top(density: &S, ctx: &mut Ctx, x: i32, z: i32, upper: f32, lo: i32, h: 
     lo as f32
 }
 
-/// `InterpolatedFunction.Sampler.sampleVolume`.
-fn interpolate(input: &S, cxz: i32, cy: i32, ctx: &mut Ctx, out: &mut [f32], v: &Volume) {
-    let aligned = (v.step[0] == cxz || v.size[0] == 1)
-        && (v.step[1] == cy || v.size[1] == 1)
-        && (v.step[2] == cxz || v.size[2] == 1)
-        && v.min[0].rem_euclid(cxz) == 0
-        && v.min[1].rem_euclid(cy) == 0
-        && v.min[2].rem_euclid(cxz) == 0;
-    if aligned {
-        return input.volume(ctx, out, v);
+/// `Upscaler.Coefficients.Linear`: веса `1 - t` и `t`, а не `a + t * (b - a)` —
+/// последний знак у этих двух записей разный.
+#[inline(always)]
+fn blend(t: f32, a: f32, b: f32) -> f32 {
+    (1.0 - t) * a + t * b
+}
+
+/// Как одна ось объёма ложится на сетку (`UpscaleFunction.Axis.planUpsample`).
+struct AxisPlan {
+    /// Все точки оси — узлы сетки: переходить не между чем.
+    exact: bool,
+    /// Узлы: сколько, откуда и с каким шагом.
+    samples: i32,
+    from: i32,
+    step: i32,
+    /// Клетки на выходе: сколько, где начинается первая и сколько в клетке точек.
+    cells: i32,
+    first: i32,
+    cell: i32,
+}
+
+/// `None` — шаг объёма не укладывается в клетку.
+fn plan_axis(cell: i32, min: i32, size: i32, step: i32) -> Option<AxisPlan> {
+    let step = if size == 1 { cell } else { step };
+    let max = min + (size - 1) * step;
+    let on_grid = |v: i32| v.rem_euclid(cell) == 0;
+    if on_grid(min) && on_grid(step) {
+        return Some(AxisPlan {
+            exact: true,
+            samples: size,
+            from: min,
+            step,
+            cells: size,
+            first: 0,
+            cell: 1,
+        });
     }
-    if v.step == [1, 1, 1] {
-        return interpolate_blocks(input, cxz, cy, ctx, out, v);
+    if cell % step != 0 {
+        return None;
     }
-    let bv = Volume::blocks(
-        [
-            v.size[0] * v.step[0],
-            v.size[1] * v.step[1],
-            v.size[2] * v.step[2],
-        ],
-        v.min,
-    );
+    let (lo, hi) = (min.div_euclid(cell), max.div_euclid(cell));
+    let last = hi + i32::from(!on_grid(max));
+    let shift = lo * cell - min;
+    let (first, points) = if size == 1 || step == 1 {
+        (shift, cell)
+    } else if shift % step == 0 {
+        (shift / step, cell / step)
+    } else {
+        return None;
+    };
+    Some(AxisPlan {
+        exact: false,
+        samples: last - lo + 1,
+        from: lo * cell,
+        step: cell,
+        cells: hi - lo + 1,
+        first,
+        cell: points,
+    })
+}
+
+/// `UpscaleFunction.Sampler.sampleVolume`.
+fn upscale(input: &S, cells: [i32; 3], ctx: &mut Ctx, out: &mut [f32], v: &Volume) {
+    let plan = |v: &Volume, a: usize| plan_axis(cells[a], v.min[a], v.size[a], v.step[a]);
+    if let (Some(x), Some(y), Some(z)) = (plan(v, 0), plan(v, 1), plan(v, 2)) {
+        return upscale_planned(input, &[x, y, z], ctx, out, v);
+    }
+    // Шаг не кратен клетке: считаем каждый блок и берём нужные.
+    let bv = Volume::blocks([0, 1, 2].map(|a| (v.size[a] - 1) * v.step[a] + 1), v.min);
+    let whole = [0, 1, 2].map(|a| plan(&bv, a).expect("шаг 1 делит любую клетку"));
     let mut b = vec![0f32; bv.len()];
-    interpolate_blocks(input, cxz, cy, ctx, &mut b, &bv);
+    upscale_planned(input, &whole, ctx, &mut b, &bv);
     for z in 0..v.size[2] {
         for x in 0..v.size[0] {
             for y in 0..v.size[1] {
@@ -1712,35 +1761,17 @@ fn interpolate(input: &S, cxz: i32, cy: i32, ctx: &mut Ctx, out: &mut [f32], v: 
     }
 }
 
-fn interpolate_blocks(input: &S, cxz: i32, cy: i32, ctx: &mut Ctx, out: &mut [f32], v: &Volume) {
-    let min_cell = [
-        v.min[0].div_euclid(cxz),
-        v.min[1].div_euclid(cy),
-        v.min[2].div_euclid(cxz),
-    ];
-    let max = [v.max_block(0), v.max_block(1), v.max_block(2)];
-    let max_cell = [
-        max[0].div_euclid(cxz),
-        max[1].div_euclid(cy),
-        max[2].div_euclid(cxz),
-    ];
-    let count = [
-        max_cell[0] - min_cell[0] + 1,
-        max_cell[1] - min_cell[1] + 1,
-        max_cell[2] - min_cell[2] + 1,
-    ];
-    let cs = [cxz, cy, cxz];
-    let size = [0, 1, 2].map(|a| {
-        if max[a].rem_euclid(cs[a]) == 0 {
-            count[a]
-        } else {
-            count[a] + 1
-        }
-    });
+/// `PolymorphicUpscaler.doUpscale` для линейного перехода: сначала X, затем Z,
+/// затем Y.
+fn upscale_planned(input: &S, plan: &[AxisPlan; 3], ctx: &mut Ctx, out: &mut [f32], v: &Volume) {
+    if plan.iter().all(|a| a.exact) {
+        return input.volume(ctx, out, v);
+    }
+    let [px, py, pz] = plan;
     let cv = Volume::new(
-        size,
-        [min_cell[0] * cxz, min_cell[1] * cy, min_cell[2] * cxz],
-        cs,
+        [px.samples, py.samples, pz.samples],
+        [px.from, py.from, pz.from],
+        [px.step, py.step, pz.step],
     );
     let mut cb = ctx.take_scratch(cv.len());
     let t = crate::prof().then(std::time::Instant::now);
@@ -1748,56 +1779,45 @@ fn interpolate_blocks(input: &S, cxz: i32, cy: i32, ctx: &mut Ctx, out: &mut [f3
     if let Some(t) = t {
         CORNERS.with(|c| c.set(c.get() + t.elapsed().as_secs_f64() * 1000.0));
     }
-    let inv_xz = 1.0 / cxz as f32;
-    let inv_y = 1.0 / cy as f32;
-    for cz in 0..count[2] {
-        let nz = (cz + 1).min(cv.size[2] - 1);
-        for cx in 0..count[0] {
-            let nx = (cx + 1).min(cv.size[0] - 1);
-            let mut v000 = cb[cv.index(cx, 0, cz)];
-            let mut v100 = cb[cv.index(nx, 0, cz)];
-            let mut v001 = cb[cv.index(cx, 0, nz)];
-            let mut v101 = cb[cv.index(nx, 0, nz)];
-            for cyi in 0..count[1] {
-                let ny = (cyi + 1).min(cv.size[1] - 1);
-                let v010 = cb[cv.index(cx, ny, cz)];
-                let v110 = cb[cv.index(nx, ny, cz)];
-                let v011 = cb[cv.index(cx, ny, nz)];
-                let v111 = cb[cv.index(nx, ny, nz)];
-                // fillCell
-                let ox = cv.block_x(cx) - v.min[0];
-                let oy = cv.block_y(cyi) - v.min[1];
-                let oz = cv.block_z(cz) - v.min[2];
-                let x0 = (-ox).max(0);
-                let y0 = (-oy).max(0);
-                let z0 = (-oz).max(0);
-                let x1 = cxz.min(v.size[0] - ox) - 1;
-                let y1 = cy.min(v.size[1] - oy) - 1;
-                let z1 = cxz.min(v.size[2] - oz) - 1;
-                for z in z0..=z1 {
-                    let az = z as f32 * inv_xz;
-                    let v00 = lerp(az, v000, v001);
-                    let v01 = lerp(az, v010, v011);
-                    let v10 = lerp(az, v100, v101);
-                    let v11 = lerp(az, v110, v111);
-                    for x in x0..=x1 {
-                        let ax = x as f32 * inv_xz;
-                        let a0 = lerp(ax, v00, v10);
-                        let a1 = lerp(ax, v01, v11);
-                        let step = (a1 - a0) * inv_y;
-                        let mut val = a0 + step * y0 as f32;
-                        // Отрезок столбца лежит подряд: одна проверка границ.
+    // Точки клетки, попавшие в объём: от и до (не включая).
+    let clip = |a: usize, cell: i32| {
+        let start = plan[a].first + cell * plan[a].cell;
+        (start, (-start).max(0), plan[a].cell.min(v.size[a] - start))
+    };
+    let next = |a: usize, cell: i32| (cell + 1).min(plan[a].samples - 1);
+    let (inv_y, inv_z) = (1.0 / py.cell as f32, 1.0 / pz.cell as f32);
+    for cz in 0..pz.cells {
+        let nz = next(2, cz);
+        let (oz, z0, z1) = clip(2, cz);
+        for cx in 0..px.cells {
+            let nx = next(0, cx);
+            let (ox, x0, x1) = clip(0, cx);
+            for cy in 0..py.cells {
+                let ny = next(1, cy);
+                let (oy, y0, y1) = clip(1, cy);
+                // Углы: пары по X для (y, z), (y + 1, z), (y, z + 1), (y + 1, z + 1).
+                let pair = |y, z| (cb[cv.index(cx, y, z)], cb[cv.index(nx, y, z)]);
+                let corners = [pair(cy, cz), pair(ny, cz), pair(cy, nz), pair(ny, nz)];
+                for x in x0..x1 {
+                    let tx = x as f32 / px.cell as f32;
+                    let [near, near_up, far, far_up] = corners.map(|(a, b)| blend(tx, a, b));
+                    for z in z0..z1 {
                         let at = v.index(ox + x, oy + y0, oz + z);
-                        for o in &mut out[at..at + (y1 - y0 + 1) as usize] {
-                            *o = val;
-                            val += step;
+                        let column = &mut out[at..at + (y1 - y0) as usize];
+                        if py.exact {
+                            // `fillCellZy`: без перехода по Y ось Z идёт наклоном.
+                            let slope = (far - near) * inv_z;
+                            column.fill(near + slope * z as f32);
+                            continue;
+                        }
+                        let tz = z as f32 / pz.cell as f32;
+                        let low = blend(tz, near, far);
+                        let slope = (blend(tz, near_up, far_up) - low) * inv_y;
+                        for (o, y) in column.iter_mut().zip(y0..) {
+                            *o = low + slope * y as f32;
                         }
                     }
                 }
-                v000 = v010;
-                v100 = v110;
-                v001 = v011;
-                v101 = v111;
             }
         }
     }
@@ -1831,6 +1851,6 @@ fn end_height(noise: &noise::Simplex, section_x: i32, section_z: i32) -> f32 {
 }
 
 thread_local! {
-    /// PROF: время вычисления углов клеток в `interpolated`, мс.
+    /// PROF: время вычисления углов клеток в `upscale`, мс.
     pub static CORNERS: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }

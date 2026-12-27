@@ -15,16 +15,19 @@
   "login": {
     "clientbound": {
       "minecraft:login_disconnect": { "protocol_id": 0 },
-      "minecraft:hello": { "protocol_id": 1 },
+      "minecraft:key": { "protocol_id": 1 },
       "minecraft:login_finished": { "protocol_id": 2 },
-      "minecraft:login_compression": { "protocol_id": 3 }
+      "minecraft:setup_compression": { "protocol_id": 3 },
+      "minecraft:custom_query": { "protocol_id": 4 },
+      "minecraft:apply_options": { "protocol_id": 6 }
     },
     "serverbound": {
       "minecraft:hello": { "protocol_id": 0 },
       "minecraft:key": { "protocol_id": 1 },
       "minecraft:custom_query_answer": { "protocol_id": 2 },
       "minecraft:login_acknowledged": { "protocol_id": 3 },
-      "minecraft:cookie_response": { "protocol_id": 4 }
+      "minecraft:cookie_response": { "protocol_id": 4 },
+      "minecraft:options_applied": { "protocol_id": 5 }
     }
   },
   "configuration": {

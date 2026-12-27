@@ -1090,6 +1090,26 @@ pub(super) fn digest_food(food_level: i32) -> i32 {
     food_level - 12
 }
 
+/// `VillagerType.BY_BIOME`: вид жителя по имени биома; прочие — равнинные.
+pub(in crate::play) fn villager_type_for_biome(biome: &str) -> &'static str {
+    match biome.strip_prefix("minecraft:").unwrap_or(biome) {
+        "badlands" | "desert" | "eroded_badlands" | "wooded_badlands" => "minecraft:desert",
+        "bamboo_jungle" | "jungle" | "sparse_jungle" => "minecraft:jungle",
+        "savanna_plateau" | "savanna" | "windswept_savanna" => "minecraft:savanna",
+        "deep_frozen_ocean" | "frozen_ocean" | "frozen_river" | "ice_spikes" | "snowy_beach"
+        | "snowy_taiga" | "snowy_plains" | "grove" | "snowy_slopes" | "frozen_peaks"
+        | "jagged_peaks" | "ice_caves" => "minecraft:snow",
+        "swamp" | "mangrove_swamp" => "minecraft:swamp",
+        "old_growth_spruce_taiga"
+        | "old_growth_pine_taiga"
+        | "windswept_gravelly_hills"
+        | "windswept_hills"
+        | "taiga"
+        | "windswept_forest" => "minecraft:taiga",
+        _ => "minecraft:plains",
+    }
+}
+
 /// `Villager.getBreedOffspring`: тип ребёнка — 50% биом (`< 0.5`),
 /// 25% тип родителя (`< 0.75`), иначе тип партнёра.
 pub(super) fn offspring_kind(roll: f64, biome_kind: &str, parent: &str, partner: &str) -> String {

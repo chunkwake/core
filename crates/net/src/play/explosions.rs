@@ -12,6 +12,9 @@ pub(super) fn blast_drop_chance(decay: bool, power: f32) -> f32 {
     }
 }
 
+/// Радиус порыва от заряда вихря (`BreezeWindCharge.explode`).
+pub(super) const BREEZE_WIND_RADIUS: f32 = 3.0;
+
 #[own_unit]
 impl PlayPlan {
     /// Снимает блок ТНТ и создаёт сущность с фитилём. Вызывающий пересчитывает
@@ -255,7 +258,7 @@ impl PlayPlan {
             match kind {
                 K::LargeFireball => self.explode_fireball(pos, blast),
                 K::WitherSkull => self.explode_skull(id, pos, blast),
-                K::WindCharge => self.wind_burst(pos),
+                K::WindCharge => self.wind_burst(pos, blast),
                 _ => {}
             }
             return;
@@ -462,19 +465,25 @@ impl PlayPlan {
                         }
                     }
                 }
-                self.wind_burst(pos);
+                self.wind_burst(pos, blast);
             }
             _ => {}
         }
     }
 
-    /// `WindCharge.explode`: порыв радиусом 1.2 только толкает (множитель
-    /// 1.22), блоки и здоровье не трогает.
-    pub(super) fn wind_burst(&self, center: [f64; 3]) {
-        const RADIUS: f32 = 1.2;
-        const PUSH: f64 = 1.22f32 as f64;
+    /// `WindCharge.explode`: порыв только толкает, блоки и здоровье не трогает.
+    /// Заряд игрока — радиус 1.2 и множитель 1.22, вихря — радиус 3 и толчок
+    /// как есть: его радиус приходит в `blast`.
+    pub(super) fn wind_burst(&self, center: [f64; 3], blast: Option<(f32, bool)>) {
+        const GUST: &str = "minecraft:gust_emitter_small";
+        const GUST_LARGE: &str = "minecraft:gust_emitter_large";
+        const WIND: &str = "minecraft:entity.wind_charge.wind_burst";
+        const BREEZE: &str = "minecraft:entity.breeze.wind_burst";
+        let radius = blast.map_or(1.2, |(radius, _)| radius);
+        let breeze = radius == BREEZE_WIND_RADIUS;
+        let force = if breeze { 1.0 } else { f64::from(1.22f32) };
         // `BlockInteraction.TRIGGER`: рычаги, кнопки, люки, калитки и свечи.
-        self.trigger_blocks(center, f64::from(RADIUS));
+        self.trigger_blocks(center, f64::from(radius));
         let dim = self.active_dim();
         let players: Vec<(Uuid, [f64; 3])> = self
             .hub
@@ -486,57 +495,32 @@ impl PlayPlan {
             .map(|p| (p.entry.uuid, p.pos))
             .collect();
         for (uuid, feet) in players {
-            let hit = self.blast_hit(center, RADIUS, feet, crate::mobs::PLAYER_SIZE, EYE_HEIGHT);
+            let hit = self.blast_hit(center, radius, feet, crate::mobs::PLAYER_SIZE, EYE_HEIGHT);
             if let Some((_, push)) = hit {
-                self.push_control(uuid, Control::Velocity(push.map(|v| v * PUSH)));
+                self.blast_push(uuid, push.map(|v| v * force), None);
             }
         }
         let mut mobs = self.sim().mobs.lock().unwrap();
         for e in mobs.values_mut() {
             let (pos, size) = (e.mob.pos, e.mob.size());
-            let near = (0..3).all(|i| (pos[i] - center[i]).abs() <= f64::from(RADIUS) * 2.0);
+            let near = (0..3).all(|i| (pos[i] - center[i]).abs() <= f64::from(radius) * 2.0);
             if !near || !e.mob.alive() {
                 continue;
             }
             let eye = e.mob.eye()[1] - pos[1];
-            if let Some((_, push)) = self.blast_hit(center, RADIUS, pos, size, eye) {
+            if let Some((_, push)) = self.blast_hit(center, radius, pos, size, eye) {
                 for (vel, push) in e.mob.vel.iter_mut().zip(push) {
-                    *vel += push * PUSH;
+                    *vel += push * force;
                 }
             }
         }
         drop(mobs);
         self.blast_villagers("minecraft:wind_charge", None, None, |feet, size, eye| {
-            let (_, push) = self.blast_hit(center, RADIUS, feet, size, eye)?;
-            Some((0.0, push.map(|v| v * PUSH)))
+            let (_, push) = self.blast_hit(center, radius, feet, size, eye)?;
+            Some((0.0, push.map(|v| v * force)))
         });
-        if let Some(&particle) = self
-            .particle_types
-            .lock()
-            .unwrap()
-            .get("minecraft:gust_emitter_small")
-        {
-            self.hub.send(
-                None,
-                play::level_particles(
-                    self.ids.level_particles,
-                    particle,
-                    false,
-                    center,
-                    [0.0; 3],
-                    0.0,
-                    1,
-                ),
-            );
-        }
-        self.play_sound(
-            None,
-            "minecraft:entity.wind_charge.burst",
-            crate::sounds::NEUTRAL,
-            center,
-            1.0,
-            1.0,
-        );
+        let flash = if radius < 2.0 { GUST } else { GUST_LARGE };
+        self.show_blast(center, radius, 0, flash, if breeze { BREEZE } else { WIND });
         self.emit_vibration(center, "minecraft:explode");
     }
 
@@ -820,6 +804,7 @@ impl PlayPlan {
             Some(list) => list.to_vec(),
             None => self.blast_blocks(center, power, rails_safe, water_shield),
         };
+        let reached = blocks.len();
         if keep_blocks {
             blocks.clear();
         }
@@ -915,33 +900,83 @@ impl PlayPlan {
         }
         self.redstone_update(&touched);
         self.emit_vibration(center, "minecraft:explode");
-        self.play_sound(
-            None,
-            "minecraft:entity.generic.explode",
-            crate::sounds::BLOCKS,
-            center,
-            4.0,
-            1.0,
+        // `isSmall`: слабый взрыв и взрыв, не трогающий блоков, — без облака.
+        let flash = if power < 2.0 || keep_blocks {
+            "minecraft:explosion"
+        } else {
+            "minecraft:explosion_emitter"
+        };
+        let sound = "minecraft:entity.generic.explode";
+        self.show_blast(center, power, reached, flash, sound);
+    }
+
+    /// Взрыв клиентам ближе 64 блоков (`ServerLevel.explode`): вспышку, дым и
+    /// звук они рисуют сами. `reached` — сколько блоков задели лучи.
+    pub(super) fn show_blast(
+        &self,
+        center: [f64; 3],
+        radius: f32,
+        reached: usize,
+        flash: &str,
+        sound: &str,
+    ) {
+        let kind = |name: &str| self.particle_types.lock().unwrap().get(name).copied();
+        // `Level.DEFAULT_EXPLOSION_BLOCK_PARTICLES`.
+        let smoke: Vec<_> = [("minecraft:poof", 0.5), ("minecraft:smoke", 1.0)]
+            .into_iter()
+            .filter_map(|(name, scaling)| Some((kind(name)?, scaling, 1.0, 1)))
+            .collect();
+        let packet = play::explode(
+            self.ids.explode,
+            &play::Explode {
+                center,
+                radius,
+                blocks: reached as i32,
+                particle: kind(flash),
+                sound: self.survival.sounds.get(sound).copied(),
+                block_particles: &smoke,
+            },
         );
-        if let Some(&particle) = self
-            .particle_types
+        let dim = self.active_dim();
+        let near = |p: [f64; 3]| (0..3).map(|i| (p[i] - center[i]).powi(2)).sum::<f64>() < 4096.0;
+        let viewers: Vec<Uuid> = self
+            .hub
+            .players
             .lock()
             .unwrap()
-            .get("minecraft:explosion_emitter")
-        {
-            self.hub.send(
-                None,
-                play::level_particles(
-                    self.ids.level_particles,
-                    particle,
-                    false,
-                    center,
-                    [0.0; 3],
-                    0.0,
-                    1,
-                ),
-            );
+            .values()
+            .filter(|p| p.dimension == dim && near(p.pos))
+            .map(|p| p.entry.uuid)
+            .collect();
+        for uuid in viewers {
+            self.send_to(uuid, packet.clone());
         }
+    }
+
+    /// Толчок игрока взрывом (`ServerExplosion.hurtEntities`): клиент прибавит
+    /// его к своей скорости. Летающего в творческом и едущего верхом не толкает.
+    pub(super) fn blast_push(&self, uuid: Uuid, push: [f64; 3], by: Option<u128>) {
+        let (mode, entity) = match self.hub.players.lock().unwrap().get(&uuid) {
+            Some(p) => (p.entry.game_mode, p.entity_id),
+            None => return,
+        };
+        if mode == 3 || (mode == 1 && self.abilities(uuid).flying) {
+            return;
+        }
+        if self.vehicle_of(uuid).is_some() {
+            return;
+        }
+        let yields = 1.0 - self.player_attribute(uuid, "minecraft:explosion_knockback_resistance");
+        let mut push = push.map(|v| v * yields);
+        if self.wants(Event::EntityKnockback) {
+            let token = self.event_entity(entity);
+            let by = by.map_or_else(|| "-".into(), |u| self.token_of(u));
+            match self.knockback_event(&token, "EXPLOSION", &by, push, [0.0; 3]) {
+                Some(new) => push = new,
+                None => return,
+            }
+        }
+        self.push_control(uuid, Control::Impulse(push));
     }
 
     /// Урон взрыва. Тип `explosion` и `player_explosion` масштабируется
@@ -978,6 +1013,9 @@ impl PlayPlan {
                     uuid,
                     Control::Hurt(damage, cause, Some(center), 0.0, 0, blame),
                 );
+            }
+            if let Some((_, push)) = hit {
+                self.blast_push(uuid, push, attacker.or(blame.by));
             }
         }
         let mut mobs = self.sim().mobs.lock().unwrap();

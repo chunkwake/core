@@ -93,14 +93,26 @@ async fn main() {
         .unwrap() as i32;
 
     let mut rider = Bot::new(
-        Client::connect(&a[1], "rider", Ids::load(&table).unwrap(), 777, "26.3")
-            .await
-            .unwrap(),
+        Client::connect(
+            &a[1],
+            "rider",
+            Ids::load(&table).unwrap(),
+            chunkwake_protocol::PROTOCOL_VERSION,
+            chunkwake_protocol::MC_VERSION,
+        )
+        .await
+        .unwrap(),
     );
     let mut rear = Bot::new(
-        Client::connect(&a[1], "rider2", Ids::load(&table).unwrap(), 777, "26.3")
-            .await
-            .unwrap(),
+        Client::connect(
+            &a[1],
+            "rider2",
+            Ids::load(&table).unwrap(),
+            chunkwake_protocol::PROTOCOL_VERSION,
+            chunkwake_protocol::MC_VERSION,
+        )
+        .await
+        .unwrap(),
     );
     let spawn = wait_on(&mut rider, &mut rear, 30, |e| match e {
         Event::Position(p) => Some(*p),

@@ -63,13 +63,7 @@ impl PlayPlan {
             return Some(self.using_request(uuid));
         }
         if command == "scoreboardsync" {
-            let board = self.scoreboard.lock().unwrap().clone();
-            let teams = self.teams.lock().unwrap().to_json();
-            self.send_scoreboard(
-                uuid,
-                &board,
-                crate::play::commands::team::Board::from_json(Some(&teams)),
-            );
+            self.show_board(uuid, None);
             return Some("1".into());
         }
         if let Some(json) = command.strip_prefix("scoreboardpush ") {
@@ -81,7 +75,7 @@ impl PlayPlan {
                 return Some("0".into());
             };
             let teams = crate::play::commands::team::Board::from_json(value.get("teams"));
-            self.send_scoreboard(uuid, &board, teams);
+            self.show_board(uuid, Some((board, teams)));
             return Some("1".into());
         }
         if let Some(rest) = command.strip_prefix("effect ") {
@@ -281,11 +275,9 @@ impl PlayPlan {
             let (Some(name), Some(source)) = (it.next(), it.next()) else {
                 return Some("0".into());
             };
-            let sound = (name != "*")
-                .then(|| normalize_sound(name))
-                .and_then(|name| self.survival.sounds.get(name).copied());
+            let sound = (name != "*").then(|| crate::tags::resource_name(name));
             let source = (source != "*").then(|| sound_source(source)).flatten();
-            self.stop_sound(uuid, sound.map(|_| name), source);
+            self.stop_sound(uuid, sound.as_deref(), source);
             return Some("1".into());
         }
         if let Some(rest) = command.strip_prefix("block ") {
@@ -323,59 +315,6 @@ impl PlayPlan {
         }
         self.player_pref_request(uuid, command)
             .or_else(|| Some("0".into()))
-    }
-
-    /// Отправляет одному клиенту полный scoreboard (`setScoreboard`).
-    fn send_scoreboard(
-        &self,
-        uuid: Uuid,
-        board: &crate::play::commands::scoreboard::Scoreboard,
-        teams: crate::play::commands::team::Board,
-    ) {
-        for objective in board.objectives.values() {
-            self.send_to(
-                uuid,
-                play::set_objective(
-                    self.ids.set_objective,
-                    &objective.name,
-                    0,
-                    &objective.display_name,
-                    objective.render_type,
-                    objective.number_format.as_ref(),
-                    true,
-                ),
-            );
-        }
-        for (objective, scores) in &board.scores {
-            for (holder, value) in scores {
-                let custom = board.custom_names.get(&(holder.clone(), objective.clone()));
-                let format = board
-                    .score_formats
-                    .get(&(holder.clone(), objective.clone()));
-                self.send_to(
-                    uuid,
-                    play::set_score(
-                        self.ids.set_score,
-                        holder,
-                        objective,
-                        *value,
-                        custom,
-                        format,
-                    ),
-                );
-            }
-        }
-        for slot in ["sidebar", "list", "below_name"] {
-            let objective = board.display.get(slot).map_or("", String::as_str);
-            self.send_to(
-                uuid,
-                play::set_display_objective(self.ids.set_display_objective, slot, objective),
-            );
-        }
-        for team in teams.iter() {
-            let players: Vec<String> = team.members.iter().cloned().collect();
-            self.send_to(uuid, self.team_packet(team, 0, &players));
-        }
     }
 }
 

@@ -1,6 +1,19 @@
 //! Тесты жителей.
 
 #[test]
+fn villager_type_follows_biome() {
+    for (biome, kind) in [
+        ("minecraft:wooded_badlands", "minecraft:desert"),
+        ("minecraft:ice_caves", "minecraft:snow"),
+        ("minecraft:windswept_hills", "minecraft:taiga"),
+        ("minecraft:mangrove_swamp", "minecraft:swamp"),
+        ("minecraft:forest", "minecraft:plains"),
+    ] {
+        assert_eq!(villager_type_for_biome(biome), kind);
+    }
+}
+
+#[test]
 fn dyed_color_mixes_like_vanilla() {
     use chunkwake_data::trades::IntProvider;
     // Один краситель на чистой броне не меняется.

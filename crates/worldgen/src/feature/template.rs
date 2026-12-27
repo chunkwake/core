@@ -1809,7 +1809,7 @@ pub(crate) fn place_with(
         }
         let Some(state) = state else { continue };
         let state = mirror_state(pal, state, mirror, rot);
-        if skipped(pal, state) || !level.can_write(world[0], world[2]) {
+        if skipped_keep(pal, state, true) || !level.can_write(world[0], world[2]) {
             continue;
         }
         // LiquidSettings.APPLY_WATERLOGGING: вода мира заливает проходимые блоки.
@@ -1830,6 +1830,15 @@ pub(crate) fn place_with(
     settle_fences(pal, level, &placed);
     settle_walls(pal, level, &placed);
     place_template_entities(level, template, rot, mirror, origin, pivot, window);
+    // `TemplateStructurePiece.postProcess`: блок-загадка держит соседей при
+    // сведении форм, а потом уступает место своему `final_state`.
+    for jig in template.jigsaws.get(index).into_iter().flatten() {
+        let shifted = transform_mirror(mirror, rot, jig.pos[0], jig.pos[1], jig.pos[2], pivot);
+        let world = [0, 1, 2].map(|i| origin[i] + shifted[i]);
+        if window.contains(world) && level.can_write(world[0], world[2]) {
+            level.set(world[0], world[1], world[2], jig.final_state);
+        }
+    }
 }
 
 /// `getBoundingBox(position, rotation, pivot, mirror, size)`.
@@ -2688,11 +2697,8 @@ fn random_facing_stairs(pal: &Palette, name: &str, rng: &mut Legacy) -> u32 {
     if let Some(next) = pal.with_prop(state, "facing", dir) {
         state = next;
     }
-    let half = if rng.next_int_bound(2) == 0 {
-        "bottom"
-    } else {
-        "top"
-    };
+    // `Half.values()`: сначала верх.
+    let half = ["top", "bottom"][rng.next_int_bound(2) as usize];
     if let Some(next) = pal.with_prop(state, "half", half) {
         state = next;
     }
@@ -2703,7 +2709,16 @@ fn random_facing_stairs(pal: &Palette, name: &str, rng: &mut Legacy) -> u32 {
 fn with_props(pal: &Palette, target: u32, source: u32) -> u32 {
     let mut state = target;
     for key in [
-        "facing", "half", "type", "north", "east", "south", "west", "up",
+        "facing",
+        "half",
+        "shape",
+        "type",
+        "north",
+        "east",
+        "south",
+        "west",
+        "up",
+        "waterlogged",
     ] {
         let Some(value) = pal.prop(source, key).map(str::to_owned) else {
             continue;

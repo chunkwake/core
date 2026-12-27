@@ -299,9 +299,15 @@ async fn main() {
     let cb_chat = cb("system_chat");
     let cb_add = cb("add_entity");
     let cb_offers = cb("merchant_offers");
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![cb_chat, cb_add, cb_offers];
     let mut p = Probe {
         c,
@@ -423,8 +429,8 @@ async fn main() {
         assert_eq!(offer.sell_count, 1, "свечей не 1");
     }
     assert!(
-        p.offers.len() >= 8,
-        "у librarian 5 не все уровни: {} сделок",
+        p.offers.len() == 2,
+        "`updateTrades` даёт сделки только своего уровня, а пришло {}",
         p.offers.len()
     );
     println!(

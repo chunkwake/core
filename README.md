@@ -4,19 +4,19 @@
 
 # Chunkwake
 
-**Сервер Minecraft Java Edition 26.3 на Rust.<br>
+**Сервер Minecraft Java Edition 26.4.1 на Rust.<br>
 Запускает плагины Paper и Folia без изменений; механики сверяются с ванилью.**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/chunkwake/core/ci.yml?branch=ver/26.3&label=CI&style=flat-square&labelColor=202020&color=9DB283)](https://github.com/chunkwake/core/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/chunkwake/core/ci.yml?branch=ver/26.4.1&label=CI&style=flat-square&labelColor=202020&color=9DB283)](https://github.com/chunkwake/core/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-A6A092?style=flat-square&labelColor=202020)](LICENSE)
-![Minecraft 26.3](https://img.shields.io/badge/Minecraft-26.3-9DB283?style=flat-square&labelColor=202020)
+![Minecraft 26.4.1](https://img.shields.io/badge/Minecraft-26.4.1-9DB283?style=flat-square&labelColor=202020)
 ![Rust stable](https://img.shields.io/badge/Rust-stable-C2A98A?style=flat-square&labelColor=202020&logo=rust&logoColor=181818)
 ![Paper API](https://img.shields.io/badge/Paper%20API-26.3-8FA3B8?style=flat-square&labelColor=202020)
 ![Folia schedulers](https://img.shields.io/badge/Folia-schedulers-A6A092?style=flat-square&labelColor=202020)
 
-![готово](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-142%20%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BE-9DB283?style=flat-square&labelColor=202020)
-![частично](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-13%20%D1%87%D0%B0%D1%81%D1%82%D0%B8%D1%87%D0%BD%D0%BE-C7A96B?style=flat-square&labelColor=202020)
-![не начато](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-0%20%D0%BD%D0%B5%20%D0%BD%D0%B0%D1%87%D0%B0%D1%82%D0%BE-7A7A75?style=flat-square&labelColor=202020)
+![готово](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-139%20%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BE-9DB283?style=flat-square&labelColor=202020)
+![частично](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-16%20%D1%87%D0%B0%D1%81%D1%82%D0%B8%D1%87%D0%BD%D0%BE-C7A96B?style=flat-square&labelColor=202020)
+![не начато](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-4%20%D0%BD%D0%B5%20%D0%BD%D0%B0%D1%87%D0%B0%D1%82%D0%BE-7A7A75?style=flat-square&labelColor=202020)
 
 [Быстрый старт](#быстрый-старт) ·
 [Что уже работает](#что-уже-работает) ·
@@ -65,8 +65,8 @@ Chunkwake снимает это ограничение. Движок, сеть, 
 
 ## Что уже работает
 
-По [фич-матрице](docs/feature-matrix.md): **142** семейств механик готово,
-**13** частично, **0** не начато. Протокол, чанки, Anvil, инвентарь, крафт,
+По [фич-матрице](docs/feature-matrix.md): **139** семейств механик готово,
+**16** частично, **4** не начато. Протокол, чанки, Anvil, инвентарь, крафт,
 печи, чары и жидкости описаны отдельно в [этапах](docs/milestones.md).
 
 <table>
@@ -147,7 +147,7 @@ Ryzen 9 7945HX, release-сборка, Java 25 у ванили. Сравнени�
 
 CI собирает полный релиз под **Windows x86_64** и **Linux x86_64** (musl,
 работает на любом дистрибутиве и в контейнере). Скачайте последний артефакт
-`chunkwake-26.3-<os>-<arch>` со страницы
+`chunkwake-26.4.1-<os>-<arch>` со страницы
 [Actions](https://github.com/chunkwake/core/actions/workflows/ci.yml): нужен вход в GitHub.
 Внутри один файл. `server.jar` и Java для запуска не нужны.
 
@@ -180,7 +180,7 @@ cargo build --release -p chunkwake-server
 
 ```mermaid
 flowchart LR
-    C([Клиент 26.3]) <-->|протокол| N
+    C([Клиент 26.4.1]) <-->|протокол| N
     subgraph S [процесс chunkwake]
         direction LR
         N[Сеть и игроки<br/>Rust, tokio] --- W[Мир, генерация,<br/>редстоун, мобы<br/>Rust]
@@ -240,7 +240,7 @@ flowchart LR
 
 ```text
 crates/
-├── protocol    пакеты 26.3, VarInt, NBT, текстовые компоненты, компоненты предметов
+├── protocol    пакеты 26.4.1, VarInt, NBT, текстовые компоненты, компоненты предметов
 ├── net         соединения, игровой цикл, команды, плагинные события
 ├── mobs        мобы без сервера: цели, поиск пути, физика, спавн
 ├── mechanics   блоки, предметы, контейнеры, редстоун, выживание
@@ -323,14 +323,14 @@ PaperMC или Folia и не одобрен ими. Minecraft — товарны
 
 ## English
 
-**Chunkwake** is a Minecraft Java Edition **26.3** server written in
+**Chunkwake** is a Minecraft Java Edition **26.4.1** server written in
 **Rust**. It targets **1:1 vanilla behaviour** and runs **unmodified Paper and
 Folia plugins**: a real JVM is embedded in the server process with the official
 `paper-api.jar`, and the Rust core fires Bukkit/Paper events in Paper's order.
 
 - **Status:** early. Survival with vanilla world generation, redstone, mobs and
-  plugins works; see the [feature matrix](docs/feature-matrix.md) (142 done,
-  13 partial, 0 not started).
+  plugins works; see the [feature matrix](docs/feature-matrix.md) (139 done,
+  16 partial, 4 not started).
 - **Verified against vanilla:** mechanics are implemented from `server.jar` and
   Paper bytecode, then checked with parity tests and bots that compare packets
   with a real vanilla server.

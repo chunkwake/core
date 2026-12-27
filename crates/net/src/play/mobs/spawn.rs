@@ -139,8 +139,10 @@ impl PlayPlan {
             Species::Turtle => m.turtle_home = Some(m.pos.map(|v| v.floor() as i32)),
             // `/summon` читает `BatFlags` из пустого NBT: мышь не висит.
             Species::Bat if reason == Some("COMMAND") => m.bat_resting = false,
-            // `initializeZombieVillagerData`: любая профессия реестра.
+            // `initializeZombieVillagerData`: любая профессия реестра;
+            // `finalizeVillagerType`: вид по биому.
             Species::ZombieVillager if m.villager_profession == "minecraft:none" => {
+                m.villager_kind = self.villager_type_at(m.pos).into();
                 let all = &self.survival.villager_professions;
                 if let Some(name) = all.keys().nth(r.gen_range(0..all.len().max(1))) {
                     m.villager_profession.clone_from(name);

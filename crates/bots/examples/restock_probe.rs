@@ -174,9 +174,15 @@ async fn main() {
     let (villager_ty, trader_ty) = (ty("minecraft:villager"), ty("minecraft:wandering_trader"));
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     loop {
         if let Event::Position(_) = c.next_event().await.unwrap() {
             break;

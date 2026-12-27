@@ -12,9 +12,15 @@ async fn main() {
     let meta = table
         .id(State::Play, Direction::Clientbound, "set_entity_data")
         .unwrap();
-    let mut c = Client::connect(&a[1], "MetaBot", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "MetaBot",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture = Some(meta);
     for _ in 0..600 {
         if let Err(e) = c.next_event().await {

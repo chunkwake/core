@@ -312,7 +312,7 @@ pub(super) enum EquipAttempt {
     /// Плагин отменил обмен: вернуть клиенту эти слоты.
     Cancelled(Vec<usize>),
     Done {
-        sound: String,
+        sound: Option<String>,
         network: u8,
         dest: usize,
         slots: Vec<usize>,

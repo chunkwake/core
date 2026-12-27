@@ -33,7 +33,7 @@ try {
     if (!$ready) { throw 'server did not start' }
     $env:GAP_MS = '9000'
     $bot = Join-Path $root 'target/alt/release/examples/cmd_probe.exe'
-    $packets = Join-Path $data '26.3/reports/packets.json'
+    $packets = Join-Path $data '26.4.1/reports/packets.json'
     & $bot '127.0.0.1:25599' $packets '0,0,0' `
         'setblock ~x ~y ~z minecraft:air' `
         'setblock ~x ~y ~z minecraft:gold_block' `

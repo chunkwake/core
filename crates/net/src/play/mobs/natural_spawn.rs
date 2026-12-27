@@ -1003,7 +1003,7 @@ impl PlayPlan {
         Some(self.min_y() + top as i32)
     }
 
-    /// Биом (сетевой ID) в клетке: палитра 4×4×4 секции.
+    /// Биом блока (сетевой ID).
     pub(super) fn biome_in(&self, w: &WorldView<'_>, [x, y, z]: [i32; 3]) -> Option<u32> {
         let ry = (y - self.min_y()).max(0) as usize;
         let column = match w.columns.get(&(x >> 4, z >> 4)) {
@@ -1011,10 +1011,6 @@ impl PlayPlan {
             None => self.template(),
         };
         let section = column.sections.get(ry / 16)?;
-        Some(section.biome_at(
-            ((x & 15) / 4) as usize,
-            (ry % 16) / 4,
-            ((z & 15) / 4) as usize,
-        ))
+        Some(section.biome_at((x & 15) as usize, ry % 16, (z & 15) as usize))
     }
 }

@@ -154,9 +154,15 @@ async fn main() {
         }
     }
     let ids = Ids::load(&table).unwrap();
-    let mut c = Client::connect(&args[1], "framer", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &args[1],
+        "framer",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     while !matches!(c.next_event().await.unwrap(), Event::Position(_)) {}
     let mut probe = Probe {
         c,

@@ -864,10 +864,18 @@ impl PlayPlan {
                         v = [x, y, z];
                     }
                 }
-                let speed = sess.impulse2.sqrt() + (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-                sess.impulse2 = speed * speed;
+                sess.allow_impulse(v);
                 conn.send(&play::set_entity_motion(
                     ids.set_entity_motion,
+                    me.entity_id,
+                    v,
+                ))
+                .await?;
+            }
+            Control::Impulse(v) => {
+                sess.allow_impulse(v);
+                conn.send(&play::add_entity_motion(
+                    ids.add_entity_motion,
                     me.entity_id,
                     v,
                 ))

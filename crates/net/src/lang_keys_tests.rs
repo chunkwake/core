@@ -25,7 +25,7 @@ fn language() -> Option<serde_json::Map<String, serde_json::Value>> {
     ["debug", "release"].iter().find_map(|profile| {
         let file = root
             .join(profile)
-            .join("generated/26.3/assets/minecraft/lang/en_us.json");
+            .join("generated/26.4.1/assets/minecraft/lang/en_us.json");
         serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
     })
 }

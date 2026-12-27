@@ -574,7 +574,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
         vec![Spec::arg(
             "pool",
             GAMEMASTERS,
-            Parser::ResourceKey("minecraft:worldgen/template_pool"),
+            Parser::Resource("minecraft:worldgen/template_pool"),
             vec![Spec::arg(
                 "target",
                 GAMEMASTERS,
@@ -593,7 +593,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
             Spec::arg_leaf(
                 "structure",
                 GAMEMASTERS,
-                Parser::ResourceKey("minecraft:worldgen/structure"),
+                Parser::Resource("minecraft:worldgen/structure"),
                 place,
             )
             .with_children(vec![Spec::arg_leaf(

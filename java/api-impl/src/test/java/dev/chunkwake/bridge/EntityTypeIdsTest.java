@@ -12,15 +12,15 @@ class EntityTypeIdsTest {
         RegistriesTest.vanillaSourceIfPresent();
     }
 
-    /** Номера сверены с реестром 26.3 (отчёт ванильного генератора данных). */
+    /** Номера сверены с реестром 26.4.1 (отчёт ванильного генератора данных). */
     @Test
     void networkIdsFollowTheRegistry() {
         assertEquals(5, new EntityType<>("minecraft:armor_stand").getProtocolId());
         assertEquals(15, new EntityType<>("minecraft:block_display").getProtocolId());
-        assertEquals(72, new EntityType<>("minecraft:item").getProtocolId());
-        assertEquals(73, new EntityType<>("minecraft:item_display").getProtocolId());
-        assertEquals(101, new EntityType<>("minecraft:pig").getProtocolId());
-        assertEquals(135, new EntityType<>("minecraft:text_display").getProtocolId());
+        assertEquals(74, new EntityType<>("minecraft:item").getProtocolId());
+        assertEquals(75, new EntityType<>("minecraft:item_display").getProtocolId());
+        assertEquals(103, new EntityType<>("minecraft:pig").getProtocolId());
+        assertEquals(137, new EntityType<>("minecraft:text_display").getProtocolId());
     }
 
     /** {@code Attributes}: держатели с ключом реестра, умолчанием и границами. */

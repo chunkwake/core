@@ -162,7 +162,8 @@ final class ConfigurationEvents {
 
         @Override
         public void transfer(String host, int port) {
-            send("transfer", new Body().string(host).varInt(port));
+            // Третье поле — свойства для нового сервера, пустая карта.
+            send("transfer", new Body().string(host).varInt(port).varInt(0));
         }
 
         @Override

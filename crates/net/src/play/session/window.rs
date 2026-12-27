@@ -1,6 +1,7 @@
 //! Окна, инвентарь и рецепты.
 
 use super::*;
+use crate::play::armor_stands::worn_slots;
 
 #[own_unit]
 impl PlayPlan {
@@ -226,7 +227,9 @@ impl PlayPlan {
                     self.throw(uuid, feet, yaw, pitch, s);
                 }
             } else {
+                let worn = worn_slots(&state.inv);
                 state.inv.set(slot, stack);
+                self.worn_sounds(uuid, &worn, &worn_slots(&state.inv));
                 self.refresh_glide(
                     conn,
                     me,
@@ -424,6 +427,7 @@ impl PlayPlan {
         {
             let creative = sess.login.spawn.game_mode == 1;
             let old_level = state.xp.level;
+            let worn = worn_slots(&state.inv);
             let (thrown, resync) = self.click(
                 &mut state.inv,
                 &mut state.ender,
@@ -433,6 +437,7 @@ impl PlayPlan {
                 creative,
                 uuid,
             );
+            self.worn_sounds(uuid, &worn, &worn_slots(&state.inv));
             if sess
                 .window
                 .as_ref()

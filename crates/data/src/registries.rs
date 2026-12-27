@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Синхронизируемые реестры в порядке отправки
-/// (`RegistryDataLoader.SYNCHRONIZED_REGISTRIES` из 26.3).
+/// (`RegistryDataLoader.SYNCHRONIZED_REGISTRIES` из 26.4.1).
+/// Без любого из них клиент рвёт соединение в конце фазы configuration.
 pub const SYNCHRONIZED: &[&str] = &[
     "worldgen/biome",
     "chat_type",
@@ -22,10 +23,10 @@ pub const SYNCHRONIZED: &[&str] = &[
     "frog_variant",
     "cat_variant",
     "cat_sound_variant",
-    "cow_sound_variant",
     "cow_variant",
-    "chicken_sound_variant",
+    "cow_sound_variant",
     "chicken_variant",
+    "chicken_sound_variant",
     "zombie_nautilus_variant",
     "painting_variant",
     "sulfur_cube_archetype",
@@ -43,6 +44,8 @@ pub const SYNCHRONIZED: &[&str] = &[
     "decorated_pot_pattern",
     "block_transformer",
     "worldgen/block_state_provider",
+    "block_sound_set",
+    "dispense_behavior",
 ];
 
 /// Реестр с записями в порядке их сетевых ID.

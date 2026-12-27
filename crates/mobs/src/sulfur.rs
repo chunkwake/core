@@ -934,7 +934,7 @@ mod tests {
 
     fn arch() -> Vec<Archetype> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/release/generated/26.3");
+            .join("../../target/vanilla-cache/26.4.1");
         let list = load_archetypes(&dir);
         if list.is_empty() {
             return Vec::new();
@@ -950,7 +950,7 @@ mod tests {
         }
         assert_eq!(
             list.len(),
-            12,
+            13,
             "{:?}",
             list.iter().map(|a| &a.id).collect::<Vec<_>>()
         );

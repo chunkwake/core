@@ -397,6 +397,7 @@ impl PlayPlan {
         self.forget_advancements(uuid);
         self.forget_recipe_book(uuid);
         self.forget_ping(uuid);
+        self.forget_board(uuid);
         self.hub.send_entity(
             None,
             play::remove_entities(ids.remove_entities, &[me.entity_id]),

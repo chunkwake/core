@@ -1,19 +1,19 @@
 name: Отличие от ванили / Vanilla mismatch
-description: Механика, генерация, команда или пакет ведут себя не так, как в server.jar 26.3.
+description: Механика, генерация, команда или пакет ведут себя не так, как в server.jar 26.4.1.
 labels: ["vanilla-parity"]
 body:
   - type: markdown
     attributes:
       value: |
-        Цель проекта — поведение 1 в 1 с ванильным `server.jar` 26.3. Самый ценный отчёт —
+        Цель проекта — поведение 1 в 1 с ванильным `server.jar` 26.4.1. Самый ценный отчёт —
         тот, где видно, что делает ваниль в той же ситуации.
 
-        The goal is 1:1 behaviour with vanilla `server.jar` 26.3. English reports are welcome too.
+        The goal is 1:1 behaviour with vanilla `server.jar` 26.4.1. English reports are welcome too.
   - type: input
     id: build
     attributes:
       label: Сборка Chunkwake
-      description: Коммит или имя артефакта CI (например, `chunkwake-26.3-windows-x86_64` из запуска abc1234).
+      description: Коммит или имя артефакта CI (например, `chunkwake-26.4.1-windows-x86_64` из запуска abc1234).
       placeholder: d3b74fd
     validations:
       required: true
@@ -31,7 +31,7 @@ body:
     id: vanilla
     attributes:
       label: Что делает ваниль
-      description: Проверено на `server.jar` 26.3? Если знаете класс ванили или Paper, где это решается, — укажите.
+      description: Проверено на `server.jar` 26.4.1? Если знаете класс ванили или Paper, где это решается, — укажите.
     validations:
       required: true
   - type: textarea

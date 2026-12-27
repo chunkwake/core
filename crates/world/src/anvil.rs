@@ -5,7 +5,7 @@ use crate::light::LightLayer;
 use crate::nbt::{self, Compound, Tag};
 pub use crate::region_codec::Codec;
 use crate::region_codec::{self, EXTERNAL, PayloadEncoder};
-use crate::{Biomes, ChunkColumn, Section, Storage, bits_for, emit_packed, pack};
+use crate::{Biomes, ChunkColumn, Section, Storage, bits_for, pack};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -18,6 +18,10 @@ pub trait Names {
     fn block_default(&self, name: &str) -> Option<u32>;
     fn biome_name(&self, id: u32) -> Option<&str>;
     fn biome_id(&self, name: &str) -> Option<u32>;
+    /// Сид «дрожания» границ биомов: им раскладываются чанки до 26.4.
+    fn biome_zoom_seed(&self) -> i64 {
+        0
+    }
 }
 
 /// `DataVersion` из `version.json` (`world_version`) и нижняя секция мира.
@@ -119,7 +123,7 @@ pub fn chunk_to_nbt(
     root.insert("xPos".into(), Tag::Int(x));
     root.insert("zPos".into(), Tag::Int(z));
     root.insert("yPos".into(), Tag::Int(f.min_section));
-    root.insert("Status".into(), string("minecraft:full"));
+    root.insert("status".into(), string("minecraft:full"));
     root.insert("LastUpdate".into(), Tag::Long(0));
     root.insert("InhabitedTime".into(), Tag::Long(0));
     root.insert("isLightOn".into(), Tag::Byte(1));
@@ -182,37 +186,25 @@ fn biomes_to_nbt(biomes: &Biomes, names: &dyn Names) -> Result<Tag, String> {
         }
         Biomes::Paletted(stored) => stored,
     };
-
-    // В Anvil запись определяется именем: разные внутренние ID могут
-    // ссылаться на один биом. Номера записей задаёт порядок их появления.
-    const UNSEEN: u8 = u8::MAX;
-    let mut remap = [UNSEEN; 256];
-    let mut palette = Vec::new();
-    for &source in &stored.idx {
-        let source = source as usize;
-        if remap[source] != UNSEEN {
-            continue;
-        }
-        let name = name_of(stored.palette[source])?;
-        let slot = palette.iter().position(|&entry| entry == name);
-        remap[source] = slot.unwrap_or_else(|| {
-            palette.push(name);
-            palette.len() - 1
-        }) as u8;
+    let palette: Vec<&str> = stored
+        .palette()
+        .iter()
+        .map(|&id| name_of(id))
+        .collect::<Result<_, _>>()?;
+    // В файле запись определяется именем: разные внутренние ID могут
+    // ссылаться на один биом.
+    let first = |i: usize| palette.iter().position(|&n| n == palette[i]).unwrap_or(i);
+    if (0..palette.len()).any(|i| first(i) != i) {
+        let ids = stored.palette();
+        let cells: Vec<u32> = biomes
+            .cells()
+            .into_iter()
+            .map(|id| ids[first(ids.iter().position(|&p| p == id).unwrap_or(0))])
+            .collect();
+        return biomes_to_nbt(&Biomes::from_cells(&cells), names);
     }
-
-    if palette.len() > 1 {
-        let bits = bits_for(palette.len());
-        let cells = stored.idx.len();
-        let mut data = Vec::with_capacity(cells.div_ceil((64 / bits) as usize));
-        emit_packed(
-            cells,
-            bits,
-            |i| u32::from(remap[stored.idx[i] as usize]),
-            |long| data.push(long as i64),
-        );
-        out.insert("data".into(), Tag::LongArray(data));
-    }
+    let data = stored.data().iter().map(|&long| long as i64).collect();
+    out.insert("data".into(), Tag::LongArray(data));
     out.insert(
         "palette".into(),
         Tag::List(palette.into_iter().map(string).collect()),
@@ -252,17 +244,15 @@ pub fn heightmaps_for_nbt(c: &ChunkColumn) -> Tag {
     Tag::Compound(out)
 }
 
-/// Биомы секции из `biomes`: палитра с `data` или один биом без данных.
-/// Неизвестные имена — `default`, как и раньше с единственным биомом.
-fn biomes_from_nbt(sec: &Compound, names: &dyn Names, default: u32) -> [u32; 64] {
-    let mut out = [default; 64];
+/// Палитра и номера раздела `biomes`; неизвестные имена — `default`.
+fn biome_parts<'a>(sec: &'a Compound, names: &dyn Names, default: u32) -> (Vec<u32>, &'a [i64]) {
     let Some(b) = sec.get("biomes").and_then(Tag::as_compound) else {
-        return out;
+        return (vec![default], &[]);
     };
-    let Some(palette) = b.get("palette").and_then(Tag::as_list) else {
-        return out;
-    };
-    let ids: Vec<u32> = palette
+    let ids: Vec<u32> = b
+        .get("palette")
+        .and_then(Tag::as_list)
+        .unwrap_or(&[])
         .iter()
         .map(|e| {
             e.as_str()
@@ -270,24 +260,56 @@ fn biomes_from_nbt(sec: &Compound, names: &dyn Names, default: u32) -> [u32; 64]
                 .unwrap_or(default)
         })
         .collect();
-    let Some(first) = ids.first().copied() else {
-        return out;
-    };
-    out.fill(first);
-    if ids.len() == 1 {
-        return out;
+    if ids.is_empty() {
+        return (vec![default], &[]);
     }
-    let Some(data) = b.get("data").and_then(Tag::as_long_array) else {
-        return out;
-    };
-    let bits = bits_for(ids.len()).max(1);
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = ids
-            .get(unpack_at(data, bits, i) as usize)
-            .copied()
-            .unwrap_or(default);
+    let data = b.get("data").and_then(Tag::as_long_array).unwrap_or(&[]);
+    (ids, data)
+}
+
+/// С этой версии биомы лежат по блокам (`MoveNoiseBiomesFix`), раньше — по
+/// клеткам 4×4×4.
+const BLOCK_BIOMES: i32 = 5116;
+
+/// Биомы чанка старого формата: 64 клетки на секцию раскладываются по блокам
+/// так же, как это делал клиент. У соседей спросить нельзя, поэтому за краем
+/// чанка повторяется его крайняя клетка.
+fn old_biomes(
+    sections: &[Tag],
+    f: Format,
+    count: usize,
+    at: [i32; 2],
+    names: &dyn Names,
+    default: u32,
+) -> Vec<Biomes> {
+    let mut quarts = vec![default; count * 64];
+    for sec in sections.iter().filter_map(Tag::as_compound) {
+        let Some(y) = sec.get("Y").and_then(Tag::as_i64) else {
+            continue;
+        };
+        let start = (y as i32 - f.min_section) as usize;
+        let Some(out) = quarts.chunks_mut(64).nth(start) else {
+            continue;
+        };
+        let (ids, data) = biome_parts(sec, names, default);
+        let bits = bits_for(ids.len()).max(1);
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = ids
+                .get(unpack_at(data, bits, i) as usize)
+                .copied()
+                .unwrap_or(default);
+        }
     }
-    out
+    crate::spread_alone(names.biome_zoom_seed(), at, f.min_section * 4, &quarts)
+}
+
+/// Сгенерирован ли чанк до конца. Недоделанные чанки ванили (`noise`,
+/// `features`…) не годятся для игры: их проще создать заново.
+pub fn is_full(root: &Compound) -> bool {
+    root.get("status")
+        .or_else(|| root.get("Status"))
+        .and_then(Tag::as_str)
+        .is_none_or(|status| status.trim_start_matches("minecraft:") == "full")
 }
 
 /// Чанк из NBT. Размеры и биты берутся из `template`; секции, которых нет в
@@ -335,6 +357,23 @@ pub fn chunk_from_nbt(
         .get("sections")
         .and_then(Tag::as_list)
         .ok_or("chunk without sections")?;
+    let int = |key: &str| root.get(key).and_then(Tag::as_i64).unwrap_or(0) as i32;
+    if int("DataVersion") < BLOCK_BIOMES {
+        let at = [int("xPos"), int("zPos")];
+        let biomes = old_biomes(sections, f, n, at, names, default_biome);
+        for (section, biome) in c.sections.iter_mut().zip(biomes) {
+            section.biome = biome;
+        }
+    } else {
+        for sec in sections.iter().filter_map(Tag::as_compound) {
+            let y = sec.get("Y").and_then(Tag::as_i64).unwrap_or(0) as i32;
+            if let Some(section) = c.sections.get_mut((y - f.min_section) as usize) {
+                let (ids, data) = biome_parts(sec, names, default_biome);
+                let first = ids[0];
+                section.biome = Biomes::from_parts(ids, data).unwrap_or(Biomes::Single(first));
+            }
+        }
+    }
     for sec in sections.iter().filter_map(Tag::as_compound) {
         let y = sec
             .get("Y")
@@ -353,9 +392,9 @@ pub fn chunk_from_nbt(
                 None => lit = false,
             }
         }
-        let biome = biomes_from_nbt(sec, names, default_biome);
+        let biome = std::mem::replace(&mut slot.biome, Biomes::Single(default_biome));
         let Some(states) = sec.get("block_states").and_then(Tag::as_compound) else {
-            *slot = Section::with_biomes(0, &biome);
+            *slot = Section::with_biomes(0, biome);
             continue;
         };
         let palette: Vec<u32> = states
@@ -404,15 +443,15 @@ pub fn chunk_from_nbt(
             palette.as_slice(),
             states.get("data").and_then(Tag::as_long_array),
         ) {
-            ([], _) => Section::with_biomes(0, &biome),
-            ([one], _) | ([one, ..], None) => Section::with_biomes(*one, &biome),
+            ([], _) => Section::with_biomes(0, biome),
+            ([one], _) | ([one, ..], None) => Section::with_biomes(*one, biome),
             (_, Some(data)) => {
                 let bits = bits_for(palette.len()).max(4);
-                let mut s = Section::from_states(biome[0], |i| {
+                let mut s = Section::from_states(0, |i| {
                     let id = unpack_at(data, bits, i) as usize;
                     palette.get(id).copied().unwrap_or(0)
                 });
-                s.biome = Biomes::from_cells(&biome);
+                s.biome = biome;
                 s
             }
         };
@@ -1062,7 +1101,7 @@ mod tests {
     }
 
     const F: Format = Format {
-        data_version: 5023,
+        data_version: chunkwake_protocol::DATA_VERSION,
         min_section: -4,
     };
 
@@ -1104,7 +1143,7 @@ mod tests {
     #[test]
     fn mixed_biomes_roundtrip_through_anvil() {
         let mut c = ChunkColumn::flat(&[], 1, 1, 2, 0, true);
-        let mut cells = vec![1u32; 64];
+        let mut cells = vec![1u32; 4096];
         cells[3] = 2;
         c.sections[0].biome = Biomes::from_cells(&cells);
         let nbt = chunk_to_nbt(&c, (0, 0), F, &Test).unwrap();
@@ -1118,10 +1157,52 @@ mod tests {
         assert_eq!(back.sections[0].biome_at(0, 0, 0), 1);
     }
 
+    /// Чанк 26.3: 64 клетки на секцию раскладываются по блокам с «дрожанием».
+    #[test]
+    fn old_chunk_biomes_are_spread_over_blocks() {
+        let c = ChunkColumn::flat(&[], 2, 1, 2, 0, true);
+        let mut nbt = chunk_to_nbt(&c, (4, -9), F, &Test).unwrap();
+        nbt.insert("DataVersion".into(), Tag::Int(5023));
+        let Some(Tag::List(sections)) = nbt.get_mut("sections") else {
+            panic!("sections");
+        };
+        let Tag::Compound(second) = &mut sections[1] else {
+            panic!("section");
+        };
+        // Западная половина (qx 0 и 1) — лес, восточная — пустыня.
+        second.insert(
+            "biomes".into(),
+            Tag::Compound(Compound::from([
+                (
+                    "palette".into(),
+                    Tag::List(vec![string("minecraft:forest"), string("minecraft:desert")]),
+                ),
+                (
+                    "data".into(),
+                    Tag::LongArray(vec![0xCCCC_CCCC_CCCC_CCCCu64 as i64]),
+                ),
+            ])),
+        );
+        let (back, _) = chunk_from_nbt(&nbt, &c, F, &Test).unwrap();
+        let mut edge = 0;
+        for z in 0..16 {
+            assert_eq!(back.sections[1].biome_at(0, 9, z), 2);
+            assert_eq!(back.sections[1].biome_at(15, 9, z), 1);
+            edge += (0..16)
+                .filter(|&x| back.sections[1].biome_at(x, 9, z) == 2)
+                .count();
+        }
+        assert!((96..160).contains(&edge), "граница около x = 8: {edge}");
+        assert_ne!(edge % 16, 0, "граница должна дрожать");
+        assert!(is_full(&nbt));
+        nbt.insert("status".into(), string("minecraft:noise_biomes"));
+        assert!(!is_full(&nbt));
+    }
+
     #[test]
     fn saved_biome_palette_merges_ids_with_the_same_name() {
         let mut c = ChunkColumn::flat(&[], 1, 0, 2, 0, true);
-        let mut cells = [1; 64];
+        let mut cells = [1; 4096];
         cells[..3].copy_from_slice(&[3, 2, 1]);
         c.sections[0].biome = Biomes::from_cells(&cells);
 
@@ -1132,7 +1213,9 @@ mod tests {
             biomes["palette"],
             Tag::List(vec![string("minecraft:desert"), string("minecraft:forest")])
         );
-        assert_eq!(biomes["data"], Tag::LongArray(vec![0b10]));
+        let mut data = vec![0; 64];
+        data[0] = 0b10;
+        assert_eq!(biomes["data"], Tag::LongArray(data));
     }
 
     /// Чанк в NBT обязан нести `Heightmaps`: без раздела BlueMap не рисует

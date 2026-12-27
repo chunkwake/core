@@ -46,7 +46,7 @@ pub struct BiomeSource {
     points: Vec<Point>,
     /// Имя биома → сетевой ID; задаёт сервер из своего реестра.
     ids: HashMap<String, u32>,
-    /// Поиск ближайшей точки с отсечением вместо перебора всех 7594.
+    /// Поиск ближайшей точки с отсечением вместо перебора всех 7595.
     index: Index,
 }
 
@@ -291,11 +291,16 @@ fn bucketize(nodes: &[usize]) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// `Node.distance`: сумма квадратов выхода за диапазоны.
+/// `Node.distance`: сумма квадратов выхода за диапазоны. Верхняя граница в
+/// диапазон не входит (`Climate.Parameter.distance`, 26.4).
 fn distance(space: &[[i64; 2]; DIMS], target: &[i64; DIMS]) -> i64 {
     let mut sum = 0i64;
     for (&[min, max], &t) in space.iter().zip(target) {
-        let d = if t > max { t - max } else { (min - t).max(0) };
+        let d = if t >= max {
+            t - max + 1
+        } else {
+            (min - t).max(0)
+        };
         sum += d * d;
     }
     sum
@@ -307,7 +312,7 @@ fn distance(space: &[[i64; 2]; DIMS], target: &[i64; DIMS]) -> i64 {
 fn nearer(space: &[[i64; 2]; DIMS], target: &[i64; DIMS], limit: i64) -> Option<i64> {
     let mut sum = 0i64;
     for (&[min, max], &t) in space.iter().zip(target) {
-        let d = (t - max).max(min - t).max(0);
+        let d = (t - max + 1).max(min - t).max(0);
         sum += d * d;
         if sum >= limit {
             return None;
@@ -500,10 +505,16 @@ minecraft:desert,5500,10000,-10000,-6000,-10000,10000,-10000,10000,0,0,-10000,10
     #[test]
     fn ties_keep_the_first_point() {
         let src = BiomeSource::parse(CSV).unwrap();
-        // Ровно посередине зазора (500) обе точки одинаково далеки.
+        // Влажность -7000 подходит обеим точкам, решает только температура.
+        // Верхняя граница равнин (-4500) в диапазон не входит, поэтому до них
+        // на единицу дальше: поровну не в середине зазора (500), а на 499.5.
         assert_eq!(
-            src.name(&point([500, 0, 0, 0, 0, 0])),
+            src.name(&point([499, -7000, 0, 0, 0, 0])),
             Some("minecraft:plains")
+        );
+        assert_eq!(
+            src.name(&point([500, -7000, 0, 0, 0, 0])),
+            Some("minecraft:desert")
         );
     }
 
@@ -517,15 +528,15 @@ minecraft:desert,5500,10000,-10000,-6000,-10000,10000,-10000,10000,0,0,-10000,10
 
     #[test]
     fn index_matches_linear_scan_on_real_table() {
-        // Настоящая таблица ванили: 7594 точки. Дерево обязано находить точку
+        // Настоящая таблица ванили: 7595 точек. Дерево обязано находить точку
         // с тем же штрафом, что и полный перебор; ничьи решает порядок дерева.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/release/generated/26.3/reports/biomes.csv");
+            .join("../../target/vanilla-cache/26.4.1/reports/biomes.csv");
         let Ok(text) = std::fs::read_to_string(&path) else {
             return; // кэш данных не собран — тест нечего проверять
         };
         let src = BiomeSource::parse(&text).unwrap();
-        assert_eq!(src.len(), 7594);
+        assert_eq!(src.len(), 7595);
         let fitness = |p: &Point, point: &[i64; 6]| -> i64 {
             let mut space = [[0i64; 2]; DIMS];
             space[..6].copy_from_slice(&p.ranges);
@@ -570,75 +581,13 @@ minecraft:desert,5500,10000,-10000,-6000,-10000,10000,-10000,10000,0,0,-10000,10
 
 /// `BiomeManager.obfuscateSeed`: SHA-256 от long в порядке little-endian
 /// (Guava `hashLong`), первые 8 байт как little-endian (`HashCode.asLong`).
-/// Это же значение уходит клиенту как `hashed_seed`.
 pub fn zoom_seed(seed: i64) -> i64 {
     use sha2::Digest;
     let h = sha2::Sha256::digest(seed.to_le_bytes());
     i64::from_le_bytes(h[..8].try_into().unwrap())
 }
 
-/// `LinearCongruentialGenerator.next`.
-fn lcg(r: i64, c: i64) -> i64 {
-    r.wrapping_mul(
-        r.wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407),
-    )
-    .wrapping_add(c)
-}
-
-fn fiddle(r: i64) -> f64 {
-    ((r >> 24).rem_euclid(1024) as f64 / 1024.0 - 0.5) * 0.9
-}
-
-fn fiddled_distance(seed: i64, x: i32, y: i32, z: i32, dx: f64, dy: f64, dz: f64) -> f64 {
-    let mut r = lcg(seed, x as i64);
-    r = lcg(r, y as i64);
-    r = lcg(r, z as i64);
-    r = lcg(r, x as i64);
-    r = lcg(r, y as i64);
-    r = lcg(r, z as i64);
-    let fx = fiddle(r);
-    r = lcg(r, seed);
-    let fy = fiddle(r);
-    r = lcg(r, seed);
-    let fz = fiddle(r);
-    (dz + fz) * (dz + fz) + (dy + fy) * (dy + fy) + (dx + fx) * (dx + fx)
-}
-
-/// `BiomeManager.getBiome`: квартовая клетка, чей биом достаётся блоку.
-/// Граница биомов «дрожит» по сиду, поэтому соседняя клетка тоже возможна.
-pub fn zoom(seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
-    let (ax, ay, az) = (x - 2, y - 2, z - 2);
-    let (px, py, pz) = (ax >> 2, ay >> 2, az >> 2);
-    let (fx, fy, fz) = (
-        (ax & 3) as f64 / 4.0,
-        (ay & 3) as f64 / 4.0,
-        (az & 3) as f64 / 4.0,
-    );
-    let mut best = 0;
-    let mut min = f64::INFINITY;
-    for i in 0..8 {
-        let (xe, ye, ze) = (i & 4 == 0, i & 2 == 0, i & 1 == 0);
-        let d = fiddled_distance(
-            seed,
-            if xe { px } else { px + 1 },
-            if ye { py } else { py + 1 },
-            if ze { pz } else { pz + 1 },
-            if xe { fx } else { fx - 1.0 },
-            if ye { fy } else { fy - 1.0 },
-            if ze { fz } else { fz - 1.0 },
-        );
-        if min > d {
-            best = i;
-            min = d;
-        }
-    }
-    (
-        if best & 4 == 0 { px } else { px + 1 },
-        if best & 2 == 0 { py } else { py + 1 },
-        if best & 1 == 0 { pz } else { pz + 1 },
-    )
-}
+pub use chunkwake_world::zoom;
 
 #[cfg(test)]
 mod zoom_tests {

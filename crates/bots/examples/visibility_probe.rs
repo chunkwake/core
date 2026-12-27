@@ -94,14 +94,26 @@ async fn main() {
     let cmd_id = table
         .id(State::Play, Direction::Serverbound, "chat_command")
         .unwrap();
-    let mut other = Client::connect(&a[1], "probe2", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut other = Client::connect(
+        &a[1],
+        "probe2",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     while !matches!(other.next_event().await.unwrap(), Event::Position(_)) {}
     tokio::spawn(async move { while other.next_event().await.is_ok() {} });
-    let mut c = Client::connect(&a[1], "probe", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "probe",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = ids.to_vec();
     let mut p = Probe {
         c,

@@ -40,9 +40,15 @@ async fn main() {
     };
     let (boat_ty, item_ty) = (ty("minecraft:oak_boat"), ty("minecraft:item"));
     println!("oak_boat type {boat_ty}, item type {item_ty}");
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let pos = wait(&mut c, 30, |e| match e {
         Event::Position(p) => Some(*p),
         _ => None,

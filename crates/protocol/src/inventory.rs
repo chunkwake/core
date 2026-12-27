@@ -368,7 +368,7 @@ fn read_consume_fx(r: &mut Reader<'_>) -> Result<crate::components::ConsumeFx> {
 
 fn write_consumable(w: &mut Writer, item: &crate::components::Consumable) {
     w.f32(item.seconds()).var_int(i32::from(item.animation));
-    write_sound_holder(w, item.sound_name());
+    write_optional_sound(w, item.sound.as_deref());
     w.bool(item.particles).var_int(item.effects.len() as i32);
     for effect in &item.effects {
         write_consume_fx(w, effect);
@@ -465,7 +465,7 @@ fn write_entity_set(w: &mut Writer, set: &crate::components::BlockSet) {
 
 fn write_equippable(w: &mut Writer, eq: &crate::components::Equippable) {
     w.var_int(i32::from(eq.slot));
-    write_sound_holder(w, eq.equip_sound_name());
+    write_optional_sound(w, eq.equip_sound.as_deref());
     write_optional_string(w, eq.asset.as_deref());
     write_optional_string(w, eq.camera_overlay.as_deref());
     match &eq.allowed {
@@ -482,12 +482,23 @@ fn write_equippable(w: &mut Writer, eq: &crate::components::Equippable) {
         .bool(eq.damage_on_hurt)
         .bool(eq.equip_on_interact)
         .bool(eq.can_be_sheared);
-    write_sound_holder(w, eq.shearing_sound_name());
+    write_optional_sound(w, eq.shearing_sound.as_deref());
 }
 
-fn read_named_sound(r: &mut Reader<'_>, default: &str) -> Result<Option<String>> {
-    let name = read_sound_holder(r)?;
-    Ok((name != default).then_some(name))
+/// Звук компонента с 26.4: `None` — беззвучно.
+fn write_optional_sound(w: &mut Writer, name: Option<&str>) {
+    w.bool(name.is_some());
+    if let Some(name) = name {
+        write_sound_holder(w, name);
+    }
+}
+
+fn read_optional_sound(r: &mut Reader<'_>) -> Result<Option<String>> {
+    Ok(if r.bool()? {
+        Some(read_sound_holder(r)?)
+    } else {
+        None
+    })
 }
 
 fn read_equippable(r: &mut Reader<'_>) -> Result<crate::components::Equippable> {
@@ -495,7 +506,7 @@ fn read_equippable(r: &mut Reader<'_>) -> Result<crate::components::Equippable> 
     if !(0..=7).contains(&slot) {
         return Err(crate::ProtocolError::BadLength(slot));
     }
-    let equip_sound = read_named_sound(r, crate::components::Equippable::DEFAULT_EQUIP_SOUND)?;
+    let equip_sound = read_optional_sound(r)?;
     let asset = read_optional_string(r, 32_767)?;
     let camera_overlay = read_optional_string(r, 32_767)?;
     let allowed = if r.bool()? {
@@ -514,7 +525,7 @@ fn read_equippable(r: &mut Reader<'_>) -> Result<crate::components::Equippable> 
         damage_on_hurt: r.bool()?,
         equip_on_interact: r.bool()?,
         can_be_sheared: r.bool()?,
-        shearing_sound: read_named_sound(r, crate::components::Equippable::DEFAULT_SHEAR_SOUND)?,
+        shearing_sound: read_optional_sound(r)?,
     })
 }
 
@@ -579,7 +590,7 @@ fn read_consumable(r: &mut Reader<'_>) -> Result<crate::components::Consumable> 
     if !(0..=11).contains(&animation) {
         return Err(crate::ProtocolError::BadLength(animation));
     }
-    let sound = read_sound_holder(r)?;
+    let sound = read_optional_sound(r)?;
     let particles = r.bool()?;
     let count = r.var_int()?;
     if !(0..=256).contains(&count) {
@@ -592,7 +603,7 @@ fn read_consumable(r: &mut Reader<'_>) -> Result<crate::components::Consumable> 
     Ok(crate::components::Consumable {
         seconds_bits: seconds.to_bits(),
         animation: animation as u8,
-        sound: (sound != crate::components::Consumable::DEFAULT_SOUND).then_some(sound),
+        sound,
         particles,
         effects,
     })
@@ -1012,7 +1023,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.item_name.is_some() && id_of(&crate::components::ITEM_NAME_COMPONENT) >= 0,
         e.item_model.is_some() && id_of(&crate::components::ITEM_MODEL_COMPONENT) >= 0,
         e.tooltip_style.is_some() && id_of(&crate::components::TOOLTIP_STYLE_COMPONENT) >= 0,
-        (e.hide_tooltip || !e.hidden_components.is_empty())
+        (e.hide_tooltip || e.keep_long_lines || !e.hidden_components.is_empty())
             && id_of(&crate::components::TOOLTIP_DISPLAY_COMPONENT) >= 0,
         e.glint_override.is_some() && id_of(&crate::components::GLINT_OVERRIDE_COMPONENT) >= 0,
         (e.potion.is_some()
@@ -1171,8 +1182,10 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             .string(t);
     }
     if parts[18] {
-        // `TooltipDisplay`: флаг и id типов, которые подсказка не показывает.
+        // `TooltipDisplay`: перенос строк, скрытие подсказки и id типов,
+        // которые она не показывает.
         w.var_int(id_of(&crate::components::TOOLTIP_DISPLAY_COMPONENT))
+            .bool(!e.keep_long_lines)
             .bool(e.hide_tooltip)
             .var_int(e.hidden_components.len() as i32);
         for id in &e.hidden_components {
@@ -2064,7 +2077,8 @@ fn read_block_state_component(r: &mut Reader) -> Result<Option<Vec<(String, Stri
 }
 
 /// `Bees`: число жильцов, затем у каждого сетевой compound и два VarInt.
-fn read_tooltip_display(r: &mut Reader) -> Result<(bool, Vec<i32>)> {
+fn read_tooltip_display(r: &mut Reader) -> Result<(bool, bool, Vec<i32>)> {
+    let split = r.bool()?;
     let hide = r.bool()?;
     let n = r.var_int()?;
     if !(0..=256).contains(&n) {
@@ -2074,7 +2088,7 @@ fn read_tooltip_display(r: &mut Reader) -> Result<(bool, Vec<i32>)> {
     for _ in 0..n {
         ids.push(r.var_int()?);
     }
-    Ok((hide, crate::components::hidden_component_ids(ids)))
+    Ok((!split, hide, crate::components::hidden_component_ids(ids)))
 }
 
 fn read_bees_component(r: &mut Reader) -> Result<Vec<crate::components::HiveBee>> {
@@ -2230,7 +2244,8 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
         } else if t == id_of(&crate::components::BEES_COMPONENT) {
             e.bees = read_bees_component(r)?;
         } else if t == id_of(&crate::components::TOOLTIP_DISPLAY_COMPONENT) {
-            let (hide, hidden) = read_tooltip_display(r)?;
+            let (keep, hide, hidden) = read_tooltip_display(r)?;
+            e.keep_long_lines = keep;
             e.hide_tooltip = hide;
             e.hidden_components = hidden;
         } else if t == id_of(&crate::components::MAP_ID_COMPONENT) {
@@ -4033,6 +4048,8 @@ mod tests {
         };
         let mut w = Writer::new();
         write_stack(&mut w, Some(hidden));
+        // `split_lines` (по умолчанию да), `hide_tooltip`, две скрытых.
+        assert!(w.buf.ends_with(&[18, 1, 0, 2, 4, 9]), "{:?}", w.buf);
         assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(hidden));
     }
 

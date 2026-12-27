@@ -48,7 +48,7 @@ pub fn int(min: i32, max: i32) -> Parser {
     Parser::Integer(min, max)
 }
 
-/// `brigadier:bool`.
+/// `minecraft:bool`.
 pub fn boolean() -> Parser {
     Parser::Bool
 }
@@ -90,7 +90,7 @@ pub fn column_pos() -> Parser {
 
 /// `minecraft:vec3`: позиция с плавающей точкой (`/tp`, `/summon`).
 pub fn vec3() -> Parser {
-    Parser::Vec3
+    Parser::Vec3(true)
 }
 
 /// `minecraft:entity_anchor`: `feet` или `eyes`.
@@ -178,9 +178,9 @@ pub fn item_stack() -> Parser {
     Parser::ItemStack
 }
 
-/// `minecraft:resource` по реестру мобов.
+/// Эффект по имени или тегу.
 pub fn mob_effect() -> Parser {
-    Parser::Resource("minecraft:mob_effect")
+    Parser::ResourceOrTag("minecraft:mob_effect")
 }
 
 /// Число с плавающей точкой (`brigadier:float`).
@@ -214,8 +214,23 @@ pub fn block_pos() -> Parser {
 }
 
 /// `minecraft:loot_table`: ключ таблицы лута (`/loot`).
-pub fn loot_table() -> Parser {
-    Parser::LootTable
+pub fn loot_table(context: &'static str) -> Parser {
+    Parser::Loot("minecraft:loot_table", context)
+}
+
+/// `minecraft:slot_source`: источник слотов.
+pub fn slot_source() -> Parser {
+    Parser::Loot("minecraft:slot_source", "minecraft:command_slot_source")
+}
+
+/// `minecraft:loot_predicate`: условие лута (`/execute if predicate`).
+pub fn loot_predicate() -> Parser {
+    Parser::Loot("minecraft:loot_predicate", "minecraft:command_predicate")
+}
+
+/// `minecraft:loot_modifier`: модификатор предмета (`/item … modifier`).
+pub fn loot_modifier() -> Parser {
+    Parser::Loot("minecraft:loot_modifier", "minecraft:command_modifier")
 }
 
 /// `minecraft:template_mirror`.

@@ -283,7 +283,7 @@ impl PlayPlan {
             .copied()
     }
 
-    pub(super) fn profession_id(&self, name: &str) -> i32 {
+    pub(in crate::play) fn profession_id(&self, name: &str) -> i32 {
         self.survival
             .villager_professions
             .get(name)

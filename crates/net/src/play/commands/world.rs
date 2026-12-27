@@ -187,8 +187,9 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if let Some(tag) = &tag {
         ctx.plan.merge_region_nbt(from, to, state, tag);
     }
-    if matches!(mode, FillMode::Strict) && changed == 0 {
-        return Outcome::Feedback(translate("commands.fill.failed", Vec::new()));
+    // `FillCommand.ERROR_FAILED`: ничего не сменилось — это ошибка, а не «0».
+    if changed == 0 && tag.is_none() {
+        return failed("commands.fill.failed", Vec::new());
     }
     Outcome::Feedback(translate(
         "commands.fill.success",
@@ -284,12 +285,12 @@ pub(super) fn fillbiome(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             "commands.fillbiome.success.count",
             vec![
                 Value::from(count),
-                Value::from(from[0]),
-                Value::from(from[1]),
-                Value::from(from[2]),
-                Value::from(to[0]),
-                Value::from(to[1]),
-                Value::from(to[2]),
+                Value::from(from[0].min(to[0])),
+                Value::from(from[1].min(to[1])),
+                Value::from(from[2].min(to[2])),
+                Value::from(from[0].max(to[0])),
+                Value::from(from[1].max(to[1])),
+                Value::from(from[2].max(to[2])),
             ],
         )),
     }
@@ -1112,7 +1113,7 @@ fn worldborder_spec() -> super::dispatch::Spec {
                 vec![Spec::arg_leaf(
                     "pos",
                     GAMEMASTERS,
-                    chunkwake_protocol::text::Parser::Vec2,
+                    chunkwake_protocol::text::Parser::Vec2(true),
                     worldborder,
                 )],
             ),
@@ -1331,7 +1332,7 @@ fn locate_spec() -> super::dispatch::Spec {
                 GAMEMASTERS,
                 vec![arg(
                     "structure",
-                    Parser::ResourceOrTagKey("minecraft:worldgen/structure"),
+                    Parser::ResourceOrTag("minecraft:worldgen/structure"),
                 )],
             ),
         ],

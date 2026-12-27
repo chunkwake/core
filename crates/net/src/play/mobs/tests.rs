@@ -614,6 +614,24 @@ fn iron_golem_player_created_metadata_and_nbt() {
 }
 
 #[test]
+fn dragon_phase_survives_a_restart() {
+    use std::collections::HashMap;
+    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 1);
+    m.dragon_phase = crate::mobs::DRAGON_HOLDING;
+    let mut nbt = mob_to_nbt_with_blocks(&m, &HashMap::new(), &[], &[]);
+    let read = |nbt: &Compound| {
+        mob_from_nbt_with_blocks(nbt, &HashMap::new(), &HashMap::new(), &HashMap::new())
+            .unwrap()
+            .dragon_phase
+    };
+    assert_eq!(read(&nbt), crate::mobs::DRAGON_HOLDING);
+    nbt.insert("DragonPhase".into(), Tag::Int(42));
+    assert_eq!(read(&nbt), crate::mobs::DRAGON_HOLDING);
+    nbt.remove("DragonPhase");
+    assert_eq!(read(&nbt), crate::mobs::DRAGON_HOVERING);
+}
+
+#[test]
 fn ravager_nbt_ticks_roundtrip() {
     let mut m = Mob::new(Species::Ravager, [0.5, 64.0, 0.5], 1);
     m.ravager_attack_tick = 7;
@@ -679,8 +697,8 @@ fn skeleton_stray_conversion_metadata_is_synced() {
 
 #[test]
 fn sniffer_diggable_tag_contains_dirt() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/release/generated/26.3");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vanilla-cache/26.4.1");
     if !root
         .join("data/minecraft/tags/block/sniffer_diggable_block.json")
         .exists()
@@ -1921,6 +1939,19 @@ fn zombie_villager_nbt_roundtrip() {
     assert_eq!(back.conversion_starter, m.conversion_starter);
     assert_eq!(back.villager_offers_nbt, Some(offers));
     assert_eq!(back.villager_gossips_nbt, Some(gossips));
+}
+
+#[test]
+fn zombie_villager_converting_flag_follows_zombie_fields() {
+    let mut m = Mob::new(Species::ZombieVillager, [0.5, 64.0, 0.5], 78);
+    let base = MobMeta::of(&m);
+    assert!(!base.villager_converting);
+    m.conversion_time = 100;
+    // 16–19 — поля `Zombie`, включая превращение в обмороженного с 26.4.
+    assert_eq!(
+        MobMeta::of(&m).fields(Species::ZombieVillager, Some(base)),
+        vec![(20, play::Meta::Bool(true))]
+    );
 }
 
 #[test]

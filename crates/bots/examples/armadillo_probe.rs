@@ -156,9 +156,15 @@ async fn main() {
         reg["minecraft:entity_type"]["entries"]["minecraft:armadillo"]["protocol_id"]
             .as_i64()
             .unwrap() as i32;
-    let c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let cb_meta = cb("set_entity_data");
     let cb_chat = cb("system_chat");
     let cb_event = cb("entity_event");

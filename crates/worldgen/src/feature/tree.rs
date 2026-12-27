@@ -3,6 +3,7 @@
 //! Java — порядок их обхода решает, в каком порядке декораторы тратят
 //! случайные числа.
 
+use super::java_set::JavaSet;
 use super::{DIRECTION_NAMES, Features, Level, Palette, Placed, Provider, add, block_set};
 use crate::carver::{IntP, cos};
 use crate::random::{Bits, Worldgen};
@@ -12,80 +13,11 @@ use std::sync::Arc;
 
 type Pos = [i32; 3];
 
-/// `java.util.HashSet<BlockPos>` с порядком обхода как у Java: корзины по
-/// `hashCode`, внутри корзины — порядок вставки; ёмкость растёт вдвое при
-/// заполнении на три четверти (деревья корзин не моделируются).
-#[derive(Clone)]
-pub(super) struct JavaSet {
-    buckets: Vec<Vec<Pos>>,
-    len: usize,
-}
-
-impl JavaSet {
-    pub(super) fn new() -> Self {
-        Self {
-            buckets: vec![Vec::new(); 16],
-            len: 0,
-        }
-    }
-
-    fn hash(&[x, y, z]: &Pos) -> u32 {
-        let h = y
-            .wrapping_add(z.wrapping_mul(31))
-            .wrapping_mul(31)
-            .wrapping_add(x) as u32;
-        h ^ (h >> 16)
-    }
-
-    fn slot(&self, p: &Pos) -> usize {
-        Self::hash(p) as usize & (self.buckets.len() - 1)
-    }
-
-    pub(super) fn insert(&mut self, p: Pos) -> bool {
-        let s = self.slot(&p);
-        if self.buckets[s].contains(&p) {
-            return false;
-        }
-        self.buckets[s].push(p);
-        self.len += 1;
-        if self.len > self.buckets.len() * 3 / 4 {
-            let cap = self.buckets.len() * 2;
-            let mut next = vec![Vec::new(); cap];
-            for b in std::mem::take(&mut self.buckets) {
-                for p in b {
-                    next[Self::hash(&p) as usize & (cap - 1)].push(p);
-                }
-            }
-            self.buckets = next;
-        }
-        true
-    }
-
-    pub(super) fn contains(&self, p: &Pos) -> bool {
-        self.buckets[self.slot(p)].contains(p)
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// `iterator().next()` с удалением.
-    fn pop_first(&mut self) -> Option<Pos> {
-        let b = self.buckets.iter_mut().find(|b| !b.is_empty())?;
-        self.len -= 1;
-        Some(b.remove(0))
-    }
-
-    pub(super) fn iter(&self) -> impl Iterator<Item = &Pos> {
-        self.buckets.iter().flatten()
-    }
-
-    /// `new ObjectArrayList(set)` с устойчивой сортировкой по y.
-    fn sorted_by_y(&self) -> Vec<Pos> {
-        let mut v: Vec<Pos> = self.iter().copied().collect();
-        v.sort_by_key(|p| p[1]);
-        v
-    }
+/// `new ObjectArrayList(set)` с устойчивой сортировкой по y.
+fn sorted_by_y(set: &JavaSet) -> Vec<Pos> {
+    let mut v: Vec<Pos> = set.iter().copied().collect();
+    v.sort_by_key(|p| p[1]);
+    v
 }
 
 /// Горизонтальные направления в порядке `Plane.HORIZONTAL`: север, восток, юг, запад.
@@ -1700,9 +1632,9 @@ impl Tags {
     }
 
     fn decorate(&self, c: &mut Ctx, d: &Decorator) {
-        let logs = c.trunks.sorted_by_y();
-        let leaves = c.foliage.sorted_by_y();
-        let roots = c.roots.sorted_by_y();
+        let logs = sorted_by_y(&c.trunks);
+        let leaves = sorted_by_y(&c.foliage);
+        let roots = sorted_by_y(&c.roots);
         // Стороны лиан: (сдвиг, свойство).
         const VINES: [(Pos, &str); 4] = [
             ([-1, 0, 0], "east"),
@@ -2087,58 +2019,46 @@ impl Tree {
         let index =
             |p: &Pos| (((p[0] - lo[0]) * span[1] + p[1] - lo[1]) * span[2] + p[2] - lo[2]) as usize;
         let mut shape = vec![false; (span[0] * span[1] * span[2]) as usize];
-        for p in c.decorations.iter().chain(c.roots.iter()) {
-            if inside(p) {
-                shape[index(p)] = true;
-            }
+        for p in c
+            .trunks
+            .iter()
+            .chain(c.decorations.iter())
+            .chain(c.roots.iter())
+        {
+            shape[index(p)] = true;
         }
-        let mut check: Vec<JavaSet> = (0..7).map(|_| JavaSet::new()).collect();
-        for p in c.trunks.iter() {
-            check[0].insert(*p);
-        }
-        let mut smallest = 0usize;
-        loop {
-            while smallest < 7 {
-                let Some(p) = check[smallest].pop_first() else {
-                    break;
-                };
-                if !inside(&p) {
-                    continue;
-                }
-                if smallest != 0 {
-                    let s = c.get(p);
-                    let d = smallest.to_string();
-                    if let Some(n) = c.pal.with_prop(s, "distance", &d) {
-                        c.put(p, n);
-                    }
-                }
-                shape[index(&p)] = true;
+        // Волна от своего ствола: чужие брёвна и листва ближе к своему
+        // дереву её не продолжают.
+        let mut wave: Vec<Pos> = c.trunks.iter().copied().collect();
+        for distance in 1..7 {
+            let value = distance.to_string();
+            let mut next = Vec::new();
+            for p in wave {
                 for d in super::DIRS {
                     let n = add(p, d);
                     if !inside(&n) || shape[index(&n)] {
                         continue;
                     }
                     let s = c.get(n);
-                    let dist = if Palette::flag(&self.tags.no_decay, s) {
-                        Some(0)
-                    } else {
-                        c.pal
+                    if Palette::flag(&self.tags.no_decay, s)
+                        || c.pal
                             .prop(s, "distance")
-                            .and_then(|v| v.parse::<usize>().ok())
-                    };
-                    if let Some(dist) = dist {
-                        let nd = dist.min(smallest + 1);
-                        if nd < 7 {
-                            check[nd].insert(n);
-                            smallest = smallest.min(nd);
-                        }
+                            .and_then(|v| v.parse().ok())
+                            .is_none_or(|old: usize| old < distance)
+                    {
+                        continue;
                     }
+                    if let Some(leaves) = c.pal.with_prop(s, "distance", &value) {
+                        c.put(n, leaves);
+                    }
+                    shape[index(&n)] = true;
+                    next.push(n);
                 }
             }
-            if smallest >= 7 {
-                break;
-            }
-            smallest += 1;
+            wave = next;
+        }
+        for p in c.foliage.iter() {
+            shape[index(p)] = true;
         }
         let full = |p: Pos| shape[((p[0] * span[1] + p[1]) * span[2] + p[2]) as usize];
         super::shape::update_at_edge(c.pal, c.level, lo, span, &full);

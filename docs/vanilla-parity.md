@@ -1,4 +1,4 @@
-# Автоматическая сверка с Vanilla 26.3
+# Автоматическая сверка с Vanilla 26.4.1
 
 В Linux-задании Rust для push в `ver/**`, ручного CI и PR с проверкой Rust
 откройте **Vanilla parity report** в Summary и артефакт `vanilla-parity-*`.
@@ -16,18 +16,18 @@ CI уже скачивает `server.jar` через [манифест Mojang](.
 функции Chunkwake, а [скрипт](../scripts/vanilla_parity.py) сопоставляет ответы
 с выгрузками. Он не запускает второй сервер.
 
-Локально из корня с готовым деревом 26.3 (путь можно заменить на
-`target/release/generated/26.3` или `generated/26.3`):
+Локально из корня с готовым деревом 26.4.1 (путь можно заменить на
+`target/release/generated/26.4.1` или `generated/26.4.1`):
 
 ```sh
 cargo build --locked -j 1 -p chunkwake-net --example parity_observe
-python3 scripts/vanilla_parity.py --data target/vanilla-cache/26.3 --probe target/debug/examples/parity_observe --history target/parity-history/last.json --live-reference benchmarks/vanilla-live-26.3.json
+python3 scripts/vanilla_parity.py --data target/vanilla-cache/26.4.1 --probe target/debug/examples/parity_observe --history target/parity-history/last.json --live-reference benchmarks/vanilla-live-26.4.1.json
 python3 -m unittest discover -s scripts -p 'test_vanilla_parity.py'
 ```
 
 На Windows используйте `py -3` и добавьте `.exe` к пути наблюдателя.
 Для нового кэша в Linux перед сборкой выполните
-`bash .github/scripts/fetch-vanilla-jar.sh 26.3` в корне проекта.
+`bash .github/scripts/fetch-vanilla-jar.sh 26.4.1` в корне проекта.
 
 ## Стенд: два сервера тик в тик
 
@@ -162,26 +162,31 @@ cargo build -p chunkwake-worldgen --example vanilla_windows
 py -3.10 scripts/vanilla_worldgen.py --accept-vanilla-eula --work target/worldgen --seed 1 --seed 2026
 ```
 
-На 26.12.2026, около 196 млн блоков (почти 2 000 чанков) на каждый сид:
+На 26.12.2026, версия 26.4.1, около 196 млн блоков (почти 2 000 чанков) на
+каждый сид. «Сначала» — генератор 26.3 на данных 26.4.1:
 
 | Сид | Отличий блоков сначала | Сейчас | Клеток биомов | Блок-сущностей | Сущностей | `/locate` |
 |---|---|---|---|---|---|---|
-| 1 | 95 156 | 11 534 | 0 | 728 | 96 | 21 из 112 |
-| 2026 | 150 014 | 44 007 | 32 | 823 | 30 | 30 из 117 |
+| 1 | 263 030 | 2 413 | 0 | 725 | 99 | 22 из 113 |
+| 2026 | 307 518 | 3 742 | 0 | 860 | 33 | 31 из 118 |
 
-Скорость генерации от правок не изменилась: 54,5 чанка/с до и 54,7 после (среднее
-по четырём прогонам, `chunk_rate`, один поток, радиус 6, сид 12345).
+На 26.3 те же стенды останавливались на 11 534 и 44 007 отличиях.
 
-Сверка на версии 26.3 остановлена на полпути ради перехода на 26.4.1. Известные
-отличия:
+Скорость переезд не съел. `chunk_rate` в один поток, вместе со светом и
+кодированием: сид 12345, радиус 6 — 73–79 чанков/с, сид 2026, радиус 14 —
+129–132. Сборка от 09.11.2026 на данных 26.3 на той же машине давала 64–69 и 76.
+Код и данные там другие, поэтому это ориентир, а не чистое сравнение версий.
 
-- древний город: скалк и его жилы растут иначе; в чанк не пишутся
-  блок-сущности `sculk_sensor`, `sculk_catalyst`, `sculk_shrieker`;
-- пышные пещеры: глина, мох и пещерные лианы (на сиде 2026 под пирамидой);
-- бледный сад: ковёр бледного мха ставится без боковых граней, дальше
-  расходятся деревья;
-- океанские руины, особняк, крепость и замёрзший океан — отдельные блоки;
-- бастион: базальт вместо незерака и 32 клетки биомов;
+Известные отличия:
+
+- форпост разбойников (1 317 клеток на сиде 2026) и особняк (892): деревья
+  рядом, шерсть и стеклянные панели;
+- океанские руины: высота берётся с живого рельефа, а он зависит от того, какой
+  соседний чанк готов раньше; за ними расходятся гравий, пузыри и ламинария;
+- крепость: порядок кирпичей — целых, треснувших, замшелых — в части комнат;
+- замёрзший океан: плотный лёд айсбергов;
+- в чанк не пишутся блок-сущности `sculk_sensor`, `sculk_catalyst`,
+  `sculk_shrieker`, `potent_sulfur`;
 - жители и предметы внутри построек, кристаллы и шалкеры Края;
 - `/locate biome` находит биом того же вида в другой точке.
 
@@ -195,7 +200,7 @@ py -3.10 scripts/vanilla_worldgen.py --accept-vanilla-eula --work target/worldge
 Для [отдельного прогона](../scripts/parity_suite.py) достаточно готовых данных и наблюдателя:
 
 ```sh
-python3 scripts/parity_suite.py --data target/vanilla-cache/26.3 --observer target/debug/examples/parity_observe --case motion/down --output target/parity-lab/down
+python3 scripts/parity_suite.py --data target/vanilla-cache/26.4.1 --observer target/debug/examples/parity_observe --case motion/down --output target/parity-lab/down
 ```
 
 `--case` принимает группу (`motion`), сценарий (`motion/down`) или точный ключ
@@ -260,10 +265,10 @@ python3 scripts/parity_suite.py --data target/vanilla-cache/26.3 --observer targ
 с принудительно заданным начальным состоянием. Для эндермита — `Lifetime,removed`:
 при старте с 2398 обычный удаляется на 2400, постоянный остаётся на 2398.
 
-Те же сценарии записаны в настоящем Vanilla 26.3 через `scripts/vanilla_live.py`:
+Те же сценарии записаны в настоящем Vanilla 26.4.1 через `scripts/vanilla_live.py`:
 dedicated server, loopback, отдельный мир, замороженное время и три команды
-`tick step 1`. Сохранены [лог с удалёнными локальными путями](../benchmarks/vanilla-live-26.3.txt) и
-[27 NBT-наблюдений](../benchmarks/vanilla-live-26.3.json). Скрипт сверяет
+`tick step 1`. Сохранены [лог с удалёнными локальными путями](../benchmarks/vanilla-live-26.4.1.txt) и
+[27 NBT-наблюдений](../benchmarks/vanilla-live-26.4.1.json). Скрипт сверяет
 начальные NBT-поля со стимулами и преобразует сохранённые результаты
 `mob/<case>/<tick>` в пары `live/<case>/<tick> = [vanilla server, Chunkwake]`.
 Сравниваются только `Age,InLove` у коровы, `Lifetime` у эндермита и исчезновение
@@ -330,7 +335,7 @@ JSON и Markdown побайтно и проверяет SHA запуска, ве
 `target/parity/report.json` содержит `status` и `observations` по стабильному ключу
 в формате `[эталон, Chunkwake]`. `summary.md` показывает до 60 отличий, новые
 и вернувшиеся идут раньше известных. Сравнение идёт с проверенным
-[реестром](../scripts/parity-26.3.json), а не с количеством ошибок прошлого запуска.
+[реестром](../scripts/parity-26.4.1.json), а не с количеством ошибок прошлого запуска.
 
 - `match` — совпало; `known` — точно та же пара значений, что в `known`.
 - `regression` — ключ совпадал в последнем полном снимке, а теперь отличается.

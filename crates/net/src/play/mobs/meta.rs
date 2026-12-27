@@ -2,8 +2,12 @@
 
 use super::*;
 
-/// `Mob.DATA_MOB_FLAGS_ID`: без ИИ, левша, в атаке.
+/// `Mob.DATA_MOB_FLAGS_ID`: без ИИ, левша, в атаке. Кристалл Края — не `Mob`,
+/// поля 15 у него нет: клиент отключился бы.
 pub(super) fn mob_flags(m: &Mob, aggressive: bool) -> u8 {
+    if m.species == Species::EndCrystal {
+        return 0;
+    }
     u8::from(m.no_ai) | (u8::from(m.left_handed) * 2) | (u8::from(aggressive) * 4)
 }
 
@@ -49,13 +53,14 @@ impl PlayPlan {
                 name.as_ref(),
             ),
         ];
-        let meta = MobMeta::of(m).fields(
+        let mut meta = MobMeta::of(m).fields(
             m.species,
             Some(MobMeta {
                 swell_dir: -1,
                 ..MobMeta::default()
             }),
         );
+        meta.extend(self.villager_data_fields(m));
         if !meta.is_empty() {
             out.push(play::entity_meta(self.ids.set_entity_data, id, &meta));
         }
@@ -280,12 +285,34 @@ impl PlayPlan {
         }
     }
 
+    /// `ZombieVillager.DATA_VILLAGER_DATA` (21) и `DATA_VILLAGER_DATA_FINALIZED`
+    /// (22): по ним клиент рисует одежду профессии.
+    pub(super) fn villager_data_fields(&self, m: &Mob) -> Vec<(u8, play::Meta)> {
+        if m.species != Species::ZombieVillager {
+            return Vec::new();
+        }
+        vec![
+            (
+                21,
+                play::Meta::VillagerData {
+                    kind: self.villager_type_id(&m.villager_kind),
+                    profession: self.profession_id(&m.villager_profession),
+                    level: m.villager_level,
+                },
+            ),
+            (22, play::Meta::Bool(true)),
+        ]
+    }
+
     /// Синхронизируемые поля вида (`MobMeta`) после приручения/посадки.
     pub(in crate::play) fn refresh_mob_meta(&self, id: i32) {
         let fields = {
             let mobs = self.sim().mobs.lock().unwrap();
-            mobs.get(&id)
-                .map(|e| MobMeta::of(&e.mob).fields(e.mob.species, None))
+            mobs.get(&id).map(|e| {
+                let mut fields = MobMeta::of(&e.mob).fields(e.mob.species, None);
+                fields.extend(self.villager_data_fields(&e.mob));
+                fields
+            })
         };
         if let Some(fields) = fields
             && !fields.is_empty()

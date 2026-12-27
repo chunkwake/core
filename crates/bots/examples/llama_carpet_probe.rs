@@ -39,9 +39,15 @@ async fn main() {
         .as_i64()
         .unwrap() as i32;
 
-    let mut c = Client::connect(&a[1], "rider", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "rider",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let spawn = wait(&mut c, 30, |e| match e {
         Event::Position(p) => Some(*p),
         _ => None,

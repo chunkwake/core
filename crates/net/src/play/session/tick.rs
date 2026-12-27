@@ -658,6 +658,26 @@ impl PlayPlan {
         if using.is_some() || was_using {
             self.note_using(uuid, using, sess.watch.use_ticks);
         }
+        // `LivingEntity.startUsingItem`/`stopUsingItem`; копья без вибраций
+        // (`use_effects.interact_vibrations`).
+        if sess.spear_use.is_some() {
+            sess.watch.silent_use = true;
+        }
+        if using.is_some() != was_using {
+            if !sess.watch.silent_use
+                && let Some((feet, _, _)) = self.player_at(uuid)
+            {
+                let event = if was_using {
+                    "minecraft:item_interact_finish"
+                } else {
+                    "minecraft:item_interact_start"
+                };
+                self.emit_vibration_from(feet, event, uuid);
+            }
+            if was_using {
+                sess.watch.silent_use = false;
+            }
+        }
         if state.vitals.dead || !self.holds_rod(&state.inv) {
             self.stop_fishing(uuid);
         }

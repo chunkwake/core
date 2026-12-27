@@ -599,6 +599,23 @@ impl Cond {
 }
 
 impl Rule {
+    /// Правила без последнего безусловного блока: им чанк залит заранее. Без
+    /// такого блока клетка, для которой правил не нашлось, остаётся воздухом.
+    pub fn over(self, base: u32, air: u32) -> Rule {
+        let mut list = match self {
+            Rule::Sequence(list) => list,
+            rule => vec![rule],
+        };
+        match list.last() {
+            Some(Rule::Block(state)) if *state == base => {
+                list.pop();
+            }
+            Some(Rule::Block(_)) => {}
+            _ => list.push(Rule::Block(air)),
+        }
+        Rule::Sequence(list)
+    }
+
     /// Высоты, на которых урезанное правило меняет вид.
     fn steps(&self, scope: &Scope, out: &mut Vec<i32>) {
         match self {
@@ -798,6 +815,20 @@ impl NoiseCache {
     }
 }
 
+/// `DimensionType.WAY_BELOW_MIN_Y`.
+pub(crate) const WAY_BELOW: i32 = -32512;
+
+/// Что [`Stage::build`] узнал о столбцах и что нужно следующим шагам.
+#[derive(Default)]
+pub struct Columns {
+    /// Верх столбца по шуму плюс один, `z * 16 + x`.
+    pub heights: Vec<usize>,
+    /// Каменные столбы бедлендов: `[x, z]`, нижняя и верхняя клетки.
+    pub pillars: Vec<([usize; 2], (usize, usize))>,
+    /// Столбцы замёрзшего океана: `[x, z]`, верх плюс один, биом.
+    frozen: Vec<([usize; 2], usize, u32)>,
+}
+
 /// `MaterialRuleContext`: состояние одного столбца между вызовами правил.
 #[derive(Default, Clone, Copy)]
 struct Context {
@@ -817,13 +848,14 @@ struct Context {
 }
 
 impl<'a> Stage<'a> {
-    /// Пройти стадию по всем 16?16 столбцам чанка.
-    pub fn build<C: Chunk>(&self, chunk: &mut C, cx: i32, cz: i32) {
+    /// Правила материалов по всем 16×16 столбцам чанка. Пещеры вырезаются
+    /// после них, а айсберги ставит уже [`Self::icebergs`].
+    pub fn build<C: Chunk>(&self, chunk: &mut C, cx: i32, cz: i32) -> Columns {
         // `getDensitiesInChunk`: объём плотности на весь чанк считается один раз,
         // иначе каждая клетка заново проходит дерево интерполяции.
         let veins = self.vein_volumes(cx, cz);
-        // Карта высот `WORLD_SURFACE_WG` считается до стадии и по ней же ищется
-        // уклон. Один проход снизу вверх на всё 16×16: `chunk.surface()` на
+        // `NoiseChunk.columnMaxYs`: верх столбца по шуму. По нему ищется уклон —
+        // столбы бедлендов и айсберги его не меняют. Один проход снизу вверх на всё 16×16: `chunk.surface()` на
         // каждый столбец сканировал 384 блока заново, то есть ~98 тыс.
         // проверок на чанк.
         let heights: Vec<usize> = {
@@ -850,7 +882,8 @@ impl<'a> Stage<'a> {
         // индексу шума (`f32::NAN` — ещё не считан): раньше это был `Vec` с
         // линейным поиском на **каждый блок** столбца.
         let mut noise_cache = NoiseCache::new(self.noises.len());
-        let mut heights = heights;
+        let mut pillars = Vec::new();
+        let mut frozen = Vec::new();
         let biomes = chunk.biomes();
         // Биом поверхности столбца нужен только там, где есть что достраивать.
         let extras = self.extras.filter(|e| {
@@ -862,42 +895,61 @@ impl<'a> Stage<'a> {
         let rules = self
             .rule
             .bands(biomes.as_deref(), &veins, self.min_y, self.height);
-        // Порядок ванили: `x` снаружи. Столбы меняют карту высот, а по ней
-        // считается уклон следующих столбцов.
         for x in 0..16usize {
             for z in 0..16usize {
                 let (bx, bz) = (cx * 16 + x as i32, cz * 16 + z as i32);
-                let top = heights[z * 16 + x];
-                let surface = extras.map(|e| (e, chunk.biome(x, top, z)));
-                if let Some((e, biome)) = surface
-                    && Some(biome) == e.eroded_badlands
-                    && let Some(top) = self.eroded_badlands(e, chunk, [x, z], [bx, bz], top)
-                {
-                    heights[z * 16 + x] = top;
+                let mut top = heights[z * 16 + x];
+                if let Some(e) = extras {
+                    let biome = chunk.biome(x, top, z);
+                    if Some(biome) == e.eroded_badlands
+                        && let Some(pillar) = self.eroded_badlands(e, chunk, [x, z], [bx, bz], top)
+                    {
+                        top = pillar.1 + 1;
+                        pillars.push(([x, z], pillar));
+                    }
+                    if Some(biome) == e.frozen_ocean || Some(biome) == e.deep_frozen_ocean {
+                        frozen.push(([x, z], top, biome));
+                    }
                 }
                 self.column(
                     &rules,
                     chunk,
                     x,
                     z,
-                    cx * 16 + x as i32,
-                    cz * 16 + z as i32,
+                    [bx, bz],
+                    top,
                     &veins,
                     &heights,
                     &mut noise_cache,
                 );
-                if let Some((e, biome)) = surface
-                    && (Some(biome) == e.frozen_ocean || Some(biome) == e.deep_frozen_ocean)
-                    && let Some(top) = self.frozen_ocean(e, chunk, [x, z], [bx, bz], top, biome)
-                {
-                    heights[z * 16 + x] = top;
-                }
             }
+        }
+        Columns {
+            heights,
+            pillars,
+            frozen,
         }
     }
 
-    /// `erodedBadlandsExtension`: каменный столб над поверхностью; правила
-    /// потом красят его полосами глины. Отдаёт новую высоту столбца.
+    /// Айсберги столбцов, которые отметил [`Self::build`]: после вырезания
+    /// пещер, по готовым блокам. Вырезанные клетки лёд не занимает.
+    pub fn icebergs<C: Chunk>(
+        &self,
+        chunk: &mut C,
+        [cx, cz]: [i32; 2],
+        columns: &Columns,
+        mask: Option<&crate::carver::Mask>,
+    ) {
+        let Some(e) = self.extras else { return };
+        for &([x, z], top, biome) in &columns.frozen {
+            let at = [cx * 16 + x as i32, cz * 16 + z as i32];
+            self.frozen_ocean(e, chunk, [x, z], at, top, biome, mask);
+        }
+    }
+
+    /// `SurfaceExtensions.extendErodedBadlands`: каменный столб над
+    /// поверхностью; правила потом красят его полосами глины. Отдаёт нижнюю и
+    /// верхнюю клетки столба.
     fn eroded_badlands<C: Chunk>(
         &self,
         e: &Extras,
@@ -905,13 +957,13 @@ impl<'a> Stage<'a> {
         [x, z]: [usize; 2],
         [bx, bz]: [i32; 2],
         height: usize,
-    ) -> Option<usize> {
+    ) -> Option<(usize, usize)> {
         let [pillar, roof] = Extras::pillar(&e.badlands, [0.2, 0.75], bx, bz);
         if pillar <= 0.0 {
             return None;
         }
         let top = 64.0 + (pillar * pillar * 2.5).min((roof * 50.0).ceil() + 24.0);
-        let top = top.floor() as i32 - self.min_y;
+        let top = (top.floor() as i32 - self.min_y).min(self.height - 1);
         if height as i32 > top {
             return None;
         }
@@ -924,17 +976,20 @@ impl<'a> Stage<'a> {
                 return None;
             }
         }
+        let mut bottom = top as usize;
         for y in (0..=top as usize).rev() {
             if chunk.kind(chunk.get(x, y, z)) != Kind::Air {
                 break;
             }
             chunk.set(x, y, z, e.stone);
+            bottom = y;
         }
-        Some(top as usize + 1)
+        Some((bottom, top as usize))
     }
 
-    /// `frozenOceanExtension`: айсберг из плотного льда со снежной шапкой.
-    /// Отдаёт новую высоту столбца.
+    /// `SurfaceExtensions.extendFrozenOcean`: айсберг из плотного льда со
+    /// снежной шапкой.
+    #[allow(clippy::too_many_arguments)]
     fn frozen_ocean<C: Chunk>(
         &self,
         e: &Extras,
@@ -943,10 +998,11 @@ impl<'a> Stage<'a> {
         [bx, bz]: [i32; 2],
         height: usize,
         biome: u32,
-    ) -> Option<usize> {
+        mask: Option<&crate::carver::Mask>,
+    ) {
         let [pillar, roof] = Extras::pillar(&e.iceberg, [1.28, 1.17], bx, bz);
         if pillar <= 1.8 {
-            return None;
+            return;
         }
         let mut top = (pillar * pillar * 1.2).min((roof * 40.0).ceil() + 14.0);
         // `shouldMeltFrozenOceanIcebergSlightly`.
@@ -955,7 +1011,7 @@ impl<'a> Stage<'a> {
         }
         let sea = e.sea_level as f64;
         if top <= 2.0 {
-            return None;
+            return;
         }
         let (top, bottom) = ((sea + top) as i32, (sea - top - 7.0) as i32);
         let mut rng = self.random.at(bx, 0, bz);
@@ -963,7 +1019,7 @@ impl<'a> Stage<'a> {
         let snow_from = e.sea_level + 18 + rng.next_int_bound(10);
         let from = (self.min_y + height as i32).max(top + 1);
         let to = self.preliminary_at(x, z) + self.surface_depth(bx, bz) - 8;
-        let (mut snow, mut highest) = (0, None);
+        let mut snow = 0;
         for by in (to.max(self.min_y)..=from.min(self.min_y + self.height - 1)).rev() {
             let y = (by - self.min_y) as usize;
             let state = chunk.get(x, y, z);
@@ -975,15 +1031,16 @@ impl<'a> Stage<'a> {
             if !ice {
                 continue;
             }
-            highest = highest.or(Some(y + 1));
-            if snow <= max_snow && by > snow_from {
-                chunk.set(x, y, z, e.snow_block);
+            let state = if snow <= max_snow && by > snow_from {
                 snow += 1;
+                e.snow_block
             } else {
-                chunk.set(x, y, z, e.packed_ice);
+                e.packed_ice
+            };
+            if !mask.is_some_and(|m| m.get(x, by, z)) {
+                chunk.set(x, y, z, state);
             }
         }
-        highest.map(|h: usize| h.max(height))
     }
 
     /// Плотности жил по всем клеткам чанка.
@@ -1054,7 +1111,8 @@ impl<'a> Stage<'a> {
         cx: i32,
         cz: i32,
         heights: &[usize],
-        under_fluid: bool,
+        stone_below: i32,
+        water_height: i32,
     ) -> Option<u32> {
         let (bx, bz) = (cx * 16 + x as i32, cz * 16 + z as i32);
         let by = self.min_y + y as i32;
@@ -1063,9 +1121,9 @@ impl<'a> Stage<'a> {
             secondary: self.secondary(bx, bz),
             gradient_x: self.gradient(heights, x, z, true),
             gradient_z: self.gradient(heights, x, z, false),
-            water_height: if under_fluid { by + 1 } else { i32::MIN },
+            water_height,
             stone_above: 1,
-            stone_below: 1,
+            stone_below,
             ..Context::default()
         };
         c.min_surface_level = self.preliminary_at(x, z) + c.surface_depth - 8;
@@ -1094,8 +1152,8 @@ impl<'a> Stage<'a> {
         chunk: &mut C,
         x: usize,
         z: usize,
-        bx: i32,
-        bz: i32,
+        [bx, bz]: [i32; 2],
+        top: usize,
         veins: &[Option<VeinVolume>],
         heights: &[usize],
         noise_cache: &mut NoiseCache,
@@ -1110,7 +1168,7 @@ impl<'a> Stage<'a> {
         c.min_surface_level = self.preliminary_at(x, z) + c.surface_depth - 8;
         c.water_height = i32::MIN;
 
-        let mut y = heights[z * 16 + x] as i32;
+        let mut y = top as i32;
         let setup = prof.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         let mut evals = 0u32;
         let mut stone_above = 0;
@@ -1143,7 +1201,9 @@ impl<'a> Stage<'a> {
                 while below >= 0 && chunk.kind(chunk.get(x, below as usize, z)) == Kind::Solid {
                     below -= 1;
                 }
-                ceiling = below + 1;
+                // Камень до самого низа: `getCeilingBelowIndex` отдаёт
+                // `WAY_BELOW_MIN_Y`.
+                ceiling = if below < 0 { WAY_BELOW } else { below + 1 };
             }
             stone_above += 1;
             c.stone_above = stone_above;

@@ -1210,6 +1210,7 @@ fn round_trip_with_components() {
         block_entity_data: None,
         entity_data: None,
         hide_tooltip: true,
+        keep_long_lines: true,
         hidden_components: Vec::new(),
         glint_override: Some(false),
         potion: Some(0),

@@ -122,7 +122,7 @@ fn terrain_from_pipeline(
         let mut column = match chunk.biomes {
             Some(biomes) => ChunkColumn::from_blocks_with_biomes(
                 &chunk.states,
-                &biomes,
+                world.generator().block_biomes(cx, cz, &biomes),
                 block_bits,
                 biome_bits,
                 sky,
@@ -390,8 +390,10 @@ fn decode_plugin_chunk_parts(bytes: &[u8], height: usize) -> Option<DecodedPlugi
     })
 }
 
+/// `spread` раскладывает биомы провайдера, заданные клетками 4×4×4, по блокам.
 fn column_from_plugin(
     decoded: &DecodedPluginChunk,
+    spread: impl Fn(&[u32]) -> Vec<chunkwake_world::Biomes>,
     block_bits: u32,
     biome_bits: u32,
     fallback_biome: u32,
@@ -400,7 +402,7 @@ fn column_from_plugin(
     match &decoded.biomes {
         Some(biomes) => ChunkColumn::from_blocks_with_biomes(
             &decoded.states,
-            biomes,
+            spread(biomes),
             block_bits,
             biome_bits,
             sky,
@@ -423,6 +425,7 @@ fn decode_plugin_chunk(
     let decoded = decode_plugin_chunk_parts(bytes, height)?;
     Some(column_from_plugin(
         &decoded,
+        |quarts| chunkwake_world::spread_alone(0, [0, 0], 0, quarts),
         block_bits,
         biome_bits,
         fallback_biome,
@@ -480,6 +483,7 @@ fn attach_plugin_block_entities(
 #[allow(clippy::too_many_arguments)]
 fn plugin_generator_chunk(
     key: &str,
+    zoom_seed: i64,
     cx: i32,
     cz: i32,
     block_bits: u32,
@@ -538,7 +542,14 @@ fn plugin_generator_chunk(
         let n = overlay_chunk.states.len().min(decoded.states.len());
         decoded.states[..n].copy_from_slice(&overlay_chunk.states[..n]);
     }
-    let mut column = column_from_plugin(&decoded, block_bits, biome_bits, fallback_biome, sky);
+    let mut column = column_from_plugin(
+        &decoded,
+        |quarts| chunkwake_world::spread_alone(zoom_seed, [cx, cz], min_y >> 2, quarts),
+        block_bits,
+        biome_bits,
+        fallback_biome,
+        sky,
+    );
     if let Some(mut overlay_chunk) = overlay_chunk {
         for (pos, id, nbt) in overlay_chunk.block_entities.drain(..) {
             column
@@ -560,6 +571,7 @@ fn plugin_generator_chunk(
 #[allow(clippy::too_many_arguments)]
 fn wrap_plugin_terrain(
     key: &str,
+    seed: i64,
     generator: chunkwake_net::play::DynamicGen,
     block_bits: u32,
     biome_bits: u32,
@@ -574,6 +586,7 @@ fn wrap_plugin_terrain(
         return generator;
     }
     let key = key.to_owned();
+    let zoom_seed = chunkwake_worldgen::biome::zoom_seed(seed);
     let height = height as usize;
     let state_names = Arc::clone(state_names);
     let base = generator.terrain.clone();
@@ -581,6 +594,7 @@ fn wrap_plugin_terrain(
         if chunkwake_net::play::plugin_generator_active(&key)
             && let Some(column) = plugin_generator_chunk(
                 &key,
+                zoom_seed,
                 cx,
                 cz,
                 block_bits,
@@ -651,6 +665,7 @@ fn dynamic_world_factory(
         let wrap = |generator, overlay| {
             wrap_plugin_terrain(
                 &spec.key,
+                spec.seed,
                 generator,
                 block_bits,
                 biome_bits,
@@ -1201,10 +1216,8 @@ pub fn build_play_plan(
                 .network_id("dimension_type", &dimension)
                 .map_err(s)?,
             dimension,
-            hashed_seed: level::hashed_seed(level.seed),
             game_mode: props.game_mode,
             previous_game_mode: None,
-            is_debug: false,
             is_flat,
             last_death: None,
             portal_cooldown: 0,
@@ -1499,9 +1512,8 @@ pub fn build_play_plan(
         spawn,
         player_type,
         block_names: block_names.clone(),
-        parsers: chunkwake_protocol::text::CommandParsers::load(|name| {
-            chunkwake_data::registries::builtin_id_of(&builtin, "command_argument_type", name)
-                .map_err(s)
+        parsers: chunkwake_protocol::text::CommandParsers::load(|registry, name| {
+            chunkwake_data::registries::builtin_id_of(&builtin, registry, name).map_err(s)
         })?,
         survival: survival_data(
             data_dir,
@@ -1554,7 +1566,8 @@ pub fn build_play_plan(
         items,
         chunkwake_data::registries::builtin_entries_of(&builtin, "mob_effect").map_err(s)?,
         props.region_compression,
-    );
+    )
+    .with_seed(level.seed);
     Ok((plan, storage))
 }
 
@@ -2061,6 +2074,13 @@ fn survival_data(
             .map_err(s)?,
         sounds: chunkwake_data::registries::builtin_entries_of(builtin, "sound_event")
             .map_err(s)?,
+        game_rules: {
+            let ids =
+                chunkwake_data::registries::builtin_entries_of(builtin, "game_rule").map_err(s)?;
+            let mut rules: Vec<_> = ids.into_iter().collect();
+            rules.sort_unstable_by_key(|(_, id)| *id);
+            rules.into_iter().map(|(name, _)| name).collect()
+        },
         attribute_speed: chunkwake_data::registries::builtin_id_of(
             builtin,
             "attribute",
@@ -3050,7 +3070,7 @@ fn build_dimension_with_state(
         let mut column = match chunk.biomes {
             Some(biomes) => ChunkColumn::from_blocks_with_biomes(
                 &chunk.states,
-                &biomes,
+                world.generator().block_biomes(cx, cz, &biomes),
                 block_bits,
                 biome_bits,
                 false,

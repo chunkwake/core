@@ -17,7 +17,7 @@ $server = if ($Server -ne '') { $Server } else {
     Join-Path $root 'target\release\chunkwake.exe'
 }
 $bot = Join-Path $root 'target\release\examples\opcmd_probe.exe'
-$packets = Join-Path $root 'target\release\generated\26.3\reports\packets.json'
+$packets = Join-Path $root 'target\release\generated\26.4.1\reports\packets.json'
 $probe = Join-Path $root 'java\perf-probe\build\libs\chunkwake-perf-probe.jar'
 $testPlugin = Join-Path $root 'java\test-plugin\build\libs\chunkwake-test-plugin.jar'
 $ab = Join-Path $root 'target\ab-p99-plugin'

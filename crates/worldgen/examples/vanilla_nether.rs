@@ -295,19 +295,18 @@ fn compare(regions: &Path, data: &Path, seed: i64, radius: i32) -> Result<(), St
         }
         got.insert((cx, cz), ours.states.clone());
         checked += 1;
-        // Биомы по клеткам 4×4×4.
+        // Биомы по блокам.
         if let Some(cells) = &ours.biomes {
-            for (i, &b) in cells.iter().enumerate() {
-                let (qy, qz, qx) = (i / 16, (i / 4) % 4, i % 4);
-                let Some(sec) = want.sections.get(qy / 4) else {
-                    continue;
-                };
-                let v = sec.biome_at(qx, qy % 4, qz);
-                if v != b {
-                    let n = |id| BiomeNames(&biomes).name(id);
-                    *biome_pairs.entry((n(b), n(v))).or_insert(0) += 1;
-                    if std::env::var_os("CHUNKWAKE_BIOME_WHERE").is_some() {
-                        println!("    биом {cx},{cz} q{qx},{qy},{qz}: {} | {}", n(b), n(v));
+            let spread = world.generator().block_biomes(cx, cz, cells);
+            for (sy, (ours, want)) in spread.iter().zip(&want.sections).enumerate() {
+                for i in 0..4096 {
+                    let (b, v) = (ours.get(i), want.biome.get(i));
+                    if v != b {
+                        let n = |id| BiomeNames(&biomes).name(id);
+                        *biome_pairs.entry((n(b), n(v))).or_insert(0) += 1;
+                        if std::env::var_os("CHUNKWAKE_BIOME_WHERE").is_some() {
+                            println!("    биом {cx},{cz} секция {sy} {i}: {} | {}", n(b), n(v));
+                        }
                     }
                 }
             }

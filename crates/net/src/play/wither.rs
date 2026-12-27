@@ -15,6 +15,19 @@ const WITHER_HEALTH: f32 = 300.0;
 const DRAGON_HEALTH: f32 = 200.0;
 /// Дальность, на которой виден босс-бар.
 const BAR_RANGE: f64 = 48.0;
+/// Голова, шея и туловище дракона (`EnderDragonPart`): ими он ломает блоки.
+fn dragon_boxes(pos: [f64; 3], yaw: f32) -> [([f64; 3], [f64; 3]); 3] {
+    let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+    [(6.5, 1.0, 1.0), (5.5, 3.0, 3.0), (0.5, 5.0, 3.0)].map(|(ahead, width, height)| {
+        let (x, z) = (pos[0] - sin * ahead, pos[2] + cos * ahead);
+        let half = width / 2.0;
+        (
+            [x - half, pos[1], z - half],
+            [x + half, pos[1] + height, z + half],
+        )
+    })
+}
+
 pub(crate) struct WitherBar {
     bar: Uuid,
     players: HashSet<Uuid>,
@@ -27,6 +40,176 @@ impl PlayPlan {
     pub(super) fn tick_bosses(&self) {
         self.tick_wither_bars();
         self.tick_dragon_bars();
+        self.tick_boss_walls();
+    }
+
+    /// `WitherBoss.customServerAiStep` и `EnderDragon.checkWalls`: визер через
+    /// секунду после удара ломает всё вокруг себя с дропом, дракон на лету
+    /// стирает блоки, которых касаются голова, шея и туловище.
+    fn tick_boss_walls(&self) {
+        use crate::mobs::Species;
+        let griefing = self.vars.flag("mob_griefing");
+        let mut withers = Vec::new();
+        let mut bursts = Vec::new();
+        let mut dragons = Vec::new();
+        for (&id, e) in self.sim().mobs.lock().unwrap().iter_mut() {
+            let m = &mut e.mob;
+            if !matches!(m.species, Species::Wither | Species::EnderDragon) || !m.alive() || m.no_ai
+            {
+                continue;
+            }
+            if m.species == Species::EnderDragon {
+                dragons.push((id, m.pos, dragon_boxes(m.pos, m.yaw)));
+            } else if std::mem::take(&mut m.wither_burst) {
+                bursts.push((id, m.pos, m.eye()));
+            } else if m.wither_invul == 0 && m.wither_break > 0 {
+                m.wither_break -= 1;
+                if m.wither_break == 0 && griefing {
+                    withers.push((id, m.uuid, m.pos.map(|v| v.floor() as i32)));
+                }
+            }
+        }
+        for (id, pos, eye) in bursts {
+            let token = self.blast_token(|| entity_events::mob_token(id, Species::Wither));
+            if let Some((power, fire)) = self.prime_explosion(&token, 7.0, false) {
+                entity_events::as_exploder(token, fire, || {
+                    let mob = Some("minecraft:wither");
+                    self.explode_full(
+                        eye, power, false, fire, None, mob, None, true, None, None, None,
+                    );
+                });
+            }
+            // `globalLevelEvent`: рёв появления слышен всем.
+            let at = pos.map(|v| v.floor() as i32);
+            self.hub.send(
+                None,
+                play::level_event(self.ids.level_event, 1023, at, 0, true),
+            );
+        }
+        for (id, uuid, at) in withers {
+            self.wither_break_around(id, uuid, at);
+        }
+        for (id, at, boxes) in dragons {
+            let in_wall = self.dragon_break(id, at, &boxes, griefing);
+            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+                e.mob.dragon_in_wall = in_wall;
+            }
+        }
+    }
+
+    fn state_tagged(&self, tag: &str, state: u32) -> bool {
+        self.survival
+            .block_tags
+            .get(tag)
+            .is_some_and(|set| set.contains(self.state_name(state)))
+    }
+
+    fn wither_break_around(&self, id: i32, uuid: u128, at: [i32; 3]) {
+        let uuid = Uuid::from_u128(uuid);
+        let mut broke = false;
+        for x in -1..=1 {
+            for y in 0..=3 {
+                for z in -1..=1 {
+                    let pos = [at[0] + x, at[1] + y, at[2] + z];
+                    let Some(state) = self.block(pos).filter(|&s| {
+                        let name = self.state_name(s);
+                        !name.ends_with(":air")
+                            && !matches!(name, "minecraft:water" | "minecraft:lava")
+                            && !self.state_tagged("minecraft:wither_immune", s)
+                    }) else {
+                        continue;
+                    };
+                    // `destroyBlock`: на месте затопленного блока остаётся вода.
+                    let left = (self.survival.placement.prop(state, "waterlogged") == Some("true"))
+                        .then(|| self.survival.block_defaults.get("minecraft:water").copied())
+                        .flatten()
+                        .unwrap_or(AIR);
+                    if self.wants(Event::EntityChangeBlock)
+                        && self.entity_cancelled(Event::EntityChangeBlock, || {
+                            format!(
+                                "{} {}\n{}",
+                                entity_events::mob_token(id, crate::mobs::Species::Wither),
+                                super::world_events::xyz(pos),
+                                self.state_string(left)
+                            )
+                        })
+                    {
+                        continue;
+                    }
+                    self.break_drops(pos);
+                    self.set_block(pos, left);
+                    let center = pos.map(|v| f64::from(v) + 0.5);
+                    self.emit_vibration_from(center, "minecraft:block_destroy", uuid);
+                    broke = true;
+                }
+            }
+        }
+        if broke {
+            self.hub.send(
+                None,
+                play::level_event(self.ids.level_event, 1022, at, 0, false),
+            );
+        }
+    }
+
+    /// Ломает блоки в `boxes`; `true` — задел несокрушимое (`inWall`).
+    fn dragon_break(
+        &self,
+        id: i32,
+        center: [f64; 3],
+        boxes: &[([f64; 3], [f64; 3])],
+        griefing: bool,
+    ) -> bool {
+        let mut in_wall = false;
+        for (min, max) in boxes {
+            let (lo, hi) = (min.map(|v| v.floor() as i32), max.map(|v| v.floor() as i32));
+            let mut broken = Vec::new();
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        let pos = [x, y, z];
+                        let Some(state) = self.block(pos).filter(|&s| {
+                            !self.state_name(s).ends_with(":air")
+                                && !self.state_tagged("minecraft:dragon_transparent", s)
+                        }) else {
+                            continue;
+                        };
+                        if griefing && !self.state_tagged("minecraft:dragon_immune", state) {
+                            broken.push(pos);
+                        } else {
+                            in_wall = true;
+                        }
+                    }
+                }
+            }
+            if broken.is_empty() {
+                continue;
+            }
+            // Paper: `EntityExplodeEvent` с нулевым `yield` — без дропа.
+            let mut drop = 0.0;
+            if self.wants(Event::EntityExplode) {
+                let token = entity_events::mob_token(id, crate::mobs::Species::EnderDragon);
+                let (cancelled, rate, left) = self.entity_explode(&token, center, 0.0, broken);
+                if cancelled {
+                    continue;
+                }
+                (drop, broken) = (rate, left);
+            }
+            for pos in broken {
+                if drop > 0.0 {
+                    self.break_drops(pos);
+                }
+                self.set_block(pos, AIR);
+            }
+            let at = std::array::from_fn(|i| {
+                lo[i] + (rand::random::<u32>() % (hi[i] - lo[i] + 1) as u32) as i32
+            });
+            self.hub.send(
+                None,
+                play::level_event(self.ids.level_event, 2008, at, 0, false),
+            );
+        }
+        in_wall
     }
 
     /// Общий список живых боссов нужного вида.
@@ -37,7 +220,17 @@ impl PlayPlan {
             .unwrap()
             .values()
             .filter(|e| e.mob.species == species && e.mob.alive())
-            .map(|e| (e.mob.uuid, e.mob.pos, e.mob.health))
+            .map(|e| {
+                let m = &e.mob;
+                // Пока визер неуязвим, полоса показывает, сколько ещё ждать.
+                let shown = if m.wither_invul > 0 {
+                    let left = m.wither_invul as f32 / crate::mobs::WITHER_SPAWN_TICKS as f32;
+                    m.max_health() * (1.0 - left)
+                } else {
+                    m.health
+                };
+                (m.uuid, m.pos, shown)
+            })
             .collect()
     }
 
@@ -315,5 +508,22 @@ impl PlayPlan {
         if !placed && let Some(item) = self.item_id("minecraft:wither_rose") {
             self.drop_item(at, [0.0; 3], Stack::new(item, 1), Duration::ZERO);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dragon_parts_lie_ahead_of_the_body() {
+        // Курс 0 — на юг (+Z): голова впереди туловища.
+        let [head, neck, body] = dragon_boxes([0.0, 80.0, 0.0], 0.0);
+        assert_eq!(head, ([-0.5, 80.0, 6.0], [0.5, 81.0, 7.0]));
+        assert_eq!(neck, ([-1.5, 80.0, 4.0], [1.5, 83.0, 7.0]));
+        assert_eq!(body, ([-2.5, 80.0, -2.0], [2.5, 83.0, 3.0]));
+        // Курс 90 — на запад.
+        let [head, ..] = dragon_boxes([0.0, 80.0, 0.0], 90.0);
+        assert!((head.0[0] + 7.0).abs() < 1e-9 && (head.0[2] + 0.5).abs() < 1e-9);
     }
 }

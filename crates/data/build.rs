@@ -3,7 +3,7 @@
 //! Порядок поиска дерева данных:
 //!
 //! 1. `CHUNKWAKE_BUNDLE` — готовый zip (позволяет собрать бинарь без Java).
-//! 2. `CHUNKWAKE_DATA` — каталог кэша (`generated/26.3`).
+//! 2. `CHUNKWAKE_DATA` — каталог кэша (`generated/26.4.1`).
 //! 3. `<workspace>/generated/<версия>` — обычное место кэша при разработке.
 //! 4. `CHUNKWAKE_JAR` или `server.jar` рядом с корнем workspace — из него
 //!    собирается кэш тем же кодом, что и у сервера (`chunkwake-datacache`).
@@ -17,8 +17,12 @@
 use chunkwake_datacache::{ArchiveError, pack, version_json};
 use std::path::{Path, PathBuf};
 
-/// Версия, под которую собран сервер (`crates/server/src/lib.rs`).
-const VERSION: &str = "26.3";
+/// Версия, под которую собран сервер.
+#[allow(dead_code)]
+mod version {
+    include!("../protocol/src/version.rs");
+}
+use version::MC_VERSION as VERSION;
 
 fn main() {
     for key in [
@@ -64,7 +68,7 @@ fn main() {
     let Some(root) = locate(workspace) else {
         empty(
             &target,
-            "нет ни generated/26.3, ни server.jar; бинарь без ванильных данных",
+            "нет ни generated/26.4.1, ни server.jar; бинарь без ванильных данных",
         );
         return;
     };
@@ -159,6 +163,7 @@ fn local_var(workspace: &Path, key: &str) -> Option<std::ffi::OsString> {
 }
 
 /// `server.jar` для сборки: `CHUNKWAKE_JAR` или обычные места рядом с корнем.
+/// Jar другой версии (например, оставшийся от прошлого выпуска) не подходит.
 fn jar_path(workspace: &Path) -> Option<PathBuf> {
     local_var(workspace, "CHUNKWAKE_JAR")
         .map(PathBuf::from)
@@ -169,8 +174,15 @@ fn jar_path(workspace: &Path) -> Option<PathBuf> {
                 workspace.join("target/release/server.jar"),
             ]
             .into_iter()
-            .find(|p| p.is_file())
+            .find(|p| p.is_file() && jar_version(p).as_deref() == Some(VERSION))
         })
+}
+
+/// `name` из `version.json` внутри jar.
+fn jar_version(jar: &Path) -> Option<String> {
+    let text = version_json(jar).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.get("name")?.as_str().map(str::to_owned)
 }
 
 /// Пустой архив: бинарь собирается, данных в нём нет.
@@ -206,8 +218,12 @@ fn locate(workspace: &Path) -> Option<PathBuf> {
     if generated.join("reports/packets.json").is_file() {
         return Some(generated);
     }
-    for dir in [workspace.to_path_buf(), workspace.join("target/release")] {
-        let cached = chunkwake_datacache::cached(&dir.join("generated"), VERSION);
+    for dir in [
+        workspace.join("generated"),
+        workspace.join("target/release/generated"),
+        workspace.join("target/vanilla-cache"),
+    ] {
+        let cached = chunkwake_datacache::cached(&dir, VERSION);
         if let Some(cached) = cached.filter(|d| d.join("reports/packets.json").is_file()) {
             return Some(cached);
         }
@@ -217,18 +233,11 @@ fn locate(workspace: &Path) -> Option<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             println!(
-                "cargo:warning=CHUNKWAKE_JAVA не задан ни в окружении, ни в .env, беру `java` из PATH; для 26.3 нужна Java 25"
+                "cargo:warning=CHUNKWAKE_JAVA не задан ни в окружении, ни в .env, беру `java` из PATH; для 26.4.1 нужна Java 25"
             );
             PathBuf::from("java")
         });
-    let version = version_json(&jar).ok().and_then(|text| {
-        serde_json::from_str::<serde_json::Value>(&text)
-            .ok()?
-            .get("name")?
-            .as_str()
-            .map(str::to_owned)
-    });
-    let version = version.unwrap_or_else(|| VERSION.to_owned());
+    let version = jar_version(&jar).unwrap_or_else(|| VERSION.to_owned());
     if version != VERSION {
         println!("cargo:warning=server.jar — версия {version}, а сервер собран под {VERSION}");
     }

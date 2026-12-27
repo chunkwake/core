@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-const PROTOCOL: i32 = 777;
-const VERSION: &str = "26.3";
+const PROTOCOL: i32 = chunkwake_protocol::PROTOCOL_VERSION;
+const VERSION: &str = chunkwake_protocol::MC_VERSION;
 
 #[derive(Default)]
 struct Stats {
@@ -30,7 +30,7 @@ async fn main() {
     let table = args
         .get(3)
         .cloned()
-        .unwrap_or("target/debug/generated/26.3/reports/packets.json".into());
+        .unwrap_or("target/vanilla-cache/26.4.1/reports/packets.json".into());
     let ids = PacketTable::load(table.as_ref())
         .map_err(|e| e.to_string())
         .and_then(|t| Ids::load(&t))

@@ -198,6 +198,14 @@ fn particle_options(
             let power = optional_float(name, config.as_ref(), "power", 1.0)?;
             f32_body(power)
         }
+        "minecraft:bubble_column_up" => {
+            let chance = optional_float(name, config.as_ref(), "pop_chance", 0.5)?;
+            if chance > 1.0 {
+                return Err(invalid(name));
+            }
+            f32_body(chance)
+        }
+        "minecraft:current_down" => f32_body(optional_float(name, config.as_ref(), "radius", 0.5)?),
         "minecraft:geyser" | "minecraft:geyser_plume" => geyser_body(name, config.as_ref(), false)?,
         "minecraft:geyser_base" | "minecraft:geyser_poof" => {
             geyser_body(name, config.as_ref(), true)?
@@ -648,7 +656,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             Spec::arg(
                                 "delta",
                                 GAMEMASTERS,
-                                vec3(),
+                                Parser::Vec3(false),
                                 vec![Spec::arg(
                                     "speed",
                                     GAMEMASTERS,

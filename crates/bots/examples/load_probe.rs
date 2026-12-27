@@ -96,9 +96,15 @@ async fn main() {
         .unwrap() as i32;
     let sb = |name| table.id(State::Play, Direction::Serverbound, name).unwrap();
     let ids = Ids::load(&table).unwrap();
-    let mut c = Client::connect(&a[1], "framer", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "framer",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     // Загрузку клиента отправляем сами, чтобы увидеть окно до `player_loaded`.
     c.auto_player_loaded = false;
     let pos = loop {

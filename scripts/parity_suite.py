@@ -1,4 +1,4 @@
-"""Run low-cost, deterministic Chunkwake parity scenarios against 26.3 data."""
+"""Run low-cost, deterministic Chunkwake parity scenarios against vanilla data."""
 
 import argparse
 import html
@@ -237,7 +237,7 @@ def dashboard(report):
                           for k, v in report['observations'].items() if v['status'] != 'match')
     first = ''.join(f'<li>{esc(k)}: tick {v}</li>' for k, v in report['first_sampled_divergence'].items())
     example = next(iter(report['first_sampled_divergence']), next(iter(report['observations']), 'motion/down'))
-    reproduce = (f'python scripts/parity_suite.py --case {example} --data target/vanilla-cache/26.3 '
+    reproduce = (f'python scripts/parity_suite.py --case {example} --data target/vanilla-cache/{VERSION} '
                  '--observer target/debug/examples/parity_observe --output target/parity-lab/repro')
     return ('<!doctype html><html lang="en"><meta charset="utf-8"><title>Chunkwake Parity Lab</title>'
             '<style>body{font:16px system-ui;margin:2rem;color:#17253a}table{border-collapse:collapse}'

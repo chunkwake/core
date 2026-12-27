@@ -28,8 +28,8 @@ public final class ChunkwakeWorldgen {
         Method isEmpty = fluidClass.getMethod("isEmpty");
         Method getType = fluidClass.getMethod("getType");
         Class<?> fluids = Class.forName("net.minecraft.world.level.material.Fluids");
+        // С 26.4 источник и течение — один тип, отдельного `FLOWING_WATER` нет.
         Object water = fluids.getField("WATER").get(null);
-        Object flowingWater = fluids.getField("FLOWING_WATER").get(null);
 
         int n = (Integer) size.invoke(registry);
         StringBuilder out = new StringBuilder(n * 16);
@@ -39,7 +39,7 @@ public final class ChunkwakeWorldgen {
             int f = 0;
             if (!(Boolean) isEmpty.invoke(fluid)) {
                 Object type = getType.invoke(fluid);
-                f = type == water || type == flowingWater ? 1 : 2;
+                f = type == water ? 1 : 2;
             }
             out.append(f).append(',')
                     .append((Boolean) solid.invoke(state) ? 1 : 0).append(',')

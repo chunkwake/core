@@ -156,7 +156,15 @@ async fn connect(addr: &str, name: &str, table: &PacketTable) -> (Peer, [f64; 3]
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
     let ids = Ids::load(table).unwrap();
-    let mut c = Client::connect(addr, name, ids, 777, "26.3").await.unwrap();
+    let mut c = Client::connect(
+        addr,
+        name,
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut seen = Vec::new();
     let spawn = loop {
         match c.next_event().await.unwrap() {
@@ -233,6 +241,10 @@ async fn main() {
     // Второй бот без прав: всё снаряжение и позицию ему выдаёт оператор.
     let (mut defender, _) = connect(&a[1], "defender", &table).await;
     attacker.cmd("gamemode survival defender").await;
+    // Сытый игрок лечится на 1 HP каждые полсекунды: цифры ниже — без этого.
+    attacker
+        .cmd("gamerule natural_health_regeneration false")
+        .await;
     attacker.cmd("clear defender").await;
     attacker
         .cmd(&format!(

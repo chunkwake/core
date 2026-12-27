@@ -20,6 +20,8 @@ pub(super) enum Edge {
     Plant,
     Double,
     Cocoa,
+    /// `MossyCarpetBlock`: стороны заново, без опоры и граней исчезает.
+    MossyCarpet,
     /// `HangingMossBlock`: `tip` по блоку снизу.
     HangingMoss,
 }
@@ -35,6 +37,7 @@ impl Edge {
             }
             "CocoaBlock" => Self::Cocoa,
             "HangingMossBlock" => Self::HangingMoss,
+            "MossyCarpetBlock" => Self::MossyCarpet,
             "FlowerBlock"
             | "TallGrassBlock"
             | "BushBlock"
@@ -48,7 +51,6 @@ impl Edge {
             | "TallDryGrassBlock"
             | "SeagrassBlock"
             | "LeafLitterBlock"
-            | "MossyCarpetBlock"
             | "MushroomBlock"
             | "SnowLayerBlock"
             | "NetherRootsBlock"
@@ -113,6 +115,28 @@ fn updated(pal: &Palette, level: &dyn Level, pos: Pos, state: u32, dir: usize, o
             }
         }
         Edge::Plant => plant(),
+        Edge::MossyCarpet => {
+            let held = if pal.prop(state, "bottom") == Some("true") {
+                can_survive(level, pal, state, pos)
+            } else {
+                let below = at(level, add(pos, DIRS[0]));
+                pal.same_block(below, state) && pal.prop(below, "bottom") == Some("true")
+            };
+            if !held {
+                return air();
+            }
+            let next = carpet_sides(level, pal, state, pos, false);
+            let bare = |s: u32| {
+                CARPET_SIDES
+                    .iter()
+                    .all(|(k, _)| pal.prop(s, k) == Some("none"))
+            };
+            if pal.prop(next, "bottom") != Some("true") && bare(next) {
+                air()
+            } else {
+                next
+            }
+        }
         Edge::Double => {
             let lower = pal.prop(state, "half") == Some("lower");
             let paired =
@@ -212,6 +236,76 @@ fn update_pair(pal: &Palette, level: &mut dyn Level, pos: Pos, dir: usize) {
     }
 }
 
+/// Стороны ковра бледного мха: имя свойства и направление.
+const CARPET_SIDES: [(&str, usize); 4] = [("north", 2), ("east", 5), ("south", 3), ("west", 4)];
+
+/// `MossyCarpetBlock.getUpdatedState`; `grow` заводит новые стороны и у бахромы.
+fn carpet_sides(
+    level: &dyn Level,
+    pal: &Palette,
+    mut state: u32,
+    [x, y, z]: Pos,
+    grow: bool,
+) -> u32 {
+    let base = |s: u32| pal.prop(s, "bottom") == Some("true");
+    let bottom = base(state);
+    let above = at(level, [x, y + 1, z]);
+    let below = at(level, [x, y - 1, z]);
+    for (side, d) in CARPET_SIDES {
+        let [dx, dy, dz] = DIRS[d];
+        let mut value = "none";
+        if attaches(pal, at(level, [x + dx, y + dy, z + dz]), d ^ 1) {
+            value = match pal.prop(state, side) {
+                Some("tall") if !bottom && !grow => "tall",
+                Some("none") if !bottom && !grow => "none",
+                _ => "low",
+            };
+            let grown = |s: u32| pal.same_block(s, state) && pal.prop(s, side) != Some("none");
+            if value == "low" && grown(above) && !base(above) {
+                value = "tall";
+            }
+            if !bottom && pal.same_block(below, state) && !grown(below) {
+                value = "none";
+            }
+        }
+        state = pal.with_prop(state, side, value).unwrap_or(state);
+    }
+    state
+}
+
+/// `MossyCarpetBlock.placeAt`: ковёр и, если повезёт, бахрома этажом выше.
+pub(super) fn place_mossy_carpet(level: &mut dyn Level, pal: &Palette, carpet: u32, pos: Pos) {
+    let [x, y, z] = pos;
+    let bottom = carpet_sides(&*level, pal, carpet, pos, true);
+    level.set(x, y, z, bottom);
+    let up = [x, y + 1, z];
+    let old = at(&*level, up);
+    let is_carpet = pal.same_block(old, carpet);
+    if is_carpet && pal.prop(old, "bottom") == Some("true")
+        || !is_carpet && !Palette::flag(&pal.replaceable, old)
+    {
+        return;
+    }
+    let topper = pal.with_prop(carpet, "bottom", "false").unwrap_or(carpet);
+    let mut topper = carpet_sides(&*level, pal, topper, up, true);
+    let mut any = false;
+    for (side, _) in CARPET_SIDES {
+        if pal.prop(topper, side) == Some("none") {
+            continue;
+        }
+        if level.region_bool() {
+            any = true;
+        } else {
+            topper = pal.with_prop(topper, side, "none").unwrap_or(topper);
+        }
+    }
+    if any && topper != old {
+        level.set(x, y + 1, z, topper);
+        let bottom = carpet_sides(&*level, pal, bottom, pos, true);
+        level.set(x, y, z, bottom);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::RecordLevel;
@@ -221,7 +315,7 @@ mod tests {
         let dir = std::env::var_os("CHUNKWAKE_DATA").map_or_else(
             || {
                 std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target/release/generated/26.3")
+                    .join("../../target/vanilla-cache/26.4.1")
             },
             std::path::PathBuf::from,
         );

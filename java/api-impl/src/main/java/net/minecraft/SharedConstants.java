@@ -5,11 +5,11 @@ package net.minecraft;
  * сетевого протокола и по нему выбирает NMS-handler для 26.3.
  */
 public final class SharedConstants {
-    public static final String VERSION = "26.3";
-    public static final int WORLD_VERSION = 5023;
+    public static final String VERSION = "26.4.1";
+    public static final int WORLD_VERSION = 5141;
     public static final String SERIES = "main";
-    public static final int RELEASE_NETWORK_PROTOCOL_VERSION = 777;
-    public static final int SNAPSHOT_NETWORK_PROTOCOL_VERSION = 338;
+    public static final int RELEASE_NETWORK_PROTOCOL_VERSION = 779;
+    public static final int SNAPSHOT_NETWORK_PROTOCOL_VERSION = 357;
 
     private SharedConstants() {
     }

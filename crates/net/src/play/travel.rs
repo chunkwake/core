@@ -148,10 +148,6 @@ impl PlayPlan {
 
     /// Телепорт игрока (`Player.teleport`).
     pub(super) fn teleport_player(&self, uuid: Uuid, pos: [f64; 3], yaw: f32, pitch: f32) -> bool {
-        if let Some((from, _, _)) = self.player_at(uuid) {
-            self.emit_vibration_from(from, "minecraft:teleport", uuid);
-        }
-        self.emit_vibration_from(pos, "minecraft:teleport", uuid);
         self.push_control(uuid, Control::Teleport(pos, yaw, pitch))
     }
 

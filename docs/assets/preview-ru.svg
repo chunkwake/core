@@ -38,7 +38,7 @@
       <rect x="9.25" y="9.25" width="5.5" height="5.5" rx="1" fill="#A6A092"/>
     </svg>
     <text x="79" y="38" font-size="16" font-weight="600" letter-spacing="-0.32" fill="#E7E7E7">chunkwake</text>
-    <text x="1152" y="38" text-anchor="end" font-family="'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="10.5" letter-spacing="1.05" fill="#7A7A75">MINECRAFT 26.3 / RUST + JVM</text>
+    <text x="1152" y="38" text-anchor="end" font-family="'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="10.5" letter-spacing="1.05" fill="#7A7A75">MINECRAFT 26.4.1 / RUST + JVM</text>
     <line x1="48" y1="64" x2="1152" y2="64" stroke="#303030"/>
   </g>
 
@@ -46,7 +46,7 @@
   <g font-family="Inter, 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif">
     <rect x="48" y="124" width="240" height="26" rx="13" fill="#202020" stroke="#303030"/>
     <circle cx="61" cy="137" r="3" fill="#9DB283"/>
-    <text x="72" y="141" font-family="'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="10.5" fill="#9A9A96">Ранняя стадия · Minecraft 26.3</text>
+    <text x="72" y="141" font-family="'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="10.5" fill="#9A9A96">Ранняя стадия · Minecraft 26.4.1</text>
 
     <text x="48" y="223" font-size="66" font-weight="600" letter-spacing="-2.5" fill="#E7E7E7">Сервер Minecraft</text>
     <text x="48" y="292" font-size="66" font-weight="600" letter-spacing="-2.5" fill="#E7E7E7">на <tspan fill="#A6A092">Rust.</tspan></text>
@@ -60,9 +60,9 @@
     <line x1="48" y1="426" x2="610" y2="426" stroke="#303030"/>
 
     <g font-family="'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', Consolas, ui-monospace, monospace">
-      <text id="stat-ready" x="48" y="466" font-size="27" letter-spacing="-0.8" fill="#E7E7E7">142</text>
-      <text id="stat-partial" x="182" y="466" font-size="27" letter-spacing="-0.8" fill="#E7E7E7">13</text>
-      <text id="stat-none" x="286" y="466" font-size="27" letter-spacing="-0.8" fill="#E7E7E7">0</text>
+      <text id="stat-ready" x="48" y="466" font-size="27" letter-spacing="-0.8" fill="#E7E7E7">139</text>
+      <text id="stat-partial" x="182" y="466" font-size="27" letter-spacing="-0.8" fill="#E7E7E7">16</text>
+      <text id="stat-none" x="286" y="466" font-size="27" letter-spacing="-0.8" fill="#E7E7E7">4</text>
 
       <text x="48" y="483" font-size="10" letter-spacing="0.6" fill="#7A7A75">МЕХАНИК ГОТОВО</text>
       <text x="182" y="483" font-size="10" letter-spacing="0.6" fill="#7A7A75">ЧАСТИЧНО</text>
@@ -104,7 +104,7 @@
         </g>
         <g fill="#E7E7E7" text-anchor="end">
           <text x="1136" y="231" fill="#9DB283">ok</text>
-          <text x="1136" y="253">26.3</text>
+          <text x="1136" y="253">26.4.1</text>
           <text x="1136" y="275">25565</text>
           <text x="1136" y="297" fill="#9DB283">found</text>
           <text x="1136" y="319">34 ms</text>

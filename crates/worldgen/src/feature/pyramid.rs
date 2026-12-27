@@ -235,7 +235,7 @@ fn orientation(facing: u8) -> (bool, Rot) {
 
 /// `RandomState.getOrCreateRandomFactory("minecraft:worldgen_region_random")`
 /// на минимальном блоке центрального чанка региона. Это `level.getRandom()`.
-fn region_random(seed: i64, cx: i32, cz: i32) -> crate::random::Rng {
+pub(crate) fn region_random(seed: i64, cx: i32, cz: i32) -> crate::random::Rng {
     let world = Xoroshiro::from_seed(seed).fork_positional();
     world
         .from_hash_of("minecraft:worldgen_region_random")

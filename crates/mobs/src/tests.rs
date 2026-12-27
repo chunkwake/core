@@ -1069,6 +1069,7 @@ fn wither_ignores_projectiles_in_second_phase() {
         hurt(&mut full, 10.0, Source::projectile([0.0; 3], None), 0.0),
         Some(false)
     );
+    assert_eq!(full.wither_break, 20, "через секунду сломает блоки вокруг");
     let mut weak = Mob::new(Species::Wither, [0.0; 3], 1);
     weak.health = weak.max_health() / 2.0;
     assert_eq!(
@@ -1243,6 +1244,31 @@ fn dragon_lethal_blow_enters_dying_and_lands_at_podium() {
         }
     }
     assert!(removed, "дракон не исчез через 200 тиков");
+}
+
+#[test]
+fn summoned_wither_charges_up_and_bursts() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        surface: None,
+        min_y: -64,
+    };
+    let mut rnd = || 0.5;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = dragon_senses(&[], &mut rnd, &sight);
+    let mut m = Mob::new(Species::Wither, [0.5, 64.0, 0.5], 1);
+    m.health = m.max_health() / 3.0;
+    m.wither_invul = WITHER_SPAWN_TICKS;
+    for n in 1..=WITHER_SPAWN_TICKS {
+        assert!(!m.wither_burst, "рано: {n}");
+        tick(&mut m, &w, &mut s);
+    }
+    assert!(m.wither_burst);
+    assert_eq!(m.health, m.max_health());
 }
 
 #[test]

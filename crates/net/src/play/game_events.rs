@@ -277,7 +277,7 @@ impl PlayPlan {
                             let dy = at[1] - origin[1];
                             let dz = at[2] - origin[2];
                             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                            if dist > f64::from(range) {
+                            if !in_range(origin, at, range) {
                                 continue;
                             }
                             if self.vibration_occluded(origin, at) {
@@ -288,9 +288,9 @@ impl PlayPlan {
                             if queue.iter().any(|v| v.sensor == key) {
                                 continue;
                             }
-                            let ticks = dist.ceil() as i32;
+                            let ticks = travel_ticks(dist);
                             add.push(PendingVibration {
-                                at: now + i64::from(ticks),
+                                at: now + i64::from(ticks.max(1)),
                                 sensor: key,
                                 sensor_pos: at,
                                 origin,
@@ -298,7 +298,7 @@ impl PlayPlan {
                                 source,
                                 projectile_owner,
                             });
-                            self.vibration_particle(origin, sensor, ticks.max(1));
+                            self.vibration_particle(origin, sensor, ticks);
                         }
                     }
                 }
@@ -314,15 +314,15 @@ impl PlayPlan {
                 let dy = eye[1] - origin[1];
                 let dz = eye[2] - origin[2];
                 let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                if dist > 16.0 {
+                if !in_range(origin, eye, 16) {
                     continue;
                 }
                 if self.vibration_occluded(origin, eye) {
                     continue;
                 }
-                let ticks = dist.ceil() as i32;
+                let ticks = travel_ticks(dist);
                 add.push(PendingVibration {
-                    at: now + i64::from(ticks),
+                    at: now + i64::from(ticks.max(1)),
                     sensor: key,
                     sensor_pos: eye,
                     origin,
@@ -330,7 +330,7 @@ impl PlayPlan {
                     source,
                     projectile_owner,
                 });
-                self.vibration_particle_entity(origin, id, eye_height, ticks.max(1));
+                self.vibration_particle_entity(origin, id, eye_height, ticks);
             }
         }
         // `BlockReceiveGameEvent`: уже вне замка очереди.
@@ -493,6 +493,20 @@ impl PlayPlan {
     }
 }
 
+/// `VibrationSystem.User.calculateTravelTimeInTicks`.
+fn travel_ticks(dist: f64) -> i32 {
+    (dist as f32).floor() as i32
+}
+
+/// `EuclideanGameEventListenerRegistry.getPostableListenerPosition`: радиус
+/// меряется между блоками, а не между точками.
+fn in_range(origin: [f64; 3], listener: [f64; 3], range: i32) -> bool {
+    let square: f64 = (0..3)
+        .map(|i| (origin[i].floor() - listener[i].floor()).powi(2))
+        .sum();
+    square <= f64::from(range * range)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,9 +521,17 @@ mod tests {
 
     #[test]
     fn pending_is_delivered_after_distance_ticks() {
-        // 1 тик на блок: потолок расстояния.
-        assert_eq!(3.0f64.ceil() as i64, 3);
-        assert_eq!(3.2f64.ceil() as i64, 4);
+        // 1 тик на целый блок пути: дробный остаток не считается.
+        assert_eq!(travel_ticks(3.0), 3);
+        assert_eq!(travel_ticks(3.9), 3);
+        assert_eq!(travel_ticks(0.4), 0);
+    }
+
+    #[test]
+    fn range_is_measured_between_blocks() {
+        // Точки в 8,8 блока, но сами блоки — ровно в 8: сенсор слышит.
+        assert!(in_range([0.1, 0.0, 0.0], [8.9, 0.0, 0.0], 8));
+        assert!(!in_range([-0.1, 0.0, 0.0], [8.0, 0.0, 0.0], 8));
     }
 
     #[test]

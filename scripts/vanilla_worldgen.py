@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import vanilla_stand as stand
-from vanilla_stand import ROOT, Server
+from vanilla_stand import GENERATED, JAR, ROOT, VERSION, Server
 
 DIMS = ('overworld', 'the_nether', 'the_end')
 NETHER = {'fortress', 'bastion_remnant', 'nether_fossil', 'ruined_portal_nether'}
@@ -39,7 +39,7 @@ REACH = {'mansion': 4, 'monument': 3, 'stronghold': 4, 'ancient_city': 4, 'trial
 
 def places(generated):
     """`(измерение, вид, имя)` всех биомов и структур."""
-    data = generated / '26.3/data/minecraft/worldgen'
+    data = generated / VERSION / 'data/minecraft/worldgen'
     nether = {'nether_wastes', 'soul_sand_valley', 'crimson_forest', 'warped_forest', 'basalt_deltas'}
     end = {'the_end', 'end_highlands', 'end_midlands', 'small_end_islands', 'end_barrens'}
     for kind, special in (('biome', (nether, end)), ('structure', (NETHER, END))):
@@ -148,7 +148,7 @@ def compare(base, seed, dim, args):
     listing, located = base / f'windows-{tag}.txt', base / f'located-{tag}.txt'
     listing.write_text('\n'.join(' '.join(map(str, w[1:])) for w in todo))
     located.write_text('\n'.join(' '.join(map(str, w[1:])) for w in json.loads((base / 'located.json').read_text()) if w[0] == dim))
-    command = [str(args.tool), str(args.generated / '26.3'), str(base), str(seed), dim, str(listing)]
+    command = [str(args.tool), str(args.generated / VERSION), str(base), str(seed), dim, str(listing)]
     if not args.only:
         command.append(str(located))
     try:
@@ -165,9 +165,9 @@ def main():
     sys.stdout.reconfigure(encoding='utf8')
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--accept-vanilla-eula', action='store_true', required=True)
-    p.add_argument('--jar', type=Path, default=ROOT / 'target/debug/server.jar')
+    p.add_argument('--jar', type=Path, default=JAR)
     p.add_argument('--java', default=stand.java_25())
-    p.add_argument('--generated', type=Path, default=ROOT / 'target/release/generated')
+    p.add_argument('--generated', type=Path, default=GENERATED)
     p.add_argument('--tool', type=Path, default=ROOT / 'target/debug/examples/vanilla_windows.exe')
     p.add_argument('--work', type=Path, required=True, help='каталог миров; готовые используются снова')
     p.add_argument('--seed', type=int, action='append', required=True)

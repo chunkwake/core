@@ -77,9 +77,15 @@ async fn main() {
     let sb = |n: &str| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n: &str| table.id(State::Play, Direction::Clientbound, n).unwrap();
 
-    let mut c = Client::connect(&a[1], "rider", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "rider",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let _spawn = wait(&mut c, 30, |e| match e {
         Event::Position(p) => Some(*p),
         _ => None,

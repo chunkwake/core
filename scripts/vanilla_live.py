@@ -91,8 +91,8 @@ def observations_from_log(text):
              'The game is frozen', 'Test passed', 'Successfully filled 256 block(s)')
     if not all(value in text for value in setup):
         raise ValueError('capture log missing setup confirmation')
-    if 'Starting minecraft server version 26.3' not in text or 'Done (' not in text or 'Stopping server' not in text:
-        raise ValueError('capture log is not a completed Vanilla 26.3 server run')
+    if f'Starting minecraft server version {VERSION}\n' not in text or 'Done (' not in text or 'Stopping server' not in text:
+        raise ValueError(f'capture log is not a completed Vanilla {VERSION} server run')
     batches = text.split('CW_BATCH_END')
     tick_batches = [batch for batch in batches if 'System chat: The game time is ' in batch]
     clocks = [int(re.search(r'System chat: The game time is (\d+) tick\(s\)', batch)[1])

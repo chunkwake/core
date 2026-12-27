@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 const PROTOCOL: i32 = 9999;
 const PACKETS: &str = include_str!("../../data/tests/fixtures/packets.json");
 
-// ID из фикстуры (совпадают с 26.3).
+// ID из фикстуры (совпадают с 26.4.1).
 const CB_DISCONNECT: i32 = 2;
 const CB_FINISH: i32 = 3;
 const CB_REGISTRY_DATA: i32 = 7;
@@ -39,7 +39,7 @@ fn plan() -> ConfigurationPlan {
             tags: vec![("minecraft:logs".into(), vec![5, 9])],
         }],
     };
-    ConfigurationPlan::build(&packets, &registries, "26.3").unwrap()
+    ConfigurationPlan::build(&packets, &registries, chunkwake_protocol::MC_VERSION).unwrap()
 }
 
 const INFO: ClientInfo = ClientInfo {
@@ -61,7 +61,7 @@ async fn start_with(
     let addr = listener.local_addr().unwrap();
     let server = Server::new(NetConfig {
         version: GameVersion {
-            name: "26.3".into(),
+            name: chunkwake_protocol::MC_VERSION.into(),
             protocol: PROTOCOL,
         },
         motd: "hello".into(),
@@ -113,7 +113,7 @@ async fn expect_greeting(c: &mut Connection) {
     assert_eq!(r.var_int().unwrap(), CB_SELECT_KNOWN_PACKS);
     assert_eq!(
         read_known_packs(&mut r).unwrap(),
-        vec![KnownPack::vanilla("26.3")]
+        vec![KnownPack::vanilla(chunkwake_protocol::MC_VERSION)]
     );
 }
 
@@ -129,7 +129,7 @@ async fn full_configuration() {
         .unwrap();
     c.send(&select_known_packs(
         SB_SELECT_KNOWN_PACKS,
-        &[KnownPack::vanilla("26.3")],
+        &[KnownPack::vanilla(chunkwake_protocol::MC_VERSION)],
     ))
     .await
     .unwrap();
@@ -179,7 +179,7 @@ async fn client_without_vanilla_pack_is_disconnected() {
     assert_eq!(r.u8().unwrap(), 8, "NBT string root");
     let len = r.u16().unwrap() as usize;
     let text = std::str::from_utf8(r.bytes(len).unwrap()).unwrap();
-    assert!(text.contains("minecraft:core:26.3"), "{text}");
+    assert!(text.contains("minecraft:core:26.4.1"), "{text}");
     drop(c);
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(players.try_recv().is_err());
@@ -206,7 +206,7 @@ async fn custom_registry_entry_forces_full_sync() {
         }],
         tags: Vec::new(),
     };
-    let plan = ConfigurationPlan::build(&packets, &registries, "26.3")
+    let plan = ConfigurationPlan::build(&packets, &registries, chunkwake_protocol::MC_VERSION)
         .unwrap()
         .with_data_dir(&dir);
     let (addr, _players) = start_with(plan).await;
@@ -214,7 +214,7 @@ async fn custom_registry_entry_forces_full_sync() {
     expect_greeting(&mut c).await;
     c.send(&select_known_packs(
         SB_SELECT_KNOWN_PACKS,
-        &[KnownPack::vanilla("26.3")],
+        &[KnownPack::vanilla(chunkwake_protocol::MC_VERSION)],
     ))
     .await
     .unwrap();

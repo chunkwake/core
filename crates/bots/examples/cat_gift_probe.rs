@@ -188,13 +188,25 @@ async fn main() {
     let ids = Ids::load(&table).unwrap();
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     // Второй игрок не даёт одному спящему пропустить ночь (`100%`).
-    let other = Client::connect(&a[1], "sleeper2", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let other = Client::connect(
+        &a[1],
+        "sleeper2",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let cb_meta = cb("set_entity_data");
     let mut p = Probe {
         c,

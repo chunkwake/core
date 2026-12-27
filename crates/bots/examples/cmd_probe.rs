@@ -18,9 +18,15 @@ async fn main() {
         .unwrap();
     let d: Vec<i32> = a[3].split(',').map(|v| v.parse().unwrap()).collect();
     let name = std::env::var("PROBE_NAME").unwrap_or_else(|_| "carter".into());
-    let mut c = Client::connect(&a[1], &name, ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        &name,
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let spawn = loop {
         if let Event::Position(p) = c.next_event().await.unwrap() {
             break p;

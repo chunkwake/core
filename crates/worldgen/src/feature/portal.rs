@@ -158,9 +158,10 @@ impl Piece {
         spread_netherrack(pal, level, rng, self.placement, self.setup, bbox);
         drip_columns(pal, level, rng, bbox, self.setup, self.placement);
         if self.setup.vines || self.setup.overgrown {
-            for x in bbox.0[0]..=bbox.1[0] {
-                for z in bbox.0[2]..=bbox.1[2] {
-                    for y in bbox.0[1]..=bbox.1[1] {
+            // `BlockPos.betweenClosedStream`: быстрее всех X, медленнее Z.
+            for z in bbox.0[2]..=bbox.1[2] {
+                for y in bbox.0[1]..=bbox.1[1] {
+                    for x in bbox.0[0]..=bbox.1[0] {
                         if self.setup.vines {
                             maybe_vine(pal, level, rng, [x, y, z]);
                         }

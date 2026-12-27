@@ -206,9 +206,15 @@ async fn main() {
         }
     }
     let ids = Ids::load(&table).unwrap();
-    let mut c = Client::connect(&a[1], "framer", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "framer",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut cb = HashMap::new();
     for n in ["block_update", "section_blocks_update"] {
         let id = table.id(State::Play, Direction::Clientbound, n).unwrap();

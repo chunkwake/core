@@ -26,9 +26,15 @@ async fn main() {
         .as_i64()
         .unwrap() as i32;
     let name = std::env::var("CHUNKWAKE_BOT_NAME").unwrap_or_else(|_| "slimer".into());
-    let mut c = Client::connect(&a[1], &name, ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        &name,
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let health_id = cb("set_health");
     c.capture_also = vec![health_id];
     let mut respawn = Writer::new();

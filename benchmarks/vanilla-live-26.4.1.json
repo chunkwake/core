@@ -1,5 +1,5 @@
 {
-  "version": "26.3",
+  "version": "26.4.1",
   "status": "captured",
   "observations": {
     "live/cow/grow/0": "-2,0",
@@ -31,14 +31,14 @@
     "live/endermite/persistent/3": "2398"
   },
   "server": {
-    "version": "26.3",
-    "sha256": "a362163eec5d1612d520772bc16e5b39c09e3b234fdc045f56bf544284ee8ae6",
-    "source": "Mojang 26.3 distribution; embedded server byte-for-byte matched official server JAR"
+    "version": "26.4.1",
+    "sha256": "806f583879ef42ce53b9f2bc27d4af5334168e1d1a6ce39112cfa5c9421aca5f",
+    "source": "Mojang 26.4.1 distribution; embedded server byte-for-byte matched official server JAR"
   },
   "runtime": {
-    "java": "Zulu 25.0.2",
+    "java": "Temurin 25.0.4.1",
     "max_heap": "1 GiB",
     "scope": "loopback disposable world; frozen ticks; 7 mobs; 27 NBT observations"
   },
-  "log": "vanilla-live-26.3.txt"
+  "log": "vanilla-live-26.4.1.txt"
 }

@@ -206,9 +206,15 @@ async fn main() {
     let ty = |name: &str| id_of("entity_type", name);
     let item = |name: &str| id_of("item", name);
     let mut p = Probe {
-        client: Client::connect(&args[1], "rider", Ids::load(&table).unwrap(), 777, "26.3")
-            .await
-            .unwrap(),
+        client: Client::connect(
+            &args[1],
+            "rider",
+            Ids::load(&table).unwrap(),
+            chunkwake_protocol::PROTOCOL_VERSION,
+            chunkwake_protocol::MC_VERSION,
+        )
+        .await
+        .unwrap(),
         table,
     };
     p.client.capture_also = [

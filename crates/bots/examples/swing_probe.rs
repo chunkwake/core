@@ -34,9 +34,15 @@ async fn main() {
         .id(State::Play, Direction::Clientbound, "swing_animation")
         .unwrap();
 
-    let mut watcher = Client::connect(&a[1], "watcher", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut watcher = Client::connect(
+        &a[1],
+        "watcher",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     watcher.capture = Some(swing);
     joined(&mut watcher).await;
     let watch = tokio::spawn(async move {
@@ -44,9 +50,15 @@ async fn main() {
         watcher.captured
     });
 
-    let mut puncher = Client::connect(&a[1], "puncher", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut puncher = Client::connect(
+        &a[1],
+        "puncher",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     puncher.capture = Some(swing);
     joined(&mut puncher).await;
     drain(&mut puncher, 1500).await;

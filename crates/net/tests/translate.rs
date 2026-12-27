@@ -95,7 +95,7 @@ async fn start(
     let addr = listener.local_addr().unwrap();
     let server = Server::new(NetConfig {
         version: GameVersion {
-            name: "26.3".into(),
+            name: chunkwake_protocol::MC_VERSION.into(),
             protocol: PROTOCOL,
         },
         motd: "hello".into(),
@@ -181,13 +181,13 @@ async fn old_client_login_with_compression_and_shared_frames() {
     assert_eq!(c.read_packet().await.unwrap(), vec![SCHEDULED]);
     let p = c.read_packet().await.unwrap();
     let mut r = Reader::new(&p);
-    assert_eq!(r.var_int().unwrap(), 0x03, "set compression");
+    assert_eq!(r.var_int().unwrap(), 0x03, "setup compression");
     assert_eq!(r.var_int().unwrap(), 64);
-    c.codec.threshold = Some(64);
     let p = c.read_packet().await.unwrap();
     assert_eq!(Reader::new(&p).var_int().unwrap(), 0x02, "login success");
     c.send(&[0x03]).await.unwrap();
     c.flush().await.unwrap();
+    c.codec.threshold = Some(64);
 
     let (player, mut conn) = rx.recv().await.unwrap();
     assert_eq!(player.name, "Steve");
@@ -266,7 +266,7 @@ async fn legacy_client_logs_in_without_compression() {
     assert_eq!(
         Reader::new(&p).var_int().unwrap(),
         0x02,
-        "login success, no set_compression"
+        "login success, no setup_compression"
     );
     c.send(&[0x03]).await.unwrap();
     c.flush().await.unwrap();
@@ -371,7 +371,7 @@ async fn tapped_login(
     let addr = listener.local_addr().unwrap();
     let server = Server::new(NetConfig {
         version: GameVersion {
-            name: "26.3".into(),
+            name: chunkwake_protocol::MC_VERSION.into(),
             protocol: PROTOCOL,
         },
         motd: "hello".into(),
@@ -395,16 +395,18 @@ async fn tapped_login(
     let mut w = Writer::new();
     w.var_int(0x00).string("Steve").uuid(uuid::Uuid::nil());
     c.send(&w.buf).await.unwrap();
+    let mut threshold = None;
     loop {
         let p = c.read_packet().await.unwrap();
         match Reader::new(&p).var_int().unwrap() {
-            0x03 => c.codec.threshold = Some(64),
+            0x03 => threshold = Some(64),
             0x02 => break,
             _ => {}
         }
     }
     c.send(&[0x03]).await.unwrap();
     c.flush().await.unwrap();
+    c.codec.threshold = threshold;
     let (_, conn) = rx.recv().await.unwrap();
     let codec = conn.codec;
     (c, conn, codec)

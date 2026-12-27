@@ -31,7 +31,7 @@ public interface WorldData {
     }
 
     default int getVersion() {
-        return 5023;
+        return net.minecraft.SharedConstants.WORLD_VERSION;
     }
 
     default String getLevelName() {

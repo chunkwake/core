@@ -56,7 +56,7 @@ pub struct PacketTable {
     ids: HashMap<(State, Direction, String), i32>,
 }
 
-/// ID, которые захардкожены в `chunkwake-protocol` (стабильны с 1.20.2).
+/// ID, которые захардкожены в `chunkwake-protocol` (имена — 26.4.1).
 /// При старте сверяются с данными версии, чтобы расхождение было видно сразу.
 pub const HARDCODED: &[(State, Direction, &str, i32)] = {
     use Direction::*;
@@ -72,10 +72,13 @@ pub const HARDCODED: &[(State, Direction, &str, i32)] = {
         (Login, Serverbound, "custom_query_answer", 0x02),
         (Login, Serverbound, "login_acknowledged", 0x03),
         (Login, Serverbound, "cookie_response", 0x04),
+        (Login, Serverbound, "options_applied", 0x05),
         (Login, Clientbound, "login_disconnect", 0x00),
-        (Login, Clientbound, "hello", 0x01),
+        (Login, Clientbound, "key", 0x01),
         (Login, Clientbound, "login_finished", 0x02),
-        (Login, Clientbound, "login_compression", 0x03),
+        (Login, Clientbound, "setup_compression", 0x03),
+        (Login, Clientbound, "custom_query", 0x04),
+        (Login, Clientbound, "apply_options", 0x06),
     ]
 };
 

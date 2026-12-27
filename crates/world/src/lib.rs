@@ -1,10 +1,12 @@
 //! chunkwake-world — чанки и их сетевое кодирование (формат 26.3).
 
 pub mod anvil;
+mod biomes;
 pub mod light;
 pub mod nbt;
 mod region_codec;
 
+pub use biomes::{BiomePalette, Biomes, spread, spread_alone, zoom};
 use chunkwake_protocol::Writer;
 use chunkwake_protocol::codec::var_int_len;
 use light::LightLayer;
@@ -108,56 +110,6 @@ pub(crate) fn emit_packed(
 /// Одно значение: бит на запись = 0, палитра из одной записи, без long-массива.
 fn write_single(w: &mut Writer, state: u32) {
     w.u8(0).var_int(state as i32);
-}
-
-/// Биомы секции в сети: контейнер на 64 записи, минимум 1 бит на запись
-/// (`Strategy.createForBiomes`). Порядок клеток — `x + 4*z + 16*y`.
-fn write_biome_container(w: &mut Writer, biomes: &Biomes) {
-    let stored = match biomes {
-        Biomes::Single(id) => {
-            write_single(w, *id);
-            return;
-        }
-        Biomes::Paletted(stored) => stored,
-    };
-
-    // Сетевая палитра сохраняет порядок первого появления ID. В исходной
-    // палитре могут быть дубликаты и неиспользуемые записи.
-    const UNSEEN: u8 = u8::MAX;
-    let mut remap = [UNSEEN; 256];
-    let mut palette = [0; 64];
-    let mut len = 0;
-    for &source in &stored.idx {
-        let source = source as usize;
-        if remap[source] != UNSEEN {
-            continue;
-        }
-        let id = stored.palette[source];
-        let slot = palette[..len].iter().position(|&entry| entry == id);
-        remap[source] = slot.unwrap_or_else(|| {
-            palette[len] = id;
-            len += 1;
-            len - 1
-        }) as u8;
-    }
-    let palette = &palette[..len];
-    if let [id] = palette {
-        write_single(w, *id);
-        return;
-    }
-
-    // При 64 клетках достаточно максимум шести бит для косвенной палитры.
-    let bits = bits_for(palette.len());
-    w.u8(bits as u8).var_int(palette.len() as i32);
-    for &id in palette {
-        w.var_int(id as i32);
-    }
-    emit_packed(
-        stored.idx.len(),
-        bits,
-        |i| u32::from(remap[stored.idx[i] as usize]),
-        |long| w.buf.extend_from_slice(&long.to_be_bytes()),
-    );
 }
 
 /// Блоки секции в формате paletted container.
@@ -403,68 +355,7 @@ enum Storage {
     Paletted(Arc<Paletted>),
 }
 
-/// Биомы секции: одно значение на все 64 клетки 4×4×4 или палитра.
-/// Порядок клеток — как у `PalettedContainer` для биомов: `x + 4*z + 16*y`.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Biomes {
-    Single(u32),
-    Paletted(Arc<BiomePalette>),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct BiomePalette {
-    pub palette: Vec<u32>,
-    /// Индекс палитры на клетку, 64 записи.
-    pub idx: [u8; 64],
-}
-
-impl Biomes {
-    pub fn get(&self, i: usize) -> u32 {
-        match self {
-            Biomes::Single(b) => *b,
-            Biomes::Paletted(p) => p.palette[p.idx[i] as usize],
-        }
-    }
-
-    pub fn uniform(&self) -> Option<u32> {
-        match self {
-            Biomes::Single(b) => Some(*b),
-            Biomes::Paletted(_) => None,
-        }
-    }
-
-    /// Все 64 клетки.
-    pub fn cells(&self) -> Vec<u32> {
-        match self {
-            Biomes::Single(b) => vec![*b; 64],
-            Biomes::Paletted(p) => (0..64).map(|i| p.palette[p.idx[i] as usize]).collect(),
-        }
-    }
-
-    /// Все 64 клетки одним значением, если они совпадают.
-    pub fn from_cells(cells: &[u32]) -> Self {
-        assert_eq!(cells.len(), 64, "biomes: expected 64 cells");
-        let first = cells[0];
-        if cells.iter().all(|&c| c == first) {
-            return Biomes::Single(first);
-        }
-        let mut palette: Vec<u32> = Vec::new();
-        let mut idx = [0u8; 64];
-        for (i, &c) in cells.iter().enumerate() {
-            let slot = match palette.iter().position(|&p| p == c) {
-                Some(slot) => slot,
-                None => {
-                    palette.push(c);
-                    palette.len() - 1
-                }
-            };
-            idx[i] = slot as u8;
-        }
-        Biomes::Paletted(Arc::new(BiomePalette { palette, idx }))
-    }
-}
-
-/// Секция 16×16×16: состояния блоков (индекс `(y*16+z)*16+x`) и биомы 4×4×4.
+/// Секция 16×16×16: состояния блоков и биомы, индекс `(y*16+z)*16+x`.
 /// Однородная — одно значение; иначе палитра с индексами u8/u16 за `Arc`:
 /// клон столбца не копирует блоки, запись копирует только свою секцию.
 #[derive(Clone, Debug)]
@@ -489,16 +380,17 @@ impl Section {
         }
     }
 
-    /// Состояние и биомы секции: `biomes` — 64 клетки 4×4×4.
-    pub fn with_biomes(state: u32, biomes: &[u32]) -> Self {
-        let mut s = Self::filled(state, 0);
-        s.biome = Biomes::from_cells(biomes);
-        s
+    /// Однородная секция со своими биомами.
+    pub fn with_biomes(state: u32, biome: Biomes) -> Self {
+        Self {
+            biome,
+            ..Self::filled(state, 0)
+        }
     }
 
-    /// Биом клетки 4×4×4 по локальным `x, y, z` в 0..4.
+    /// Биом блока по локальным `x, y, z` в 0..16.
     pub fn biome_at(&self, x: usize, y: usize, z: usize) -> u32 {
-        self.biome.get(x + 4 * z + 16 * y)
+        self.biome.get((y * 16 + z) * 16 + x)
     }
 
     /// Из полного массива 4096 состояний (сжимается, если однородный).
@@ -1139,7 +1031,7 @@ impl Section {
         };
         let biomes = match &self.biome {
             Biomes::Single(_) => 0,
-            Biomes::Paletted(p) => 64 + p.palette.capacity() * 4,
+            Biomes::Paletted(p) => 64 + p.palette().len() * 4 + p.data().len() * 8,
         };
         blocks + biomes
     }
@@ -1225,26 +1117,23 @@ impl ChunkColumn {
         }
     }
 
-    /// То же, но с биомами по клеткам 4×4×4: по 64 на секцию, порядок
-    /// `x + 4*z + 16*y`. Длина — `секции * 64`.
+    /// То же, но с готовыми биомами секций снизу вверх ([`spread`]).
     pub fn from_blocks_with_biomes(
         states: &[u32],
-        biomes: &[u32],
+        biomes: Vec<Biomes>,
         global_block_bits: u32,
         global_biome_bits: u32,
         has_skylight: bool,
     ) -> Self {
         let mut c = Self::from_blocks(
             states,
-            biomes.first().copied().unwrap_or(0),
+            0,
             global_block_bits,
             global_biome_bits,
             has_skylight,
         );
-        if biomes.len() == c.sections.len() * 64 {
-            for (s, cells) in c.sections.iter_mut().zip(biomes.chunks(64)) {
-                s.biome = Biomes::from_cells(cells);
-            }
+        for (section, biome) in c.sections.iter_mut().zip(biomes) {
+            section.biome = biome;
         }
         c
     }
@@ -1344,17 +1233,12 @@ impl ChunkColumn {
         .chain(rest)
     }
 
-    /// Биом клетки 4×4×4. `x`/`z` — 0..16, `y` — от низа мира. Возвращает прежний id.
+    /// Биом блока. `x`/`z` — 0..16, `y` — от низа мира. Возвращает прежний id.
     pub fn set_biome(&mut self, x: usize, y: usize, z: usize, biome: u32) -> u32 {
         let section = &mut self.sections[y / 16];
-        let index = (x / 4) + 4 * (z / 4) + 16 * ((y % 16) / 4);
+        let index = (y % 16 * 16 + z) * 16 + x;
         let old = section.biome.get(index);
-        if old == biome {
-            return old;
-        }
-        let mut cells = section.biome.cells();
-        cells[index] = biome;
-        section.biome = Biomes::from_cells(&cells);
+        section.biome.set(index, biome);
         old
     }
 
@@ -1362,7 +1246,7 @@ impl ChunkColumn {
     pub fn encode_biomes(&self) -> Vec<u8> {
         let mut data = Writer::new();
         for section in &self.sections {
-            write_biome_container(&mut data, &section.biome);
+            section.biome.write(&mut data, self.global_biome_bits);
         }
         data.buf
     }
@@ -1566,7 +1450,7 @@ impl ChunkColumn {
             // 2–4 КиБ на секцию у каждого столбца в памяти (треть столбца),
             // а при подгрузке кадр собирается один раз и сам кэшируется.
             write_block_container(&mut data, s, self.global_block_bits);
-            write_biome_container(&mut data, &s.biome);
+            s.biome.write(&mut data, self.global_biome_bits);
         }
         w.byte_array(&data.buf);
         // Блок-сущности: упакованные x/z, y, тип и NBT.
@@ -1744,11 +1628,11 @@ mod tests {
 
     #[test]
     fn mixed_biomes_survive_network_and_anvil() {
-        let mut biomes = vec![1u32; 24 * 64];
-        // Третья секция (y 32..47), клетка (x=1, z=2, y=3) — пустыня.
-        biomes[2 * 64 + 1 + 4 * 2 + 16 * 3] = 9;
+        let mut biomes = vec![Biomes::Single(1); 24];
+        // Третья секция (y 32..47), блок (x=1, z=2, y=3) — пустыня.
+        biomes[2].set((3 * 16 + 2) * 16 + 1, 9);
         let states = vec![0u32; 24 * 4096];
-        let c = ChunkColumn::from_blocks_with_biomes(&states, &biomes, 15, 7, true);
+        let c = ChunkColumn::from_blocks_with_biomes(&states, biomes, 15, 7, true);
         assert_eq!(c.sections[0].biome, Biomes::Single(1));
         assert_eq!(c.sections[2].biome_at(1, 3, 2), 9);
         assert_eq!(c.sections[2].biome_at(0, 0, 0), 1);
@@ -1965,21 +1849,6 @@ mod tests {
             direct.set_block(i % 16, 0, i / 16, (i + 1) as u32);
         }
         assert_sections_match(&direct);
-    }
-
-    #[test]
-    fn biome_container_remaps_duplicate_and_unused_slots() {
-        let mut idx = [2; 64];
-        idx[..4].copy_from_slice(&[3, 0, 2, 3]);
-        let biomes = Biomes::Paletted(Arc::new(BiomePalette {
-            palette: vec![17, 91, 17, 200],
-            idx,
-        }));
-        let mut expected = Writer::new();
-        legacy_container(&mut expected, &biomes.cells(), 1, 7);
-        let mut actual = Writer::new();
-        write_biome_container(&mut actual, &biomes);
-        assert_eq!(actual.buf, expected.buf);
     }
 
     /// Старый поклеточный проход: эталон тех же 256 высот.

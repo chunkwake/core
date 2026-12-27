@@ -64,6 +64,10 @@ public final class EventProbe extends JavaPlugin implements Listener {
                     SeeCheck.run(EventProbe.this, p, args[1]);
                     return true;
                 }
+                if (args.length > 1 && args[0].equals("board") && sender instanceof org.bukkit.entity.Player p) {
+                    BoardCheck.run(p, args[1]);
+                    return true;
+                }
                 if (args.length > 1 && args[0].equals("win") && sender instanceof org.bukkit.entity.Player p) {
                     if (windows == null) {
                         windows = new WindowsCheck(EventProbe.this,

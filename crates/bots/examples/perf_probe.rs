@@ -209,9 +209,15 @@ async fn main() {
     let cb_teleport = cb("teleport_entity");
     let cb_passengers = cb("set_passengers");
     let name = std::env::var("PERF_NAME").unwrap_or_else(|_| "boater".into());
-    let mut c = Client::connect(&a[1], &name, ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        &name,
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![
         cb_chat,
         cb_player_chat,

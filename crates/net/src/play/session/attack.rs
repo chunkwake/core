@@ -234,7 +234,6 @@ impl PlayPlan {
             }
             play::STAB if !state.vitals.dead => {
                 // `handlePlayerAction` STAB: `PiercingWeapon.attack`.
-                // `handlePlayerAction` STAB: `PiercingWeapon.attack`.
                 // Сам удар не зависит от заряда атаки, но взмах
                 // (`swingAndResetAttackStrength`) сбрасывает его.
                 if sess.login.spawn.game_mode != 3 {
@@ -278,7 +277,10 @@ impl PlayPlan {
                 }
                 self.send_slots(conn, &mut state.inv, &[held]).await?;
             }
-            play::RELEASE_USE_ITEM => {
+            play::RELEASE_USE_ITEM | play::CANCEL_USE_ITEM => {
+                // `ServerPlayer.cancelUsingItem`: предмет опущен без
+                // `releaseUsing` — лук не стреляет, трезубец не летит.
+                let release = a.action == play::RELEASE_USE_ITEM;
                 let used = sess
                     .drawing
                     .map(|(slot, _)| slot)
@@ -296,7 +298,9 @@ impl PlayPlan {
                 }
                 sess.spyglass = None;
                 sess.brush_use = None;
-                if let Some((slot, start)) = sess.drawing.take() {
+                if let Some((slot, start)) = sess.drawing.take()
+                    && release
+                {
                     self.release_draw(
                         conn,
                         uuid,
@@ -310,6 +314,7 @@ impl PlayPlan {
                     .await?;
                 }
                 if let Some((slot, item, _extra, start)) = sess.trident_use.take()
+                    && release
                     && sess.game_ticks.saturating_sub(start) >= 10
                     && state.inv.slots[slot].is_some_and(|s| s.item == item)
                     && let Some(updated) = self.throw_trident(

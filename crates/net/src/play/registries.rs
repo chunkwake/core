@@ -157,6 +157,8 @@ pub struct SurvivalData {
     pub attributes: HashMap<String, i32>,
     /// Сетевые ID звуков (`sound_event`).
     pub sounds: HashMap<String, i32>,
+    /// Имена правил по номеру в реестре `game_rule`.
+    pub game_rules: Vec<String>,
     /// ID `minecraft:movement_speed` в реестре `attribute`.
     pub attribute_speed: i32,
     /// ID `minecraft:jump_strength` и `minecraft:gravity`.

@@ -4743,8 +4743,6 @@ mod tests {
                 lava: 0,
                 liquid: 0,
                 bedrock: 0,
-                grass: 0,
-                mycelium: 0,
                 dirt: 0,
             },
             stone: 0,
@@ -4849,8 +4847,6 @@ mod tests {
                 lava: 0,
                 liquid: 0,
                 bedrock: 0,
-                grass: 0,
-                mycelium: 0,
                 dirt: 0,
             },
             stone: 0,
@@ -5129,7 +5125,7 @@ mod tests {
 
     fn locate_data() -> Option<std::path::PathBuf> {
         let from_env = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from);
-        let fallback = std::path::PathBuf::from("../../target/release/generated/26.3");
+        let fallback = std::path::PathBuf::from("../../target/vanilla-cache/26.4.1");
         from_env
             .into_iter()
             .chain(std::iter::once(fallback))

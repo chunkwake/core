@@ -1686,10 +1686,14 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                         "computePos",
                         GAMEMASTERS,
                         block_pos(),
-                        value_nodes(),
+                        value_nodes("minecraft:command_compute_position"),
                     )],
                 ),
-                Spec::group("default", GAMEMASTERS, value_nodes()),
+                Spec::group(
+                    "default",
+                    GAMEMASTERS,
+                    value_nodes("minecraft:command_compute_default"),
+                ),
                 Spec::group(
                     "entity",
                     GAMEMASTERS,
@@ -1697,7 +1701,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                         "computeTarget",
                         GAMEMASTERS,
                         ent(false, true),
-                        value_nodes(),
+                        value_nodes("minecraft:command_compute_entity"),
                     )],
                 ),
             ],
@@ -1706,12 +1710,12 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     ]
 }
 
-fn value_nodes() -> Vec<super::dispatch::Spec> {
+fn value_nodes(context: &'static str) -> Vec<super::dispatch::Spec> {
     use super::dispatch::Spec;
     let float_provider = Spec::arg_leaf(
         "provider",
         GAMEMASTERS,
-        Parser::Raw("minecraft:context_float_provider"),
+        Parser::Loot("minecraft:context_float_provider", context),
         compute,
     )
     .with_children(vec![Spec::arg_leaf(
@@ -1723,7 +1727,7 @@ fn value_nodes() -> Vec<super::dispatch::Spec> {
     let int_provider = Spec::arg_leaf(
         "provider",
         GAMEMASTERS,
-        Parser::Raw("minecraft:context_int_provider"),
+        Parser::Loot("minecraft:context_int_provider", context),
         compute,
     );
     vec![

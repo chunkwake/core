@@ -883,18 +883,17 @@ fn failed(key: &str, with: Vec<Value>) -> Outcome {
 fn from_node() -> super::dispatch::Spec {
     use super::dispatch::Spec;
     use super::registry::{GAMEMASTERS, block_pos, ent};
-    use chunkwake_protocol::text::Parser;
     let source_slots = || {
         Spec::arg_leaf(
             "sourceSlots",
             GAMEMASTERS,
-            Parser::Raw("minecraft:slot_source"),
+            crate::play::commands::registry::slot_source(),
             item,
         )
         .with_children(vec![Spec::arg_leaf(
             "modifier",
             GAMEMASTERS,
-            Parser::LootModifier,
+            crate::play::commands::registry::loot_modifier(),
             item,
         )])
     };
@@ -1156,16 +1155,15 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
 fn modify_tree() -> Vec<super::dispatch::Spec> {
     use super::dispatch::Spec;
     use super::registry::{GAMEMASTERS, block_pos, ent};
-    use chunkwake_protocol::text::Parser;
     let slots = || {
         Spec::arg(
             "slots",
             GAMEMASTERS,
-            Parser::Raw("minecraft:slot_source"),
+            crate::play::commands::registry::slot_source(),
             vec![Spec::arg_leaf(
                 "modifier",
                 GAMEMASTERS,
-                Parser::LootModifier,
+                crate::play::commands::registry::loot_modifier(),
                 item,
             )],
         )
@@ -1203,7 +1201,7 @@ fn operation() -> Vec<super::dispatch::Spec> {
                 vec![Spec::arg(
                     "slots",
                     GAMEMASTERS,
-                    chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
+                    crate::play::commands::registry::slot_source(),
                     vec![
                         from_node(),
                         Spec::group(
@@ -1233,7 +1231,7 @@ fn operation() -> Vec<super::dispatch::Spec> {
                 vec![Spec::arg(
                     "slots",
                     GAMEMASTERS,
-                    chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
+                    crate::play::commands::registry::slot_source(),
                     vec![
                         from_node(),
                         Spec::group(

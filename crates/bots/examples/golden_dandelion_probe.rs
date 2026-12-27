@@ -223,9 +223,15 @@ async fn main() {
     let cb_time = cb("set_time");
     let cow_type = pid("minecraft:entity_type", "minecraft:cow");
     let golden_item = pid("minecraft:item", "minecraft:golden_dandelion");
-    let mut c = Client::connect(&a[1], "rider", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "rider",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![cb_add, cb_particles, cb_meta, cb_sound, cb_slot, cb_time];
     let mut p = Probe {
         c,

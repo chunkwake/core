@@ -131,9 +131,9 @@ impl chunkwake_worldgen::feature::Level for Growth<'_> {
             .map_or(self.plan.template(), |(column, _)| column);
         let ry = (y - self.plan.min_y()).clamp(0, column.height() as i32 - 1) as usize;
         column.sections[ry / 16].biome_at(
-            x.rem_euclid(16) as usize / 4,
-            ry % 16 / 4,
-            z.rem_euclid(16) as usize / 4,
+            x.rem_euclid(16) as usize,
+            ry % 16,
+            z.rem_euclid(16) as usize,
         )
     }
     fn set_block_entity(

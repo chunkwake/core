@@ -390,48 +390,45 @@ const NODE_EXECUTABLE: u8 = 0x04;
 /// У узла есть `redirect`: после детей идёт индекс узла, куда переходит разбор.
 const NODE_REDIRECT: u8 = 0x08;
 const NODE_CUSTOM_SUGGESTIONS: u8 = 0x10;
-/// `StringArgumentType.greedyString()`.
-const STRING_GREEDY: i32 = 2;
-/// `StringArgumentType.singleWord()`.
-const STRING_SINGLE_WORD: i32 = 0;
-/// `StringArgumentType.quotablePhrase()`.
-const STRING_QUOTABLE: i32 = 1;
+/// Для узла нужны права (`isRestricted`): клиент переспросит перед запуском
+/// такой команды из текста или диалога.
+const NODE_RESTRICTED: u8 = 0x20;
 
 /// Все имена парсеров аргументов в реестре `command_argument_type`.
 ///
 /// Порядок совпадает с ванильным реестром: так проще сверять с
 /// `reports/registries.json` и не забыть ни одного типа.
 pub const ARGUMENT_TYPES: &[&str] = &[
-    "brigadier:bool",
-    "brigadier:double",
-    "brigadier:float",
-    "brigadier:integer",
-    "brigadier:long",
-    "brigadier:string",
     "minecraft:angle",
     "minecraft:block_pos",
     "minecraft:block_predicate",
     "minecraft:block_state",
+    "minecraft:bool",
     "minecraft:column_pos",
     "minecraft:component",
     "minecraft:context_float_provider",
     "minecraft:context_int_provider",
     "minecraft:dialog",
     "minecraft:dimension",
+    "minecraft:double",
     "minecraft:entity",
     "minecraft:entity_anchor",
     "minecraft:feature",
+    "minecraft:float",
     "minecraft:float_range",
     "minecraft:function",
     "minecraft:game_profile",
     "minecraft:gamemode",
+    "minecraft:greedy_string",
     "minecraft:heightmap",
     "minecraft:hex_color",
     "minecraft:int_range",
+    "minecraft:integer",
     "minecraft:item_predicate",
     "minecraft:item_slot",
     "minecraft:item_slots",
     "minecraft:item_stack",
+    "minecraft:long",
     "minecraft:loot_modifier",
     "minecraft:loot_predicate",
     "minecraft:loot_table",
@@ -443,11 +440,11 @@ pub const ARGUMENT_TYPES: &[&str] = &[
     "minecraft:objective_criteria",
     "minecraft:operation",
     "minecraft:particle",
+    "minecraft:pattern",
+    "minecraft:quoted_string",
     "minecraft:resource",
-    "minecraft:resource_key",
     "minecraft:resource_location",
     "minecraft:resource_or_tag",
-    "minecraft:resource_or_tag_key",
     "minecraft:resource_selector",
     "minecraft:rotation",
     "minecraft:score_holder",
@@ -464,24 +461,54 @@ pub const ARGUMENT_TYPES: &[&str] = &[
     "minecraft:uuid",
     "minecraft:vec2",
     "minecraft:vec3",
+    "minecraft:word",
 ];
 
-/// ID парсеров аргументов в реестре `command_argument_type`.
+/// Виды подсказок в реестре `command_suggestion_type`.
+const SUGGESTION_TYPES: &[&str] = &[
+    "minecraft:ask_server",
+    "minecraft:available_sounds",
+    "minecraft:literal",
+    "minecraft:post_effects",
+    "minecraft:summonable_entities",
+];
+
+/// Наборы контекста лута в реестре `context_key_set`, которые называет дерево.
+const LOOT_CONTEXTS: &[&str] = &[
+    "minecraft:chest",
+    "minecraft:command_compute_default",
+    "minecraft:command_compute_entity",
+    "minecraft:command_compute_position",
+    "minecraft:command_modifier",
+    "minecraft:command_predicate",
+    "minecraft:command_slot_source",
+    "minecraft:fishing",
+];
+
+/// ID из реестров, которыми дерево команд описывает аргументы:
+/// `command_argument_type`, `command_suggestion_type` и `context_key_set`.
 ///
-/// Раньше это была структура из четырёх полей: остальные типы приходилось
-/// выдавать за `brigadier:string`, и клиент не подсвечивал ни селекторы,
-/// ни координаты, ни реестровые ключи.
+/// Имена трёх реестров не пересекаются, поэтому таблица одна.
 #[derive(Clone, Debug, Default)]
 pub struct CommandParsers {
     ids: std::collections::HashMap<&'static str, i32>,
 }
 
 impl CommandParsers {
-    /// Собирает таблицу из замыкания «имя → ID»; отсутствующий тип — ошибка.
-    pub fn load<E>(mut lookup: impl FnMut(&'static str) -> Result<i32, E>) -> Result<Self, E> {
+    /// Собирает таблицу из замыкания «реестр, имя → ID»; отсутствующий тип —
+    /// ошибка.
+    pub fn load<E>(
+        mut lookup: impl FnMut(&'static str, &'static str) -> Result<i32, E>,
+    ) -> Result<Self, E> {
         let mut ids = std::collections::HashMap::with_capacity(ARGUMENT_TYPES.len());
-        for name in ARGUMENT_TYPES {
-            ids.insert(*name, lookup(name)?);
+        for (registry, names) in [
+            ("command_argument_type", ARGUMENT_TYPES),
+            ("command_suggestion_type", SUGGESTION_TYPES),
+            ("context_key_set", LOOT_CONTEXTS),
+        ] {
+            for name in names {
+                ids.insert(*name, lookup(registry, name)?);
+            }
         }
         Ok(Self { ids })
     }
@@ -497,6 +524,30 @@ impl CommandParsers {
     }
 }
 
+/// Откуда клиент берёт подсказки вместо обычных для типа аргумента.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suggestion {
+    AskServer,
+    AvailableSounds,
+    PostEffects,
+    SummonableEntities,
+    /// Готовые варианты.
+    Literal(&'static [&'static str]),
+}
+
+impl Suggestion {
+    /// Имя вида в реестре `command_suggestion_type`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::AskServer => "minecraft:ask_server",
+            Self::AvailableSounds => "minecraft:available_sounds",
+            Self::PostEffects => "minecraft:post_effects",
+            Self::SummonableEntities => "minecraft:summonable_entities",
+            Self::Literal(_) => "minecraft:literal",
+        }
+    }
+}
+
 /// Узел дерева Brigadier. `exec` — команду можно выполнить на этом узле.
 ///
 /// `redirect` — имя корневой команды, куда узел передаёт разбор (ванильные
@@ -507,26 +558,29 @@ pub enum Node {
     Literal {
         name: String,
         exec: bool,
+        restricted: bool,
         redirect: Option<String>,
         children: Vec<Node>,
     },
     Argument {
         name: String,
         exec: bool,
+        restricted: bool,
         parser: Parser,
+        suggestion: Option<Suggestion>,
         redirect: Option<String>,
         children: Vec<Node>,
     },
 }
 
-/// `brigadier:string`: как читать слово.
+/// Строковый аргумент: как читать слово.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StringMode {
-    /// `SINGLE_WORD`: одно слово без пробелов.
+    /// `word`: одно слово без пробелов.
     Word,
-    /// `QUOTABLE_PHRASE`: слово или строка в кавычках.
+    /// `quoted_string`: слово или строка в кавычках.
     Quotable,
-    /// `GREEDY_PHRASE`: весь остаток строки.
+    /// `greedy_string`: весь остаток строки.
     Greedy,
 }
 
@@ -543,17 +597,15 @@ pub enum Parser {
     /// Целое с минимумом и максимумом.
     Integer(i32, i32),
     Long(i64, i64),
-    /// `brigadier:string`.
     String(StringMode),
-    /// Greedy-строка с подсказками от сервера (`minecraft:ask_server`).
-    GreedyStringAsk,
     Angle,
     BlockPos,
     ColumnPos,
     BlockState,
     BlockPredicate,
-    Vec2,
-    Vec3,
+    /// Координаты; `true` — целое число значит середину блока.
+    Vec2(bool),
+    Vec3(bool),
     Rotation,
     Anchor,
     /// `minecraft:time`: минимальное значение в тиках.
@@ -578,9 +630,7 @@ pub enum Parser {
     ItemSlots,
     /// Ключ реестра (`minecraft:resource`), например `minecraft:mob_effect`.
     Resource(&'static str),
-    ResourceKey(&'static str),
     ResourceOrTag(&'static str),
-    ResourceOrTagKey(&'static str),
     ResourceLocation,
     ResourceSelector(&'static str),
     Objective,
@@ -602,9 +652,8 @@ pub enum Parser {
     NbtCompoundTag,
     NbtTag,
     NbtPath,
-    LootTable,
-    LootPredicate,
-    LootModifier,
+    /// Аргумент со значением лута: тип и набор контекста (`context_key_set`).
+    Loot(&'static str, &'static str),
     Feature,
     Function,
     Dialog,
@@ -617,19 +666,21 @@ impl Parser {
     /// Имя типа в реестре `command_argument_type`.
     pub fn kind(&self) -> &'static str {
         match self {
-            Parser::Bool => "brigadier:bool",
-            Parser::Double(..) => "brigadier:double",
-            Parser::Float(..) => "brigadier:float",
-            Parser::Integer(..) => "brigadier:integer",
-            Parser::Long(..) => "brigadier:long",
-            Parser::String(_) | Parser::GreedyStringAsk => "brigadier:string",
+            Parser::Bool => "minecraft:bool",
+            Parser::Double(..) => "minecraft:double",
+            Parser::Float(..) => "minecraft:float",
+            Parser::Integer(..) => "minecraft:integer",
+            Parser::Long(..) => "minecraft:long",
+            Parser::String(StringMode::Word) => "minecraft:word",
+            Parser::String(StringMode::Quotable) => "minecraft:quoted_string",
+            Parser::String(StringMode::Greedy) => "minecraft:greedy_string",
             Parser::Angle => "minecraft:angle",
             Parser::BlockPos => "minecraft:block_pos",
             Parser::ColumnPos => "minecraft:column_pos",
             Parser::BlockState => "minecraft:block_state",
             Parser::BlockPredicate => "minecraft:block_predicate",
-            Parser::Vec2 => "minecraft:vec2",
-            Parser::Vec3 => "minecraft:vec3",
+            Parser::Vec2(_) => "minecraft:vec2",
+            Parser::Vec3(_) => "minecraft:vec3",
             Parser::Rotation => "minecraft:rotation",
             Parser::Anchor => "minecraft:entity_anchor",
             Parser::Time(_) => "minecraft:time",
@@ -644,9 +695,7 @@ impl Parser {
             Parser::ItemSlot => "minecraft:item_slot",
             Parser::ItemSlots => "minecraft:item_slots",
             Parser::Resource(_) => "minecraft:resource",
-            Parser::ResourceKey(_) => "minecraft:resource_key",
             Parser::ResourceOrTag(_) => "minecraft:resource_or_tag",
-            Parser::ResourceOrTagKey(_) => "minecraft:resource_or_tag_key",
             Parser::ResourceLocation => "minecraft:resource_location",
             Parser::ResourceSelector(_) => "minecraft:resource_selector",
             Parser::Objective => "minecraft:objective",
@@ -668,20 +717,13 @@ impl Parser {
             Parser::NbtCompoundTag => "minecraft:nbt_compound_tag",
             Parser::NbtTag => "minecraft:nbt_tag",
             Parser::NbtPath => "minecraft:nbt_path",
-            Parser::LootTable => "minecraft:loot_table",
-            Parser::LootPredicate => "minecraft:loot_predicate",
-            Parser::LootModifier => "minecraft:loot_modifier",
+            Parser::Loot(name, _) => name,
             Parser::Feature => "minecraft:feature",
             Parser::Function => "minecraft:function",
             Parser::Dialog => "minecraft:dialog",
             Parser::HexColor => "minecraft:hex_color",
             Parser::Raw(name) => name,
         }
-    }
-
-    /// Строка с подсказками от сервера (`minecraft:ask_server`).
-    pub fn asks_server(&self) -> bool {
-        matches!(self, Parser::GreedyStringAsk)
     }
 }
 
@@ -696,6 +738,7 @@ impl Node {
         Node::Literal {
             name: name.into(),
             exec,
+            restricted: false,
             redirect: None,
             children,
         }
@@ -704,10 +747,30 @@ impl Node {
         Node::Argument {
             name: name.into(),
             exec,
+            restricted: false,
             parser,
+            suggestion: None,
             redirect: None,
             children,
         }
+    }
+
+    /// Тот же узел с требованием прав (`NODE_RESTRICTED`).
+    pub fn restricted(mut self, value: bool) -> Self {
+        match &mut self {
+            Node::Literal { restricted, .. } | Node::Argument { restricted, .. } => {
+                *restricted = value;
+            }
+        }
+        self
+    }
+
+    /// Тот же аргумент с особым источником подсказок.
+    pub fn suggests(mut self, value: Option<Suggestion>) -> Self {
+        if let Node::Argument { suggestion, .. } = &mut self {
+            *suggestion = value;
+        }
+        self
     }
 
     /// Тот же узел, передающий разбор другой корневой команде (ванильные
@@ -759,7 +822,10 @@ pub fn commands_tree(id: i32, roots: &[Node], parsers: CommandParsers) -> Vec<u8
     let mut w = Writer::new();
     w.var_int(id).var_int(flat.len() as i32);
     for (node, children) in &flat {
-        let exec = |e: bool| if e { NODE_EXECUTABLE } else { 0 };
+        let marks = |exec: bool, restricted: bool| {
+            (if exec { NODE_EXECUTABLE } else { 0 })
+                | (if restricted { NODE_RESTRICTED } else { 0 })
+        };
         let redirect = node.and_then(|n| n.redirect());
         let flag = |base: u8| {
             let mut flags = base;
@@ -772,18 +838,23 @@ pub fn commands_tree(id: i32, roots: &[Node], parsers: CommandParsers) -> Vec<u8
             None => {
                 w.u8(NODE_ROOT);
             }
-            Some(Node::Literal { exec: e, .. }) => {
-                w.u8(flag(NODE_LITERAL | exec(*e)));
+            Some(Node::Literal {
+                exec, restricted, ..
+            }) => {
+                w.u8(flag(NODE_LITERAL | marks(*exec, *restricted)));
             }
             Some(Node::Argument {
-                exec: e, parser, ..
+                exec,
+                restricted,
+                suggestion,
+                ..
             }) => {
-                let ask = if parser.asks_server() {
+                let custom = if suggestion.is_some() {
                     NODE_CUSTOM_SUGGESTIONS
                 } else {
                     0
                 };
-                w.u8(flag(NODE_ARGUMENT | exec(*e) | ask));
+                w.u8(flag(NODE_ARGUMENT | marks(*exec, *restricted) | custom));
             }
         }
         w.var_int(children.len() as i32);
@@ -802,9 +873,23 @@ pub fn commands_tree(id: i32, roots: &[Node], parsers: CommandParsers) -> Vec<u8
             Some(Node::Literal { name, .. }) => {
                 w.string(name);
             }
-            Some(Node::Argument { name, parser, .. }) => {
+            Some(Node::Argument {
+                name,
+                parser,
+                suggestion,
+                ..
+            }) => {
                 w.string(name);
                 write_parser(&mut w, parser, &parsers);
+                if let Some(suggestion) = suggestion {
+                    w.var_int(parsers.id(suggestion.kind()));
+                    if let Suggestion::Literal(values) = suggestion {
+                        w.var_int(values.len() as i32);
+                        for value in *values {
+                            w.string(value);
+                        }
+                    }
+                }
             }
         }
     }
@@ -812,37 +897,60 @@ pub fn commands_tree(id: i32, roots: &[Node], parsers: CommandParsers) -> Vec<u8
     w.buf
 }
 
-/// Свойства парсера после его ID (`ArgumentTypeInfo` ванилы в кодировке сети).
+/// Границы числа (`MinMaxBounds.Bounds.createStreamCodec`): флаги 1 — есть
+/// минимум, 2 — есть максимум, затем сами значения. Крайние значения типа
+/// значат «без границы», как в `IntegerArgument` и остальных.
+fn write_bounds<T: PartialEq>(
+    w: &mut Writer,
+    (min, max): (T, T),
+    (least, greatest): (T, T),
+    write: impl Fn(&mut Writer, T),
+) {
+    let (has_min, has_max) = (min != least, max != greatest);
+    w.u8(u8::from(has_min) | u8::from(has_max) << 1);
+    if has_min {
+        write(w, min);
+    }
+    if has_max {
+        write(w, max);
+    }
+}
+
+/// Свойства парсера после его ID (`SerializableArgument.Type` в кодировке сети).
 fn write_parser(w: &mut Writer, parser: &Parser, parsers: &CommandParsers) {
     w.var_int(parsers.id(parser.kind()));
     match parser {
         Parser::Bool => {}
-        // Флаги диапазона: 1 — есть минимум, 2 — есть максимум.
         Parser::Double(min, max) => {
-            w.u8(3).f64(*min).f64(*max);
+            write_bounds(w, (*min, *max), (f64::MIN, f64::MAX), |w, v| {
+                w.f64(v);
+            });
         }
         Parser::Float(min, max) => {
-            w.u8(3).f32(*min).f32(*max);
+            write_bounds(w, (*min, *max), (f32::MIN, f32::MAX), |w, v| {
+                w.f32(v);
+            });
         }
         Parser::Long(min, max) => {
-            w.u8(3).i64(*min).i64(*max);
+            write_bounds(w, (*min, *max), (i64::MIN, i64::MAX), |w, v| {
+                w.i64(v);
+            });
         }
         Parser::Integer(min, max) => {
-            w.u8(3).i32(*min).i32(*max);
-        }
-        Parser::String(mode) => {
-            let mode = match mode {
-                StringMode::Word => STRING_SINGLE_WORD,
-                StringMode::Quotable => STRING_QUOTABLE,
-                StringMode::Greedy => STRING_GREEDY,
-            };
-            w.var_int(mode);
-        }
-        Parser::GreedyStringAsk => {
-            w.var_int(STRING_GREEDY).string("minecraft:ask_server");
+            write_bounds(w, (*min, *max), (i32::MIN, i32::MAX), |w, v| {
+                w.i32(v);
+            });
         }
         Parser::Time(min) => {
-            w.i32(*min);
+            write_bounds(w, (*min, i32::MAX), (i32::MIN, i32::MAX), |w, v| {
+                w.i32(v);
+            });
+        }
+        Parser::Vec2(center) | Parser::Vec3(center) => {
+            w.bool(*center);
+        }
+        Parser::Loot(_, context) => {
+            w.var_int(parsers.id(context));
         }
         Parser::Entity {
             players_only,
@@ -864,20 +972,17 @@ fn write_parser(w: &mut Writer, parser: &Parser, parsers: &CommandParsers) {
             w.u8(u8::from(*multiple));
         }
         Parser::Resource(registry)
-        | Parser::ResourceKey(registry)
         | Parser::ResourceOrTag(registry)
-        | Parser::ResourceOrTagKey(registry)
         | Parser::ResourceSelector(registry) => {
             w.string(registry);
         }
         Parser::Raw(_)
+        | Parser::String(_)
         | Parser::Angle
         | Parser::BlockPos
         | Parser::ColumnPos
         | Parser::BlockState
         | Parser::BlockPredicate
-        | Parser::Vec2
-        | Parser::Vec3
         | Parser::Rotation
         | Parser::Anchor
         | Parser::Gamemode
@@ -908,9 +1013,6 @@ fn write_parser(w: &mut Writer, parser: &Parser, parsers: &CommandParsers) {
         | Parser::NbtCompoundTag
         | Parser::NbtTag
         | Parser::NbtPath
-        | Parser::LootTable
-        | Parser::LootPredicate
-        | Parser::LootModifier
         | Parser::Feature
         | Parser::Function
         | Parser::Dialog
@@ -933,7 +1035,7 @@ pub fn command_suggestions(id: i32, tx: i32, start: i32, len: i32, matches: &[&s
 }
 
 /// Команды плагинов: литерал → greedy-строка аргументов.
-pub fn commands(id: i32, names: &[String], string_parser: i32) -> Vec<u8> {
+pub fn commands(id: i32, names: &[String], greedy_parser: i32) -> Vec<u8> {
     let roots: Vec<Node> = names
         .iter()
         .map(|n| {
@@ -950,7 +1052,7 @@ pub fn commands(id: i32, names: &[String], string_parser: i32) -> Vec<u8> {
         })
         .collect();
     let mut parsers = CommandParsers::default();
-    parsers.set("brigadier:string", string_parser);
+    parsers.set("minecraft:greedy_string", greedy_parser);
     commands_tree(id, &roots, parsers)
 }
 
@@ -1042,7 +1144,7 @@ mod tests {
         want.extend(b"hello");
         want.extend([NODE_ARGUMENT | NODE_EXECUTABLE, 0, 4]);
         want.extend(b"args");
-        want.extend([5, 2, 0]);
+        want.extend([5, 0]);
         assert_eq!(p, want);
     }
 
@@ -1065,8 +1167,7 @@ mod tests {
         )];
         let mut parsers = CommandParsers::default();
         for (name, id) in [
-            ("brigadier:string", 5),
-            ("brigadier:integer", 3),
+            ("minecraft:integer", 3),
             ("minecraft:item_stack", 7),
             ("minecraft:resource", 8),
         ] {
@@ -1093,8 +1194,13 @@ mod tests {
     /// Каждый ванильный тип аргумента есть в таблице: ID не подменяется нулём.
     #[test]
     fn all_argument_types_have_ids() {
-        let parsers = CommandParsers::load(|name| {
-            Ok::<_, ()>(ARGUMENT_TYPES.iter().position(|n| *n == name).unwrap() as i32 + 1)
+        let parsers = CommandParsers::load(|_, name| {
+            Ok::<_, ()>(
+                ARGUMENT_TYPES
+                    .iter()
+                    .position(|n| *n == name)
+                    .map_or(0, |i| i as i32 + 1),
+            )
         })
         .unwrap();
         for (index, name) in ARGUMENT_TYPES.iter().enumerate() {
@@ -1326,7 +1432,7 @@ mod tests {
     /// разбором: это защита от сдвига свойств (как было с `entity`).
     #[test]
     fn every_parser_decodes_like_the_client() {
-        let parsers = CommandParsers::load(|name| {
+        let parsers = CommandParsers::load(|_, name| {
             Ok::<_, ()>(ARGUMENT_TYPES.iter().position(|n| *n == name).unwrap_or(0) as i32 + 1)
         })
         .unwrap();

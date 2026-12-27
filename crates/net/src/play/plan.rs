@@ -107,7 +107,7 @@ pub struct PlayPlan {
     pub(super) surfaces: std::sync::OnceLock<Vec<crate::mobs::Surface>>,
     /// Состояние блока → имя (`minecraft:stone`), для событий плагинов.
     pub(super) block_names: Arc<Vec<Arc<str>>>,
-    /// ID `brigadier:string` в `command_argument_type`.
+    /// ID типов аргументов и подсказок для пакета `commands`.
     pub(super) parsers: text::CommandParsers,
     pub(super) survival: SurvivalData,
     pub(super) hooks: std::sync::OnceLock<Arc<dyn PluginHooks>>,
@@ -307,6 +307,8 @@ pub struct PlayPlan {
     pub(crate) world_dir: Option<std::path::PathBuf>,
     /// Таблица счёта `scoreboard`.
     pub(crate) scoreboard: Mutex<crate::play::commands::scoreboard::Scoreboard>,
+    /// Игроки, которым плагин показал своё табло (`Player.setScoreboard`).
+    pub(crate) own_boards: Mutex<HashMap<Uuid, super::scoreboard_view::BoardView>>,
     /// Команды `/team`.
     pub(crate) teams: Mutex<crate::play::commands::team::Board>,
     /// Хвост NBT сущности, который не является живым полем (`CustomName` и т. п.).
@@ -537,6 +539,8 @@ impl PlayPlan {
                 set_equipment: cb("set_equipment")?,
                 take_item_entity: cb("take_item_entity")?,
                 set_entity_motion: cb("set_entity_motion")?,
+                add_entity_motion: cb("add_entity_motion")?,
+                explode: cb("explode")?,
                 set_held_slot: cb("set_held_slot")?,
                 move_entity_pos_rot: cb("move_entity_pos_rot")?,
                 block_update: cb("block_update")?,
@@ -817,6 +821,7 @@ impl PlayPlan {
             reload_dir: None,
             world_dir: None,
             scoreboard: Mutex::new(crate::play::commands::scoreboard::Scoreboard::default()),
+            own_boards: Mutex::default(),
             teams: Mutex::new(crate::play::commands::team::Board::default()),
             entity_extra: Mutex::new(HashMap::new()),
             entity_tags: Mutex::new(HashMap::new()),

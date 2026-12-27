@@ -228,6 +228,11 @@ fn blocks_in(b: [[f64; 3]; 2]) -> Vec<[i32; 3]> {
     out
 }
 
+/// Шлем, нагрудник, поножи, ботинки и вторая рука инвентаря.
+pub(super) fn worn_slots(inv: &Inventory) -> [Slot; 5] {
+    [5, 6, 7, 8, crate::survival::OFFHAND].map(|i| inv.slots[i])
+}
+
 #[own_unit]
 impl PlayPlan {
     /// ID слота `set_equipment` для предмета (`getEquipmentSlotForItem`).
@@ -244,6 +249,40 @@ impl PlayPlan {
             Some("head") => Some(HEAD),
             Some("offhand") => Some(OFFHAND),
             _ => None,
+        }
+    }
+
+    /// `Equippable.equipSound` стопки: свой компонент или описание предмета.
+    pub(super) fn equip_sound(&self, item: i32, extra: u32) -> Option<String> {
+        match chunkwake_protocol::components::get(extra)
+            .equippable
+            .as_ref()
+        {
+            Some(eq) => eq.equip_sound.clone(),
+            None => self
+                .survival
+                .items
+                .get(item as usize)
+                .and_then(|info| info.equip_sound)
+                .map(str::to_owned),
+        }
+    }
+
+    /// `LivingEntity.onEquipItem` после клика: `ArmorSlot.setByPlayer` играет
+    /// звук нового предмета, если он стоит в своём слоте.
+    pub(super) fn worn_sounds(&self, uuid: Uuid, old: &[Slot; 5], new: &[Slot; 5]) {
+        const PLACES: [usize; 5] = [HEAD, CHEST, LEGS, FEET, OFFHAND];
+        for ((old, new), place) in old.iter().zip(new).zip(PLACES) {
+            let Some(now) = new else { continue };
+            let same = old.is_some_and(|o| o.item == now.item && o.extra == now.extra);
+            if same || self.equip_slot(now.item, now.extra) != Some(place) {
+                continue;
+            }
+            if let Some(sound) = self.equip_sound(now.item, now.extra)
+                && let Some((feet, _, _)) = self.player_at(uuid)
+            {
+                self.play_sound(None, &sound, crate::sounds::PLAYERS, feet, 1.0, 1.0);
+            }
         }
     }
 
@@ -476,14 +515,9 @@ impl PlayPlan {
             id,
             play::set_equipment(self.ids.set_equipment, id, &[(slot as u8, item)]),
         );
-        self.play_sound(
-            None,
-            "minecraft:item.armor.equip_generic",
-            crate::sounds::PLAYERS,
-            center,
-            1.0,
-            1.0,
-        );
+        if let Some(sound) = self.equip_sound(stack.item, stack.extra) {
+            self.play_sound(None, &sound, crate::sounds::NEUTRAL, center, 1.0, 1.0);
+        }
         true
     }
 
@@ -607,29 +641,15 @@ impl PlayPlan {
                 &[(slot as u8, st.items[slot])],
             )
         });
-        let equipped = touched
-            .and_then(|slot| st.items[slot])
-            .is_some_and(|s| self.equip_slot(s.item, s.extra).is_some());
-        let equip_sound = touched.and_then(|slot| st.items[slot]).and_then(|stack| {
-            chunkwake_protocol::components::get(stack.extra)
-                .equippable
-                .as_ref()
-                .map(|eq| eq.equip_sound_name().to_owned())
-        });
+        let equip_sound = touched
+            .and_then(|slot| st.items[slot].map(|stack| (slot, stack)))
+            .filter(|(slot, s)| self.equip_slot(s.item, s.extra) == Some(*slot))
+            .and_then(|(_, s)| self.equip_sound(s.item, s.extra));
         drop(stands);
         if let Some(packet) = packet {
             self.hub.send_about(target, packet);
-            if equipped {
-                self.play_sound(
-                    None,
-                    equip_sound
-                        .as_deref()
-                        .unwrap_or("minecraft:item.armor.equip_generic"),
-                    crate::sounds::PLAYERS,
-                    center,
-                    1.0,
-                    1.0,
-                );
+            if let Some(sound) = equip_sound {
+                self.play_sound(None, &sound, crate::sounds::NEUTRAL, center, 1.0, 1.0);
             }
         }
         Some(changed)

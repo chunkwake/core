@@ -124,9 +124,15 @@ async fn main() {
     let ids = Ids::load(&table).unwrap();
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let mut p = Probe {
-        c: Client::connect(&a[1], "boater", ids, 777, "26.3")
-            .await
-            .unwrap(),
+        c: Client::connect(
+            &a[1],
+            "boater",
+            ids,
+            chunkwake_protocol::PROTOCOL_VERSION,
+            chunkwake_protocol::MC_VERSION,
+        )
+        .await
+        .unwrap(),
         sb_command: sb("chat_command"),
         sb_interact: sb("interact"),
         sb_select: sb("set_carried_item"),

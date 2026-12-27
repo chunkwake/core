@@ -1,5 +1,5 @@
 name: Плагин не работает / Plugin incompatibility
-description: Плагин Paper или Folia падает, не грузится или ведёт себя иначе, чем на Paper 26.3.
+description: Плагин Paper или Folia падает, не грузится или ведёт себя иначе, чем на Paper 26.4.1.
 labels: ["plugins"]
 body:
   - type: markdown
@@ -29,7 +29,7 @@ body:
   - type: dropdown
     id: paper
     attributes:
-      label: На Paper 26.3 работает?
+      label: На Paper 26.4.1 работает?
       options:
         - Да, проверено
         - Не проверял

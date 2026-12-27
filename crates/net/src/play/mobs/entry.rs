@@ -572,6 +572,8 @@ pub(super) struct MobMeta {
     pub(super) stray_converting: bool,
     /// `Zombie.DATA_DROWNED_CONVERSION_ID` (18): идёт превращение в утопленника.
     pub(super) drowned_converting: bool,
+    /// `ZombieVillager.DATA_CONVERTING_ID` (20): идёт излечение.
+    pub(super) villager_converting: bool,
     /// `Entity.DATA_POSE` (Breeze).
     pub(super) pose: u8,
     /// `PolarBear.DATA_STANDING_ID`: встаёт на задние лапы с целью.
@@ -699,6 +701,7 @@ impl Default for MobMeta {
             witch_using_item: false,
             stray_converting: false,
             drowned_converting: false,
+            villager_converting: false,
             pose: 0,
             polar_bear_standing: false,
             armadillo_state: crate::mobs::ARMADILLO_IDLE,
@@ -811,6 +814,7 @@ impl MobMeta {
             witch_using_item: m.witch_drink_time > 0,
             stray_converting: m.husk_conversion_time >= 0,
             drowned_converting: m.husk_conversion_time >= 0,
+            villager_converting: m.conversion_time > 0,
             pose: m.pose,
             polar_bear_standing: m.target.is_some(),
             armadillo_state: m.armadillo_state,
@@ -941,6 +945,13 @@ impl MobMeta {
                 if old.is_none_or(|m| m.drowned_converting != self.drowned_converting) =>
             {
                 out.push((18, Meta::Bool(self.drowned_converting)));
+            }
+            // `ZombieVillager.DATA_CONVERTING_ID` (20): после полей `Zombie`
+            // 16–19. Профессию (21) добавляет `villager_data_fields`.
+            Species::ZombieVillager
+                if old.is_none_or(|m| m.villager_converting != self.villager_converting) =>
+            {
+                out.push((20, Meta::Bool(self.villager_converting)));
             }
             // `Skeleton.DATA_STRAY_CONVERSION_ID` (16) и
             // `LivingEntity.DATA_LIVING_ENTITY_FLAGS`: 1 — тянет предмет.

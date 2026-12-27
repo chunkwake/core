@@ -301,9 +301,15 @@ async fn main() {
     let cb_event = cb("entity_event");
     let cb_equip = cb("set_equipment");
     let cb_offers = cb("merchant_offers");
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![cb_chat, cb_add, cb_event, cb_equip, cb_offers];
     let mut p = Probe {
         c,

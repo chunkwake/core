@@ -165,9 +165,15 @@ async fn main() {
         reg["minecraft:entity_type"]["entries"]["minecraft:silverfish"]["protocol_id"]
             .as_i64()
             .unwrap() as i32;
-    let c = Client::connect(&a[1], "silverfish", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let c = Client::connect(
+        &a[1],
+        "silverfish",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut p = Probe {
         c,
         sb_command: sb("chat_command"),

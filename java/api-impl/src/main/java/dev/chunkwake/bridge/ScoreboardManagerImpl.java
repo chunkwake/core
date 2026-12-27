@@ -8,7 +8,7 @@ import org.bukkit.scoreboard.ScoreboardManager;
  *
  * <p>Главный счётчик — тот, что живёт в Rust: цели, значения и слоты видны
  * командам и всем плагинам. {@link #getNewScoreboard()} создаёт отдельный
- * Java-счётчик; он пока не отправляется клиенту (см. docs/feature-matrix.md).
+ * Java-счётчик: его видит тот, кому он дан через {@code Player.setScoreboard}.
  */
 final class ScoreboardManagerImpl {
     private final ChunkwakeServer server;

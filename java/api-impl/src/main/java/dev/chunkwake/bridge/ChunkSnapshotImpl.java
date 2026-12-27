@@ -116,7 +116,7 @@ final class ChunkSnapshotImpl implements org.bukkit.ChunkSnapshot {
                 this.biomeKeys.add(this.biomes[i].getKey().toString());
             }
         }
-        int cells = (this.flags & 0b110) == 0 ? 0 : this.sections * 64;
+        int cells = (this.flags & 0b110) == 0 ? 0 : this.sections * 4096;
         this.biomeIndex = new short[cells];
         for (int i = 0; i < cells; i++) {
             this.biomeIndex[i] = b.getShort();
@@ -234,8 +234,7 @@ final class ChunkSnapshotImpl implements org.bukkit.ChunkSnapshot {
     private int biomeCell(int bx, int by, int bz) {
         int ry = by - this.minY;
         int si = ry >> 4;
-        int cy = (ry & 15) >> 2;
-        return si * 64 + cy * 16 + (bz >> 2) * 4 + (bx >> 2);
+        return si * 4096 + (ry & 15) * 256 + bz * 16 + bx;
     }
 
     @Override public int getX() { return this.x; }

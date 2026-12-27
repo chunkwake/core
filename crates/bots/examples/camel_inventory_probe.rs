@@ -189,9 +189,15 @@ async fn main() {
     let horse_type = type_id("minecraft:horse");
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let c = Client::connect(&a[1], "rider", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let c = Client::connect(
+        &a[1],
+        "rider",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let cb_chat = cb("system_chat");
     let cb_mount = cb("mount_screen_open");
     let mut p = Probe {

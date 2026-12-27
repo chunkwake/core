@@ -205,6 +205,9 @@ public final class ItemMetaParts {
 
     @SerializableAs("Equippable")
     public static final class Equippable extends Part implements EquippableComponent {
+        private static final String EQUIP = "minecraft:item.armor.equip_generic";
+        private static final String SHEAR = "minecraft:item.shears.snip";
+
         Equippable(JsonObject json) {
             super(json);
         }
@@ -212,6 +215,8 @@ public final class ItemMetaParts {
         static JsonObject empty() {
             JsonObject o = new JsonObject();
             o.addProperty("slot", 4);
+            o.addProperty("equip_sound", EQUIP);
+            o.addProperty("shearing_sound", SHEAR);
             o.addProperty("dispensable", true);
             o.addProperty("swappable", true);
             o.addProperty("damage_on_hurt", true);
@@ -226,8 +231,7 @@ public final class ItemMetaParts {
             for (String[] pair : new String[][] {{"equip-sound", "equip_sound"}, {"model", "asset"},
                 {"camera-overlay", "camera_overlay"}, {"shearing-sound", "shearing_sound"}}) {
                 String value = get(map, pair[0], String.class, false);
-                // Paper пишет звук всегда, даже ванильный: в компоненте он остаётся неявным.
-                if (value != null && !value.equals("minecraft:item.armor.equip_generic")) {
+                if (value != null) {
                     e.json.addProperty(pair[1], NamespacedKey.fromString(value).toString());
                 }
             }
@@ -251,7 +255,9 @@ public final class ItemMetaParts {
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("slot", getSlot().name());
             String sound = text(json, "equip_sound");
-            out.put("equip-sound", sound == null ? "minecraft:item.armor.equip_generic" : sound);
+            if (sound != null) {
+                out.put("equip-sound", sound);
+            }
             if (getModel() != null) {
                 out.put("model", getModel().toString());
             }
@@ -268,7 +274,7 @@ public final class ItemMetaParts {
             out.put("equip-on-interact", isEquipOnInteract());
             out.put("can-be-sheared", canBeSheared());
             String shear = text(json, "shearing_sound");
-            if (shear != null) {
+            if (shear != null && !shear.equals(SHEAR)) {
                 out.put("shearing-sound", shear);
             }
             return out;
@@ -281,23 +287,25 @@ public final class ItemMetaParts {
             json.addProperty("slot", slotId(slot));
         }
 
-        private Sound sound(String field, String fallback) {
+        private Sound sound(String field) {
             NamespacedKey k = key(json, field);
-            return Registry.SOUNDS.get(k == null ? NamespacedKey.minecraft(fallback) : k);
+            return k == null ? null : Registry.SOUNDS.get(k);
         }
 
-        private void sound(String field, Sound sound) {
-            put(json, field, sound == null ? null : Registry.SOUNDS.getKeyOrThrow(sound));
+        /** {@code null} — вернуть ванильный звук, как {@code CraftEquippableComponent}. */
+        private void sound(String field, Sound sound, String fallback) {
+            put(json, field, sound == null ? NamespacedKey.fromString(fallback)
+                    : Registry.SOUNDS.getKeyOrThrow(sound));
         }
 
-        @Override public Sound getEquipSound() { return sound("equip_sound", "item.armor.equip_generic"); }
-        @Override public void setEquipSound(Sound sound) { sound("equip_sound", sound); }
+        @Override public Sound getEquipSound() { return sound("equip_sound"); }
+        @Override public void setEquipSound(Sound sound) { sound("equip_sound", sound, EQUIP); }
         @Override public NamespacedKey getModel() { return key(json, "asset"); }
         @Override public void setModel(NamespacedKey model) { put(json, "asset", model); }
         @Override public NamespacedKey getCameraOverlay() { return key(json, "camera_overlay"); }
         @Override public void setCameraOverlay(NamespacedKey value) { put(json, "camera_overlay", value); }
-        @Override public Sound getShearingSound() { return sound("shearing_sound", "item.shears.snip"); }
-        @Override public void setShearingSound(Sound sound) { sound("shearing_sound", sound); }
+        @Override public Sound getShearingSound() { return sound("shearing_sound"); }
+        @Override public void setShearingSound(Sound sound) { sound("shearing_sound", sound, SHEAR); }
 
         @Override public Collection<EntityType> getAllowedEntities() {
             if (!json.has("allowed") || !json.get("allowed").isJsonObject()) {

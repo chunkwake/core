@@ -31,9 +31,15 @@ async fn main() {
     let be_data = id(Direction::Clientbound, "block_entity_data");
     let sys_chat = id(Direction::Clientbound, "system_chat");
 
-    let mut c = Client::connect(&a[1], "Ada", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "Ada",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![be_data, sys_chat];
     loop {
         if let Event::Position(_) = c.next_event().await.unwrap() {

@@ -252,6 +252,11 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
     if m.species == Species::Wither {
         c.insert("Invul".into(), Tag::Int(m.wither_invul));
     }
+    // Без фазы дракон после перезапуска висел бы на месте посреди боя.
+    if m.species == Species::EnderDragon {
+        c.insert("DragonPhase".into(), Tag::Int(i32::from(m.dragon_phase)));
+        c.insert("DragonDeathTime".into(), Tag::Int(m.death_time as i32));
+    }
     // Кристалл — не живая сущность: здоровья в его записи нет.
     if m.species != Species::EndCrystal {
         c.insert("Health".into(), Tag::Float(m.health));
@@ -1022,6 +1027,14 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     if let Some(Tag::Byte(v)) = c.get("ShowBottom") {
         m.crystal_no_bottom = *v == 0;
     }
+    if species == Species::EnderDragon {
+        if let Some(phase) = dragon_phase_of(c) {
+            m.dragon_phase = phase;
+        }
+        if let Some(Tag::Int(v)) = c.get("DragonDeathTime") {
+            m.death_time = (*v).max(0) as _;
+        }
+    }
     if let Some(Tag::Int(v)) = c.get("Invul") {
         m.wither_invul = (*v).max(0);
     }
@@ -1587,4 +1600,17 @@ pub(super) fn note_uuids(c: &Compound, seen: &mut std::collections::HashSet<u128
             note_uuids(p, seen);
         }
     }
+}
+
+/// `EnderDragonPhase.getById`: неизвестный номер — круг ожидания.
+pub(super) fn dragon_phase_of(c: &Compound) -> Option<u8> {
+    let Some(Tag::Int(v)) = c.get("DragonPhase") else {
+        return None;
+    };
+    Some(
+        u8::try_from(*v)
+            .ok()
+            .filter(|p| *p <= crate::mobs::DRAGON_HOVERING)
+            .unwrap_or(crate::mobs::DRAGON_HOLDING),
+    )
 }

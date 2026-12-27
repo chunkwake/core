@@ -760,33 +760,12 @@ impl PlayPlan {
         };
         self.gust(at, 3.5, power);
         self.trigger_blocks(at, 3.5);
-        let particle = self
-            .particle_types
-            .lock()
-            .unwrap()
-            .get("minecraft:gust_emitter_large")
-            .copied();
-        if let Some(particle) = particle {
-            self.hub.send(
-                None,
-                play::level_particles(
-                    self.ids.level_particles,
-                    particle,
-                    false,
-                    at,
-                    [0.0; 3],
-                    0.0,
-                    1,
-                ),
-            );
-        }
-        self.play_sound(
-            None,
-            "minecraft:entity.wind_charge.wind_burst",
-            crate::sounds::BLOCKS,
+        self.show_blast(
             at,
-            1.0,
-            1.0,
+            3.5,
+            0,
+            "minecraft:gust_emitter_large",
+            "minecraft:entity.wind_charge.wind_burst",
         );
         self.emit_vibration(at, "minecraft:explode");
     }
@@ -822,13 +801,8 @@ impl PlayPlan {
             .map(|p| (p.entry.uuid, p.pos))
             .collect();
         for (uuid, feet) in players {
-            if self.abilities(uuid).flying {
-                continue;
-            }
-            let yields =
-                1.0 - self.player_attribute(uuid, "minecraft:explosion_knockback_resistance");
             if let Some(v) = push(feet, crate::mobs::PLAYER_SIZE, EYE_HEIGHT) {
-                self.push_control(uuid, Control::Velocity(v.map(|c| c * yields)));
+                self.blast_push(uuid, v, None);
             }
         }
         let sim = self.sim();

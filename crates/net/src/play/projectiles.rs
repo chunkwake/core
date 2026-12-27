@@ -944,10 +944,6 @@ impl PlayPlan {
                         if let Some((feet, yaw, pitch, _)) =
                             self.teleport_event(uuid, "ENDER_PEARL", (feet, yaw, pitch, dim))
                         {
-                            if let Some((from, _, _)) = self.player_at(uuid) {
-                                self.emit_vibration_from(from, "minecraft:teleport", uuid);
-                            }
-                            self.emit_vibration_from(feet, "minecraft:teleport", uuid);
                             self.push_control(uuid, Control::Teleport(feet, yaw, pitch));
                             if self.vars.flag("fall_damage") {
                                 self.push_control(
@@ -1020,7 +1016,7 @@ impl PlayPlan {
                 ar::ThrownKind::LargeFireball => {
                     self.explode_fireball(pos, yields.get(&id).copied());
                 }
-                ar::ThrownKind::WindCharge => self.wind_burst(pos),
+                ar::ThrownKind::WindCharge => self.wind_burst(pos, yields.get(&id).copied()),
                 ar::ThrownKind::DragonFireball => self.dragon_fireball_hit(id, pos),
                 ar::ThrownKind::WitherSkull => {
                     self.explode_skull(id, pos, yields.get(&id).copied());

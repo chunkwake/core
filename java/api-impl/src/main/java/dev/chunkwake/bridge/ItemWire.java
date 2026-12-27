@@ -308,8 +308,11 @@ final class ItemWire {
         if (data.tooltipStyle != null) {
             out.putString("minecraft:tooltip_style", data.tooltipStyle);
         }
-        if (data.hideTooltip || x.has("hidden_components")) {
+        if (data.hideTooltip || x.has("hidden_components") || x.has("split_lines")) {
             CompoundTag display = new CompoundTag();
+            if (x.has("split_lines")) {
+                display.putBoolean("split_lines", x.get("split_lines").getAsBoolean());
+            }
             if (data.hideTooltip) {
                 display.putBoolean("hide_tooltip", true);
             }
@@ -814,6 +817,9 @@ final class ItemWire {
             }
             case "tooltip_display" -> {
                 data.hideTooltip = c.get("hide_tooltip") != null && number(c.get("hide_tooltip")) != 0;
+                if (c.get("split_lines") != null && number(c.get("split_lines")) == 0) {
+                    x.addProperty("split_lines", false);
+                }
                 if (c.get("hidden_components") instanceof ListTag list && !list.isEmpty()) {
                     x.add("hidden_components", json(list));
                 }

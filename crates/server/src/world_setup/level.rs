@@ -87,12 +87,6 @@ fn java_hash(s: &str) -> i32 {
         .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32))
 }
 
-/// `BiomeManager.obfuscateSeed`: SHA-256 сида. Guava `hashLong` кладёт long
-/// little-endian, `HashCode.asLong` читает первые 8 байт тоже little-endian.
-pub fn hashed_seed(seed: i64) -> i64 {
-    chunkwake_worldgen::biome::zoom_seed(seed)
-}
-
 fn namespaced(name: &str) -> String {
     let name = name.trim();
     if name.contains(':') {
@@ -1076,9 +1070,10 @@ pub fn custom_dimensions(data_dir: &Path) -> Vec<CustomDimension> {
     out
 }
 
-/// Блок, жидкость и запасной биом по умолчанию из `noise_settings`:
-/// в ванили это `default_block`/`default_fluid` настроек, а запасной биом —
-/// `nether_wastes`/`the_end` для Ада и Края, иначе `plains`.
+/// Блок, жидкость и запасной биом измерения из `noise_settings`: блок — тот,
+/// которым безусловно кончаются правила материалов, жидкость —
+/// `default_fluid`, запасной биом — `nether_wastes`/`the_end` для Ада и Края,
+/// иначе `plains`.
 pub fn noise_defaults(data_dir: &Path, settings: &str) -> (String, String, String) {
     let name = namespaced(settings);
     if !valid_resource_id(&name) {
@@ -1110,7 +1105,21 @@ pub fn noise_defaults(data_dir: &Path, settings: &str) -> (String, String, Strin
             })
             .unwrap_or_else(|| fallback.to_owned())
     };
-    let default_block = block("default_block", "minecraft:stone");
+    let rule = |name: &str| {
+        let name = namespaced(name);
+        let (ns, path) = name.split_once(':')?;
+        if !valid_resource_id(&name) {
+            return None;
+        }
+        let dir = data_dir
+            .join("data")
+            .join(ns)
+            .join("worldgen/material_rule");
+        let text = std::fs::read_to_string(dir.join(format!("{path}.json"))).ok()?;
+        serde_json::from_str::<Value>(&text).ok()
+    };
+    let default_block = chunkwake_worldgen::default_block(&value["material_rule"], &rule)
+        .map_or_else(|| "minecraft:stone".into(), |name| namespaced(&name));
     let default_fluid = block("default_fluid", "minecraft:water");
     let fallback_biome = match path.strip_prefix("minecraft:").unwrap_or(path) {
         "nether" | "the_nether" | "nether_like" => "minecraft:nether_wastes",
@@ -1366,7 +1375,12 @@ mod tests {
         write("data/custom/dimension/broken.json", "{not json");
         write(
             "data/minecraft/worldgen/noise_settings/nether.json",
-            r#"{"default_block":"minecraft:netherrack","default_fluid":"minecraft:lava"}"#,
+            r#"{"material_rule":"minecraft:nether","default_fluid":"minecraft:lava"}"#,
+        );
+        write(
+            "data/minecraft/worldgen/material_rule/nether.json",
+            r#"{"type":"minecraft:sequence","sequence":[
+                {"type":"minecraft:block","result_state":"minecraft:netherrack"}]}"#,
         );
 
         let dims = custom_dimensions(&root);

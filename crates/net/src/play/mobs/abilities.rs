@@ -1183,6 +1183,7 @@ impl PlayPlan {
         arrow.owner = Some(Uuid::from_u128(uuid));
         arrow.creative_only = true;
         arrow.entity = Some("minecraft:breeze_wind_charge");
+        arrow.blast = Some((crate::play::explosions::BREEZE_WIND_RADIUS, false));
         let ty = self
             .survival
             .entity_types

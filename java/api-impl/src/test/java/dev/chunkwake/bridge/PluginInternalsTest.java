@@ -50,7 +50,7 @@ class PluginInternalsTest {
     void customPayloadGoesOutAsIs() {
         byte[] wire = PacketWire.encode(new ClientboundCustomPayloadPacket(
                 new DiscardedPayload(Identifier.parse("a:b"), new byte[] {7, 8})));
-        assertArrayEquals(new byte[] {24, 3, 'a', ':', 'b', 7, 8}, wire);
+        assertArrayEquals(new byte[] {25, 3, 'a', ':', 'b', 7, 8}, wire);
     }
 
     @Test

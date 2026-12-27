@@ -144,9 +144,15 @@ async fn main() {
         .as_i64()
         .unwrap() as i32;
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
-    let c = Client::connect(&a[1], "rider", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let c = Client::connect(
+        &a[1],
+        "rider",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut p = Probe {
         c,
         sb_command: sb("chat_command"),

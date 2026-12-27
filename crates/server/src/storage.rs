@@ -97,6 +97,7 @@ struct StateNames {
     blocks: Blocks,
     biomes: Vec<String>,
     biome_ids: HashMap<String, u32>,
+    zoom_seed: i64,
 }
 
 impl Names for StateNames {
@@ -114,6 +115,9 @@ impl Names for StateNames {
     }
     fn biome_id(&self, name: &str) -> Option<u32> {
         self.biome_ids.get(name).copied()
+    }
+    fn biome_zoom_seed(&self) -> i64 {
+        self.zoom_seed
     }
 }
 
@@ -167,8 +171,15 @@ impl WorldStorage {
                 blocks,
                 biomes,
                 biome_ids,
+                zoom_seed: 0,
             },
         }
+    }
+
+    /// Сид мира: по нему раскладываются по блокам биомы чанков до 26.4.
+    pub fn with_seed(mut self, seed: i64) -> Self {
+        self.names.zoom_seed = chunkwake_worldgen::biome::zoom_seed(seed);
+        self
     }
 
     /// Включает измерение: создаёт каталоги регионов по требованию.
@@ -546,6 +557,7 @@ impl ChunkSource for WorldStorage {
             .store
             .load_region(rx, rz)?
             .iter()
+            .filter(|(_, nbt)| anvil::is_full(nbt))
             .map(|(pos, nbt)| {
                 anvil::chunk_from_nbt(nbt, template, format, &self.names)
                     .map(|(c, lit)| (*pos, c, lit))
@@ -651,7 +663,7 @@ mod tests {
             &world,
             blocks,
             vec!["minecraft:plains".into()],
-            5023,
+            chunkwake_protocol::DATA_VERSION,
             -64,
             column.clone(),
             std::sync::Arc::new(chunkwake_world::light::LightTable::new([

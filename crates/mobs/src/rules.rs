@@ -40,6 +40,9 @@ pub const INVULNERABLE: u8 = 20;
 /// Анимация смерти до исчезновения (`tickDeath`).
 pub const DEATH_TICKS: u16 = 20;
 
+/// `WitherBoss.makeInvulnerable`: столько тиков призванный визер неуязвим.
+pub const WITHER_SPAWN_TICKS: i32 = 220;
+
 /// `EnderDragon.DEATH_TICKS`: смерть длится 200 тиков, дракон поднимается.
 pub const DRAGON_DEATH_TICKS: u16 = 200;
 

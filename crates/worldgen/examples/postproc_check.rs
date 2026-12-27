@@ -57,7 +57,11 @@ fn main() -> Result<(), String> {
             continue;
         };
         for ((cx, cz), root) in store.load_region(rx, rz)? {
-            let status = root.get("Status").and_then(Tag::as_str).unwrap_or("");
+            let status = root
+                .get("status")
+                .or(root.get("Status"))
+                .and_then(Tag::as_str)
+                .unwrap_or("");
             if status != "minecraft:terrain" {
                 continue;
             }

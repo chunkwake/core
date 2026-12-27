@@ -2,16 +2,31 @@
 //!
 //! Дыхание — настоящее `AreaEffectCloud` (радиус 5, 200 тиков, частица
 //! `minecraft:dragon_breath`, эффект `instant_damage`), из которого флакон
-//! набирает `minecraft:dragon_breath`. Кристаллы Края лечат дракона на 1 HP
-//! раз в 10 тиков в 32 блоках и показывают белый луч (`DATA_BEAM_TARGET`,
-//! индекс 8, сериализатор 11).
+//! набирает `minecraft:dragon_breath`. Ближайший кристалл Края в 32 блоках
+//! лечит дракона на 1 HP раз в 10 тиков.
 
 use super::*;
 use crate::mobs::dist2;
 
 const HEAL_RANGE: f64 = 32.0;
-const HEAL_TICKS: i64 = 10;
+const HEAL_TICKS: u32 = 10;
 const HEAL_AMOUNT: f32 = 1.0;
+
+/// Ближайший кристалл, чья коробка задевает `getBoundingBox().inflate(32)`.
+fn nearest_crystal(dragon: [f64; 3], crystals: &[(i32, [f64; 3])]) -> Option<i32> {
+    // Дракон 16×8, кристалл 2×2.
+    let near = |c: &[f64; 3]| {
+        (c[0] - dragon[0]).abs() < 8.0 + HEAL_RANGE + 1.0
+            && (c[2] - dragon[2]).abs() < 8.0 + HEAL_RANGE + 1.0
+            && c[1] + 2.0 > dragon[1] - HEAL_RANGE
+            && c[1] < dragon[1] + 8.0 + HEAL_RANGE
+    };
+    crystals
+        .iter()
+        .filter(|(_, at)| near(at))
+        .min_by(|a, b| dist2(a.1, dragon).total_cmp(&dist2(b.1, dragon)))
+        .map(|c| c.0)
+}
 
 #[own_unit]
 impl PlayPlan {
@@ -36,76 +51,40 @@ impl PlayPlan {
         self.tick_dragon_crystals();
     }
 
-    /// `EndCrystal`: лечение дракона в 32 блоках и белый луч к нему.
+    /// `EnderDragon.checkCrystals`: лечит только ближайший кристалл, а
+    /// выбирается он заново в среднем раз в 10 тиков. Луч к дракону клиент
+    /// рисует сам, `DATA_BEAM_TARGET` для этого не нужен.
     fn tick_dragon_crystals(&self) {
-        if self.active_dim() != Dimension::End {
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        if !mobs
+            .values()
+            .any(|e| e.mob.species == crate::mobs::Species::EnderDragon)
+        {
             return;
         }
-        let now = self.game_time.load(Ordering::Relaxed);
-        if now.rem_euclid(HEAL_TICKS) != 0 {
-            return;
-        }
-        let crystals: Vec<(i32, [f64; 3], Option<[i32; 3]>)> = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
+        let crystals: Vec<(i32, [f64; 3])> = mobs
             .iter()
             .filter(|(_, e)| e.mob.species == crate::mobs::Species::EndCrystal && e.mob.alive())
-            .map(|(&id, e)| (id, e.mob.pos, e.mob.crystal_beam))
+            .map(|(&id, e)| (id, e.mob.pos))
             .collect();
-        let dragons: Vec<(u128, [f64; 3], f32)> = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| e.mob.species == crate::mobs::Species::EnderDragon && e.mob.alive())
-            .map(|e| (e.mob.uuid, e.mob.pos, e.mob.health))
-            .collect();
-        let mut packets = Vec::new();
-        let mut heals = Vec::new();
-        for (id, cpos, own_beam) in &crystals {
-            let target = dragons
-                .iter()
-                .filter(|d| dist2(d.1, *cpos) <= HEAL_RANGE * HEAL_RANGE)
-                .min_by(|a, b| dist2(a.1, *cpos).total_cmp(&dist2(b.1, *cpos)));
-            let beam = target.map(|d| {
-                [
-                    d.1[0].floor() as i32,
-                    d.1[1].floor() as i32,
-                    d.1[2].floor() as i32,
-                ]
-            });
-            if let Some(d) = target
-                && d.2 < crate::mobs::Species::EnderDragon.max_health()
+        for e in mobs.values_mut() {
+            let m = &mut e.mob;
+            if m.species != crate::mobs::Species::EnderDragon || !m.alive() {
+                continue;
+            }
+            if m.dragon_crystal
+                .is_some_and(|id| !crystals.iter().any(|c| c.0 == id))
             {
-                heals.push((d.0, HEAL_AMOUNT));
+                m.dragon_crystal = None;
+            } else if m.dragon_crystal.is_some()
+                && m.tick_count.is_multiple_of(HEAL_TICKS)
+                && m.health < m.max_health()
+            {
+                m.health = (m.health + HEAL_AMOUNT).min(m.max_health());
             }
-            packets.push((
-                *id,
-                play::entity_meta(
-                    self.ids.set_entity_data,
-                    *id,
-                    // Луч, заданный плагином, дракон не перебивает.
-                    &[(
-                        8,
-                        chunkwake_protocol::play::Meta::OptBlockPos(own_beam.or(beam)),
-                    )],
-                ),
-            ));
-        }
-        if !heals.is_empty() {
-            let mut mobs = self.sim().mobs.lock().unwrap();
-            for (uuid, amount) in heals {
-                if let Some(entry) = mobs.values_mut().find(|e| e.mob.uuid == uuid) {
-                    let max = entry.mob.species.max_health();
-                    entry.mob.health = (entry.mob.health + amount).min(max);
-                }
+            if rand::random::<u32>().is_multiple_of(10) {
+                m.dragon_crystal = nearest_crystal(m.pos, &crystals);
             }
-        }
-        for (id, packet) in packets {
-            self.hub.send_about(id, packet);
         }
     }
 
@@ -219,5 +198,21 @@ impl PlayPlan {
             return;
         }
         self.set_block(pos, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_nearest_crystal_in_reach_heals() {
+        let dragon = [0.0, 80.0, 0.0];
+        let near = (1, [20.0, 80.0, 0.0]);
+        let far = (2, [39.0, 80.0, 0.0]);
+        assert_eq!(nearest_crystal(dragon, &[far, near]), Some(1));
+        assert_eq!(nearest_crystal(dragon, &[far]), Some(2));
+        assert_eq!(nearest_crystal(dragon, &[(3, [42.0, 80.0, 0.0])]), None);
+        assert_eq!(nearest_crystal(dragon, &[(4, [0.0, 125.0, 0.0])]), None);
     }
 }

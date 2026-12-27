@@ -59,27 +59,25 @@ impl PlayPlan {
             return EquipAttempt::Pass;
         };
         let stored = chunkwake_protocol::components::get(held.extra);
-        let (slot_name, sound) = if let Some(eq) = stored.equippable.as_ref() {
+        let slot_name = if let Some(eq) = stored.equippable.as_ref() {
             if !eq.swappable {
                 return EquipAttempt::Pass;
             }
             let Some(name) = chunkwake_protocol::components::equipment_slot_name(eq.slot) else {
                 return EquipAttempt::Pass;
             };
-            (name, eq.equip_sound_name().to_owned())
+            name
         } else if let Some(name) = self
             .survival
             .items
             .get(held.item as usize)
             .and_then(|info| info.equip)
         {
-            (
-                name,
-                chunkwake_protocol::components::Equippable::DEFAULT_EQUIP_SOUND.to_owned(),
-            )
+            name
         } else {
             return EquipAttempt::Pass;
         };
+        let sound = self.equip_sound(held.item, held.extra);
         let Some(dest) = player_equip_index(slot_name, mainhand) else {
             return EquipAttempt::Pass;
         };

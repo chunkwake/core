@@ -58,7 +58,7 @@ fn encode(c: &mut Criterion) {
     let column = column();
     let mut mixed = column.clone();
     // В половине секций проходит граница трёх биомов.
-    let cells: [u32; 64] = std::array::from_fn(|i| match i % 4 {
+    let cells: [u32; 4096] = std::array::from_fn(|i| match i % 4 {
         0 => 1,
         1 | 2 => 9,
         _ => 17,

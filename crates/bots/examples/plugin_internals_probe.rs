@@ -74,9 +74,15 @@ async fn main() {
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
     let (chat_id, payload) = (cb("system_chat"), cb("custom_payload"));
     let ids = Ids::load(&table).unwrap();
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![chat_id, payload];
     loop {
         if let Event::Position(_) = c.next_event().await.unwrap() {

@@ -223,9 +223,15 @@ async fn main() {
     let cb_meta = cb("set_entity_data");
     let cb_sound = cb("sound");
     let cb_time = cb("set_time");
-    let mut c = Client::connect(&a[1], "rider", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "rider",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![cb_add, cb_meta, cb_sound, cb_time];
     let mut p = Probe {
         c,

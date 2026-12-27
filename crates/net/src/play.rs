@@ -154,6 +154,7 @@ mod redstone_signals;
 mod redstone_ticks;
 mod registries;
 mod respawn;
+mod scoreboard_view;
 mod sculk;
 mod section_order;
 mod session;

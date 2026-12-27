@@ -213,9 +213,43 @@ pub struct CarveBlocks {
     pub liquid: u32,
     /// `#minecraft:uncarvable`.
     pub bedrock: u32,
-    pub grass: u32,
-    pub mycelium: u32,
     pub dirt: u32,
+}
+
+/// `stoneDepthBelow` и `waterHeight` клетки `y` (от низа мира) по столбцу шума.
+fn column_context(fills: &[Fill], x: usize, y: i32, z: usize, min_y: i32) -> (i32, i32) {
+    let fill = |y: i32| fills.get((y as usize * 16 + z) * 16 + x).copied();
+    let open = (0..y).rev().find(|&y| fill(y) != Some(Fill::Solid));
+    let ceiling = open.map_or(surface::WAY_BELOW, |y| y + 1);
+    let water = (y + 1..)
+        .map_while(|y| fill(y).filter(|&f| f != Fill::Air).map(|f| (y, f)))
+        .filter(|&(_, f)| f != Fill::Solid)
+        .last()
+        .map_or(i32::MIN, |(y, _)| min_y + y + 1);
+    (y - ceiling + 1, water)
+}
+
+/// Блок, которым правила материалов заканчиваются безусловно: камень в
+/// оверворлде, незеррак в Аду, камень Края. `rule` читает правило по имени.
+pub fn default_block(v: &Value, rule: &dyn Fn(&str) -> Option<Value>) -> Option<String> {
+    fn walk(v: &Value, rule: &dyn Fn(&str) -> Option<Value>, depth: usize) -> Option<String> {
+        if depth > 32 {
+            return None;
+        }
+        if let Some(name) = v.as_str() {
+            return walk(&rule(name)?, rule, depth + 1);
+        }
+        match v["type"].as_str()?.trim_start_matches("minecraft:") {
+            "block" => {
+                let state = &v["result_state"];
+                let name = state.as_str().or_else(|| state["Name"].as_str())?;
+                Some(name.to_owned())
+            }
+            "sequence" => walk(v["sequence"].as_array()?.last()?, rule, depth + 1),
+            _ => None,
+        }
+    }
+    walk(v, rule, 0)
 }
 
 /// Кэш биомов одного зонального слота.
@@ -690,12 +724,10 @@ impl Generator {
         let climate: [Arc<S>; 6] = climate.try_into().expect("six climate axes");
         // `read_biomes`: у Ада свой пресет (`Preset.NETHER`), в `biomes.csv`
         // лежит только оверворлд.
-        // Край узнаём по `default_block`: у Ада те же высоты и тот же
+        // Край узнаём по основному блоку: у Ада те же высоты и тот же
         // `legacy_random_source`, но незеррак.
-        let end = settings["default_block"]
-            .as_str()
-            .or_else(|| settings["default_block"]["Name"].as_str())
-            == Some("minecraft:end_stone");
+        let end = default_block(&settings["material_rule"], &|name| rules.get(name).cloned())
+            .is_some_and(|name| name == "minecraft:end_stone");
         let biomes = if end {
             biome::BiomeSource::end()
         } else if settings["legacy_random_source"].as_bool().unwrap_or(false)
@@ -1001,48 +1033,47 @@ impl Generator {
         mask: &carver::Mask,
         b: &CarveBlocks,
         states: &mut [u32],
-        mut top: impl FnMut(&mut [u32], usize, i32, usize, bool) -> Option<u32>,
+        mut top: impl FnMut(&mut [u32], [usize; 2], i32, i32, i32) -> Option<u32>,
     ) {
         let (bx0, bz0) = (terrain.cx * 16, terrain.cz * 16);
         let min_y = self.min_y;
+        let height = self.height;
         let at = |x: usize, y: i32, z: usize| ((y - min_y) as usize * 16 + z) * 16 + x;
         mask.visit(|x, z, bottom, top_y| {
-            let mut has_grass = false;
-            for wy in (bottom..=top_y).rev() {
+            // Верхний блок столбца вырезан, и ниже пока вырезано всё: первая
+            // уцелевшая земля становится поверхностью.
+            let mut open = false;
+            for wy in (min_y.max(bottom - 1)..=top_y).rev() {
                 let i = at(x, wy, z);
-                let old = states[i];
-                if old == b.bedrock {
+                if terrain.fills[i] != Fill::Solid {
+                    open &= wy >= bottom;
                     continue;
                 }
-                if old == b.grass || old == b.mycelium {
-                    has_grass = true;
-                }
-                let Some(fluid) = terrain.aquifer.substance(
-                    &mut terrain.ctx,
-                    bx0 + x as i32,
-                    wy,
-                    bz0 + z as i32,
-                    0.0,
-                ) else {
+                let fluid = (wy >= bottom && states[i] != b.bedrock)
+                    .then(|| {
+                        let (bx, bz) = (bx0 + x as i32, bz0 + z as i32);
+                        terrain.aquifer.substance(&mut terrain.ctx, bx, wy, bz, 0.0)
+                    })
+                    .flatten();
+                if let Some(fluid) = fluid {
+                    open |=
+                        wy + 1 >= min_y + height || terrain.fills[at(x, wy + 1, z)] != Fill::Solid;
+                    states[i] = match fluid {
+                        Fluid::Air => b.air,
+                        Fluid::Water => b.water,
+                        Fluid::Lava => b.lava,
+                    };
+                    if terrain.aquifer.should_schedule && fluid != Fluid::Air {
+                        terrain
+                            .fluid_posts
+                            .push([bx0 + x as i32, wy, bz0 + z as i32]);
+                    }
                     continue;
-                };
-                let state = match fluid {
-                    Fluid::Air => b.air,
-                    Fluid::Water => b.water,
-                    Fluid::Lava => b.lava,
-                };
-                states[i] = state;
-                if terrain.aquifer.should_schedule && fluid != Fluid::Air {
-                    terrain
-                        .fluid_posts
-                        .push([bx0 + x as i32, wy, bz0 + z as i32]);
                 }
-                if has_grass {
-                    let below = at(x, wy - 1, z);
-                    if states[below] == b.dirt
-                        && let Some(t) = top(states, x, wy - 1, z, fluid != Fluid::Air)
-                    {
-                        states[below] = t;
+                if std::mem::take(&mut open) && states[i] == b.dirt {
+                    let (below, water) = column_context(&terrain.fills, x, wy - min_y, z, min_y);
+                    if let Some(state) = top(states, [x, z], wy, below, water) {
+                        states[i] = state;
                     }
                 }
             }
@@ -1162,9 +1193,9 @@ impl Generator {
                     continue;
                 };
                 let value = biome::quantize(self.climate[index].value(&mut ctx, qx, 0, qz));
-                // `Parameter.distance`: только выход за диапазон.
-                let d = if value > *hi {
-                    value - hi
+                // `Parameter.distance`: верхняя граница в диапазон не входит.
+                let d = if value >= *hi {
+                    value - hi + 1
                 } else if value < *lo {
                     lo - value
                 } else {
@@ -1503,6 +1534,31 @@ impl Generator {
         }
         let (qx, qy, qz) = biome::zoom(self.zoom_seed, x, y, z);
         cell(qx, qy, qz)
+    }
+
+    /// Биомы чанка по блокам — в таком виде их хранит мир. `own` — его клетки
+    /// 4×4×4 по [`Self::biomes`]; выше шума у соседей повторяется верхний слой.
+    pub fn block_biomes(&self, cx: i32, cz: i32, own: &[u32]) -> Vec<chunkwake_world::Biomes> {
+        let near: [Option<Arc<[u32]>>; 9] = std::array::from_fn(|i| {
+            let (dx, dz) = (i as i32 % 3 - 1, i as i32 / 3 - 1);
+            ((dx, dz) != (0, 0))
+                .then(|| self.cached_biomes(cx + dx, cz + dz))
+                .flatten()
+        });
+        chunkwake_world::spread(
+            self.zoom_seed,
+            [cx, cz],
+            self.min_y >> 2,
+            own.len() / 64,
+            |qx, qy, qz| {
+                let at = |qy: i32| (qy * 16 + (qz & 3) * 4 + (qx & 3)) as usize;
+                let side = ((qz >> 2) + 1) * 3 + (qx >> 2) + 1;
+                match &near[side as usize] {
+                    Some(cells) => cells[at(qy.min(cells.len() as i32 / 16 - 1))],
+                    None => own[at(qy)],
+                }
+            },
+        )
     }
 
     /// Все биомы, которые [`Self::zoomed_biome`] может вернуть для блоков
@@ -1850,16 +1906,16 @@ mod tests {
         // Старый кэш собирали до правил поверхности: без них мир был бы
         // голым камнем, поэтому такой файл читать нельзя.
         let path = temp("norules");
-        write_cache(&path, &rows(false), 5023);
-        assert!(read_cache(&path, 5023).is_none());
+        write_cache(&path, &rows(false), 5141);
+        assert!(read_cache(&path, 5141).is_none());
         std::fs::remove_file(&path).ok();
     }
 
     #[test]
     fn cache_with_surface_rules_is_used() {
         let path = temp("withrules");
-        write_cache(&path, &rows(true), 5023);
-        let rows = read_cache(&path, 5023).expect("кэш с правилами годен");
+        write_cache(&path, &rows(true), 5141);
+        let rows = read_cache(&path, 5141).expect("кэш с правилами годен");
         assert_eq!(rows.len(), 3);
         std::fs::remove_file(&path).ok();
     }
@@ -1867,19 +1923,19 @@ mod tests {
     #[test]
     fn cache_of_another_schema_is_ignored() {
         let path = temp("oldschema");
-        write_cache(&path, &rows(true), 5023);
+        write_cache(&path, &rows(true), 5141);
         // Подменяем номер схемы на прежний, как в файле от прошлой сборки.
         let mut bytes = std::fs::read(&path).unwrap();
         bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
         std::fs::write(&path, &bytes).unwrap();
-        assert!(read_cache(&path, 5023).is_none());
+        assert!(read_cache(&path, 5141).is_none());
         std::fs::remove_file(&path).ok();
     }
 
     #[test]
     fn cache_of_another_data_version_is_ignored() {
         let path = temp("oldversion");
-        write_cache(&path, &rows(true), 5023);
+        write_cache(&path, &rows(true), 5141);
         assert!(read_cache(&path, 4900).is_none());
         std::fs::remove_file(&path).ok();
     }

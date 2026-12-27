@@ -13,7 +13,7 @@
 | [observability.md](observability.md) | `/top`, дашборд, Prometheus и профиль тика |
 | [lab.md](lab.md) | сравнение с ванилью и нагрузочные прогоны |
 | [upgrade-26.4.1.md](upgrade-26.4.1.md) | переход с 26.3 на 26.4.1: что меняется и в каком порядке |
-| [vanilla-parity.md](vanilla-parity.md) | автоматическая сверка 26.3, известные отличия и границы покрытия |
+| [vanilla-parity.md](vanilla-parity.md) | автоматическая сверка 26.4.1, известные отличия и границы покрытия |
 | [live-checks.md](live-checks.md) | живые проверки API: плагин и боты |
 | [perf.md](perf.md) | исторические замеры CPU, памяти и диска |
 | [dynamic-worlds.md](dynamic-worlds.md) | `WorldCreator`, Multiverse и динамические миры |

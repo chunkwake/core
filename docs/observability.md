@@ -126,7 +126,7 @@ metrics-token=длинная-случайная-строка
 
 ```console
 $ chunkwake top --dir ./server
-================= My Server · 26.3 · up 02:14:07 =================
+================= My Server · 26.4.1 · up 02:14:07 =================
 ── TICK
   rate      20/s  running   ticks 161234
   TPS   now  20.0  1m  19.9  5m  20.0  15m  20.0

@@ -305,6 +305,25 @@ impl Entities {
     }
 }
 
+/// `CW_DUMP=<файл>`: все пакеты фаз configuration (0) и play (1) подряд —
+/// фаза, длина (u32 BE), тело с ID. Файл разбирает настоящими классами игры
+/// `java/tools/audit/PacketCheck.java`.
+fn dump(phase: u8, packet: &[u8]) {
+    use std::io::Write as _;
+    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
+        std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("CW_DUMP")?;
+        std::fs::File::create(path).ok().map(std::sync::Mutex::new)
+    });
+    if let Some(file) = file {
+        let mut out = vec![phase];
+        out.extend_from_slice(&(packet.len() as u32).to_be_bytes());
+        out.extend_from_slice(packet);
+        let _ = file.lock().unwrap().write_all(&out);
+    }
+}
+
 impl Client {
     pub async fn connect(
         addr: &str,
@@ -332,6 +351,7 @@ impl Client {
         let mut w = Writer::new();
         w.var_int(0).string(name).uuid(uuid::Uuid::nil());
         conn.send(&w.buf).await.map_err(err)?;
+        let mut threshold = None;
         loop {
             let p = conn.read_packet().await.map_err(err)?;
             let mut r = Reader::new(&p);
@@ -344,13 +364,14 @@ impl Client {
                 }
                 2 => break,
                 3 => {
-                    let threshold = r.var_int().map_err(err)?;
-                    conn.codec.threshold = (threshold >= 0).then_some(threshold as usize);
+                    threshold = usize::try_from(r.var_int().map_err(err)?).ok();
                 }
                 id => return Err(format!("unexpected login packet {id}")),
             }
         }
         conn.send(&[3]).await.map_err(err)?;
+        // Сжатие начинается сразу после login_acknowledged.
+        conn.codec.threshold = threshold;
         // Настоящий клиент шлёт настройки сразу: без них сервер (как ваниль)
         // считает обзор равным 2. `CHUNKWAKE_BOT_VIEW` меняет запрошенный обзор.
         let view = std::env::var("CHUNKWAKE_BOT_VIEW")
@@ -371,6 +392,7 @@ impl Client {
         .map_err(err)?;
         loop {
             let p = conn.read_packet().await.map_err(err)?;
+            dump(0, &p);
             let mut r = Reader::new(&p);
             let id = r.var_int().map_err(err)?;
             if id == ids.cfg_known_packs {
@@ -415,6 +437,7 @@ impl Client {
 
     pub async fn next_event(&mut self) -> Result<Event, String> {
         let p = self.conn.read_packet().await.map_err(err)?;
+        dump(1, &p);
         self.packets_in += 1;
         self.bytes_in += p.len() as u64;
         let mut r = Reader::new(&p);
@@ -599,6 +622,10 @@ impl Client {
             let props = r.var_int().map_err(err)?;
             // Младший бит — onGround, остальные — число шагов (0 — линейная дельта).
             let steps = props >> 1;
+            // Перед шагами — флаг `startImmediately`.
+            if steps > 0 {
+                r.bool().map_err(err)?;
+            }
             // `VecDelta`: линейная — три short; шаговая — на каждый шаг varint тиков
             // и три short от предыдущего шага. В 1/4096 блока.
             let mut raw = [0i64; 3];
@@ -733,9 +760,7 @@ impl Client {
             for _ in 0..n {
                 let display = r.var_int().map_err(err)?;
                 read_recipe_display(&mut r)?;
-                if r.bool().map_err(err)? {
-                    r.var_int().map_err(err)?;
-                }
+                r.var_int().map_err(err)?; // группа: 0 — нет, иначе номер + 1
                 r.var_int().map_err(err)?; // recipe_book_category
                 if r.bool().map_err(err)? {
                     let k = r.var_int().map_err(err)?.max(0);

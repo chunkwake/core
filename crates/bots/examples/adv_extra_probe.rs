@@ -155,9 +155,15 @@ async fn main() {
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
     // Второй игрок для player_kills.
     let table2 = PacketTable::load(a[2].as_ref()).unwrap();
-    let mut framer = Client::connect(&a[1], "framer", Ids::load(&table2).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut framer = Client::connect(
+        &a[1],
+        "framer",
+        Ids::load(&table2).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let framer_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while let Ok(Ok(ev)) = tokio::time::timeout_at(framer_deadline, framer.next_event()).await {
         if let Event::Position(_) = ev {
@@ -165,9 +171,15 @@ async fn main() {
         }
     }
     let _framer = framer;
-    let mut c = Client::connect(&a[1], "boater", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let cb_chat = cb("system_chat");
     c.capture_also = vec![cb_chat];
     let mut p = Probe {

@@ -195,9 +195,15 @@ async fn main() {
     let sb = |name| table.id(State::Play, Direction::Serverbound, name).unwrap();
     let cb = |name| table.id(State::Play, Direction::Clientbound, name).unwrap();
     let ids = Ids::load(&table).unwrap();
-    let mut c = Client::connect(&a[1], "framer", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "framer",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let spawn = loop {
         if let Event::Position(at) = c.next_event().await.unwrap() {
             break at;
@@ -310,11 +316,15 @@ async fn main() {
         [base[0], base[1], base[2] + 3.5],
     )
     .await;
+    // Иначе корова успевает уйти с линии удара.
+    p.cmd("data merge entity @e[type=minecraft:cow,limit=1,sort=nearest] {NoAI:1b}")
+        .await;
     p.pump(150).await;
     p.use_air(0.0, 15.0).await;
     p.pump(100).await;
     let ahead = [base[0], base[1], base[2] + 0.35];
-    for _ in 0..16 {
+    // Касание запоминается на 10 тиков и без урона, поэтому попыток с запасом.
+    for _ in 0..60 {
         p.shove(base, ahead).await;
     }
     p.pump(300).await;

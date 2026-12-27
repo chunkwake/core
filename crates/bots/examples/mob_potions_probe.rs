@@ -148,9 +148,15 @@ async fn main() {
     let sb = |name| table.id(State::Play, Direction::Serverbound, name).unwrap();
     let cb = |name| table.id(State::Play, Direction::Clientbound, name).unwrap();
     let ids = Ids::load(&table).unwrap();
-    let mut c = Client::connect(&a[1], "framer", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "framer",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let spawn = loop {
         if let Event::Position(at) = c.next_event().await.unwrap() {
             break at;

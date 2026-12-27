@@ -37,9 +37,15 @@ async fn main() {
     let add_entity = id(Direction::Clientbound, "add_entity");
     let set_camera = id(Direction::Clientbound, "set_camera");
 
-    let mut c = Client::connect(&a[1], "Ada", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "Ada",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![add_entity, set_camera];
     loop {
         if let Event::Position(_) = c.next_event().await.unwrap() {

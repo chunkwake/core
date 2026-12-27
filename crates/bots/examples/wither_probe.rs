@@ -1,5 +1,5 @@
-//! Визер: полёт, черепа (`minecraft:wither_skull`), босс-бар и взрыв при
-//! смерти (`explode_mob` силой 7).
+//! Визер: полёт, черепа (`minecraft:wither_skull`), босс-бар и смерть
+//! без взрыва (он в Java Edition только при появлении).
 //!
 //! `wither_probe <addr> <packets.json> <registries.json>`
 use chunkwake_bots::{Client, Ids};
@@ -30,6 +30,9 @@ struct Probe {
 fn flatten(v: &serde_json::Value) -> String {
     if let Some(s) = v.as_str() {
         return s.to_owned();
+    }
+    if v.is_number() {
+        return v.to_string();
     }
     if let Some(s) = v.get("text").and_then(serde_json::Value::as_str) {
         return s.to_owned();
@@ -163,9 +166,15 @@ async fn main() {
     let ids = Ids::load(&table).unwrap();
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let cb_boss = cb("boss_event");
     let cb_add = cb("add_entity");
     let cb_chat = cb("system_chat");
@@ -252,6 +261,33 @@ async fn main() {
     assert!(p.skull_seen, "визер не выпустил череп");
     println!("wither skull ok");
 
+    // `destroyBlocksTick`: через секунду после удара ломает блоки вокруг.
+    // Обсидиан — чтобы не приписать это взрыву черепа.
+    let at = p.wither_pos().await.map(|v| v.floor() as i32);
+    let shell = |what: &str| {
+        format!(
+            "fill {} {} {} {} {} {} minecraft:obsidian replace {what}",
+            at[0] - 5,
+            at[1] - 2,
+            at[2] - 5,
+            at[0] + 5,
+            at[1] + 6,
+            at[2] + 5
+        )
+    };
+    p.cmd(&shell("minecraft:air")).await;
+    p.cmd("damage @e[type=minecraft:wither,limit=1] 5 minecraft:generic")
+        .await;
+    p.pump(1800).await;
+    p.chat.clear();
+    p.cmd(&shell("minecraft:air")).await;
+    assert!(
+        p.chat.contains(|c: char| c.is_ascii_digit()),
+        "визер не сломал блоки: {:?}",
+        p.chat
+    );
+    println!("wither breaks blocks ok");
+
     // Взрыв при смерти: ставим камень в позицию визера и убиваем его.
     let pos = p.wither_pos().await;
     let block = [
@@ -273,11 +309,39 @@ async fn main() {
     ))
     .await;
     assert!(
-        p.chat.contains("WITHER_BOOM"),
-        "взрыв не разрушил блок {block:?}: {:?}",
-        p.chat
+        !p.chat.contains("WITHER_BOOM"),
+        "визер взорвался при смерти: в Java Edition взрыв только при появлении"
     );
     assert!(p.bar_removed, "босс-бар не снят после смерти");
-    println!("wither death explosion ok");
+    println!("wither death ok");
+
+    // `Invul`: по окончании неуязвимости — взрыв силой 7.
+    p.cmd("gamemode creative").await;
+    let shell = format!(
+        "fill {} {} {Z} {} {} {} minecraft:dirt replace minecraft:air",
+        X - 4,
+        Y,
+        X + 4,
+        Y + 3,
+        Z + 4
+    );
+    p.cmd(&format!(
+        "summon minecraft:wither {X}.5 {Y} {Z}.5 {{Invul:60}}"
+    ))
+    .await;
+    p.cmd(&shell).await;
+    p.pump(1000).await;
+    p.chat.clear();
+    p.cmd(&shell).await;
+    assert!(!p.chat.contains(|c: char| c.is_ascii_digit()), "рано");
+    p.pump(3000).await;
+    p.chat.clear();
+    p.cmd(&shell).await;
+    assert!(
+        p.chat.contains(|c: char| c.is_ascii_digit()),
+        "визер не взорвался при появлении"
+    );
+    p.cmd("kill @e[type=minecraft:wither]").await;
+    println!("wither spawn explosion ok");
     println!("wither_probe: ok");
 }

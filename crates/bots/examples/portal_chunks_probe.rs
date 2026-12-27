@@ -71,9 +71,15 @@ async fn main() {
     let respawn_id = id(Direction::Clientbound, "respawn");
     let chunk_id = id(Direction::Clientbound, "level_chunk_with_light");
     let secs: u64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(45);
-    let mut c = Client::connect(&a[1], &a[3], ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        &a[3],
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let t0 = Instant::now();
     let mut p = loop {
         if let Ok(Event::Position(p)) = c.next_event().await {

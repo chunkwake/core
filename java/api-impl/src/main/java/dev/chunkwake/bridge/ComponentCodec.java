@@ -618,9 +618,8 @@ final class ComponentCodec {
                     .animation(c.get("animation") == null ? ItemUseAnimation.EAT
                             : constant(ItemUseAnimation.class, c.get("animation")))
                     .hasConsumeParticles(flag(c, "has_consume_particles", true));
-            if (c.get("sound") != null) {
-                builder.sound(sound(c.get("sound")));
-            }
+            // Нет поля — беззвучно (26.4).
+            builder.sound(c.get("sound") == null ? null : sound(c.get("sound")));
             return builder.effects(consumes(c.get("on_consume_effects"))).build();
         });
         put(DataComponentTypes.USE_COOLDOWN, v -> {
@@ -721,12 +720,8 @@ final class ComponentCodec {
         }, tag -> {
             CompoundTag c = (CompoundTag) tag;
             Equippable.Builder b = ItemComponents2.equippable(slot(text(c.get("slot"))));
-            if (c.get("equip_sound") != null) {
-                b.equipSound(sound(c.get("equip_sound")));
-            }
-            if (c.get("shearing_sound") != null) {
-                b.shearSound(sound(c.get("shearing_sound")));
-            }
+            b.equipSound(c.get("equip_sound") == null ? null : sound(c.get("equip_sound")));
+            b.shearSound(c.get("shearing_sound") == null ? null : sound(c.get("shearing_sound")));
             return b.assetId(c.get("asset_id") == null ? null : key(c.get("asset_id")))
                     .cameraOverlay(c.get("camera_overlay") == null ? null : key(c.get("camera_overlay")))
                     .allowedEntities(c.get("allowed_entities") == null ? null

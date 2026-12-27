@@ -1,5 +1,5 @@
 //! Образ данных запуска: всё, что сервер собирает из дерева ванильных JSON,
-//! упаковывается в `chunkwake-derived-v1/boot.v11.bin` и дальше читается одним
+//! упаковывается в `chunkwake-derived-v1/boot.v13.bin` и дальше читается одним
 //! последовательным файлом вместо тысяч открытий и разборов.
 //!
 //! Сборка образа вызывает обычные загрузчики; повторный старт их не трогает.
@@ -24,7 +24,7 @@ use std::sync::Arc;
 /// Версия формата. Меняется вместе с любым полем образа.
 const SCHEMA: u32 = 18;
 const MAGIC: u32 = 0x434B_424F; // "CKBO"
-const FILE: &str = "boot.v11.bin";
+const FILE: &str = "boot.v13.bin";
 
 /// Слоты экипировки в порядке кодов образа (`ItemInfo::equip`).
 const EQUIP: [&str; 8] = [
@@ -419,6 +419,7 @@ fn w_items(w: &mut W, items: &[ItemInfo]) {
             .equip
             .and_then(|e| EQUIP.iter().position(|s| *s == e))
             .map_or(0, |p| p as u8 + 1));
+        w.opt(i.equip_sound, |w, s| w.str(s));
         w.i32(i.max_damage);
         w.opt(i.fuel, |w, f: Fuel| {
             for v in f.burn {
@@ -1070,6 +1071,7 @@ fn r_items(r: &mut R<'_>) -> Result<Vec<ItemInfo>, DataError> {
             0 => None,
             i => EQUIP.get(i as usize - 1).copied(),
         };
+        let equip_sound = r.opt(|r| Ok(crate::world::leak_str(r.str()?)))?;
         let max_damage = r.i32()?;
         let fuel = r.opt(|r| {
             let mut burn = [0; 3];
@@ -1087,6 +1089,7 @@ fn r_items(r: &mut R<'_>) -> Result<Vec<ItemInfo>, DataError> {
             food,
             drink,
             equip,
+            equip_sound,
             max_damage,
             fuel,
             armor: r.f32()?,
@@ -1608,6 +1611,7 @@ mod tests {
                 }),
                 drink: None,
                 equip: Some("head"),
+                equip_sound: Some("minecraft:item.armor.equip_turtle"),
                 max_damage: 165,
                 fuel: Some(Fuel {
                     burn: [1600, 800, 800],
@@ -1796,7 +1800,7 @@ mod tests {
         enchanting.table.push(0);
         enchanting.mob_spawn.push(0);
         Boot {
-            world_version: 5023,
+            world_version: 5141,
             packets: PacketTable::from_entries(vec![(
                 State::Play,
                 Direction::Clientbound,
@@ -1874,7 +1878,7 @@ mod tests {
     fn truncated_image_is_an_error() {
         let bytes = encode(&sample());
         for cut in [0, 4, 12, bytes.len() / 2, bytes.len() - 1] {
-            assert!(decode(&bytes[..cut], 5023).is_err(), "cut at {cut}");
+            assert!(decode(&bytes[..cut], 5141).is_err(), "cut at {cut}");
         }
     }
 }

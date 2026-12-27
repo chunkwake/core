@@ -1,4 +1,4 @@
-//! Сверка нашего дерева команд с ванильным 26.3 и сквозные проверки.
+//! Сверка нашего дерева команд с ванильным 26.4.1 и сквозные проверки.
 //!
 //! `reports/commands.json` из кэша данных — оракул: имена корней, подкоманд и
 //! уровни прав. Тест ловит расхождение сразу, а не после отчёта игрока.
@@ -8,6 +8,7 @@
 //! бенчмарки, которым нужен мир.
 
 use chunkwake_net::play::commands::{self, dispatch::Source, registry};
+use chunkwake_protocol::text::Parser;
 
 /// Как называется уровень прав в ванильном дереве.
 fn vanilla_level(name: &str) -> Option<i32> {
@@ -44,7 +45,7 @@ fn vanilla_tree(text: &str) -> (Vec<String>, std::collections::HashMap<String, i
 
 /// Каталог с `reports/commands.json`, если данные уже извлечены.
 fn reports_dir() -> Option<std::path::PathBuf> {
-    let version = "26.3";
+    let version = chunkwake_protocol::MC_VERSION;
     let mut candidates = Vec::new();
     if let Ok(dir) = std::env::var("CHUNKWAKE_DATA") {
         candidates.push(std::path::PathBuf::from(dir));
@@ -61,6 +62,12 @@ fn reports_dir() -> Option<std::path::PathBuf> {
                     .join(version),
             );
         }
+        // Данные, извлечённые для разработки (`examples/generate.rs`).
+        candidates.push(
+            std::path::Path::new(root)
+                .join("target/vanilla-cache")
+                .join(version),
+        );
     }
     candidates
         .into_iter()
@@ -96,7 +103,7 @@ fn parity_with_vanilla_tree() {
     for name in our_roots() {
         assert!(
             vanilla.contains(&name),
-            "команда {name} отсутствует в ванильном дереве 26.3"
+            "команда {name} отсутствует в ванильном дереве 26.4.1"
         );
     }
 
@@ -281,7 +288,7 @@ fn suggestions_respect_levels() {
 fn client_tree_encodes() {
     for level in 0..=4 {
         let nodes = registry::tree().nodes_for(level);
-        let parsers = chunkwake_protocol::text::CommandParsers::load(|name| {
+        let parsers = chunkwake_protocol::text::CommandParsers::load(|_, name| {
             Ok::<_, ()>(
                 chunkwake_protocol::text::ARGUMENT_TYPES
                     .iter()
@@ -304,8 +311,14 @@ fn client_tree_encodes() {
 #[test]
 fn client_tree_decodes() {
     use chunkwake_protocol::text::ARGUMENT_TYPES;
-    let parsers = chunkwake_protocol::text::CommandParsers::load(|name| {
-        Ok::<_, ()>(ARGUMENT_TYPES.iter().position(|n| *n == name).unwrap_or(0) as i32 + 1)
+    let parsers = chunkwake_protocol::text::CommandParsers::load(|_, name| {
+        Ok::<_, ()>(match name {
+            "minecraft:literal" => LITERAL_SUGGESTION,
+            _ => ARGUMENT_TYPES
+                .iter()
+                .position(|n| *n == name)
+                .map_or(0, |i| i as i32 + 1),
+        })
     })
     .unwrap();
     for level in 0..=4 {
@@ -314,6 +327,9 @@ fn client_tree_decodes() {
         decode_commands(&packet, ARGUMENT_TYPES);
     }
 }
+
+/// Условный ID подсказки `literal` в тестовой таблице.
+const LITERAL_SUGGESTION: i32 = 99;
 
 /// Мини-декодер `commands` в формате сети: паникует на любом сдвиге.
 fn decode_commands(data: &[u8], names: &[&str]) {
@@ -380,47 +396,93 @@ fn decode_commands(data: &[u8], names: &[&str]) {
             .copied()
             .unwrap_or_else(|| panic!("парсер #{id} вне таблицы"));
         match kind {
-            "brigadier:bool" => {}
-            "brigadier:double" | "brigadier:long" => {
+            "minecraft:double" | "minecraft:long" => {
                 let f = r.u8();
-                if f & 1 != 0 {
-                    r.at += 8;
-                }
-                if f & 2 != 0 {
-                    r.at += 8;
-                }
+                r.at += 8 * (f & 3).count_ones() as usize;
             }
-            "brigadier:float" | "brigadier:integer" => {
+            "minecraft:float" | "minecraft:integer" | "minecraft:time" => {
                 let f = r.u8();
-                if f & 1 != 0 {
-                    r.at += 4;
-                }
-                if f & 2 != 0 {
-                    r.at += 4;
-                }
+                r.at += 4 * (f & 3).count_ones() as usize;
             }
-            "brigadier:string" => {
-                let _ = r.var_int();
-            }
-            "minecraft:entity" | "minecraft:score_holder" => {
+            "minecraft:entity" | "minecraft:score_holder" | "minecraft:vec2" | "minecraft:vec3" => {
                 let _ = r.u8();
             }
-            "minecraft:time" => r.at += 4,
-            "minecraft:resource"
-            | "minecraft:resource_key"
-            | "minecraft:resource_or_tag"
-            | "minecraft:resource_or_tag_key"
-            | "minecraft:resource_selector" => {
+            "minecraft:resource" | "minecraft:resource_or_tag" | "minecraft:resource_selector" => {
                 let _ = r.string();
+            }
+            "minecraft:loot_table"
+            | "minecraft:loot_predicate"
+            | "minecraft:loot_modifier"
+            | "minecraft:slot_source"
+            | "minecraft:context_float_provider"
+            | "minecraft:context_int_provider" => {
+                let _ = r.var_int();
             }
             _ => {}
         }
         if flags & 0x10 != 0 {
-            let _ = r.string();
+            // `client_tree_decodes` нумерует только виды, у `literal` — свой ID.
+            if r.var_int() == LITERAL_SUGGESTION {
+                for _ in 0..r.var_int() {
+                    let _ = r.string();
+                }
+            }
         }
     }
     assert_eq!(r.var_int(), 0, "нет завершающего корня");
     assert_eq!(r.at, data.len(), "лишние байты после пакета");
+}
+
+/// Аргумент в том виде, в каком его пишет `reports/commands.json`.
+fn argument_json(parser: &Parser) -> serde_json::Value {
+    let mut out = serde_json::json!({ "type": parser.kind() });
+    let mut bound = |key: &str, value: f64, limit: f64| {
+        if value != limit {
+            out[key] = value.into();
+        }
+    };
+    match parser {
+        Parser::Integer(min, max) => {
+            bound("min", f64::from(*min), f64::from(i32::MIN));
+            bound("max", f64::from(*max), f64::from(i32::MAX));
+        }
+        Parser::Time(min) => bound("min", f64::from(*min), f64::from(i32::MIN)),
+        Parser::Float(min, max) => {
+            bound("min", f64::from(*min), f64::from(f32::MIN));
+            bound("max", f64::from(*max), f64::from(f32::MAX));
+        }
+        Parser::Double(min, max) => {
+            bound("min", *min, f64::MIN);
+            bound("max", *max, f64::MAX);
+        }
+        Parser::Entity {
+            players_only,
+            single,
+        } => {
+            out["players_only"] = (*players_only).into();
+            out["single_result"] = (*single).into();
+        }
+        Parser::ScoreHolder { multiple } => out["multiple"] = (*multiple).into(),
+        Parser::Vec2(center) | Parser::Vec3(center) => out["auto_center"] = (*center).into(),
+        Parser::Resource(r) | Parser::ResourceOrTag(r) | Parser::ResourceSelector(r) => {
+            out["registry"] = (*r).into();
+        }
+        Parser::Loot(_, context) => out["context"] = (*context).into(),
+        _ => {}
+    }
+    out
+}
+
+/// Числа `reports/commands.json` бывают целыми: `1` и `1.0` — одно и то же.
+fn as_floats(value: &serde_json::Value) -> serde_json::Value {
+    let mut value = value.clone();
+    for (_, v) in value.as_object_mut().into_iter().flatten() {
+        if let Some(n) = v.as_f64() {
+            // Точности `float` хватает: в отчёте `0.00001`, у нас — его `f32`.
+            *v = f64::from(n as f32).into();
+        }
+    }
+    value
 }
 
 /// Сверяет форму нашего узла с ванильным: имена, парсеры и `executable`.
@@ -442,11 +504,11 @@ fn compare_node(
         diffs.push(format!("{path}: у ванили литерал, у нас аргумент"));
     }
     if kind == "argument" {
-        let expected = vanilla["parser"].as_str().unwrap_or("");
+        let expected = as_floats(&vanilla["argument"]);
         if let Some(parser) = &ours.parser {
-            let ours_kind = parser.kind();
-            if ours_kind != expected {
-                diffs.push(format!("{path}: парсер {ours_kind}, у ванили {expected}"));
+            let actual = as_floats(&argument_json(parser));
+            if actual != expected {
+                diffs.push(format!("{path}: аргумент {actual}, у ванили {expected}"));
             }
         }
     }
@@ -571,7 +633,7 @@ fn nodes_match_vanilla_shape() {
     }
     assert!(
         diffs.is_empty(),
-        "дерево разошлось с 26.3:\n{}",
+        "дерево разошлось с 26.4.1:\n{}",
         diffs.join("\n")
     );
 }

@@ -456,8 +456,6 @@ fn compare(
                 // `default_fluid` оверворлда — вода.
                 liquid: 2,
                 bedrock: u32::MAX,
-                grass: u32::MAX - 1,
-                mycelium: u32::MAX - 2,
                 dirt: u32::MAX - 3,
             };
             noise.carve(&mut terrain, &mask, &b, &mut classes, |_, _, _, _, _| None);
@@ -778,6 +776,10 @@ fn compare_blocks(
             let Some(mut ours) = overworld.chunk(cx, cz) else {
                 continue;
             };
+            let mut ours_biomes = ours
+                .biomes
+                .take()
+                .map(|cells| overworld.generator().block_biomes(cx, cz, &cells));
             if let Some(nbt) = against.get(&(cx, cz)) {
                 let (other, _) = anvil::chunk_from_nbt(nbt, &template, format, &names)?;
                 for y in 0..height as usize {
@@ -789,11 +791,9 @@ fn compare_blocks(
                 }
                 // Биомы тоже второго мира: ничьи `Climate.RTree` ваниль решает
                 // по `lastResult` потока, то есть по истории запросов.
-                if let Some(b) = &mut ours.biomes {
-                    for (i, b) in b.iter_mut().enumerate() {
-                        let (sy, rest) = (i / 64, i % 64);
-                        let (qy, qz, qx) = (rest / 16, rest / 4 % 4, rest % 4);
-                        *b = other.sections[sy].biome_at(qx, qy, qz);
+                if let Some(b) = &mut ours_biomes {
+                    for (b, section) in b.iter_mut().zip(&other.sections) {
+                        *b = section.biome.clone();
                     }
                 }
             }
@@ -814,11 +814,10 @@ fn compare_blocks(
                         .map(<[_]>::len),
                     nbt.get("Status"),
                 );
-                if let Some(b) = &ours.biomes {
-                    let top = (height as usize / 4).saturating_sub(1);
+                if let Some(b) = &ours_biomes {
                     let mut seen = Vec::new();
-                    for qy in 0..=top {
-                        let id = b[qy * 16 + (z / 4) * 4 + x / 4];
+                    for y in 0..height as usize {
+                        let id = b[y / 16].get((y % 16 * 16 + z) * 16 + x);
                         if !seen.contains(&id) {
                             seen.push(id);
                         }
@@ -862,18 +861,26 @@ fn compare_blocks(
                     }
                 }
             }
-            if let Some(ours_b) = &ours.biomes {
-                for (i, &b) in ours_b.iter().enumerate() {
-                    let (sy, rest) = (i / 64, i % 64);
-                    let (qy, qz, qx) = (rest / 16, rest / 4 % 4, rest % 4);
-                    if want.sections[sy].biome_at(qx, qy, qz) != b {
+            if let Some(ours_b) = &ours_biomes {
+                for y in 0..height as usize {
+                    let (sy, i) = (y / 16, y % 16 * 256);
+                    if ours_b[sy] == want.sections[sy].biome {
+                        continue;
+                    }
+                    for i in i..i + 256 {
+                        let b = ours_b[sy].get(i);
+                        let v = want.sections[sy].biome.get(i);
+                        if v == b {
+                            continue;
+                        }
                         biome_bad += 1;
                         // `CHUNKWAKE_BIOME_WHERE=1` — клетка, наш и ванильный ID.
                         if std::env::var_os("CHUNKWAKE_BIOME_WHERE").is_some() {
                             println!(
-                                "    биом {cx},{cz} y{} q{qx},{qz}: {b} | {}",
-                                min_y + (sy * 16 + qy * 4) as i32,
-                                want.sections[sy].biome_at(qx, qy, qz)
+                                "    биом {} {} {}: {b} | {v}",
+                                cx * 16 + (i % 16) as i32,
+                                min_y + y as i32,
+                                cz * 16 + (i / 16 % 16) as i32,
                             );
                         }
                     }

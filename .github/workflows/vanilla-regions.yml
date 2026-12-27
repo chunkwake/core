@@ -21,9 +21,9 @@ jobs:
         continue-on-error: true
         with:
           path: target/regions-history/last.json
-          key: regions-26.3-12345-props-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: regions-26.4.1-12345-props-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            regions-26.3-12345-props-${{ github.ref }}-
+            regions-26.4.1-12345-props-${{ github.ref }}-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -31,7 +31,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Prepare vanilla data and comparator
         run: |
-          bash .github/scripts/fetch-vanilla-jar.sh 26.3
+          bash .github/scripts/fetch-vanilla-jar.sh 26.4.1
           cargo build --locked -p chunkwake-worldgen --release --example vanilla_regions
       - name: Compare four Overworld chunks
         id: regions
@@ -40,7 +40,7 @@ jobs:
           mkdir -p target/regions
           work=$(mktemp -d)
           timeout 8m target/release/examples/vanilla_regions "$CHUNKWAKE_JAR" "$JAVA_HOME/bin/java" \
-            target/vanilla-cache/26.3 "$work" 12345 1 > target/regions/regions.log 2>&1
+            target/vanilla-cache/26.4.1 "$work" 12345 1 > target/regions/regions.log 2>&1
       - name: Publish even incomplete runs
         id: publish
         if: always()
@@ -60,7 +60,7 @@ jobs:
         continue-on-error: true
         with:
           path: target/regions-history/last.json
-          key: regions-26.3-12345-props-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: regions-26.4.1-12345-props-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:

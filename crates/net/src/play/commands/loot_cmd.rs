@@ -848,7 +848,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                 vec![Spec::arg(
                     "loot_table",
                     GAMEMASTERS,
-                    loot_table(),
+                    loot_table("minecraft:fishing"),
                     vec![pos.clone()],
                 )],
             ),
@@ -868,7 +868,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                 vec![Spec::arg_leaf(
                     "loot_table",
                     GAMEMASTERS,
-                    loot_table(),
+                    loot_table("minecraft:chest"),
                     loot,
                 )],
             ),
@@ -892,7 +892,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
         "slot",
         GAMEMASTERS,
         chunkwake_protocol::text::Parser::ItemSlot,
-        slot_children(1, 99),
+        slot_children(0, i32::MAX),
     );
     let replace_block = Spec::arg("targetPos", GAMEMASTERS, block_pos(), vec![slot]);
     vec![

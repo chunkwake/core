@@ -24,7 +24,7 @@ use chunkwake_protocol::frame::FrameCodec;
 use chunkwake_protocol::packets::{
     self, Handshake, LoginC2S, NextState, ProfileProperty, StatusC2S,
 };
-use crypto::{ServerKey, StreamCipher};
+use crypto::{KeyExchange, SessionInfo, StreamCipher};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -181,7 +181,6 @@ pub struct Server {
     admission: AtomicUsize,
     /// Только играющие сессии показываются в статусе сервера.
     online: AtomicUsize,
-    key: Option<ServerKey>,
     http: reqwest::Client,
     /// Случайный UUID сессии сервера; клиент получает его в login_finished.
     session_id: Uuid,
@@ -214,7 +213,6 @@ const COMPRESSION_SINCE: i32 = 47;
 impl Server {
     pub fn new(config: NetConfig) -> Arc<Self> {
         Arc::new(Self {
-            key: (config.online_mode && config.velocity_secret.is_none()).then(ServerKey::generate),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .build()
@@ -513,15 +511,14 @@ impl Server {
                 None => return Ok(None),
             }
         } else {
-            match &self.key {
-                Some(key) => match self.authenticate(&mut conn, key, &name).await? {
+            if self.config.online_mode {
+                match self.authenticate(&mut conn, &name).await? {
                     Some(profile) => (profile.name, profile.uuid, profile.properties, addr),
                     None => return Ok(None),
-                },
-                None => {
-                    let uuid = packets::offline_uuid(&name);
-                    (name, uuid, Vec::new(), addr)
                 }
+            } else {
+                let uuid = packets::offline_uuid(&name);
+                (name, uuid, Vec::new(), addr)
             }
         };
         // `PlayerHandshakeEvent`: UUID и свойства, названные плагином.
@@ -563,21 +560,27 @@ impl Server {
                 .then_some(self.config.compression_threshold as usize),
         };
         // Клиенты до 1.8 (протокол 47) сжатия не знают: ViaRewind гасит пакет
-        // set_compression, и кадры должны остаться несжатыми.
-        if self.config.compression_threshold >= 0
+        // setup_compression, и кадры должны остаться несжатыми.
+        let compress = self.config.compression_threshold >= 0
             && conn
                 .client_protocol()
-                .is_none_or(|p| p >= COMPRESSION_SINCE)
-        {
-            conn.send(&packets::set_compression(self.config.compression_threshold))
-                .await?;
-            conn.codec.threshold = Some(self.config.compression_threshold as usize);
+                .is_none_or(|p| p >= COMPRESSION_SINCE);
+        if compress {
+            conn.send(&packets::setup_compression(
+                self.config.compression_threshold,
+            ))
+            .await?;
         }
         conn.send(&packets::login_success(
             uuid,
             &name,
             &properties,
             self.session_id,
+            if compress {
+                packets::OPTION_COMPRESSION
+            } else {
+                0
+            },
         ))
         .await?;
 
@@ -588,6 +591,10 @@ impl Server {
                 LoginC2S::PluginResponse { .. } | LoginC2S::CookieResponse => continue,
                 _ => return Ok(None),
             }
+        }
+        // Всё после login_acknowledged сжато в обе стороны.
+        if compress {
+            conn.codec.threshold = Some(self.config.compression_threshold as usize);
         }
         tracing::info!(%name, %uuid, %addr, "player logged in");
         let mut client = chunkwake_protocol::configuration::ClientInfo::DEFAULT;
@@ -685,51 +692,71 @@ impl Server {
         }
     }
 
-    /// Обмен ключами, включение шифрования и проверка через session server.
+    /// Обмен ключами, проверка через session server и включение шифрования.
     /// `Ok(None)` — игрок отключён с сообщением.
+    ///
+    /// Порядок ванильный: шифрование включается только после ответа session
+    /// server, поэтому отказ уходит открытым текстом.
     async fn authenticate(
         &self,
         conn: &mut Connection,
-        key: &ServerKey,
         name: &str,
     ) -> Result<Option<auth::GameProfile>, NetError> {
-        let verify_token: [u8; 4] = rand::random();
-        conn.send(&packets::encryption_request(
-            key.public_der(),
-            &verify_token,
-            true,
+        let info = SessionInfo {
+            protocol: self.config.version.protocol,
+            salt: rand::random(),
+            authenticate: true,
+            player: name,
+        };
+        let Some(exchange) = KeyExchange::generate() else {
+            tracing::error!("no system randomness for the login key exchange");
+            return Ok(None);
+        };
+        conn.send(&packets::login_key(
+            info.salt,
+            crypto::SERVER_NAME,
+            exchange.public_der(),
+            info.authenticate,
         ))
         .await?;
         let packet = conn.read_packet().await?;
-        let LoginC2S::EncryptionResponse {
-            shared_secret,
-            verify_token: token,
+        let LoginC2S::Key {
+            public_key,
+            signature,
         } = LoginC2S::decode(&packet)?
         else {
             return Ok(None);
         };
-        let secret = key
-            .decrypt(shared_secret)
-            .and_then(|s| <[u8; 16]>::try_from(s).ok());
-        let token_ok = key.decrypt(token).is_some_and(|t| t == verify_token);
-        let (Some(secret), true) = (secret, token_ok) else {
+        let Some(keys) = exchange
+            .server_keys(public_key, &info)
+            .filter(|keys| keys.verify(signature))
+        else {
+            tracing::warn!(%name, "login key signature mismatch, potential tampering detected");
             return Ok(None);
         };
-        // С этого момента весь трафик (в т.ч. disconnect) шифруется.
-        conn.enable_encryption(&secret);
 
-        let hash = packets::server_hash("", &secret, key.public_der());
-        match auth::has_joined(&self.http, &self.config.session_server, name, &hash).await {
-            Ok(profile) => Ok(Some(profile)),
+        let server = &self.config.session_server;
+        match auth::has_joined(&self.http, server, name, &keys.server_id).await {
+            Ok(profile) => {
+                conn.send(&packets::apply_options(packets::OPTION_ENCRYPTION))
+                    .await?;
+                let packet = conn.read_packet().await?;
+                if LoginC2S::decode(&packet)? != LoginC2S::OptionsApplied {
+                    return Ok(None);
+                }
+                conn.enable_encryption(keys.server_cipher());
+                Ok(Some(profile))
+            }
             Err(e) => {
                 tracing::info!(%name, ?e, "authentication failed");
-                let msg = match e {
-                    auth::AuthError::NotAuthenticated => "Failed to verify username!",
-                    auth::AuthError::Http(_) => {
-                        "Authentication servers are down. Please try again later, sorry!"
-                    }
+                let key = match e {
+                    auth::AuthError::NotAuthenticated => "unverified_username",
+                    auth::AuthError::Http(_) => "authservers_down",
                 };
-                conn.send(&packets::login_disconnect(&text_json(msg)))
+                let reason = serde_json::json!({
+                    "translate": format!("multiplayer.disconnect.{key}")
+                });
+                conn.send(&packets::login_disconnect(&reason.to_string()))
                     .await?;
                 Ok(None)
             }
@@ -1028,10 +1055,12 @@ impl Connection {
         Ok(())
     }
 
-    /// Включает AES/CFB8 для обоих направлений.
-    pub fn enable_encryption(&mut self, secret: &[u8; 16]) {
+    /// Включает AES/CFB8 для обоих направлений. Уже принятые, но ещё не
+    /// разобранные байты пришли после согласия клиента, то есть зашифрованы.
+    pub fn enable_encryption(&mut self, mut cipher: StreamCipher) {
         self.plain = self.out.len();
-        self.cipher = Some(StreamCipher::new(secret));
+        cipher.decrypt(&mut self.buf);
+        self.cipher = Some(cipher);
     }
 
     /// Сколько байт уже ушло в сокет: по разнице видно объём записи.
@@ -1203,8 +1232,8 @@ mod admission_tests {
     fn server(max_players: usize) -> Arc<Server> {
         Server::new(NetConfig {
             version: GameVersion {
-                name: "26.3".into(),
-                protocol: 777,
+                name: chunkwake_protocol::MC_VERSION.into(),
+                protocol: chunkwake_protocol::PROTOCOL_VERSION,
             },
             motd: String::new(),
             max_players,

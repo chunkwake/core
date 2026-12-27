@@ -1164,9 +1164,18 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     let repeat = |rotation: bool| -> Spec {
         let until = if rotation {
             Spec::arg_leaf("untilFailed", GAMEMASTERS, Parser::Bool, gametest).with_children(vec![
-                Spec::arg_leaf("rotationSteps", GAMEMASTERS, any(), gametest).with_children(vec![
-                    Spec::arg_leaf("testsPerRow", GAMEMASTERS, any(), gametest),
-                ]),
+                Spec::arg_leaf(
+                    "rotationSteps",
+                    GAMEMASTERS,
+                    Parser::Integer(0, 3),
+                    gametest,
+                )
+                .with_children(vec![Spec::arg_leaf(
+                    "testsPerRow",
+                    GAMEMASTERS,
+                    any(),
+                    gametest,
+                )]),
             ])
         } else {
             Spec::arg_leaf("untilFailed", GAMEMASTERS, Parser::Bool, gametest)

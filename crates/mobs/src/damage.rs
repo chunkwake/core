@@ -281,6 +281,9 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     if src.projectile && m.species == Species::Wither && m.health <= m.max_health() / 2.0 {
         return None;
     }
+    if m.species == Species::Wither && m.wither_invul == 0 && m.wither_break <= 0 {
+        m.wither_break = 20;
+    }
     // `Shulker.hurtServer`: закрытая крышка (`isClosed`) не пропускает стрелы.
     if src.projectile && m.species == Species::Shulker && m.shulker_peek == 0 {
         return None;

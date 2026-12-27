@@ -98,9 +98,15 @@ async fn main() {
     let cb_chat = table
         .id(State::Play, Direction::Clientbound, "system_chat")
         .unwrap();
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![cb_chat];
     let mut p = Probe {
         c,

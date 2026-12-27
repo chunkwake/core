@@ -8,7 +8,13 @@ use std::path::Path;
 use std::time::Duration;
 
 const PACK: &str = "chunkwake_probe_pack";
-const DIR: &str = "target/release/world/datapacks";
+
+/// Датапаки мира, поднятого `scripts/live_probe.sh`. Умолчания нет нарочно:
+/// проба удаляет файлы, а чужой мир трогать нельзя.
+fn dir() -> std::path::PathBuf {
+    let live = std::env::var("LIVE_DIR").expect("нужен LIVE_DIR: запуск через live_probe.sh");
+    Path::new(&live).join("world/datapacks")
+}
 
 struct Probe {
     c: Client,
@@ -52,7 +58,7 @@ impl Probe {
 }
 
 fn enabled() -> Vec<String> {
-    let path = Path::new(DIR).join(".chunkwake-enabled.json");
+    let path = dir().join(".chunkwake-enabled.json");
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -66,9 +72,15 @@ async fn main() {
     let ids = Ids::load(&table).unwrap();
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let cb_chat = cb("system_chat");
     let mut p = Probe {
         c,
@@ -80,9 +92,9 @@ async fn main() {
     p.pump(2000).await;
 
     // Чистим следы прошлого прогона.
-    let pack_dir = Path::new(DIR).join(PACK);
+    let pack_dir = dir().join(PACK);
     let _ = std::fs::remove_dir_all(&pack_dir);
-    let _ = std::fs::remove_file(Path::new(DIR).join(".chunkwake-enabled.json"));
+    let _ = std::fs::remove_file(dir().join(".chunkwake-enabled.json"));
 
     p.cmd(&format!("datapack create {PACK} Probe pack")).await;
     assert!(
@@ -116,6 +128,6 @@ async fn main() {
 
     // Возвращаем исходное состояние: без файла включены все паки.
     let _ = std::fs::remove_dir_all(&pack_dir);
-    let _ = std::fs::remove_file(Path::new(DIR).join(".chunkwake-enabled.json"));
+    let _ = std::fs::remove_file(dir().join(".chunkwake-enabled.json"));
     println!("datapack_probe: ok");
 }

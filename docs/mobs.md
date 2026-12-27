@@ -34,7 +34,7 @@
 | Группа | Виды | Статус |
 |---|---|---|
 | Базовые животные | `Cow`, `Pig`, `Sheep`, `Chicken` | готово |
-| Боссы | `EnderDragon`, `Wither` | готово |
+| Боссы | `EnderDragon`, `Wither` | частично: полёт дракона упрощён |
 | Наутилусы | `Nautilus`, `ZombieNautilus` | частично |
 | Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Illusioner`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `CamelHusk`, `Parched` | частично |
 | Мирные, нейтральные и водные | `Wolf`, `Cod`, `IronGolem`, `SnowGolem`, `CopperGolem`, `Parrot`, `Cat`, `Bat`, `Salmon`, `GlowSquid`, `Bee`, `Squid`, `Dolphin`, `TropicalFish`, `Pufferfish`, `Axolotl`, `Donkey`, `Mooshroom`, `Rabbit`, `PolarBear`, `Armadillo`, `Ocelot`, `Fox`, `Goat`, `Panda`, `Frog`, `Sniffer`, `Strider`, `Turtle`, `Allay`, `Tadpole`, `Camel`, `Horse`, `Mule`, `SkeletonHorse`, `Llama`, `TraderLlama` | готово |
@@ -67,7 +67,7 @@
 
 - **EnderDragon:** полёт по кругу, фазы, дыхание, кристаллы, лечение, смерть,
   возрождение, босс-бар, лут и события.
-- **Wither:** ритуал, полёт, черепа, босс-бар, взрыв при смерти, роза визера.
+- **Wither:** ритуал, неуязвимость и взрыв при появлении, полёт, черепа, босс-бар, ломает блоки после удара, роза визера.
 
 ### Наутилусы и утопленники
 

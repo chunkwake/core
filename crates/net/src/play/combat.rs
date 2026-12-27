@@ -210,6 +210,9 @@ impl PlayPlan {
         }
         self.send_slots(conn, inv, &[slot]).await?;
         self.advancement_used_totem(me.entry.uuid, self.item_name(stack.item));
+        if let Some((feet, _, _)) = self.player_at(me.entry.uuid) {
+            self.emit_vibration_from(feet, "minecraft:item_interact_finish", me.entry.uuid);
+        }
         if let Some(effects) = stack_fx.as_deref() {
             v.dead = false;
             v.health = 1.0;

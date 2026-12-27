@@ -1,5 +1,11 @@
 use chunkwake_data::packets::{Direction, PacketTable, State};
 
+/// Версия игры — из общего файла, крейт протокола здесь не зависимость.
+#[allow(dead_code)]
+mod version {
+    include!("../../protocol/src/version.rs");
+}
+
 const FIXTURE: &str = include_str!("fixtures/packets.json");
 
 #[test]
@@ -16,7 +22,7 @@ fn parses_and_strips_namespace() {
     );
     // Одинаковое имя в разных направлениях — разные записи.
     assert_eq!(
-        t.id(State::Login, Direction::Clientbound, "hello").unwrap(),
+        t.id(State::Login, Direction::Clientbound, "key").unwrap(),
         1
     );
     assert_eq!(
@@ -48,13 +54,22 @@ fn mismatch_is_reported() {
     assert!(err.contains("login_finished"), "{err}");
 }
 
-/// Проверка на реальных данных: `CHUNKWAKE_PACKETS_JSON=.../reports/packets.json`.
+/// Проверка на реальных данных: `CHUNKWAKE_PACKETS_JSON=.../reports/packets.json`
+/// или кэш, который собрал `build.rs`. Без неё расхождение имён всплывает только
+/// при запуске сервера.
 #[test]
 fn real_packets_json_if_available() {
-    let Ok(path) = std::env::var("CHUNKWAKE_PACKETS_JSON") else {
-        return;
+    let path = match std::env::var_os("CHUNKWAKE_PACKETS_JSON") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/vanilla-cache")
+            .join(version::MC_VERSION)
+            .join("reports/packets.json"),
     };
-    let t = PacketTable::load(path.as_ref()).unwrap();
+    if !path.exists() {
+        return;
+    }
+    let t = PacketTable::load(&path).unwrap();
     t.verify_hardcoded().unwrap();
     assert!(t.len() > 100);
 }

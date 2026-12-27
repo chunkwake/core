@@ -281,9 +281,15 @@ async fn main() {
     let cb_meta = cb("set_entity_data");
     let cb_add = cb("add_entity");
     let warden_type = pid("minecraft:entity_type", "minecraft:warden");
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![
         cb_effect,
         cb_particles,

@@ -307,7 +307,7 @@ final class StructureImpl {
 
     Map<String, Object> write() {
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("DataVersion", 5023);
+        out.put("DataVersion", net.minecraft.SharedConstants.WORLD_VERSION);
         out.put("size", ints(sx, sy, sz));
         if (palettes.size() > 1) {
             List<Object> all = new ArrayList<>();

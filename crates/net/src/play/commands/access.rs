@@ -698,6 +698,21 @@ impl PlayPlan {
         mob.or_else(|| self.villager_by_uuid(uuid.as_u128()))
     }
 
+    /// Есть ли у цели эффект `id` (`None` — любой): снять можно только его.
+    pub(crate) fn has_effect(&self, uuid: Uuid, id: Option<i32>) -> bool {
+        let any =
+            |list: &[crate::survival::Effect]| list.iter().any(|e| id.is_none_or(|id| id == e.id));
+        if let Some(e) = self.mob_by_uuid(uuid) {
+            if let Some(m) = self.sim().mobs.lock().unwrap().get(&e) {
+                return any(&m.mob.effects);
+            }
+            let villagers = self.sim().villagers.lock().unwrap();
+            return villagers.get(&e).is_some_and(|v| any(&v.effects));
+        }
+        let live = self.live.lock().unwrap();
+        live.get(&uuid).is_some_and(|p| any(&p.effects))
+    }
+
     /// Снимает эффекты (`/effect clear`).
     pub(crate) fn clear_effects(&self, uuid: Uuid, id: Option<i32>, command: bool) -> bool {
         if let Some(e) = self.mob_by_uuid(uuid) {
@@ -1169,7 +1184,7 @@ impl PlayPlan {
         self.block(pos)
     }
 
-    /// Имя биома клетки 4×4×4. Плоский мир читает шаблон. Чанка шума нет — `None`.
+    /// Имя биома блока. Плоский мир читает шаблон. Чанка шума нет — `None`.
     pub(crate) fn biome_name_at(&self, pos: [i32; 3]) -> Option<String> {
         let ry = pos[1] - self.min_y();
         if ry < 0 || ry as usize >= self.template().height() {
@@ -1178,11 +1193,7 @@ impl PlayPlan {
         let id = with_column(self, pos[0], pos[2], |column| {
             let y = ry as usize;
             let section = column.sections.get(y / 16)?;
-            Some(section.biome_at(
-                (pos[0] & 15) as usize / 4,
-                (y % 16) / 4,
-                (pos[2] & 15) as usize / 4,
-            ))
+            Some(section.biome_at((pos[0] & 15) as usize, y % 16, (pos[2] & 15) as usize))
         })??;
         self.survival.biome_names.get(id as usize).cloned()
     }
@@ -2203,13 +2214,13 @@ impl PlayPlan {
                 board.apply_auto_name(holder, objective, shown);
             }
             let opened = board.enable_trigger(holder, objective)?;
-            if opened {
-                let packet = board.value_packet(self.ids.set_score, holder, objective, 0);
-                self.hub.send(None, packet);
-            }
-            opened
+            opened.then(|| board.value_packet(self.ids.set_score, holder, objective, 0))
         };
-        Ok(opened)
+        let changed = opened.is_some();
+        if let Some(packet) = opened {
+            self.send_score(objective, packet);
+        }
+        Ok(changed)
     }
 
     /// `/trigger`: закрывает счёт и рассылает новое значение.
@@ -2230,7 +2241,7 @@ impl PlayPlan {
             let packet = board.value_packet(self.ids.set_score, holder, objective, next);
             (next, packet)
         };
-        self.hub.send(None, packet);
+        self.send_score(objective, packet);
         Ok(next)
     }
 
@@ -3068,7 +3079,7 @@ impl PlayPlan {
                 .map(|value| board.value_packet(self.ids.set_score, holder, objective, value))
         };
         if let Some(packet) = packet {
-            self.hub.send(None, packet);
+            self.send_score(objective, packet);
         }
         true
     }
@@ -3090,7 +3101,7 @@ impl PlayPlan {
                 .map(|value| board.value_packet(self.ids.set_score, holder, objective, value))
         };
         if let Some(packet) = packet {
-            self.hub.send(None, packet);
+            self.send_score(objective, packet);
         }
         true
     }
@@ -3187,6 +3198,7 @@ impl PlayPlan {
             .cloned()
     }
 
+    /// Пакет о показанной цели; о скрытых клиент не знает.
     fn send_objective(
         &self,
         name: &str,
@@ -3195,18 +3207,24 @@ impl PlayPlan {
         render: i32,
         format: Option<&chunkwake_protocol::play::NumberFormat>,
     ) {
-        self.hub.send(
-            None,
-            chunkwake_protocol::play::set_objective(
-                self.ids.set_objective,
-                name,
-                mode,
-                display,
-                render,
-                format,
-                false,
-            ),
-        );
+        if !self.scoreboard.lock().unwrap().is_tracked(name) {
+            return;
+        }
+        self.send_main_board(chunkwake_protocol::play::set_objective(
+            self.ids.set_objective,
+            name,
+            mode,
+            display,
+            render,
+            format,
+        ));
+    }
+
+    /// Пакет о счёте, если цель показана.
+    fn send_score(&self, objective: &str, packet: Vec<u8>) {
+        if self.scoreboard.lock().unwrap().is_tracked(objective) {
+            self.send_main_board(packet);
+        }
     }
 
     /// Заливает область по правилам `/fill`; возвращает число изменённых блоков.
@@ -3417,7 +3435,7 @@ impl PlayPlan {
         }
     }
 
-    /// Клетки биома 4×4×4 внутри ящика. `Ok(0)` — ни одна не изменилась.
+    /// Биом каждого блока ящика. `Ok(0)` — ни один не изменился.
     pub(crate) fn fill_biomes(
         &self,
         from: [i32; 3],
@@ -3430,48 +3448,48 @@ impl PlayPlan {
         if !self.box_resident(min, max) {
             return Err("argument.pos.unloaded");
         }
-        let mut cells = std::collections::HashSet::new();
-        for x in min[0]..=max[0] {
-            for y in min[1]..=max[1] {
-                for z in min[2]..=max[2] {
-                    let ry = y - self.min_y();
-                    if ry < 0 {
-                        continue;
-                    }
-                    cells.insert((
-                        (x >> 4, z >> 4),
-                        (x & 15) as usize,
-                        ry as usize,
-                        (z & 15) as usize,
-                    ));
-                }
-            }
-        }
+        let min_y = self.min_y();
         let mut changed = std::collections::HashSet::new();
         let mut count = 0i32;
         {
             let mut world = self.dim_state().edited.write().unwrap();
-            for (chunk, lx, y, lz) in cells {
-                let Some((column, rev)) = world.get_mut(&chunk) else {
+            for (cx, cz) in (min[0] >> 4..=max[0] >> 4)
+                .flat_map(|cx| (min[2] >> 4..=max[2] >> 4).map(move |cz| (cx, cz)))
+            {
+                let Some((column, rev)) = world.get_mut(&(cx, cz)) else {
                     return Err("argument.pos.unloaded");
                 };
-                if y >= column.height() {
-                    continue;
+                let span = |lo: i32, hi: i32, at: i32| {
+                    (lo - at * 16).max(0) as usize..=(hi - at * 16).min(15) as usize
+                };
+                let before = count;
+                for (i, section) in column.sections.iter_mut().enumerate() {
+                    let bottom = min_y + i as i32 * 16;
+                    let (lo, hi) = ((min[1] - bottom).max(0), (max[1] - bottom).min(15));
+                    if lo > hi {
+                        continue;
+                    }
+                    let start = count;
+                    for y in lo as usize..=hi as usize {
+                        for z in span(min[2], max[2], cz) {
+                            for x in span(min[0], max[0], cx) {
+                                let cell = (y * 16 + z) * 16 + x;
+                                let old = section.biome.get(cell);
+                                if old != biome && filter.is_none_or(|ids| ids.contains(&old)) {
+                                    section.biome.set(cell, biome);
+                                    count += 1;
+                                }
+                            }
+                        }
+                    }
+                    if count != start {
+                        section.biome.compact();
+                    }
                 }
-                let section = y / 16;
-                let index = (lx / 4) + 4 * (lz / 4) + 16 * ((y % 16) / 4);
-                let old = column
-                    .sections
-                    .get(section)
-                    .map(|section| section.biome.get(index))
-                    .unwrap_or(biome);
-                if filter.is_some_and(|ids| !ids.contains(&old)) || old == biome {
-                    continue;
+                if count != before {
+                    *rev += 1;
+                    changed.insert((cx, cz));
                 }
-                column.set_biome(lx, y, lz, biome);
-                *rev += 1;
-                count += 1;
-                changed.insert(chunk);
             }
         }
         if count == 0 {
@@ -3707,10 +3725,9 @@ impl PlayPlan {
     ///
     /// `name == None` — все звуки категории. `source == None` — категория не задана.
     pub(crate) fn stop_sound(&self, uuid: Uuid, name: Option<&str>, source: Option<i32>) {
-        let id = name.and_then(|n| self.survival.sounds.get(n).copied());
         self.send_to(
             uuid,
-            chunkwake_protocol::play::stop_sound(self.ids.stop_sound, id, source),
+            chunkwake_protocol::play::stop_sound(self.ids.stop_sound, name, source),
         );
     }
 
@@ -3788,50 +3805,19 @@ impl PlayPlan {
             .collect()
     }
 
-    /// Добавляет цель счёта; пакет уходит всем.
+    /// Добавляет цель счёта. Клиент узнаёт о ней, когда её покажут в слоте.
     pub(crate) fn add_objective(&self, objective: super::scoreboard::Objective) -> bool {
-        let name = objective.name.clone();
-        let display = objective.display_name.clone();
-        let render = objective.render_type;
-        if !self.scoreboard.lock().unwrap().add_objective(objective) {
-            return false;
-        }
-        self.hub.send(
-            None,
-            chunkwake_protocol::play::set_objective(
-                self.ids.set_objective,
-                &name,
-                0,
-                &display,
-                render,
-                None,
-                false,
-            ),
-        );
-        true
+        self.scoreboard.lock().unwrap().add_objective(objective)
     }
 
-    /// Убирает цель счёта; пакет уходит всем.
+    /// Убирает цель счёта; показанную — и у клиентов.
     pub(crate) fn remove_objective(&self, name: &str) -> bool {
-        if !self.scoreboard.lock().unwrap().remove_objective(name) {
-            return false;
-        }
-        self.hub.send(
-            None,
-            chunkwake_protocol::play::set_objective(
-                self.ids.set_objective,
-                name,
-                1,
-                &serde_json::Value::Null,
-                0,
-                None,
-                false,
-            ),
-        );
-        true
+        let mut removed = false;
+        self.edit_display(|board| removed = board.remove_objective(name));
+        removed
     }
 
-    /// Ставит или снимает счёт; пакет уходит всем.
+    /// Ставит или снимает счёт; о показанной цели пакет уходит всем.
     pub(crate) fn set_score(&self, holder: &str, objective: &str, value: Option<i32>) -> bool {
         let shown = value.and_then(|_| self.score_holder_name(holder));
         let packet = {
@@ -3851,7 +3837,7 @@ impl PlayPlan {
                 ),
             }
         };
-        self.hub.send(None, packet);
+        self.send_score(objective, packet);
         true
     }
 
@@ -3888,28 +3874,12 @@ impl PlayPlan {
 
     /// Показывает цель в слоте (`/scoreboard objectives setdisplay`).
     pub(crate) fn set_objective_display(&self, slot: &str, objective: &str) -> bool {
-        if !self
-            .scoreboard
-            .lock()
-            .unwrap()
-            .objectives
-            .contains_key(objective)
-        {
+        if !self.has_objective(objective) {
             return false;
         }
-        self.scoreboard
-            .lock()
-            .unwrap()
-            .display
-            .insert(slot.to_owned(), objective.to_owned());
-        self.hub.send(
-            None,
-            chunkwake_protocol::play::set_display_objective(
-                self.ids.set_display_objective,
-                slot,
-                objective,
-            ),
-        );
+        self.edit_display(|board| {
+            board.display.insert(slot.to_owned(), objective.to_owned());
+        });
         true
     }
 
@@ -3920,23 +3890,8 @@ impl PlayPlan {
 
     /// Снимает цель со слота (`Scoreboard.clearSlot`); клиенту уходит пустое имя.
     pub(crate) fn clear_objective_display(&self, slot: &str) -> bool {
-        let removed = self
-            .scoreboard
-            .lock()
-            .unwrap()
-            .display
-            .remove(slot)
-            .is_some();
-        if removed {
-            self.hub.send(
-                None,
-                chunkwake_protocol::play::set_display_objective(
-                    self.ids.set_display_objective,
-                    slot,
-                    "",
-                ),
-            );
-        }
+        let mut removed = false;
+        self.edit_display(|board| removed = board.display.remove(slot).is_some());
         removed
     }
 
@@ -4125,6 +4080,16 @@ impl PlayPlan {
                     };
                     u8::from(self.set_score_format(holder, objective, format)).to_string()
                 }
+                Some("name") => {
+                    let (Some(holder), Some(objective)) = (fields.next(), fields.next()) else {
+                        return "0".into();
+                    };
+                    let name = fields
+                        .next()
+                        .filter(|json| !json.is_empty())
+                        .and_then(|json| serde_json::from_str(json).ok());
+                    u8::from(self.set_score_name(holder, objective, name)).to_string()
+                }
                 _ => String::new(),
             },
             "scores" => {
@@ -4276,6 +4241,7 @@ fn is_live_key(key: &str) -> bool {
             | "EggLayTime"
             | "Size"
             | "wasOnGround"
+            | "DragonPhase"
             | "AttackTick"
             | "StunTick"
             | "RoarTick"

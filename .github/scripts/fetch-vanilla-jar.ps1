@@ -1,6 +1,6 @@
 ﻿# Скачивает `server.jar` нужной версии по манифесту Mojang — с повторами.
 #
-# Запуск: fetch-vanilla-jar.ps1 -Version 26.3 [-Dir .]
+# Запуск: fetch-vanilla-jar.ps1 -Version 26.4.1 [-Dir .]
 #
 # `server.jar` уже на месте — ничего не делает: в CI его приносит кэш.
 #

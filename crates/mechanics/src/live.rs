@@ -325,10 +325,12 @@ pub enum Control {
     Selected(usize),
     /// Переслать игроку актуальный инвентарь (`Player.updateInventory`).
     Inventory,
-    /// Задать скорость игрока (`Player.setVelocity`): `set_entity_motion`.
     /// `Player.attack(Entity)`: удар плагина тем же путём, что и клиента.
     Attack(i32),
+    /// Задать скорость игрока (`Player.setVelocity`): `set_entity_motion`.
     Velocity([f64; 3]),
+    /// Добавить к скорости игрока толчок взрыва: `add_entity_motion`.
+    Impulse([f64; 3]),
     /// Разрешить/запретить полёт (`Player.setAllowFlight`).
     AllowFlight(bool),
     /// Включить/выключить полёт (`Player.setFlying`).
@@ -754,7 +756,7 @@ impl Control {
             Control::Cursor(s) => live.extra.cursor = s,
             Control::Selected(s) => live.selected = s,
             Control::Inventory | Control::Top(..) => {}
-            Control::Velocity(_) | Control::Attack(_) => {}
+            Control::Velocity(_) | Control::Impulse(_) | Control::Attack(_) => {}
             Control::Ignite(_) => {}
             Control::Var(var, v) => var.apply(&mut live.extra, v),
             Control::EnchantSeed(seed) => live.xp.seed = seed,

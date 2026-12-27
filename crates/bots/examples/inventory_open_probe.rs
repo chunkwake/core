@@ -38,9 +38,15 @@ async fn main() {
         .id(State::Play, Direction::Serverbound, "use_item_on")
         .unwrap();
 
-    let mut c = Client::connect(&a[1], "chestopen", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "chestopen",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also = vec![open, close];
     joined(&mut c).await;
     drain(&mut c, 800).await;

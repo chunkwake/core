@@ -165,9 +165,15 @@ async fn main() {
     let ids = Ids::load(&table).unwrap();
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let mut c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "boater",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let cb_chat = cb("system_chat");
     c.capture_also = vec![cb_chat];
     let mut p = Probe {
@@ -307,9 +313,15 @@ async fn main() {
     drop(p);
     tokio::time::sleep(Duration::from_millis(2000)).await;
     let table2 = PacketTable::load(std::path::Path::new(&a[2])).unwrap();
-    let mut c2 = Client::connect(&a[1], "boater", Ids::load(&table2).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut c2 = Client::connect(
+        &a[1],
+        "boater",
+        Ids::load(&table2).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut add = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
     while let Ok(Ok(ev)) = tokio::time::timeout_at(deadline, c2.next_event()).await {

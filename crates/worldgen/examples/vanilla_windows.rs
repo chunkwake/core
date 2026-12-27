@@ -348,7 +348,8 @@ fn run(a: &[String]) -> Result<(), String> {
                     continue;
                 }
                 let full = |n: &&Compound| {
-                    n.get("Status").and_then(|s| s.as_str()) == Some("minecraft:full")
+                    n.get("status").or(n.get("Status")).and_then(|s| s.as_str())
+                        == Some("minecraft:full")
                 };
                 let (Some(root), Some(ours)) =
                     (vanilla.get(&(cx, cz)).filter(full), ready.remove(&(cx, cz)))
@@ -389,21 +390,22 @@ fn run(a: &[String]) -> Result<(), String> {
                     }
                 }
                 if let Some(cells) = &ours.biomes {
-                    for (i, &b) in cells.iter().enumerate() {
-                        let (sy, rest) = (i / 64, i % 64);
-                        let (qy, qz, qx) = (rest / 16, rest / 4 % 4, rest % 4);
-                        let Some(sec) = theirs.sections.get(sy) else {
+                    let ours = world.generator().block_biomes(cx, cz, cells);
+                    for (sy, (ours, theirs)) in ours.iter().zip(&theirs.sections).enumerate() {
+                        if *ours == theirs.biome {
                             continue;
-                        };
-                        let v = sec.biome_at(qx, qy, qz);
-                        if v != b {
-                            biome_bad += 1;
-                            let at = [
-                                cx * 16 + qx as i32 * 4,
-                                min_y + (sy * 16 + qy * 4) as i32,
-                                cz * 16 + qz as i32 * 4,
-                            ];
-                            biome_pairs.entry((b, v)).or_insert((0, at)).0 += 1;
+                        }
+                        for i in 0..4096 {
+                            let (b, v) = (ours.get(i), theirs.biome.get(i));
+                            if v != b {
+                                biome_bad += 1;
+                                let at = [
+                                    cx * 16 + (i % 16) as i32,
+                                    min_y + (sy * 16 + i / 256) as i32,
+                                    cz * 16 + (i / 16 % 16) as i32,
+                                ];
+                                biome_pairs.entry((b, v)).or_insert((0, at)).0 += 1;
+                            }
                         }
                     }
                 }

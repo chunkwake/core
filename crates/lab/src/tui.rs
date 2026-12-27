@@ -238,7 +238,7 @@ impl Screen {
             1 => self.args.chunkwake.display().to_string(),
             2 => {
                 if self.args.jar.as_os_str().is_empty() {
-                    "Auto download · Minecraft 26.3".into()
+                    "Auto download · Minecraft 26.4.1".into()
                 } else {
                     self.args.jar.display().to_string()
                 }

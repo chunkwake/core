@@ -19,9 +19,15 @@ async fn main() {
     let cmd = table
         .id(State::Play, Direction::Serverbound, "chat_command")
         .unwrap();
-    let mut c = Client::connect(&a[1], "flyer", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "flyer",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut pos = loop {
         if let Ok(Event::Position(p)) = c.next_event().await {
             break p;

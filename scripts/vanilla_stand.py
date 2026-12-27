@@ -29,6 +29,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+VERSION = '26.4.1'
+GENERATED = ROOT / 'target/vanilla-cache'
+JAR = GENERATED / f'jar-{VERSION}/server.jar'
 SCENARIOS = Path(__file__).with_name('vanilla_stand')
 AREA = 48           # площадка 3×3 чанка
 ROW = 8             # площадок в ряду
@@ -132,7 +135,7 @@ class Regions:
 FLAT = {-64: 'bedrock', -63: 'dirt', -62: 'dirt', -61: 'grass_block[snowy=false]'}
 
 
-# Свойства по умолчанию: ваниль 26.3 такие в палитру не пишет.
+# Свойства по умолчанию: ваниль такие в палитру не пишет.
 DEFAULTS = {}
 
 
@@ -541,10 +544,10 @@ def main():
     sys.stderr.reconfigure(encoding='utf8')
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--accept-vanilla-eula', action='store_true', required=True)
-    p.add_argument('--jar', type=Path, default=ROOT / 'target/debug/server.jar')
+    p.add_argument('--jar', type=Path, default=JAR)
     p.add_argument('--exe', type=Path, default=ROOT / 'target/debug/chunkwake.exe')
     p.add_argument('--java', default=java_25())
-    p.add_argument('--generated', type=Path, default=ROOT / 'target/release/generated')
+    p.add_argument('--generated', type=Path, default=GENERATED)
     p.add_argument('--only', action='append', help='часть имени сценария; можно несколько раз')
     p.add_argument('--ticks', type=int, help='не больше стольких тиков на сценарий')
     p.add_argument('--out', type=Path, help='полный отчёт в JSON')
@@ -557,7 +560,7 @@ def main():
     scenarios = load_scenarios(args.only)
     if not scenarios:
         sys.exit('нет подходящих сценариев')
-    load_defaults(args.generated / '26.3/reports/blocks.json')
+    load_defaults(args.generated / VERSION / 'reports/blocks.json')
     work = args.work or Path(tempfile.mkdtemp(prefix='cw-stand-'))
     started = time.monotonic()
     report = []

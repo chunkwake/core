@@ -92,9 +92,15 @@ async fn main() {
     let command = table
         .id(State::Play, Direction::Serverbound, "chat_command")
         .unwrap();
-    let c = Client::connect(&a[1], "probe", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let c = Client::connect(
+        &a[1],
+        "probe",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let mut p = Probe {
         c,
         command,

@@ -3,8 +3,8 @@ param([Parameter(Mandatory=$true)][string]$Binary)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $data = Join-Path $root 'target/release/generated'
-$packets = Join-Path $data '26.3/reports/packets.json'
-$registries = Join-Path $data '26.3/reports/registries.json'
+$packets = Join-Path $data '26.4.1/reports/packets.json'
+$registries = Join-Path $data '26.4.1/reports/registries.json'
 $examples = Join-Path $root 'target/alt/release/examples'
 $cases = @(
     @('leaves_probe','lv_ours.out',10),

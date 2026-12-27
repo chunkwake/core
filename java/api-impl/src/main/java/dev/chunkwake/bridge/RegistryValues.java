@@ -80,9 +80,18 @@ final class RegistryValues {
         Factory factory = type == null ? (k, i) -> null : factory(path, type);
         return new Registries.KeyedRegistry<>(k -> {
             Integer ordinal = index.get().get(k);
+            if (ordinal == null && REMOVED.contains(k.toString()) && !index.get().isEmpty()) {
+                return factory.make(k, index.get().size());
+            }
             return ordinal == null ? null : factory.make(k, ordinal);
         }, () -> index.get().keySet().stream(), k -> canonicalKey(path, k));
     }
+
+    /**
+     * Записи, которых в 26.4 больше нет, а константы Bukkit 26.3 на них есть:
+     * без значения не загрузился бы весь класс ({@code org.bukkit.Sound}).
+     */
+    private static final Set<String> REMOVED = Set.of("minecraft:intentionally_empty");
 
     /** Легаси-имена шаблонов знамён (Bukkit до 1.20.5) → современные ключи. */
     private static final Map<String, String> BANNER_PATTERN_ALIASES = Map.ofEntries(
@@ -96,6 +105,10 @@ final class RegistryValues {
             Map.entry("diagonal_right_mirror", "diagonal_up_left"));
 
     private static NamespacedKey canonicalKey(String registryPath, NamespacedKey key) {
+        // С 26.4 текучая жидкость — состояние, а не отдельная запись реестра.
+        if ("fluid".equals(registryPath) && key.getKey().startsWith("flowing_")) {
+            return new NamespacedKey(key.getNamespace(), key.getKey().substring("flowing_".length()));
+        }
         if ("banner_pattern".equals(registryPath)
                 && NamespacedKey.MINECRAFT.equals(key.getNamespace())) {
             String mapped = BANNER_PATTERN_ALIASES.get(key.getKey());

@@ -2973,7 +2973,7 @@ mod tests {
     #[test]
     fn distract_piglin_data_parses_supported() {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/release/generated/26.3/data/minecraft/advancement/nether/distract_piglin.json");
+            .join("../../target/vanilla-cache/26.4.1/data/minecraft/advancement/nether/distract_piglin.json");
         if !file.exists() {
             return;
         }

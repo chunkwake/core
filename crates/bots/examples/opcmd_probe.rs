@@ -33,9 +33,15 @@ async fn main() {
     let cmd = id(Direction::Serverbound, "chat_command");
     let chat = id(Direction::Clientbound, "system_chat");
     let tree = id(Direction::Clientbound, "commands");
-    let mut c = Client::connect(&a[1], &a[3], ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        &a[3],
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     c.capture_also.push(chat);
     c.capture_also.push(tree);
     loop {

@@ -294,7 +294,7 @@ mod tests {
         std::fs::create_dir_all(root.join("reports")).unwrap();
         std::fs::create_dir_all(root.join("data/minecraft/structure/igloo")).unwrap();
         std::fs::create_dir_all(root.join("assets/minecraft/lang")).unwrap();
-        std::fs::write(root.join("version.json"), b"{\"name\":\"26.3\"}").unwrap();
+        std::fs::write(root.join("version.json"), b"{\"name\":\"26.4.1\"}").unwrap();
         std::fs::write(root.join("reports/packets.json"), b"{}").unwrap();
         std::fs::write(root.join("data/minecraft/structure/igloo/top.nbt"), b"nbt").unwrap();
         std::fs::write(root.join("assets/minecraft/lang/en_us.json"), b"{}").unwrap();
@@ -313,7 +313,7 @@ mod tests {
         assert_eq!(count, 4);
         assert_eq!(
             std::fs::read(out.join("version.json")).unwrap(),
-            b"{\"name\":\"26.3\"}"
+            b"{\"name\":\"26.4.1\"}"
         );
         assert!(out.join("data/minecraft/structure/igloo/top.nbt").is_file());
         assert!(out.join("assets/minecraft/lang/en_us.json").is_file());

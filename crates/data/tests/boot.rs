@@ -1,5 +1,5 @@
 //! Проверка образа запуска на реальных данных:
-//! `CHUNKWAKE_GENERATED=.../generated/26.3 cargo test -p chunkwake-data --test boot`.
+//! `CHUNKWAKE_GENERATED=.../generated/26.4.1 cargo test -p chunkwake-data --test boot`.
 
 use chunkwake_data::boot;
 use chunkwake_data::world::Blocks;

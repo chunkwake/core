@@ -35,9 +35,9 @@ import org.bukkit.scoreboard.Team;
  * {@code set_objective}/{@code set_score}/{@code set_display_objective}.
  * Поэтому счёт видят команды {@code /scoreboard} и другие плагины.
  *
- * <p>Счётчики из {@link ScoreboardManager#getNewScoreboard()} живут только в
- * Java: у Rust одно общее состояние, а персональных пакетов для разных
- * scoreboard пока нет. Команды (`{@link Team}) тоже Java-only.
+ * <p>Счётчики из {@link ScoreboardManager#getNewScoreboard()} живут в Java.
+ * Правка помечает счётчик, и в конце тика его состояние уходит в Rust каждому,
+ * кому он показан; Rust шлёт клиенту только разницу.
  */
 final class ScoreboardImpl implements Scoreboard {
     /** Запрос к Rust; в тестах подменяется фейком без native Bridge. */
@@ -91,6 +91,38 @@ final class ScoreboardImpl implements Scoreboard {
 
     boolean isMain() { return this.remote; }
 
+    /** Изменённые счётчики, которые кто-то видит. */
+    private static final Set<ScoreboardImpl> DIRTY = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Счётчик хоть раз показан игроку: остальные не отслеживаются. */
+    private volatile boolean shown;
+
+    private void changed() {
+        if (this.shown) {
+            DIRTY.add(this);
+        }
+    }
+
+    /** Конец тика: разослать изменённые счётчики тем, кто их видит. */
+    static void flush(ChunkwakeServer server) {
+        if (DIRTY.isEmpty()) {
+            return;
+        }
+        for (ScoreboardImpl board : List.copyOf(DIRTY)) {
+            DIRTY.remove(board);
+            String state = null;
+            for (org.bukkit.entity.Player player : server.getOnlinePlayers()) {
+                if (player.getScoreboard() == board) {
+                    state = state == null ? board.toJson() : state;
+                    Bridge.world("player " + player.getUniqueId() + " scoreboardpush " + state);
+                }
+            }
+            if (state == null) {
+                board.shown = false;
+            }
+        }
+    }
+
     private record ScoreKey(String entry, String objective) {}
 
     private static void checkName(String name, String what) {
@@ -124,6 +156,7 @@ final class ScoreboardImpl implements Scoreboard {
 
     String request(String... fields) {
         if (!this.remote) {
+            changed();
             return "";
         }
         // `PlayPlan::world_request` разбирает scoreboard-команды по префиксу
@@ -134,11 +167,15 @@ final class ScoreboardImpl implements Scoreboard {
 
     /** Запрос к Rust `teamapi`; поля через пробел, JSON — последним. */
     String teamRequest(String... fields) {
-        return this.remote ? this.backend.requestLarge("teamapi " + String.join(" ", fields)) : "";
+        if (!this.remote) {
+            changed();
+            return "";
+        }
+        return this.backend.requestLarge("teamapi " + String.join(" ", fields));
     }
 
     /** Полное состояние для `player … scoreboardpush`. */
-    String toJson() {
+    synchronized String toJson() {
         com.google.gson.JsonObject root = new com.google.gson.JsonObject();
         com.google.gson.JsonArray objectives = new com.google.gson.JsonArray();
         for (ObjectiveImpl objective : this.objectives.values()) {
@@ -223,9 +260,10 @@ final class ScoreboardImpl implements Scoreboard {
 
     void pushTo(org.bukkit.entity.Player player) {
         if (this.remote) {
-            Bridge.playerControl(player.getUniqueId(), "scoreboardsync");
+            Bridge.world("player " + player.getUniqueId() + " scoreboardsync");
         } else {
-            Bridge.playerControl(player.getUniqueId(), "scoreboardpush " + toJson());
+            this.shown = true;
+            Bridge.world("player " + player.getUniqueId() + " scoreboardpush " + toJson());
         }
     }
 
@@ -437,9 +475,7 @@ final class ScoreboardImpl implements Scoreboard {
             if (objective.isRemoved()) {
                 return;
             }
-            if (this.remote) {
-                request("objective", "remove", objective.getName());
-            }
+            request("objective", "remove", objective.getName());
             this.objectives.remove(objective.getName());
             this.localScores.remove(objective.getName());
             this.localDisplay.values().removeIf(objective.getName()::equals);
@@ -507,6 +543,7 @@ final class ScoreboardImpl implements Scoreboard {
             for (Map<String, Integer> scores : this.localScores.values()) {
                 scores.remove(entry);
             }
+            changed();
         }
         this.customNames.keySet().removeIf(key -> key.entry().equals(entry));
         this.scoreFormats.keySet().removeIf(key -> key.entry().equals(entry));
@@ -539,7 +576,9 @@ final class ScoreboardImpl implements Scoreboard {
         if (scores == null) {
             return false;
         }
-        scores.put(entry, value);
+        if (!Integer.valueOf(value).equals(scores.put(entry, value))) {
+            changed();
+        }
         return true;
     }
 
@@ -552,6 +591,7 @@ final class ScoreboardImpl implements Scoreboard {
             return false;
         }
         boolean removed = scores.remove(entry) != null;
+        changed();
         this.customNames.remove(new ScoreKey(entry, objective));
         this.scoreFormats.remove(new ScoreKey(entry, objective));
         this.triggers.remove(new ScoreKey(entry, objective));
@@ -590,6 +630,7 @@ final class ScoreboardImpl implements Scoreboard {
         } else {
             this.customNames.put(key, name);
         }
+        request("score", "name", entry, objective, name == null ? "" : json(name));
     }
 
     NumberFormat scoreNumberFormat(String entry, String objective) {
@@ -603,17 +644,13 @@ final class ScoreboardImpl implements Scoreboard {
         } else {
             this.scoreFormats.put(key, format);
         }
-        if (this.remote) {
-            String[] fields = formatFields(format);
-            request("score", "format", entry, objective, fields[0], fields[1]);
-        }
+        String[] fields = formatFields(format);
+        request("score", "format", entry, objective, fields[0], fields[1]);
     }
 
     void setObjectiveNumberFormat(ObjectiveImpl objective, NumberFormat format) {
-        if (this.remote) {
-            String[] fields = formatFields(format);
-            request("objective", "format", objective.getName(), fields[0], fields[1]);
-        }
+        String[] fields = formatFields(format);
+        request("objective", "format", objective.getName(), fields[0], fields[1]);
     }
 
     /** Подмешивает команды, созданные `/team`, в Java-объекты. */
@@ -761,6 +798,7 @@ final class ScoreboardImpl implements Scoreboard {
             request("display", "clear", slot.getId());
         } else {
             this.localDisplay.remove(slot.getId());
+            changed();
         }
     }
 
@@ -843,6 +881,7 @@ final class ScoreboardImpl implements Scoreboard {
                 }
             } else {
                 this.localDisplay.put(slot.getId(), objective.getName());
+                changed();
             }
         }
     }

@@ -20,7 +20,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                 Spec::arg_leaf(
                     "scale",
                     GAMEMASTERS,
-                    super::registry::double(-1.0e300, 1.0e300),
+                    super::registry::double(f64::MIN, f64::MAX),
                     data,
                 ),
             ]),

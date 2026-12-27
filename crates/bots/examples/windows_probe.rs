@@ -121,9 +121,9 @@ const GENERIC_9X1: i32 = 0;
 const GENERIC_9X2: i32 = 1;
 const GENERIC_9X3: i32 = 2;
 const GENERIC_9X5: i32 = 4;
-const ANVIL: i32 = 8;
-const CRAFTING: i32 = 12;
-const MERCHANT: i32 = 19;
+const ANVIL: i32 = 9;
+const CRAFTING: i32 = 13;
+const MERCHANT: i32 = 20;
 
 #[tokio::main]
 async fn main() {
@@ -132,14 +132,26 @@ async fn main() {
     let id = |name| table.id(State::Play, Direction::Clientbound, name).unwrap();
     let (cb_chat, cb_open, cb_close) =
         (id("system_chat"), id("open_screen"), id("container_close"));
-    let mut other = Client::connect(&a[1], "probe2", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut other = Client::connect(
+        &a[1],
+        "probe2",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     while !matches!(other.next_event().await.unwrap(), Event::Position(_)) {}
     tokio::spawn(async move { while other.next_event().await.is_ok() {} });
-    let mut c = Client::connect(&a[1], "probe", Ids::load(&table).unwrap(), 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "probe",
+        Ids::load(&table).unwrap(),
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     while !matches!(c.next_event().await.unwrap(), Event::Position(_)) {}
     c.capture_also = vec![cb_chat, cb_open, cb_close];
     let mut p = Probe {

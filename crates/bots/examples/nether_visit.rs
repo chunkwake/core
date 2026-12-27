@@ -22,9 +22,15 @@ async fn main() {
         .id(State::Play, Direction::Clientbound, "container_set_content")
         .unwrap();
     let secs: u64 = a.get(7).and_then(|s| s.parse().ok()).unwrap_or(30);
-    let mut c = Client::connect(&a[1], &a[3], ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        &a[3],
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     loop {
         if let Ok(Event::Position(_)) = c.next_event().await {
             break;

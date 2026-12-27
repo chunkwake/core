@@ -83,6 +83,11 @@ final class ParticleWire {
     static String body(Particle particle, Object data) {
         if (data == null) {
             String path = particle.getKey().getKey();
+            // С 26.4 у пузырей и нисходящего потока есть число; в API 26.3 его
+            // нет, поэтому шлём ванильное значение по умолчанию.
+            if (path.equals("bubble_column_up") || path.equals("current_down")) {
+                return hex(ByteBuffer.allocate(4).putFloat(0.5f).array());
+            }
             if (NEEDS_DATA.contains(path)) {
                 unsupported(particle, "null data");
                 return null;

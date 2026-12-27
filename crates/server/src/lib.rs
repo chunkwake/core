@@ -40,7 +40,7 @@ pub mod alloc_count;
 static ALLOC: alloc_count::Counting = alloc_count::Counting;
 
 /// Версия Minecraft, под которую собран сервер (`version.json` ванильного jar).
-pub const MC_VERSION: &str = "26.3";
+pub use chunkwake_protocol::MC_VERSION;
 
 /// Номера опций mimalloc v2/v3 (`mi_option_e`): освобождённые сегменты
 /// возвращаются ОС сразу, а не копятся в арене потока до следующей сборки.

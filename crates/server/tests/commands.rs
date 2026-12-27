@@ -15,7 +15,7 @@ use std::sync::Arc;
 fn data_dir() -> Option<PathBuf> {
     let dir = std::env::var_os("CHUNKWAKE_DATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("../../target/release/generated/26.3"));
+        .unwrap_or_else(|| PathBuf::from("../../target/vanilla-cache/26.4.1"));
     dir.join("reports/light.csv").is_file().then_some(dir)
 }
 
@@ -44,8 +44,8 @@ fn noise_world() -> Option<Arc<PlayPlan>> {
             level_name: "world",
             motd: "Test",
             seed: 42,
-            version_name: "26.3",
-            version_protocol: 777,
+            version_name: chunkwake_protocol::MC_VERSION,
+            version_protocol: chunkwake_protocol::PROTOCOL_VERSION,
             server_dir: &dir,
             whitelist: false,
             pvp: true,
@@ -77,8 +77,8 @@ fn world_at() -> Option<(Arc<PlayPlan>, PathBuf)> {
             level_name: "world",
             motd: "Test",
             seed: 42,
-            version_name: "26.3",
-            version_protocol: 777,
+            version_name: chunkwake_protocol::MC_VERSION,
+            version_protocol: chunkwake_protocol::PROTOCOL_VERSION,
             server_dir: &dir,
             whitelist: false,
             pvp: true,
@@ -175,7 +175,7 @@ fn difficulty_and_version() {
     let plan = world!();
     assert!(run(&plan, "difficulty hard").contains("hard"));
     assert!(run(&plan, "difficulty").contains("hard"));
-    assert!(run(&plan, "version").contains("26.3"));
+    assert!(run(&plan, "version").contains(chunkwake_protocol::MC_VERSION));
 }
 
 #[test]

@@ -133,6 +133,15 @@ pub(super) struct Session {
 }
 
 #[own_unit]
+impl Session {
+    /// Сервер сам разогнал игрока на `v`: проверка «moved too quickly» учтёт это.
+    pub(super) fn allow_impulse(&mut self, v: [f64; 3]) {
+        let speed = self.impulse2.sqrt() + (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        self.impulse2 = speed * speed;
+    }
+}
+
+#[own_unit]
 impl PlayPlan {
     /// Вход в мир: от `login` до инвентаря и эффектов — и начальное состояние сессии.
     async fn open_session(
@@ -170,6 +179,9 @@ impl PlayPlan {
         // Спавн и граница — до чанков: Xaero по ним выбирает мир и включает
         // локальную карту. Без спавна тайлы так и не пишутся.
         self.send_map_markers(conn).await?;
+        for packet in self.join_board_packets(uuid) {
+            conn.send(&packet).await?;
+        }
         for packet in self.joined_packets(uuid) {
             conn.send(&packet).await?;
         }

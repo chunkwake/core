@@ -1787,7 +1787,7 @@ fn spread_spec() -> super::dispatch::Spec {
         vec![Spec::arg(
             "center",
             GAMEMASTERS,
-            chunkwake_protocol::text::Parser::Vec2,
+            chunkwake_protocol::text::Parser::Vec2(true),
             vec![Spec::arg(
                 "spreadDistance",
                 GAMEMASTERS,

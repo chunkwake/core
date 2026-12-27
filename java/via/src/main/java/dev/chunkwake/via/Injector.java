@@ -11,8 +11,8 @@ import com.viaversion.viaversion.platform.ViaCodecHandler;
  * Via пишет пакеты в обход перевода ({@code sendRawPacket}).
  */
 final class Injector implements ViaInjector {
-    /** Протокол Chunkwake (26.3). */
-    static final int SERVER_PROTOCOL = 777;
+    /** Протокол Chunkwake (26.4.1). */
+    static final int SERVER_PROTOCOL = 779;
 
     @Override
     public void inject() {}

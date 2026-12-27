@@ -109,11 +109,7 @@ impl PlayPlan {
                     let Some(section) = column.sections.get(ry / 16) else {
                         continue;
                     };
-                    let biome = section.biome_at(
-                        (x & 15) as usize / 4,
-                        (ry % 16) / 4,
-                        (z & 15) as usize / 4,
-                    );
+                    let biome = section.biome_at((x & 15) as usize, ry % 16, (z & 15) as usize);
                     // Без дождя работа есть только у холодной воды: остальное
                     // (соседи, свет) дальше не читается.
                     let cold = self

@@ -1,11 +1,10 @@
-//! Online-mode: клиент шифрует секрет RSA-ключом сервера, дальше трафик идёт
-//! через AES/CFB8, а сервер проверяет игрока у (поддельного) session server.
+//! Online-mode: стороны обмениваются ключами X25519, сервер проверяет игрока у
+//! (поддельного) session server, и дальше трафик идёт через AES/CFB8.
 
+use chunkwake_net::crypto::{KeyExchange, SessionInfo, SessionKeys};
 use chunkwake_net::{Connection, GameVersion, LoggedIn, NetConfig, Server};
-use chunkwake_protocol::packets::{Handshake, NextState, server_hash};
+use chunkwake_protocol::packets::{Handshake, NextState};
 use chunkwake_protocol::{Reader, Writer};
-use rsa::pkcs8::DecodePublicKey;
-use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -69,7 +68,7 @@ async fn start(
     let addr = listener.local_addr().unwrap();
     let server = Server::new(NetConfig {
         version: GameVersion {
-            name: "26.3".into(),
+            name: chunkwake_protocol::MC_VERSION.into(),
             protocol: PROTOCOL,
         },
         motd: "hello".into(),
@@ -95,7 +94,7 @@ async fn login(
     addr: std::net::SocketAddr,
     expect: &mpsc::UnboundedSender<String>,
     tamper: bool,
-) -> Connection {
+) -> (Connection, SessionKeys) {
     let mut c = Connection::new(TcpStream::connect(addr).await.unwrap());
     let hs = Handshake {
         protocol_version: PROTOCOL,
@@ -110,44 +109,52 @@ async fn login(
 
     let p = c.read_packet().await.unwrap();
     let mut r = Reader::new(&p);
-    assert_eq!(r.var_int().unwrap(), 0x01, "encryption request");
-    assert_eq!(r.string(20).unwrap(), "");
+    assert_eq!(r.var_int().unwrap(), 0x01, "key");
+    let salt = r.i64().unwrap();
+    assert_eq!(r.string(20).unwrap(), "server");
     let n = r.var_int().unwrap() as usize;
     let der = r.bytes(n).unwrap().to_vec();
-    let n = r.var_int().unwrap() as usize;
-    let token = r.bytes(n).unwrap().to_vec();
     assert!(r.bool().unwrap(), "should authenticate");
+    assert!(r.remaining().is_empty());
 
-    let public = RsaPublicKey::from_public_key_der(&der).unwrap();
-    let secret = [0x5au8; 16];
-    let mut rng = rand::thread_rng();
-    let enc_secret = public.encrypt(&mut rng, Pkcs1v15Encrypt, &secret).unwrap();
-    let enc_token = public.encrypt(&mut rng, Pkcs1v15Encrypt, &token).unwrap();
-    let hash = server_hash("", &secret, &der);
+    let exchange = KeyExchange::generate().unwrap();
+    let mut w = Writer::new();
+    w.var_int(0x01).byte_array(exchange.public_der());
+    let info = SessionInfo {
+        protocol: PROTOCOL,
+        salt,
+        authenticate: true,
+        player: "Steve",
+    };
+    let keys = exchange.client_keys(&der, &info).unwrap();
+    w.buf.extend_from_slice(&keys.signature());
+    let hash = keys.server_id.clone();
     expect
         .send(if tamper { "bogus".into() } else { hash })
         .unwrap();
-
-    let mut w = Writer::new();
-    w.var_int(0x01)
-        .byte_array(&enc_secret)
-        .byte_array(&enc_token);
     c.send(&w.buf).await.unwrap();
-    c.enable_encryption(&secret);
-    c
+    (c, keys)
 }
 
 #[tokio::test]
 async fn online_login_success() {
     let (base, expect, mut seen) = mock_session_server().await;
     let (addr, mut players) = start(base).await;
-    let mut c = login(addr, &expect, false).await;
+    let (mut c, keys) = login(addr, &expect, false).await;
+
+    assert_eq!(
+        c.read_packet().await.unwrap(),
+        [0x06, 1],
+        "apply encryption"
+    );
+    c.send(&[0x05]).await.unwrap();
+    c.flush().await.unwrap();
+    c.enable_encryption(keys.client_cipher());
 
     let p = c.read_packet().await.unwrap();
     let mut r = Reader::new(&p);
-    assert_eq!(r.var_int().unwrap(), 0x03, "set compression (encrypted)");
+    assert_eq!(r.var_int().unwrap(), 0x03, "setup compression (encrypted)");
     assert_eq!(r.var_int().unwrap(), 64);
-    c.codec.threshold = Some(64);
 
     let p = c.read_packet().await.unwrap();
     let mut r = Reader::new(&p);
@@ -161,10 +168,11 @@ async fn online_login_success() {
     assert!(r.bool().unwrap());
     assert_eq!(r.string(1024).unwrap(), "c2ln");
     let _session_id = r.uuid().unwrap();
-    assert!(r.remaining().is_empty(), "nothing after sessionId");
+    assert_eq!(r.remaining(), [2], "compression after login_acknowledged");
 
     c.send(&[0x03]).await.unwrap();
     c.flush().await.unwrap();
+    c.codec.threshold = Some(64);
     let player = players.recv().await.unwrap();
     assert_eq!(player.uuid, uuid);
     assert_eq!(player.properties.len(), 1);
@@ -180,14 +188,14 @@ async fn online_login_success() {
 async fn online_login_rejected_by_session_server() {
     let (base, expect, _seen) = mock_session_server().await;
     let (addr, _players) = start(base).await;
-    let mut c = login(addr, &expect, true).await;
+    let (mut c, _) = login(addr, &expect, true).await;
 
     let p = c.read_packet().await.unwrap();
     let mut r = Reader::new(&p);
-    assert_eq!(r.var_int().unwrap(), 0x00, "login disconnect (encrypted)");
+    assert_eq!(r.var_int().unwrap(), 0x00, "login disconnect (plain)");
     assert!(
         r.string(262144)
             .unwrap()
-            .contains("Failed to verify username")
+            .contains("multiplayer.disconnect.unverified_username")
     );
 }

@@ -52,9 +52,15 @@ async fn main() {
         .filter(|s| s["properties"]["powered"] == "true")
         .map(|s| s["id"].as_i64().unwrap() as i32)
         .collect();
-    let mut c = Client::connect(&a[1], "carter", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        "carter",
+        ids,
+        chunkwake_protocol::PROTOCOL_VERSION,
+        chunkwake_protocol::MC_VERSION,
+    )
+    .await
+    .unwrap();
     let spawn = wait(&mut c, 30.0, |e| match e {
         Event::Position(p) => Some(*p),
         _ => None,
@@ -184,7 +190,16 @@ async fn main() {
         start.elapsed().as_secs_f64()
     );
 
-    // Сесть, сойти шифтом.
+    // Сесть, сойти шифтом. Вагонетка укатилась дальше, чем достаёт рука.
+    c.send_raw(&cmd(format!(
+        "tp carter {} {} {}",
+        last[0] + 1.5,
+        last[1],
+        last[2]
+    )))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let mut w = Writer::new();
     w.var_int(sb("interact"))
         .var_int(cart)
@@ -208,6 +223,13 @@ async fn main() {
     if let Some(off) = off {
         c.move_to(off).await.unwrap();
     }
+    // Кулаком подряд не сломать: удары идут без заряда, а урон вагонетки спадает.
+    c.send_raw(&cmd(
+        "item replace entity carter weapon.mainhand with minecraft:diamond_sword".into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     for _ in 0..5 {
         let mut w = Writer::new();
         w.var_int(sb("attack")).var_int(cart);

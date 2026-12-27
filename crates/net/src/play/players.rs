@@ -446,11 +446,10 @@ impl PlayPlan {
         if self.swing_use(entity_id, uuid, held, &state.vitals, swing) {
             state.vitals.reset_attack();
         }
-        if let Some((feet, _, _)) = self.player_at(uuid) {
-            self.emit_vibration_from(feet, "minecraft:item_interact_finish", uuid);
-            if held.is_some_and(|s| self.item_name(s.item).ends_with("goat_horn")) {
-                self.emit_vibration_from(feet, "minecraft:instrument_play", uuid);
-            }
+        if held.is_some_and(|s| self.item_name(s.item).ends_with("goat_horn"))
+            && let Some((feet, _, _)) = self.player_at(uuid)
+        {
+            self.emit_vibration_from(feet, "minecraft:instrument_play", uuid);
         }
     }
 

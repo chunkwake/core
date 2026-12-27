@@ -17,6 +17,8 @@ pub(super) struct Watch {
     pub(super) input: Option<u8>,
     /// Сколько тиков используется предмет (`getTicksUsingItem`).
     pub(super) use_ticks: u32,
+    /// Предмет в руках не даёт вибраций при использовании.
+    pub(super) silent_use: bool,
 }
 
 impl Default for Watch {
@@ -28,6 +30,7 @@ impl Default for Watch {
             sleep: 0,
             input: None,
             use_ticks: 0,
+            silent_use: false,
         }
     }
 }

@@ -91,7 +91,8 @@ fn breakdown(raw: &[Vec<u8>]) {
     for bytes in raw {
         let root = nbt::read_root(bytes).unwrap();
         let status = root
-            .get("Status")
+            .get("status")
+            .or(root.get("Status"))
             .and_then(Tag::as_str)
             .unwrap_or("?")
             .to_owned();
@@ -123,7 +124,7 @@ fn breakdown(raw: &[Vec<u8>]) {
     let (mut with, mut without, mut n) = (0usize, 0usize, 0usize);
     for bytes in raw.iter().step_by(7) {
         let mut root = nbt::read_root(bytes).unwrap();
-        if root.get("Status").and_then(Tag::as_str) != Some("minecraft:full") {
+        if !chunkwake_world::anvil::is_full(&root) {
             continue;
         }
         n += 1;

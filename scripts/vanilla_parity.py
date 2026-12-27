@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from itertools import chain, product
 from pathlib import Path
 
-VERSION = "26.3"
+VERSION = "26.4.1"
 BASE = Path(__file__).with_name(f"parity-{VERSION}.json")
 GAPS = ["full live AI / player interactions", "fluid propagation", "chunk generation",
         "redstone circuit propagation", "plugins", "other unlisted mechanics"]
@@ -57,7 +57,7 @@ def nether_cases(rows):
 
 
 def mob_cases(inputs):
-    # Vanilla 26.3: AgeableMob.aiStep/canAgeUp и Animal.customServerAiStep/aiStep.
+    # Vanilla: AgeableMob.aiStep/canAgeUp и Animal.customServerAiStep/aiStep.
     # Стимулы: возраст, блокировка возраста, InLove. Выход: возраст, детёныш, InLove, удалён.
     cows = {
         'grow': ('-2 0 0', ['-1,true,0,false', '0,false,0,false', '0,false,0,false']),
@@ -84,8 +84,8 @@ def mob_cases(inputs):
 def scenarios(data, inputs):
     root = data / 'data/minecraft'
     biomes = sorted((root / 'worldgen/biome').glob('*.json'))
-    if len(biomes) != 67:
-        raise ValueError('incomplete 26.3 biome registry')
+    if len(biomes) != 68:
+        raise ValueError(f'incomplete {VERSION} biome registry')
     directory = root / 'tags/worldgen/biome'
     flags = {k: tag(directory, f'spawns_{k}_variant_frogs') for k in ('cold', 'warm')}
     rules = []
@@ -136,7 +136,7 @@ def observe(data, binary, stimuli):
     states = {s["id"]: (name, s.get("properties", {}))
               for name, block in blocks.items() for s in block["states"]}
     fluids = (reports / "worldgen_blocks.csv").read_text().splitlines()
-    if (len(items), len(blocks), len(fluids)) != (1658, 1286, 35723) or set(states) != set(range(len(fluids))):
+    if (len(items), len(blocks), len(fluids)) != (1686, 1311, 37840) or set(states) != set(range(len(fluids))):
         raise ValueError("incomplete registries or state table")
     cases = dict(nether_cases(load(reports / "biome_parameters/minecraft/nether.json")["biomes"]))
     recipes = sorted((data / 'data/minecraft/recipe').glob('*_from_campfire_cooking.json'))

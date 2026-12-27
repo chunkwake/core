@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import vanilla_stand as stand
-from vanilla_stand import ROOT, Regions, Server
+from vanilla_stand import GENERATED, JAR, ROOT, VERSION, Regions, Server
 
 SIDE = 16        # чанков в стороне квадрата `forceload`
 Y = -60
@@ -253,8 +253,8 @@ class Mobs(Group):
     skip = {'player', 'ender_dragon'}
 
     def cases(self):
-        rows = [r.split(';') for r in (self.args.generated / '26.3/reports/entities.csv').read_text(encoding='utf8').splitlines()] \
-            if (self.args.generated / '26.3/reports/entities.csv').exists() else []
+        rows = [r.split(';') for r in (self.args.generated / VERSION / 'reports/entities.csv').read_text(encoding='utf8').splitlines()] \
+            if (self.args.generated / VERSION / 'reports/entities.csv').exists() else []
         kinds = sorted(r[0][10:] for r in rows if len(r) > 9 and r[8] and r[0][10:] not in self.skip)
         return {k: [f'summon minecraft:{k} {{x}}.5 {Y} {{z}}.5'] * self.args.samples for k in kinds}
 
@@ -275,7 +275,7 @@ class Loot(Group):
     prepare = []
 
     def tables(self):
-        root = self.args.generated / '26.3/data/minecraft/loot_table'
+        root = self.args.generated / VERSION / 'data/minecraft/loot_table'
         return [p.relative_to(root).with_suffix('').as_posix() for f in self.folders for p in sorted((root / f).rglob('*.json'))]
 
     def cell(self, n):
@@ -334,8 +334,8 @@ class Digs(Loot):
     tools = {'': 'diamond_pickaxe', '+fortune': 'diamond_pickaxe[enchantments={fortune:3}]', '+shears': 'shears'}
 
     def cases(self):
-        report = json.loads((self.args.generated / '26.3/reports/blocks.json').read_text(encoding='utf8'))
-        root = self.args.generated / '26.3/data/minecraft/loot_table/blocks'
+        report = json.loads((self.args.generated / VERSION / 'reports/blocks.json').read_text(encoding='utf8'))
+        root = self.args.generated / VERSION / 'data/minecraft/loot_table/blocks'
         out = {}
         for path in sorted(root.glob('*.json')):
             block = path.stem
@@ -709,17 +709,17 @@ def main():
     sys.stdout.reconfigure(encoding='utf8')
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--accept-vanilla-eula', action='store_true', required=True)
-    p.add_argument('--jar', type=Path, default=ROOT / 'target/debug/server.jar')
+    p.add_argument('--jar', type=Path, default=JAR)
     p.add_argument('--exe', type=Path, default=ROOT / 'target/debug/chunkwake.exe')
     p.add_argument('--java', default=stand.java_25())
-    p.add_argument('--generated', type=Path, default=ROOT / 'target/release/generated')
+    p.add_argument('--generated', type=Path, default=GENERATED)
     p.add_argument('--only', action='append', help='часть имени `группа/случай`; можно несколько раз')
     p.add_argument('--samples', type=int, default=400, help='повторов на случай')
     p.add_argument('--alpha', type=float, default=1e-6, help='порог вероятности совпадения')
     p.add_argument('--limit', type=int, default=8, help='строк отличий на случай')
     p.add_argument('--work', type=Path, help='каталог серверов; без него временный')
     args = p.parse_args()
-    stand.load_defaults(args.generated / '26.3/reports/blocks.json')
+    stand.load_defaults(args.generated / VERSION / 'reports/blocks.json')
     work = args.work or Path(tempfile.mkdtemp(prefix='cw-random-'))
     for name in ('vanilla', 'ours'):
         (work / name).mkdir(parents=True, exist_ok=True)

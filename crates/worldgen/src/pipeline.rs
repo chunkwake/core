@@ -9,7 +9,7 @@
 
 use crate::feature::structure::{Base, Beard, Columns};
 use crate::feature::{self, Features, Heightmap};
-use crate::surface::{self, Chunk as _, Kind, Rule};
+use crate::surface::{self, Kind, Rule};
 use crate::{BiomeMemo, CarveBlocks, Fill, Generator};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -514,12 +514,10 @@ impl Overworld {
             lava: need("minecraft:lava")?,
             liquid: need(default_fluid)?,
             bedrock: need("minecraft:bedrock")?,
-            grass: need("minecraft:grass_block")?,
-            mycelium: need("minecraft:mycelium")?,
             dirt: need("minecraft:dirt")?,
         };
         let stone = need(default_block)?;
-        let surface = Self::compile_surface(&noise, state, biome_ids, stone)?;
+        let surface = Self::compile_surface(&noise, state, biome_ids, [stone, carve.air])?;
         Ok(Self {
             noise,
             surface,
@@ -755,7 +753,7 @@ impl Overworld {
         noise: &Generator,
         state: &dyn Fn(&str) -> Option<u32>,
         biome_ids: &HashMap<String, u32>,
-        stone: u32,
+        [stone, air]: [u32; 2],
     ) -> Result<Option<Surface>, String> {
         let (files, conditions) = noise.surface_files();
         let (id, inline) = noise.surface_rule()?;
@@ -800,7 +798,8 @@ impl Overworld {
         );
         let rule = compiled
             .top(id)
-            .map_err(|e| format!("material_rule {id}: {e}"))?;
+            .map_err(|e| format!("material_rule {id}: {e}"))?
+            .over(stone, air);
         let bands = compiled.bands(&names);
         let randoms = compiled.into_randoms();
         Ok(Some(Surface {
@@ -1188,6 +1187,7 @@ impl Overworld {
             air: self.carve.air,
             memo: RefCell::new(Default::default()),
             heights: RefCell::new(heights),
+            random: None,
         };
         let structures_enabled = |x: i32, z: i32| source.structures_enabled(x, z);
         let cols = Cols {
@@ -1284,37 +1284,43 @@ impl Overworld {
         let t = std::time::Instant::now();
         // `CHUNKWAKE_NO_SURFACE=1` — сверка без стадии поверхности: видно,
         // что именно она меняет, отдельно от рельефа и акуифера.
-        if let Some(s) = &self.surface
-            && !crate::no_surface()
-        {
+        let surface = self.surface.as_ref().filter(|_| !crate::no_surface());
+        let stage = surface.map(|s| s.stage(noise, &preliminary, &random, &temperature));
+        let columns = stage.as_ref().map(|stage| {
             let mut chunk = self.view(&mut states, cx, cz, own, &memo);
-            s.stage(noise, &preliminary, &random, &temperature)
-                .build(&mut chunk, cx, cz);
+            stage.build(&mut chunk, cx, cz)
+        });
+        // Столбы бедлендов — такой же камень, как и рельеф.
+        for &([x, z], (bottom, top)) in columns.iter().flat_map(|c| &c.pillars) {
+            for y in bottom..=top {
+                terrain.fills[(y * 16 + z) * 16 + x] = Fill::Solid;
+            }
         }
         let t_surface = t.elapsed().as_secs_f64() * 1000.0;
-        // Карверы после поверхности (`generateCarvers`): тоннели и каньоны,
-        // залитые акифером того же чанка.
+        // `ChunkTerrainBuilder.fillColumn`: тоннели и каньоны, залитые акифером
+        // того же чанка, вырезаются из уже раскрашенного столбца.
         let t = std::time::Instant::now();
-        let mut carved = false;
-        if let Some(mask) = noise.carving_mask(cx, cz) {
-            carved = true;
-            let mut heights: Option<Vec<usize>> = None;
+        let mask = noise.carving_mask(cx, cz);
+        let carved = mask.is_some();
+        if let Some(mask) = &mask {
             noise.carve(
                 &mut terrain,
-                &mask,
+                mask,
                 &c,
                 &mut states,
-                |st, x, y, z, fluid| {
-                    let s = self.surface.as_ref()?;
+                |st, [x, z], y, below, water| {
+                    let (stage, columns) = (stage.as_ref()?, columns.as_ref()?);
                     let chunk = self.view(st, cx, cz, own, &memo);
-                    let heights = heights.get_or_insert_with(|| {
-                        (0..256).map(|i| chunk.surface(i % 16, i / 16)).collect()
-                    });
                     let y = (y - noise.min_y) as usize;
-                    s.stage(noise, &preliminary, &random, &temperature)
-                        .top_material(&chunk, x, y, z, cx, cz, heights, fluid)
+                    let heights = &columns.heights;
+                    let state = stage.top_material(&chunk, x, y, z, cx, cz, heights, below, water);
+                    Some(state.unwrap_or(self.stone))
                 },
             );
+        }
+        if let (Some(stage), Some(columns)) = (&stage, &columns) {
+            let mut chunk = self.view(&mut states, cx, cz, own, &memo);
+            stage.icebergs(&mut chunk, [cx, cz], columns, mask.as_ref());
         }
         let t_carve = t.elapsed().as_secs_f64() * 1000.0;
         if prof {
@@ -1527,6 +1533,8 @@ struct Region<'a> {
     /// первый свободный y над столбцом, считаются при первом запросе и
     /// дальше идут за записями, как `Heightmap.update` у прото-чанка.
     heights: RefCell<[Option<Box<Heights>>; 9]>,
+    /// `WorldGenRegion.random`: заводится при первом запросе.
+    random: Option<crate::random::Rng>,
 }
 
 impl Region<'_> {
@@ -1572,6 +1580,12 @@ fn entity_pos_block(nbt: &chunkwake_world::nbt::Compound) -> Option<(i32, i32, i
 }
 
 impl feature::Level for Region<'_> {
+    fn region_bool(&mut self) -> bool {
+        let (seed, cx, cz) = (self.palette.world_seed, self.cx, self.cz);
+        self.random
+            .get_or_insert_with(|| feature::region_random(seed, cx, cz))
+            .next_bool()
+    }
     fn has_skylight(&self) -> bool {
         // Мир с лавой вместо моря — Нижний.
         !self.noise.lava_sea()

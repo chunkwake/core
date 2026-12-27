@@ -16,8 +16,8 @@ async fn main() {
         &a[1],
         a.get(4).map_or("holder", |n| n.as_str()),
         ids,
-        777,
-        "26.3",
+        779,
+        chunkwake_protocol::MC_VERSION,
     )
     .await
     .unwrap();

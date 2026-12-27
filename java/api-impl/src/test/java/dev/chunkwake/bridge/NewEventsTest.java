@@ -130,11 +130,11 @@ class NewEventsTest {
                     assertEquals(java.util.List.of("Ann", "Bob"), java.util.List.copyOf(e.getResponse().getPlayers()));
                     e.setResponse(e.getResponse().toBuilder().motd("New").maxPlayers(5).build());
                 });
-        String[] reply = send(442, "FULL 127.0.0.1 2 20 25565\nOld\n26.3\nworld\n1.2.3.4\nAnn Bob\n").split("\n");
+        String[] reply = send(442, "FULL 127.0.0.1 2 20 25565\nOld\n26.4.1\nworld\n1.2.3.4\nAnn Bob\n").split("\n");
         assertEquals("2 5 25565", reply[0]);
         assertEquals("New", reply[1]);
         assertEquals("Ann Bob", reply[5]);
-        assertTrue(reply[6].startsWith("Chunkwake on 26.3"), reply[6]);
+        assertTrue(reply[6].startsWith("Chunkwake on 26.4.1"), reply[6]);
     }
 
     @Test
