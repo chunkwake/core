@@ -76,6 +76,8 @@ pub fn requires_custom_persistence(m: &Mob, ctx: DespawnCtx) -> bool {
         || m.leash.is_some()
         || (ctx.in_raid && m.species.is_raider())
         || (m.species == Species::Enderman && m.carried_block.is_some())
+        // `AbstractFish`/`Axolotl`/`SulfurCube.requiresCustomPersistence`.
+        || m.from_bucket
         || (m.species == Species::SulfurCube && (m.sulfur.from_bucket || m.body_armor.is_some()))
 }
 

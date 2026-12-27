@@ -170,6 +170,11 @@ pub struct Transforms {
 
 #[chunkwake_units::own_unit]
 impl Transforms {
+    /// Список реестра `block_transformer` по ключу.
+    pub fn set(&self, key: &str) -> Option<&[Transform]> {
+        self.sets.get(key).map(Vec::as_slice)
+    }
+
     pub fn for_item(&self, item: &str) -> Option<&[Transform]> {
         self.sets.get(self.items.get(item)?).map(Vec::as_slice)
     }
@@ -315,13 +320,28 @@ fn parse_transform(v: &Value, tags: &chunkwake_data::world::TagMap) -> Result<Tr
     })
 }
 
-/// Реестр `block_transformer`, компоненты предметов и таблицы меди.
+/// `BlockTransformer`: список превращений из реестра или записанный на месте.
+pub fn parse_list(
+    v: &Value,
+    tags: &chunkwake_data::world::TagMap,
+) -> Result<Vec<Transform>, String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| parse_transform(t, tags))
+        .collect()
+}
+
+/// Реестр `block_transformer`, компоненты предметов и таблицы меди. `each`
+/// получает имя и текст компонентов каждого предмета: файлов полторы тысячи,
+/// и остальные таблицы строятся за тот же проход.
 /// Чего нет в данных — пустые таблицы: сервер встаёт, предметы просто не
 /// превращают блоки.
 pub fn load(
     data_dir: &Path,
     block_tags: &chunkwake_data::world::TagMap,
     blocks: &HashMap<String, u32>,
+    each: &mut dyn FnMut(&str, &str),
 ) -> Result<Transforms, String> {
     let mut out = Transforms::default();
     let dir = data_dir.join("data/minecraft/block_transformer");
@@ -333,13 +353,8 @@ pub fn load(
             };
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let v: Value = serde_json::from_str(&text).map_err(|e| format!("{stem}: {e}"))?;
-            let list = v
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|t| parse_transform(t, block_tags))
-                .collect::<Result<Vec<_>, String>>()
-                .map_err(|e| format!("block_transformer/{stem}: {e}"))?;
+            let list =
+                parse_list(&v, block_tags).map_err(|e| format!("block_transformer/{stem}: {e}"))?;
             out.sets.insert(format!("minecraft:{stem}"), list);
         }
     }
@@ -350,12 +365,13 @@ pub fn load(
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            if !text.contains("minecraft:block_transformer") {
-                continue;
-            }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
+            each(&format!("minecraft:{stem}"), &text);
+            if !text.contains("minecraft:block_transformer") {
+                continue;
+            }
             let Ok(v) = serde_json::from_str::<Value>(&text) else {
                 continue;
             };
@@ -488,7 +504,7 @@ mod tests {
         let blocks = chunkwake_data::world::Blocks::load(data)
             .unwrap()
             .defaults();
-        let t = load(data, &tags, &blocks).unwrap();
+        let t = load(data, &tags, &blocks, &mut |_, _| {}).unwrap();
         // Все 15 семейств по 4 стадии, у каждой вощёная пара.
         assert_eq!(t.weathering.len(), 60);
         assert_eq!(t.waxed.len(), 60);

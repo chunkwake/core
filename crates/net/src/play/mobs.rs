@@ -16,6 +16,7 @@ mod combat;
 mod conversions;
 mod copper_transport;
 mod creaking;
+mod dispensed;
 mod entry;
 mod happy_ghast;
 mod interact;

@@ -1978,6 +1978,7 @@ fn survival_data(
     );
     #[cfg(feature = "alloc-count")]
     chunkwake_server::alloc_count::log_phase("survival_data: книга рецептов");
+    let mut dispense = chunkwake_net::dispense::Dispense::load(data_dir);
     let mut survival = SurvivalData {
         enchantments: loaded.enchantment_lines,
         recipes,
@@ -2395,11 +2396,17 @@ fn survival_data(
         data_dir: data_dir.to_owned(),
         block_states: blocks.states(),
         transforms: {
-            let v = chunkwake_net::transform::load(data_dir, &block_tags, &blocks.defaults())?;
+            let v = chunkwake_net::transform::load(
+                data_dir,
+                &block_tags,
+                &blocks.defaults(),
+                &mut |item, text| dispense.learn(item, text),
+            )?;
             #[cfg(feature = "alloc-count")]
             chunkwake_server::alloc_count::log_phase("survival_data: transforms");
             v
         },
+        dispense,
     };
     // Правила опор читают теги и формы, поэтому собираются последними.
     survival.placement.support = chunkwake_net::support::Support::build(

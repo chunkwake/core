@@ -562,10 +562,10 @@ impl PlayPlan {
             self.populate_equipment(&mut m);
         }
         // `persistenceRequired` в ванили ставит не причина спавна, а отдельные
-        // места: ведро (`Bucketable`), испытательный спавнер, конструкторы
+        // места: испытательный спавнер, конструкторы
         // древнего стража и медного голема, бирка, подбор предмета. Моб с яйца,
         // из `/summon`, спавнера и плагина вдали исчезает и идёт в лимит мобов.
-        m.persistent = matches!(reason, Some("BUCKET" | "TRIAL_SPAWNER"))
+        m.persistent = reason == Some("TRIAL_SPAWNER")
             // `/summon` читает моба из NBT, и флаг конструктора сбрасывается.
             || (matches!(species, Species::ElderGuardian | Species::CopperGolem)
                 && reason != Some("COMMAND"));
@@ -612,7 +612,7 @@ impl PlayPlan {
                 &self.survival.item_ids,
                 &self.survival.block_defaults,
             ) {
-                loaded.persistent |= matches!(reason, Some("BUCKET" | "TRIAL_SPAWNER"));
+                loaded.persistent |= reason == Some("TRIAL_SPAWNER");
                 // Черепаха из `/summon` читается ещё до переноса на место.
                 if species == Species::Turtle && !tag.contains_key("home_pos") {
                     loaded.turtle_home = Some([0; 3]);

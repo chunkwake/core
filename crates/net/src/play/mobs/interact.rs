@@ -336,7 +336,7 @@ impl PlayPlan {
             /// `MushroomCow`: бурая корова съела цветок.
             MooshroomEat([f64; 3], bool),
             /// `MushroomCow.shear`: снять грибы и превратить в корову.
-            MooshroomShear([f64; 3]),
+            MooshroomShear,
             /// `Armadillo.brushOffScute`: щётка снимает scute.
             Brush([f64; 3]),
             /// `Ocelot.mobInteract`: рыба до доверия (1/3) и частицы.
@@ -359,10 +359,12 @@ impl PlayPlan {
             PoisonParrot([f64; 3]),
             /// `SnowGolem.shear`: срезать тыкву с головы.
             ShearSnowGolem([f64; 3]),
+            /// `CopperGolem.shear`: цветок с антенны.
+            ShearAntenna([f64; 3]),
             /// `SulfurCube.mobInteract`: огниво или огненный заряд взводит фитиль.
             SulfurPrime([f64; 3], bool),
             /// `SulfurCube.shear`: предмет тела падает, ножницы тратят прочность.
-            SulfurShear([f64; 3], Stack),
+            SulfurShear([f64; 3]),
             /// `SulfurCube.equipItem`: проглотить предмет, прежний выбросить.
             SulfurSwallow([f64; 3], Option<Stack>),
             /// `Bucketable.bucketMobPickup`: ведро воды забирает куб.
@@ -423,11 +425,7 @@ impl PlayPlan {
                 && crate::mobs::accepts_donkey_chest(m)
             {
                 m.chested = true;
-                let sound = match m.species {
-                    Species::Mule => "minecraft:entity.mule.chest",
-                    Species::Llama | Species::TraderLlama => "minecraft:entity.llama.chest",
-                    _ => "minecraft:entity.donkey.chest",
-                };
+                let sound = dispensed::chest_sound(m.species);
                 Act::Chest(m.pos, sound)
             } else if crate::mobs::mount_can_equip_saddle(m.species)
                 && name == "minecraft:saddle"
@@ -443,18 +441,7 @@ impl PlayPlan {
                 && !m.horse_saddle
             {
                 m.horse_saddle = true;
-                let sound = match m.species {
-                    Species::Strider => "minecraft:entity.strider.saddle",
-                    Species::Camel => "minecraft:entity.camel.saddle",
-                    Species::CamelHusk => "minecraft:entity.camel_husk.saddle",
-                    Species::Nautilus | Species::ZombieNautilus if m.eye_in_water => {
-                        "minecraft:item.nautilus_saddle_underwater_equip"
-                    }
-                    Species::Nautilus | Species::ZombieNautilus => {
-                        "minecraft:item.nautilus_saddle_equip"
-                    }
-                    _ => "minecraft:entity.horse.saddle",
-                };
+                let sound = dispensed::saddle_sound(m);
                 Act::HorseSaddle(m.pos, sound)
             } else if crate::mobs::mount_armor_acceptable(m.species, &name)
                 && (m.tamed
@@ -594,13 +581,18 @@ impl PlayPlan {
                 Act::MooshroomStew(m.pos, effect)
             } else if m.species == Species::Mooshroom && !m.is_baby() && name == "minecraft:shears"
             {
-                Act::MooshroomShear(m.pos)
+                Act::MooshroomShear
             } else if m.species == Species::Armadillo && !m.is_baby() && name == "minecraft:brush" {
                 Act::Brush(m.pos)
             } else if name == "minecraft:shears" && m.species == Species::SnowGolem && m.has_pumpkin
             {
                 m.has_pumpkin = false;
-                Act::ShearSnowGolem(m.eye())
+                Act::ShearSnowGolem(m.pos)
+            } else if name == "minecraft:shears"
+                && m.species == Species::CopperGolem
+                && self.antenna_sheared(m)
+            {
+                Act::ShearAntenna(m.pos)
             } else if m.species == Species::IronGolem
                 && name == "minecraft:iron_ingot"
                 && m.health < m.max_health()
@@ -684,10 +676,9 @@ impl PlayPlan {
                 Act::SulfurBucket(m.pos, m.age, m.age_locked, body)
             } else if m.species == Species::SulfurCube
                 && name == "minecraft:shears"
-                && let Some(body) = mb::sulfur::eject_body(m)
+                && m.body_armor.is_some()
             {
-                self.sulfur_refresh(m, None);
-                Act::SulfurShear(m.pos, body)
+                Act::SulfurShear(m.pos)
             } else if m.species == Species::SulfurCube
                 && !m.is_baby()
                 && mb::sulfur::can_swallow(&name, &self.survival.item_tags)
@@ -1067,18 +1058,9 @@ impl PlayPlan {
                 }
                 self.refresh_mob_meta(target);
             }
-            Act::SulfurShear(pos, body) => {
-                self.play_sound(
-                    None,
-                    mb::sulfur::SULFUR_SOUND_EJECT,
-                    crate::sounds::PLAYERS,
-                    pos,
-                    1.0,
-                    1.0,
-                );
+            Act::SulfurShear(pos) => {
+                self.shear_cube(target);
                 self.emit_vibration_from(pos, "minecraft:shear", uuid);
-                self.drop_item(pos, [0.0; 3], body, items::BLOCK_DELAY);
-                self.sulfur_sync_body(target);
                 if !creative {
                     let mut s = stack;
                     inv.slots[slot] = (!self.wear_player(uuid, &mut s, 1)).then_some(s);
@@ -1130,24 +1112,17 @@ impl PlayPlan {
                 self.advancement_filled_bucket(uuid, bucket);
                 remove = Some(target);
             }
-            Act::ShearSnowGolem(pos) => {
-                self.play_sound(
-                    None,
-                    "minecraft:entity.snow_golem.shear",
-                    crate::sounds::PLAYERS,
-                    pos,
-                    1.0,
-                    1.0,
-                );
-                if let Some(item) = self.item_id("minecraft:carved_pumpkin") {
-                    self.drop_item(pos, [0.0; 3], Stack::new(item, 1), items::BLOCK_DELAY);
+            Act::ShearSnowGolem(pos) | Act::ShearAntenna(pos) => {
+                if matches!(act, Act::ShearAntenna(_)) {
+                    self.shear_antenna(target, crate::sounds::PLAYERS);
+                } else {
+                    self.shear_snow_golem(target, crate::sounds::PLAYERS);
                 }
                 if !creative {
                     let mut s = stack;
                     inv.slots[slot] = (!self.wear_player(uuid, &mut s, 1)).then_some(s);
                 }
                 self.emit_vibration_from(pos, "minecraft:shear", uuid);
-                self.refresh_mob_meta(target);
             }
             Act::RepairIronGolem(pos) => {
                 if !creative {
@@ -1592,39 +1567,8 @@ impl PlayPlan {
                 }
                 self.refresh_mob_meta(target);
             }
-            Act::MooshroomShear(pos) => {
-                self.play_sound(
-                    None,
-                    "minecraft:entity.mooshroom.shear",
-                    crate::sounds::PLAYERS,
-                    pos,
-                    1.0,
-                    1.0,
-                );
-                if let Some(mushroom) = self.item_id("minecraft:red_mushroom") {
-                    for _ in 0..5 {
-                        let vel = [
-                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                            rand::random::<f64>() * 0.05,
-                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                        ];
-                        self.drop_item(
-                            [pos[0], pos[1] + 1.0, pos[2]],
-                            vel,
-                            Stack::new(mushroom, 1),
-                            items::BLOCK_DELAY,
-                        );
-                    }
-                }
-                self.play_sound(
-                    None,
-                    "minecraft:entity.mooshroom.convert",
-                    crate::sounds::NEUTRAL,
-                    pos,
-                    1.0,
-                    1.0,
-                );
-                self.mooshroom_to_cow(target);
+            Act::MooshroomShear => {
+                self.shear_mooshroom(target, crate::sounds::PLAYERS);
                 if !creative {
                     let mut s = stack;
                     inv.slots[slot] = (!self.wear_player(uuid, &mut s, 1)).then_some(s);
@@ -1723,11 +1667,10 @@ impl PlayPlan {
         let wool = format!("minecraft:{}_wool", SHEEP_COLORS[color as usize % 16]);
         if let Some(wool) = self.item_id(&wool) {
             for _ in 0..1 + rand::random::<u32>() % 3 {
-                let vel = [
-                    (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                    rand::random::<f64>() * 0.05,
-                    (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                ];
+                let mut vel = items::pop_velocity(rand::random(), rand::random());
+                vel[0] += (rand::random::<f64>() - rand::random::<f64>()) * 0.1;
+                vel[1] += rand::random::<f64>() * 0.05;
+                vel[2] += (rand::random::<f64>() - rand::random::<f64>()) * 0.1;
                 let at = [pos[0], pos[1] + 1.0, pos[2]];
                 self.drop_item(at, vel, Stack::new(wool, 1), items::BLOCK_DELAY);
             }
@@ -1764,112 +1707,11 @@ impl PlayPlan {
                 "minecraft:red_mushroom"
             };
             if let Some(item) = self.item_id(name) {
-                let vel = [
-                    (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                    rand::random::<f64>() * 0.05,
-                    (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                ];
-                let at = [pos[0], pos[1] + 1.0, pos[2]];
-                self.drop_item(at, vel, Stack::new(item, 1), items::BLOCK_DELAY);
+                let height = Species::Bogged.size().1;
+                self.spill([pos[0], pos[1] + height, pos[2]], Stack::new(item, 1));
             }
         }
         self.refresh_mob(id);
-    }
-
-    /// Раздатчик с ножницами (`ShearsDispenseItemBehavior`): первая взрослая
-    /// нестриженая овца или боггед в блоке `front`. `true` — постриг.
-    pub(in crate::play) fn dispense_shear(
-        &self,
-        dispenser: [i32; 3],
-        front: [i32; 3],
-        tool: Stack,
-    ) -> bool {
-        let lo = front.map(f64::from);
-        let ask = self.wants(Event::BlockShearEntity);
-        // `tryShearEntity`: сначала поводки.
-        let inside: Vec<i32> = {
-            let mobs = self.sim().mobs.lock().unwrap();
-            mobs.iter()
-                .filter(|(_, e)| {
-                    let ((w, h), p) = (e.mob.size(), e.mob.pos);
-                    (p[0] - lo[0] - 0.5).abs() < (w + 1.0) / 2.0
-                        && (p[2] - lo[2] - 0.5).abs() < (w + 1.0) / 2.0
-                        && p[1] + h > lo[1]
-                        && p[1] < lo[1] + 1.0
-                })
-                .map(|(&id, _)| id)
-                .collect()
-        };
-        if inside.into_iter().any(|id| self.shear_leashes(None, id)) {
-            return true;
-        }
-        let mut hit = {
-            let mut mobs = self.sim().mobs.lock().unwrap();
-            mobs.iter_mut().find_map(|(&id, e)| {
-                let m = &mut e.mob;
-                let (w, h) = m.size();
-                let inside = m.pos[0] + w / 2.0 > lo[0]
-                    && m.pos[0] - w / 2.0 < lo[0] + 1.0
-                    && m.pos[2] + w / 2.0 > lo[2]
-                    && m.pos[2] - w / 2.0 < lo[2] + 1.0
-                    && m.pos[1] + h > lo[1]
-                    && m.pos[1] < lo[1] + 1.0;
-                (inside
-                    && m.alive()
-                    && matches!(m.species, Species::Sheep | Species::Bogged)
-                    && !m.sheared
-                    && !m.is_baby())
-                .then(|| {
-                    // При слушателях стрижём только после их ответа.
-                    m.sheared = !ask;
-                    (id, m.pos, m.color, m.species)
-                })
-            })
-        };
-        if ask && let Some((id, _, _, species)) = hit {
-            // `BlockShearEntityEvent`.
-            if self.entity_cancelled(Event::BlockShearEntity, || {
-                format!(
-                    "{} {}\n{}",
-                    world_events::xyz(dispenser),
-                    entity_events::mob_token(id, species),
-                    crate::stack_nbt::to_line(tool, self.item_name(tool.item))
-                )
-            }) {
-                return false;
-            }
-            match self.sim().mobs.lock().unwrap().get_mut(&id) {
-                Some(e) => e.mob.sheared = true,
-                None => hit = None,
-            }
-        }
-        let Some((id, pos, color, species)) = hit else {
-            return false;
-        };
-        if species == Species::Bogged {
-            self.shear_bogged(id, pos, crate::sounds::BLOCKS);
-        } else {
-            self.shear_drops(id, pos, color, crate::sounds::BLOCKS);
-        }
-        true
-    }
-
-    /// Раздатчик с яйцом призыва: моб в центре блока перед ним.
-    pub(in crate::play) fn dispense_egg(&self, item: &str, front: [i32; 3], yaw: f32) -> bool {
-        let Some(species) = item
-            .strip_prefix("minecraft:")
-            .and_then(|n| n.strip_suffix("_spawn_egg"))
-            .and_then(Species::from_name)
-        else {
-            return false;
-        };
-        let pos = [
-            front[0] as f64 + 0.5,
-            front[1] as f64,
-            front[2] as f64 + 0.5,
-        ];
-        self.spawn_mob(species, pos, yaw, false, Some("DISPENSE_EGG"));
-        true
     }
 
     /// Архетип тела серного куба и пакет слота `body`.

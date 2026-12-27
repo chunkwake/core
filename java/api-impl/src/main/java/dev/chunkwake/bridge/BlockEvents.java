@@ -48,10 +48,18 @@ final class BlockEvents {
             case Bridge.EVENT_DISPENSE -> {
                 String[] f = arg.split(" ", 7);
                 var block = world.getBlockAt(Integer.parseInt(f[0]), Integer.parseInt(f[1]), Integer.parseInt(f[2]));
-                var e = new BlockDispenseEvent(block, StackImpl.parse(f[6]),
-                        new Vector(Double.parseDouble(f[3]), Double.parseDouble(f[4]), Double.parseDouble(f[5])));
+                ItemStack item = StackImpl.parse(f[6]);
+                Vector velocity = new Vector(Double.parseDouble(f[3]), Double.parseDouble(f[4]), Double.parseDouble(f[5]));
+                var e = new BlockDispenseEvent(block, item.clone(), velocity.clone());
                 plugins.callEvent(e);
-                yield e.isCancelled() ? "c" : "";
+                if (e.isCancelled()) {
+                    yield "c";
+                }
+                if (e.getItem().equals(item) && e.getVelocity().equals(velocity)) {
+                    yield "";
+                }
+                Vector v = e.getVelocity();
+                yield v.getX() + " " + v.getY() + " " + v.getZ() + "\n" + StackImpl.line(e.getItem());
             }
             case Bridge.EVENT_CAMPFIRE_START -> campfireStart(plugins, world, arg);
             case Bridge.EVENT_COOK -> cook(plugins, world, arg);

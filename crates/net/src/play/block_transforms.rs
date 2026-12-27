@@ -116,16 +116,45 @@ impl PlayPlan {
         pos: [i32; 3],
         face: u8,
     ) -> Option<(bool, i32)> {
-        let here = self.block(pos)?;
-        let pl = &self.survival.placement;
         let t = &self.survival.transforms;
         let item = self.item_name(held.item).to_owned();
+        if item != "minecraft:honeycomb" {
+            if blocking {
+                return None;
+            }
+            return self.apply_transforms(Some(uuid), &item, t.for_item(&item)?, pos, face);
+        }
+        self.apply_transforms(
+            Some(uuid),
+            &item,
+            t.set("minecraft:honeycomb").or_else(|| t.for_item(&item))?,
+            pos,
+            face,
+        )
+    }
+
+    fn vibrate_by(&self, by: Option<Uuid>, at: [f64; 3], event: &str) {
+        match by {
+            Some(uuid) => self.emit_vibration_from(at, event, uuid),
+            None => self.emit_vibration(at, event),
+        }
+    }
+
+    /// `BlockTransformer.transformBlock`: первое подходящее превращение
+    /// списка. `by` — игрок (своих звука и частиц ему не шлют) или `None` у
+    /// раздатчика.
+    pub(super) fn apply_transforms(
+        &self,
+        by: Option<Uuid>,
+        item: &str,
+        list: &[crate::transform::Transform],
+        pos: [i32; 3],
+        face: u8,
+    ) -> Option<(bool, i32)> {
+        let here = self.block(pos)?;
+        let pl = &self.survival.placement;
         let name = self.state_name(here).to_owned();
-        let center = [
-            pos[0] as f64 + 0.5,
-            pos[1] as f64 + 0.5,
-            pos[2] as f64 + 0.5,
-        ];
+        let center = pos.map(|v| f64::from(v) + 0.5);
         let partner = if is_copper_chest(&name) {
             self.chest_partner(pos)
         } else {
@@ -138,47 +167,18 @@ impl PlayPlan {
                     other[1] as f64 + 0.5,
                     other[2] as f64 + 0.5,
                 ];
-                self.emit_vibration_from(c, "minecraft:block_change", uuid);
+                self.vibrate_by(by, c, "minecraft:block_change");
                 if event != 0 {
                     self.hub.send(
-                        Some(uuid),
+                        by,
                         play::level_event(self.ids.level_event, event, other, 0, false),
                     );
                 }
                 if let Some(sound) = sound {
-                    self.block_sound(Some(uuid), sound, other, 1.0, 1.0);
+                    self.block_sound(by, sound, other, 1.0, 1.0);
                 }
             }
         };
-        if item == "minecraft:honeycomb" {
-            let waxed = t.waxed.get(&name)?;
-            let mut next = *self.survival.block_defaults.get(waxed)?;
-            for (k, v) in pl.props(here) {
-                next = pl.with_prop(next, k, v).unwrap_or(next);
-            }
-            self.put_transformed(pos, &name, next);
-            self.emit_vibration_from(center, "minecraft:block_change", uuid);
-            self.hub.send(
-                Some(uuid),
-                play::level_event(
-                    self.ids.level_event,
-                    crate::transform::EVENT_WAX_ON,
-                    pos,
-                    0,
-                    false,
-                ),
-            );
-            self.block_sound(Some(uuid), "minecraft:item.honeycomb.wax_on", pos, 1.0, 1.0);
-            at_partner(
-                crate::transform::EVENT_WAX_ON,
-                Some("minecraft:item.honeycomb.wax_on"),
-            );
-            return Some((true, 0));
-        }
-        if blocking {
-            return None;
-        }
-        let list = t.for_item(&item)?;
         let name_at = |p: [i32; 3]| {
             self.block(p).map_or_else(
                 || "minecraft:air".to_owned(),
@@ -201,10 +201,10 @@ impl PlayPlan {
                     prop: &none,
                     table,
                     block: "",
-                    tool: Some(&item),
+                    tool: Some(item),
                     level: &level,
                     entity: None,
-                    killed_by_player: true,
+                    killed_by_player: by.is_some(),
                     smelt: &|_| None,
                     tagged: &|_| false,
                     location: &|_| false,
@@ -228,15 +228,15 @@ impl PlayPlan {
                 self.update_connections(pos);
             }
             if let Some(sound) = &tr.sound {
-                self.block_sound(Some(uuid), sound, pos, 1.0, 1.0);
+                self.block_sound(by, sound, pos, 1.0, 1.0);
             }
             if tr.event != 0 {
                 self.hub.send(
-                    Some(uuid),
+                    by,
                     play::level_event(self.ids.level_event, tr.event, pos, 0, false),
                 );
             }
-            self.emit_vibration_from(center, "minecraft:block_change", uuid);
+            self.vibrate_by(by, center, "minecraft:block_change");
             if tr.copper_chest {
                 at_partner(tr.event, None);
             }

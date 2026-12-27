@@ -97,7 +97,7 @@ impl PlayPlan {
             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
             && let Some(held) = state.inv.slots[slot]
             && (sess.login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
-            && self.place_minecart(self.item_name(held.item), u.pos)
+            && self.place_minecart(held, u.pos)
         {
             if sess.login.spawn.game_mode != 1 {
                 state.inv.consume_at(slot);
@@ -438,13 +438,7 @@ impl PlayPlan {
         if let Some(i) = hand_slot.filter(|_| !state.vitals.dead)
             && let Some(s) = state.inv.slots[i]
             && (sess.login.spawn.game_mode != 2 || self.adventure_can_place(s, u.pos))
-            && self.use_spawn_egg(
-                self.item_name(s.item),
-                u.pos,
-                u.face,
-                self.player_at(uuid).map_or(0.0, |p| p.1),
-                uuid,
-            )
+            && self.use_spawn_egg(s, u.pos, u.face, uuid)
         {
             if sess.login.spawn.game_mode != 1 {
                 state.inv.consume_at(i);

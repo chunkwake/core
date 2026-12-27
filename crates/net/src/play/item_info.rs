@@ -207,22 +207,27 @@ impl PlayPlan {
         })
     }
 
-    pub(super) fn wear_one(&self, stack: &mut Stack) -> bool {
-        let max = self
+    /// `EnchantmentHelper.processDurabilityChange` (`remove_binomial`): каждая
+    /// единица износа пропадает сама по себе — у брони с шансом
+    /// `2L / (5L + 5)`, у остального `L / (L + 1)`.
+    fn unbreaking_wear(&self, stack: &Stack, level: i32, amount: i32) -> i32 {
+        if level <= 0 {
+            return amount;
+        }
+        let armor = self
             .survival
-            .items
-            .get(stack.item as usize)
-            .map_or(0, |i| i.max_damage);
-        if max <= 0 {
-            return false;
-        }
-        let unbreaking =
-            chunkwake_protocol::components::stack_level(stack.extra, "minecraft:unbreaking");
-        if unbreaking != 0 && !rand::random::<u32>().is_multiple_of(unbreaking as u32 + 1) {
-            return false;
-        }
-        stack.damage += 1;
-        stack.damage >= max
+            .item_tags
+            .get("minecraft:enchantable/armor")
+            .is_some_and(|set| set.contains(self.item_name(stack.item)));
+        let level = f64::from(level);
+        let spared = if armor {
+            2.0 * level / (5.0 * level + 5.0)
+        } else {
+            level / (level + 1.0)
+        };
+        (0..amount)
+            .filter(|_| rand::random::<f64>() >= spared)
+            .count() as i32
     }
 
     /// `ItemStack.hurtAndBreak`: износ на `amount` с учётом Unbreaking.
@@ -238,7 +243,8 @@ impl PlayPlan {
         }
         let unbreaking =
             chunkwake_protocol::components::stack_level(stack.extra, "minecraft:unbreaking");
-        if unbreaking != 0 && !rand::random::<u32>().is_multiple_of(unbreaking as u32 + 1) {
+        let amount = self.unbreaking_wear(stack, unbreaking, amount);
+        if amount == 0 {
             return false;
         }
         let (damage, broken) = worn_damage(stack.damage, amount, max);

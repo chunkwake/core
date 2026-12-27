@@ -198,7 +198,7 @@ pub(crate) struct MinecartEntry {
     hit_at: i64,
     hurt_dir: i32,
     sent: ([f64; 3], f32),
-    pub(super) custom_name: Option<String>,
+    pub(super) custom_name: Option<Tag>,
     /// Инвентарь сундука или воронки.
     slots: Vec<Slot>,
     /// `MinecartHopper.enabled`: включённый активатор выключает.
@@ -619,8 +619,8 @@ impl PlayPlan {
 
     /// `MinecartItem.useOn`: только на рельс; центр клетки на высоте рельса,
     /// на склоне на полблока выше.
-    pub(super) fn place_minecart(&self, item: &str, rail: [i32; 3]) -> bool {
-        let Some(variant) = self.cart_variant(item) else {
+    pub(super) fn place_minecart(&self, st: Stack, rail: [i32; 3]) -> bool {
+        let Some(variant) = self.cart_variant(self.item_name(st.item)) else {
             return false;
         };
         let Some(r) = PlanTrack(self).rail(rail) else {
@@ -640,7 +640,8 @@ impl PlayPlan {
         if busy {
             return false;
         }
-        let id = self.add_minecart(MinecartEntry::new(Cart::new(pos, 0.0), variant));
+        let nbt = self.item_entity_nbt(st, variant.name());
+        let id = self.add_minecart(self.minecart_from_nbt(variant, pos, &nbt));
         if !self.vehicle_created(id) {
             return Default::default();
         }
@@ -653,11 +654,11 @@ impl PlayPlan {
     /// нижний — подъём и раздатчик смотрит не вниз), иначе обычный выброс.
     pub(super) fn dispense_minecart(
         &self,
-        item: &str,
+        st: Stack,
         dispenser: [i32; 3],
         facing: usize,
     ) -> Option<bool> {
-        let variant = self.cart_variant(item)?;
+        let variant = self.cart_variant(self.item_name(st.item))?;
         let d = crate::placement::step(facing);
         let front = [
             dispenser[0] + d[0],
@@ -685,9 +686,12 @@ impl PlayPlan {
             dispenser[1] as f64 + d[1] as f64 + lift,
             dispenser[2] as f64 + 0.5 + d[2] as f64 * 1.125,
         ];
-        let id = self.add_minecart(MinecartEntry::new(Cart::new(pos, 0.0), variant));
+        let nbt = self.item_entity_nbt(st, variant.name());
+        let cart = self.minecart_from_nbt(variant, pos, &nbt);
+        // Отмена плагином: вагонетки нет, предмет остаётся.
+        let id = self.add_minecart(cart);
         if !self.vehicle_created(id) {
-            return Default::default();
+            return Some(false);
         }
         Some(true)
     }
@@ -704,8 +708,8 @@ impl PlayPlan {
                 // `Entity.getDisplayName`: своё имя или имя типа.
                 let title = e
                     .custom_name
-                    .as_deref()
-                    .map(|n| serde_json::from_str(n).unwrap_or_else(|_| serde_json::json!({ "text": n })))
+                    .as_ref()
+                    .map(crate::stack_nbt::tag_to_json)
                     .unwrap_or_else(|| serde_json::json!({ "translate": format!("entity.minecraft.{}", &e.variant.name()[10..]) }));
                 CartUse::Open(e.slots.len(), title)
             }
@@ -1106,7 +1110,7 @@ impl PlayPlan {
         if self.vars.flag("entity_drops")
             && let Some(item) = self.item_id(e.variant.drop_name())
         {
-            pop(Stack::new(item, 1));
+            pop(boats::named_stack(item, e.custom_name.as_ref()));
         }
         for stack in e.slots.iter().flatten() {
             pop(*stack);
@@ -1576,7 +1580,10 @@ impl PlayPlan {
                                     && self.vars.flag("command_blocks_work") =>
                             {
                                 e.last_activated = now;
-                                let name = e.custom_name.clone().unwrap_or_else(|| "@".into());
+                                let name = e
+                                    .custom_name
+                                    .as_ref()
+                                    .map_or_else(|| "@".into(), signs::plain);
                                 commands.push((
                                     id,
                                     e.command.clone(),
@@ -2006,9 +2013,7 @@ impl PlayPlan {
         {
             e.uuid = Uuid::from_u128(u.iter().fold(0u128, |acc, &w| acc << 32 | w as u32 as u128));
         }
-        if let Some(Tag::String(n)) = c.get("CustomName") {
-            e.custom_name = Some(n.clone());
-        }
+        e.custom_name = c.get("CustomName").cloned();
         e.display = c.get("DisplayState").and_then(|b| self.state_from_nbt(b));
         e.display_offset = c
             .get("DisplayOffset")
@@ -2209,7 +2214,7 @@ impl PlayPlan {
     /// `Command`, `LastOutput` и имя — живые поля `/data` у вагонетки с командным блоком.
     pub(super) fn write_minecart_command(e: &MinecartEntry, root: &mut Compound) {
         if let Some(name) = &e.custom_name {
-            root.insert("CustomName".into(), Tag::String(name.clone()));
+            root.insert("CustomName".into(), name.clone());
         }
         if e.variant != Variant::CommandBlock {
             return;
@@ -2228,7 +2233,7 @@ impl PlayPlan {
         let Some(e) = carts.get_mut(&id) else {
             return false;
         };
-        if let Some(Tag::String(name)) = nbt.get("CustomName") {
+        if let Some(name) = nbt.get("CustomName") {
             e.custom_name = Some(name.clone());
         }
         if e.variant != Variant::CommandBlock {
@@ -2288,7 +2293,7 @@ impl PlayPlan {
             c.insert("Passengers".into(), riders);
         }
         if let Some(n) = &e.custom_name {
-            c.insert("CustomName".into(), Tag::String(n.clone()));
+            c.insert("CustomName".into(), n.clone());
         }
         if let Some(table) = &e.loot_table {
             c.insert("LootTable".into(), Tag::String(table.clone()));

@@ -219,7 +219,7 @@ async fn main() {
     assert!(p.wait_absent("wolf", "no_wolf_tamed", 3).await);
     assert!(p.wait_absent("fox", "no_fox_tamed", 3).await);
     p.cmd(&format!(
-        "summon minecraft:wolf {}.5 {Y} {}.5 {{NoAI:1b,PersistenceRequired:1b,Tame:1b}}",
+        "summon minecraft:wolf {}.5 {Y} {}.5 {{NoAI:1b,PersistenceRequired:1b,Owner:[I;1,2,3,4]}}",
         X + 2,
         Z
     ))

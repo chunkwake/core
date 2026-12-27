@@ -36,6 +36,8 @@ pub(super) struct OwnedShot {
     pub(super) rocket: bool,
     /// Стек ракеты (`FireworkRocketEntity.DATA_ID_FIREWORKS_ITEM`).
     pub(super) rocket_stack: Option<Stack>,
+    /// Стрела, которую выпустили: вид, зелье и что подберут.
+    pub(super) ammo: Option<Stack>,
     /// Оружие, из которого выпущена стрела (`firedFromWeapon`).
     pub(super) weapon: Option<Stack>,
     /// Стрела не подбирается (Бесконечность, креатив, `setConsumeItem(false)`).
@@ -59,6 +61,9 @@ impl PlayPlan {
             }
             None => crate::arrows::Arrow::flight([x, y - f64::from(0.1f32), z], vel, false),
         };
+        if let Some(ammo) = shot.ammo {
+            self.arm_arrow(&mut arrow, ammo);
+        }
         arrow.owner = Some(shot.uuid);
         arrow.left_owner = false;
         arrow.base_damage = shot.base;
@@ -74,11 +79,7 @@ impl PlayPlan {
         {
             arrow.fire_ticks = crate::arrows::FLAME_FIRE_TICKS;
         }
-        let ty = if shot.rocket {
-            self.survival.firework_entity_type
-        } else {
-            self.survival.arrow_entity_type
-        };
+        let ty = self.shot_type(arrow.entity_name());
         (self.hold_shot(arrow), ty)
     }
 
@@ -204,6 +205,7 @@ impl PlayPlan {
             pierce: 0,
             rocket: false,
             rocket_stack: None,
+            ammo: ammo.and_then(|i| inv.slots[i]),
             creative_only: !spends,
             weapon: Some(stack),
         });
@@ -342,6 +344,7 @@ impl PlayPlan {
                     pierce: if rocket { 0 } else { pierce },
                     rocket,
                     rocket_stack: rocket.then_some(*ammo),
+                    ammo: (!rocket).then_some(*ammo),
                     // Мультивыстрел: боковые стрелы не подбираются (`Projectile.pickup`).
                     creative_only: off != 0.0 || mode == 1,
                     weapon: Some(stack),

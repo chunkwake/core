@@ -45,6 +45,13 @@ pub(in crate::play) fn equipment_to_nbt(m: &Mob, item_names: &[String]) -> Optio
     {
         map.insert("saddle".to_owned(), Tag::Compound(c));
     }
+    // Цветок на антенне медного голема лежит в слоте седла.
+    if let Some(s) = m.antenna
+        && let Some(name) = item_names.get(s.item as usize)
+        && let Some(c) = crate::stack_nbt::to_nbt(s, name)
+    {
+        map.insert("saddle".to_owned(), Tag::Compound(c));
+    }
     (!map.is_empty()).then_some(Tag::Compound(map))
 }
 
@@ -85,7 +92,9 @@ pub(in crate::play) fn equipment_from_nbt(
         if let Some(tag) = eq.get("body") {
             m.body_armor = read_stack(Some(tag));
         }
-        if eq.get("saddle").is_some_and(|t| {
+        if m.species == Species::CopperGolem {
+            m.antenna = read_stack(eq.get("saddle"));
+        } else if eq.get("saddle").is_some_and(|t| {
             t.as_compound()
                 .and_then(|c| c.get("id"))
                 .is_some_and(|id| id == &Tag::String("minecraft:saddle".into()))
@@ -1414,7 +1423,16 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
             | Species::Llama
             | Species::TraderLlama
     ) {
-        m.tamed = byte("Tame").is_some_and(|b| b != 0);
+        // `TamableAnimal`: приручён тот, у кого записан владелец; `Tame` есть
+        // только у лошадей.
+        m.tamed = match species {
+            Species::Wolf
+            | Species::Cat
+            | Species::Parrot
+            | Species::Nautilus
+            | Species::ZombieNautilus => c.contains_key("Owner"),
+            _ => byte("Tame").is_some_and(|b| b != 0),
+        };
         m.sitting = byte("Sitting").is_some_and(|b| b != 0);
         if species == Species::Cat {
             if let Some(Tag::String(variant)) = c.get("variant")

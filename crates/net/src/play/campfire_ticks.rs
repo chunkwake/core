@@ -145,13 +145,6 @@ impl PlayPlan {
             .max(0)
     }
 
-    pub(super) fn campfire_start_sync(&self, pos: [i32; 3], held: Stack, offer: &CampOffer) -> i32 {
-        let reply = self.sync_event(Event::CampfireStart, || {
-            self.campfire_start_arg(pos, held, offer)
-        });
-        Self::campfire_time(reply, offer.time)
-    }
-
     /// Кладёт одну штуку, если есть рецепт и свободный слот. Креатив не проверяет.
     pub(super) fn campfire_place(&self, pos: [i32; 3], held: Stack, time: i32) -> bool {
         let placed = self

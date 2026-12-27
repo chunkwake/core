@@ -36,7 +36,7 @@ const SPECIAL: [(&str, &str); 26] = [
     ("creeper", "{powered:1b,ignited:0b,Fuse:3000s}"),
     ("tropical_fish", "{Variant:65536}"),
     ("axolotl", "{Variant:3}"),
-    ("cat", "{CollarColor:3b,Tame:1b}"),
+    ("cat", "{CollarColor:3b,Owner:[I;1,2,3,4]}"),
     ("wolf", "{CollarColor:3b,AngerTime:200}"),
     (
         "minecart",

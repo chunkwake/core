@@ -730,7 +730,15 @@ impl PlayPlan {
             }
             // `EquipmentSlot.SADDLE` (id 7).
             // Запись без седла снимает его.
-            if let Some(tag) = eq.get("saddle") {
+            if let Some(tag) = eq
+                .get("saddle")
+                .filter(|_| m.species == Species::CopperGolem)
+            {
+                m.antenna = tag
+                    .as_compound()
+                    .and_then(|c| crate::stack_nbt::from_nbt(c, |n| self.item_id(n)));
+                changed.push((7, m.antenna));
+            } else if let Some(tag) = eq.get("saddle") {
                 m.horse_saddle = tag
                     .as_compound()
                     .and_then(|c| c.get("id"))

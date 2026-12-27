@@ -1604,21 +1604,21 @@ impl PlayPlan {
     /// Яйцо призыва `<вид>_spawn_egg` по клику на блок: моб на грани `face`.
     pub(in crate::play) fn use_spawn_egg(
         &self,
-        item: &str,
+        egg: Stack,
         block: [i32; 3],
         face: i32,
-        yaw: f32,
         player: Uuid,
     ) -> bool {
-        let Some(species) = item
-            .strip_prefix("minecraft:")
-            .and_then(|n| n.strip_suffix("_spawn_egg"))
-            .and_then(Species::from_name)
+        let Some(kind) = self
+            .egg_kind(egg)
+            .filter(|_| self.item_name(egg.item).ends_with("_spawn_egg"))
         else {
             return false;
         };
         // Спавнер от яйца меняет моба, а не призывает его рядом.
-        if let Some(changed) = self.set_spawner_mob(block, species) {
+        if let Some(species) = Species::from_name(&kind)
+            && let Some(changed) = self.set_spawner_mob(block, species)
+        {
             if !changed {
                 self.send_json(player, r#"{"translate":"advMode.notEnabled.spawner"}"#);
             }
@@ -1632,9 +1632,8 @@ impl PlayPlan {
             [0; 3]
         };
         let at = [block[0] + d[0], block[1] + d[1], block[2] + d[2]];
-        let pos = [at[0] as f64 + 0.5, at[1] as f64, at[2] as f64 + 0.5];
-        self.spawn_mob(species, pos, yaw + 180.0, false, Some("SPAWNER_EGG"));
-        true
+        let up = solid && face == 1;
+        self.spawn_from_egg(egg, at, true, up, "SPAWNER_EGG")
     }
 }
 

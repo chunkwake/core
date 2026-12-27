@@ -57,7 +57,7 @@ pub(crate) struct Boat {
     riders: Vec<(Uuid, i32)>,
     /// Поводок (`Leashable`).
     pub leash: Option<crate::leash::Leash>,
-    pub(super) custom_name: Option<String>,
+    pub(super) custom_name: Option<Tag>,
 }
 
 /// Снимок игрока для толчков лодкой: `ServerPlayer.push` отправляет
@@ -136,6 +136,19 @@ impl Boat {
     }
 }
 
+/// `VehicleEntity.destroy`: выпавший предмет носит имя лодки или вагонетки.
+pub(super) fn named_stack(item: i32, name: Option<&Tag>) -> Stack {
+    let mut stack = Stack::new(item, 1);
+    if let Some(name) = name {
+        stack.extra =
+            chunkwake_protocol::components::intern(chunkwake_protocol::components::Extra {
+                custom_name: Some(crate::stack_nbt::tag_to_json(name).to_string()),
+                ..Default::default()
+            });
+    }
+    stack
+}
+
 /// Предмет лодки или плота (`BoatItem`): имя типа сущности совпадает с предметом.
 pub(super) fn is_boat_item(name: &str) -> bool {
     name.ends_with("_boat") || name.ends_with("_raft")
@@ -207,8 +220,8 @@ impl PlayPlan {
         let name = b.kind.strip_prefix("minecraft:").unwrap_or(&b.kind);
         let title = b
             .custom_name
-            .as_deref()
-            .map(|n| serde_json::from_str(n).unwrap_or_else(|_| serde_json::json!({ "text": n })))
+            .as_ref()
+            .map(crate::stack_nbt::tag_to_json)
             .unwrap_or_else(
                 || serde_json::json!({ "translate": format!("entity.minecraft.{name}") }),
             );
@@ -421,7 +434,8 @@ impl PlayPlan {
 
     /// `BoatItem.use`: луч с жидкостями на 5 блоков, лодка в точке попадания
     /// с поворотом игрока. Без места (`noCollision`) или мимо — `false`.
-    pub(super) fn place_boat(&self, uuid: Uuid, item: &str) -> bool {
+    pub(super) fn place_boat(&self, uuid: Uuid, st: Stack) -> bool {
+        let item = self.item_name(st.item);
         if self.boat_type(item).is_none() {
             return false;
         }
@@ -469,7 +483,10 @@ impl PlayPlan {
         if self.entity_place_cancelled(uuid, item, block, face as i32) {
             return false;
         }
-        let id = self.add_boat(Boat::new(item.to_owned(), at, yaw));
+        // `EntityType.createDefaultStackConfig`: имя и `entity_data` предмета.
+        let mut boat = self.boat_from_nbt(item, at, &self.item_entity_nbt(st, item));
+        boat.yaw = yaw;
+        let id = self.add_boat(boat);
         if !self.vehicle_created(id) {
             return Default::default();
         }
@@ -481,15 +498,13 @@ impl PlayPlan {
     /// раздатчиком, по высоте `центр + шагY·1.125`; вода спереди — ещё +1,
     /// воздух с водой под ним — +0, иначе обычный выброс (`None`). Поворот —
     /// сторона раздатчика (`Direction.toYRot`).
-    ///
-    /// Лодку без седока у нас не ведёт физика, поэтому она сразу ложится на
-    /// поверхность воды, куда ванильная доплывает за пару тиков.
     pub(super) fn dispense_boat(
         &self,
-        item: &str,
+        st: Stack,
         dispenser: [i32; 3],
         facing: usize,
     ) -> Option<bool> {
+        let item = self.item_name(st.item);
         self.boat_type(item)?;
         let d = crate::placement::step(facing);
         let front = [
@@ -516,37 +531,23 @@ impl PlayPlan {
         };
         // Ширина `EntityType` лодок и плотов — 1.375.
         let reach = 0.5625 + 1.375 / 2.0;
-        let mut at = [
+        let at = [
             dispenser[0] as f64 + 0.5 + reach * d[0] as f64,
             dispenser[1] as f64 + 0.5 + (d[1] as f32 * 1.125) as f64 + lift,
             dispenser[2] as f64 + 0.5 + reach * d[2] as f64,
         ];
-        // Поверхность столба воды под точкой (`FluidState.getHeight`).
-        let mut top = if lift > 0.0 { front } else { below };
-        top[0] = at[0].floor() as i32;
-        top[2] = at[2].floor() as i32;
-        if water(top).is_some() {
-            while water([top[0], top[1] + 1, top[2]]).is_some() {
-                top[1] += 1;
-            }
-            if let Some(f) = water(top) {
-                at[1] = top[1] as f64
-                    + if f.source {
-                        8.0 / 9.0
-                    } else {
-                        f.amount as f64 / 9.0
-                    };
-            }
-        }
         let yaw = match facing {
             2 => 180.0,
             4 => 90.0,
-            5 => -90.0,
+            5 => 270.0,
             _ => 0.0,
         };
-        let id = self.add_boat(Boat::new(item.to_owned(), at, yaw));
+        let mut boat = self.boat_from_nbt(item, at, &self.item_entity_nbt(st, item));
+        boat.yaw = yaw;
+        // Отмена плагином: лодки нет, предмет остаётся.
+        let id = self.add_boat(boat);
         if !self.vehicle_created(id) {
-            return Default::default();
+            return Some(false);
         }
         self.mark_entity_changed(at);
         Some(true)
@@ -838,7 +839,8 @@ impl PlayPlan {
             && let Some(item) = self.item_id(&b.kind)
         {
             let vel = items::pop_velocity(rand::random(), rand::random());
-            self.drop_item(b.pos, vel, Stack::new(item, 1), items::BLOCK_DELAY);
+            let stack = named_stack(item, b.custom_name.as_ref());
+            self.drop_item(b.pos, vel, stack, items::BLOCK_DELAY);
         }
         for stack in b.slots.iter().flatten() {
             let vel = items::pop_velocity(rand::random(), rand::random());
@@ -915,9 +917,7 @@ impl PlayPlan {
         {
             b.uuid = Uuid::from_u128(u.iter().fold(0u128, |acc, &w| acc << 32 | w as u32 as u128));
         }
-        if let Some(Tag::String(n)) = c.get("CustomName") {
-            b.custom_name = Some(n.clone());
-        }
+        b.custom_name = c.get("CustomName").cloned();
         if let Some(Tag::Compound(l)) = c.get("leash")
             && let Some(leash) = crate::leash::from_nbt(l)
         {
@@ -1058,7 +1058,7 @@ impl PlayPlan {
         c.insert("UUID".into(), uuid_tag(b.uuid));
         c.insert("OnGround".into(), Tag::Byte(i8::from(b.on_ground)));
         if let Some(n) = &b.custom_name {
-            c.insert("CustomName".into(), Tag::String(n.clone()));
+            c.insert("CustomName".into(), n.clone());
         }
         if let Some(leash) = &b.leash {
             c.insert("leash".into(), crate::leash::to_nbt(leash));

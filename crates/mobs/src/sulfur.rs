@@ -261,7 +261,6 @@ pub fn apply_bucket(
     m.age = load.age;
     m.age_locked = load.age_locked;
     m.sulfur.from_bucket = true;
-    m.persistent = true;
     if let Some(body) = load.body {
         m.body_armor = Some(Stack { count: 1, ..body });
         refresh_equipment(m, load.body_name.as_deref(), tags, archetypes);
@@ -1148,7 +1147,8 @@ mod tests {
         assert_eq!(m.age, crate::BABY_AGE);
         assert!(m.age_locked);
         assert!(m.sulfur.from_bucket);
-        assert!(m.persistent);
+        // Ведро держит `requiresCustomPersistence`, а не `PersistenceRequired`.
+        assert!(!m.persistent);
         assert_eq!(m.body_armor.map(|s| s.count), Some(1));
         if !arch().is_empty() {
             assert!(m.sulfur.explosion.is_some());

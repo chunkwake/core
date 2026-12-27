@@ -473,13 +473,6 @@ impl PlayPlan {
     /// подходящий `ArmorStand` в клетке перед раздатчиком получает предмет в
     /// пустой слот (`canUseSlot`). Возвращает `true`, если предмет надет.
     pub(super) fn dispense_equip_stand(&self, front: [i32; 3], stack: Stack) -> bool {
-        if chunkwake_protocol::components::get(stack.extra)
-            .equippable
-            .as_ref()
-            .is_some_and(|eq| !eq.dispensable)
-        {
-            return false;
-        }
         let Some(slot) = self.equip_slot(stack.item, stack.extra) else {
             return false;
         };
@@ -497,8 +490,7 @@ impl PlayPlan {
             let found = stands
                 .iter()
                 .find(|(_, st)| {
-                    !st.marker
-                        && intersects(st.boxed(), cell)
+                    intersects(st.boxed(), cell)
                         && !st.is_disabled(slot)
                         && st.items[slot].is_none()
                 })

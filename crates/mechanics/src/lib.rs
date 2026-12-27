@@ -14,6 +14,7 @@ pub mod campfire;
 pub mod cause;
 pub mod click;
 pub mod dimension;
+pub mod dispense;
 pub mod enchanting;
 pub mod environment;
 pub mod fire;

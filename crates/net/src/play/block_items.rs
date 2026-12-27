@@ -2,43 +2,15 @@
 //! мёд и соты из полного улья (`BeehiveBlock.useItemOn`, `dropHoneycomb`,
 //! `resetHoneyLevel`), заряд якоря возрождения светокаменем
 //! (`RespawnAnchorBlock.charge`), бутылка воды по земле — грязь
-//! (`PotionItem.useOn`), и особые действия раздатчика, которых нет в
-//! [`PlayPlan::dispense_special`]: стеклянная бутылка, светокамень, соты,
-//! бутылка воды, ножницы по улью, ведро снега и пустое ведро
-//! (`DispenseItemBehavior.bootStrap`: `$4`, `$9`, `$10`, `$12`, `$13`,
-//! `ShearsDispenseItemBehavior`, `SolidBucketItem`).
-//!
-//! Нет: пчёл (улей только сбрасывает мёд — злить и выпускать некого),
-//! шалкеров из раздатчика (у шалкера нет контейнера), черепа иссушителя и
-//! тыквы — ритуалы голема и иссушителя (идут как броня на голову).
+//! (`PotionItem.useOn`).
 
 use super::*;
-use crate::hoppers as hp;
 
 /// `BeehiveBlock.MAX_HONEY_LEVELS`.
 const HONEY_FULL: &str = "5";
 /// `RespawnAnchorBlock.MAX_CHARGES`.
 const ANCHOR_MAX: u8 = 4;
 const ANCHOR: &str = "minecraft:respawn_anchor";
-/// `LevelEvent.PARTICLES_DESTROY_BLOCK`.
-const EVENT_DESTROY: i32 = 2001;
-
-/// Исход особого действия раздатчика (`OptionalDispenseItemBehavior`):
-/// звук `1000`/`1001` и выброс предмета обычным путём.
-pub(super) enum Dispensed {
-    /// Сделано: щелчок `1000` и дым.
-    Done,
-    /// Осечка: `1001` и дым, предмет остаётся.
-    Fail,
-    /// Обычный выброс (`DefaultDispenseItemBehavior.execute`).
-    Drop,
-    /// Выброс со звуком осечки: бутылке нечего набрать, а `execute` всё
-    /// равно падает в `DefaultDispenseItemBehavior.execute`.
-    DropFail,
-    /// Выброс внутренним `DefaultDispenseItemBehavior.dispense` (свой
-    /// щелчок и дым) и ещё раз щелчок и дым внешнего — не вода в бутылке.
-    DropTwice,
-}
 
 /// `BeehiveBlockEntity`: число жильцов в `bees` (26.3) или старом `Bees`,
 /// не больше трёх (`isFull`).
@@ -357,13 +329,15 @@ impl PlayPlan {
         if player {
             self.block_sound(None, "minecraft:entity.generic.splash", pos, 1.0, 1.0);
         }
+        // Раздатчик брызжет над собой, игрок — над землёй.
+        let over = if player { pos } else { sound_at };
         if let Some(splash) = self.particle_id("minecraft:splash") {
             for _ in 0..5 {
                 let r: [f64; 2] = rand::random();
                 let at = [
-                    pos[0] as f64 + r[0],
-                    (pos[1] + 1) as f64,
-                    pos[2] as f64 + r[1],
+                    over[0] as f64 + r[0],
+                    (over[1] + 1) as f64,
+                    over[2] as f64 + r[1],
                 ];
                 self.hub.send(
                     None,
@@ -384,270 +358,6 @@ impl PlayPlan {
         self.set_block(pos, mud);
         self.wake_near(pos);
         true
-    }
-
-    /// `DefaultDispenseItemBehavior.consumeWithRemainder`: последний предмет
-    /// стопки сменяется остатком, иначе остаток кладётся в раздатчик
-    /// (`DispenserBlockEntity.insertItem`), а не влезший вылетает с щелчком и дымом.
-    fn dispense_remainder(
-        &self,
-        me: &mut Cont,
-        i: usize,
-        st: Stack,
-        rest: Stack,
-        disp: [i32; 3],
-        facing: usize,
-    ) {
-        if st.count <= 1 {
-            me.slots[i] = Some(rest);
-            return;
-        }
-        me.slots[i] = Some(Stack {
-            count: st.count - 1,
-            ..st
-        });
-        let max = self.max_stack(rest.item);
-        if hp::insert_all(&mut me.slots, rest, |_| max) > 0 {
-            let (at, vel) =
-                hp::dispense_motion(disp, crate::placement::step(facing), rand::random());
-            self.drop_item(at, vel, rest, std::time::Duration::ZERO);
-            self.hub.send(
-                None,
-                play::level_event(self.ids.level_event, hp::EVENT_DISPENSE, disp, 0, false),
-            );
-            self.hub.send(
-                None,
-                play::level_event(
-                    self.ids.level_event,
-                    hp::EVENT_SMOKE,
-                    disp,
-                    facing as i32,
-                    false,
-                ),
-            );
-        }
-    }
-
-    /// Особые действия раздатчика из этого модуля; `None` — не наш предмет.
-    pub(super) fn dispense_extra(
-        &self,
-        me: &mut Cont,
-        i: usize,
-        st: Stack,
-        front: [i32; 3],
-        facing: usize,
-    ) -> Option<Dispensed> {
-        use crate::fluids as fl;
-        let disp = crate::redstone::step(front, facing ^ 1);
-        let plain = |name: &str| self.item_id(name).map(|id| Stack::new(id, 1));
-        let front_state = self.block(front);
-        let empty = front_state.is_some_and(|s| {
-            matches!(
-                self.state_name(s),
-                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-            )
-        });
-        Some(match self.item_name(st.item) {
-            // `$9`: мёд из полного улья, иначе вода из любой воды перед собой.
-            "minecraft:glass_bottle" => {
-                let water = front_state
-                    .and_then(|s| fl::state_fluid(&self.survival.placement, s))
-                    .is_some_and(|f| f.kind == fl::Kind::Water);
-                let rest = if self.bottle_hive(front, None) {
-                    plain("minecraft:honey_bottle")
-                } else if water {
-                    self.water_bottle()
-                } else {
-                    return Some(Dispensed::DropFail);
-                };
-                self.emit_vibration(disp.map(|v| v as f64 + 0.5), "minecraft:fluid_pickup");
-                if let Some(rest) = rest {
-                    self.dispense_remainder(me, i, st, rest, disp, facing);
-                }
-                Dispensed::Done
-            }
-            // `$10`: якорь заряжается, полный — осечка, не якорь — выброс.
-            "minecraft:glowstone" => match self.anchor_charge(front) {
-                Some((_, c)) if c < ANCHOR_MAX => {
-                    self.charge_anchor(front);
-                    hp::take_one(&mut me.slots, i);
-                    Dispensed::Done
-                }
-                Some(_) => Dispensed::Fail,
-                None => Dispensed::Drop,
-            },
-            // `$12`: воск на медь (`HoneycombItem.getWaxed`).
-            "minecraft:honeycomb" => {
-                let s = front_state?;
-                let name = self.state_name(s).to_owned();
-                let Some(waxed) = self.survival.transforms.waxed.get(&name) else {
-                    return Some(Dispensed::Drop);
-                };
-                let pl = &self.survival.placement;
-                let mut next = *self.survival.block_defaults.get(waxed)?;
-                for (k, v) in pl.props(s) {
-                    next = pl.with_prop(next, k, v).unwrap_or(next);
-                }
-                self.put_transformed(front, &name, next);
-                self.hub.send(
-                    None,
-                    play::level_event(
-                        self.ids.level_event,
-                        crate::transform::EVENT_WAX_ON,
-                        front,
-                        0,
-                        false,
-                    ),
-                );
-                self.block_sound(None, "minecraft:item.honeycomb.wax_on", front, 1.0, 1.0);
-                hp::take_one(&mut me.slots, i);
-                Dispensed::Done
-            }
-            // `$13`: вода в землю перед собой; любое другое зелье — выброс.
-            "minecraft:potion" => {
-                if !self.is_water_bottle(st) || !self.soak_to_mud(front, disp, false) {
-                    return Some(Dispensed::DropTwice);
-                }
-                if let Some(rest) = plain("minecraft:glass_bottle") {
-                    self.dispense_remainder(me, i, st, rest, disp, facing);
-                }
-                Dispensed::Done
-            }
-            // `ShearsDispenseItemBehavior.tryShearBeehive` раньше овец.
-            "minecraft:shears" => {
-                if !self.shear_hive(front, front.map(|v| v as f64 + 0.5), None) {
-                    return None;
-                }
-                let mut s = st;
-                me.slots[i] = (!self.wear_one(&mut s)).then_some(s);
-                Dispensed::Done
-            }
-            // `SolidBucketItem.emptyContents`: только в пустоту.
-            "minecraft:powder_snow_bucket" => {
-                let Some(&snow) = self.survival.block_defaults.get("minecraft:powder_snow") else {
-                    return Some(Dispensed::Drop);
-                };
-                if !empty {
-                    return Some(Dispensed::DropTwice);
-                }
-                self.set_block(front, snow);
-                self.emit_vibration(front.map(|v| v as f64 + 0.5), "minecraft:fluid_place");
-                self.block_sound(
-                    None,
-                    "minecraft:item.bucket.empty_powder_snow",
-                    front,
-                    1.0,
-                    1.0,
-                );
-                if let Some(rest) = plain("minecraft:bucket") {
-                    self.dispense_remainder(me, i, st, rest, disp, facing);
-                }
-                Dispensed::Done
-            }
-            // `$3`: `MobBucketItem` — вода в клетку, затем моб
-            // (`checkExtraContent`), ведро возвращается пустым. Некуда лить —
-            // выброс внутренним `dispense`.
-            n @ ("minecraft:cod_bucket"
-            | "minecraft:salmon_bucket"
-            | "minecraft:pufferfish_bucket"
-            | "minecraft:tropical_fish_bucket"
-            | "minecraft:axolotl_bucket"
-            | "minecraft:tadpole_bucket"
-            | "minecraft:sulfur_cube_bucket") => {
-                let Some((mob, sound, water)) = mob_bucket(n) else {
-                    return Some(Dispensed::Drop);
-                };
-                // Вид ещё не заведён в сервере: выбрасываем ведро, а не
-                // тратим его на воду без моба.
-                let Some(species) = crate::mobs::Species::from_name(mob) else {
-                    return Some(Dispensed::Drop);
-                };
-                if water {
-                    let s = front_state?;
-                    // `BucketItem.emptyContents`: водалоггинг, воздух или
-                    // заменяемый блок, иначе ведро вылетает.
-                    if !self.waterloggable(front) && !(empty || self.fluid_replaceable_of(s)) {
-                        return Some(Dispensed::DropTwice);
-                    }
-                    self.pour(front, fl::Kind::Water);
-                }
-                let at = [
-                    front[0] as f64 + 0.5,
-                    front[1] as f64 + 0.5,
-                    front[2] as f64 + 0.5,
-                ];
-                self.play_sound(None, sound, crate::sounds::NEUTRAL, at, 1.0, 1.0);
-                let at_pos = [
-                    front[0] as f64 + 0.5,
-                    front[1] as f64,
-                    front[2] as f64 + 0.5,
-                ];
-                if species == crate::mobs::Species::SulfurCube {
-                    self.spawn_sulfur_from_bucket(at_pos, st.extra);
-                } else {
-                    self.spawn_mob(species, at_pos, 0.0, false, Some("BUCKET"));
-                }
-                self.emit_vibration(at, "minecraft:entity_place");
-                if let Some(rest) = plain("minecraft:bucket") {
-                    self.dispense_remainder(me, i, st, rest, disp, facing);
-                }
-                Dispensed::Done
-            }
-            // `$3`, полное ведро: льёт [`PlayPlan::dispense_special`]; некуда —
-            // выброс внутренним `dispense` (двойной щелчок).
-            "minecraft:water_bucket" | "minecraft:lava_bucket" => {
-                let s = front_state?;
-                let kind = if self.item_name(st.item) == "minecraft:water_bucket" {
-                    fl::Kind::Water
-                } else {
-                    fl::Kind::Lava
-                };
-                let here = fl::state_fluid(&self.survival.placement, s);
-                let soak = kind == fl::Kind::Water && self.waterloggable(front);
-                let open = empty || self.fluid_replaceable(front);
-                let blocked = !open && here.is_none() && !soak;
-                if blocked || here.is_some_and(|f| f.source && f.kind == kind) {
-                    return Some(Dispensed::DropTwice);
-                }
-                return None;
-            }
-            // `$4`: `BucketPickup.pickupBlock` — источник, вода из заводнённого
-            // блока, рыхлый снег. Без звука наполнения: его играет только
-            // `BucketItem.use` игрока.
-            "minecraft:bucket" => {
-                let s = front_state?;
-                let filled = if self.state_name(s) == "minecraft:powder_snow" {
-                    self.set_block(front, AIR);
-                    self.hub.send(
-                        None,
-                        play::level_event(
-                            self.ids.level_event,
-                            EVENT_DESTROY,
-                            front,
-                            s as i32,
-                            false,
-                        ),
-                    );
-                    "minecraft:powder_snow_bucket"
-                } else {
-                    let Some(f) = fl::state_fluid(&self.survival.placement, s).filter(|f| f.source)
-                    else {
-                        return Some(Dispensed::Drop);
-                    };
-                    self.drain(front);
-                    match f.kind {
-                        fl::Kind::Water => "minecraft:water_bucket",
-                        fl::Kind::Lava => "minecraft:lava_bucket",
-                    }
-                };
-                self.emit_vibration(front.map(|v| v as f64 + 0.5), "minecraft:fluid_pickup");
-                if let Some(rest) = plain(filled) {
-                    self.dispense_remainder(me, i, st, rest, disp, facing);
-                }
-                Dispensed::Done
-            }
-            _ => return None,
-        })
     }
 }
 

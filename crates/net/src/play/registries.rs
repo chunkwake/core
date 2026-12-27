@@ -282,6 +282,8 @@ pub struct SurvivalData {
     pub block_states: Arc<Vec<Option<chunkwake_data::world::BlockState>>>,
     /// Превращения блоков предметами, воск и окисление меди.
     pub transforms: crate::transform::Transforms,
+    /// Поведение раздатчика и `equippable` предметов по умолчанию.
+    pub dispense: crate::dispense::Dispense,
 }
 
 /// `natural_mob_spawns.creature` и `creature_world_gen_spawn_probability` биома.

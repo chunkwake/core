@@ -285,10 +285,10 @@ impl PlayPlan {
             return Some(e.custom_name.clone());
         }
         if let Some(e) = sim.boats.lock().unwrap().get(&id) {
-            return Some(text(&e.custom_name));
+            return Some(e.custom_name.clone());
         }
         if let Some(e) = sim.minecarts.lock().unwrap().get(&id) {
-            return Some(text(&e.custom_name));
+            return Some(e.custom_name.clone());
         }
         None
     }
@@ -309,9 +309,9 @@ impl PlayPlan {
         } else if let Some(e) = sim.paintings.lock().unwrap().get_mut(&id) {
             e.custom_name = name.cloned();
         } else if let Some(e) = sim.boats.lock().unwrap().get_mut(&id) {
-            e.custom_name = text();
+            e.custom_name = name.cloned();
         } else if let Some(e) = sim.minecarts.lock().unwrap().get_mut(&id) {
-            e.custom_name = text();
+            e.custom_name = name.cloned();
         }
     }
 
@@ -840,7 +840,7 @@ impl PlayPlan {
 
     fn shot_nbt(&self, id: i32, a: &crate::arrows::Arrow) -> Compound {
         let (yaw, pitch) = a.facing();
-        let mut c = entity_head(a.plugin_kind(), entity_uuid(id), a.pos, a.vel, (yaw, pitch));
+        let mut c = entity_head(a.entity_name(), entity_uuid(id), a.pos, a.vel, (yaw, pitch));
         if let Some(owner) = a.owner {
             c.insert("Owner".into(), uuid_tag(owner));
         }
@@ -896,10 +896,10 @@ impl PlayPlan {
         } else if a.thrown
             && let Some(id) = self.item_id(a.entity_name())
         {
-            let stack = Stack {
+            let stack = a.pickup_item.unwrap_or(Stack {
                 extra: a.potion_extra,
                 ..Stack::new(id, 1)
-            };
+            });
             if let Some(stack) = item(stack) {
                 c.insert("Item".into(), Tag::Compound(stack));
             }
@@ -983,6 +983,10 @@ impl PlayPlan {
                     && let Some(item) = stack("item")
                 {
                     a.pickup_item = Some(item);
+                    // Зельевая стрела — обычная `arrow` со своим предметом.
+                    if self.item_name(item.item) == "minecraft:tipped_arrow" {
+                        a.entity = Some("minecraft:tipped_arrow");
+                    }
                 }
                 a.rot = Some(facing);
                 self.add_shot(a)

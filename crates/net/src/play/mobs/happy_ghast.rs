@@ -1,5 +1,5 @@
 //! Счастливый гаст (`HappyGhast`): седоки, покой, лечение в облаках — и общее
-//! для снаряжения мобов: ножницы по поводкам и сбруе, раздатчик со сбруей.
+//! для снаряжения мобов: ножницы по поводкам и сбруе.
 
 use super::*;
 use crate::leash::LeashHolder;
@@ -382,81 +382,6 @@ impl PlayPlan {
             return None;
         };
         Some(sound.to_owned())
-    }
-
-    /// Раздатчик надевает сбрую на моба перед собой
-    /// (`EquipmentDispenseItemBehavior`): `Some(true)` — предмет ушёл,
-    /// `Some(false)` — плагин отменил, `None` — некому.
-    pub(in crate::play) fn dispense_gear(
-        &self,
-        dispenser: [i32; 3],
-        front: [i32; 3],
-        stack: Stack,
-    ) -> Option<bool> {
-        let name = self.item_name(stack.item).to_owned();
-        let saddle = name == "minecraft:saddle";
-        let lo = front.map(f64::from);
-        let target = {
-            let mobs = self.sim().mobs.lock().unwrap();
-            mobs.iter().find_map(|(&id, e)| {
-                let m = &e.mob;
-                let (w, h) = m.size();
-                let inside = (0..3).all(|i| {
-                    let (a, b) = if i == 1 {
-                        (m.pos[1], m.pos[1] + h)
-                    } else {
-                        (m.pos[i] - w / 2.0, m.pos[i] + w / 2.0)
-                    };
-                    b > lo[i] && a < lo[i] + 1.0
-                });
-                let horse = mb::horse_tameable(m.species) || m.species == Species::SkeletonHorse;
-                let wears = if saddle {
-                    mb::mount_can_equip_saddle(m.species) && !m.horse_saddle
-                } else {
-                    (mb::mount_armor_acceptable(m.species, &name)
-                        || m.species == Species::Wolf && name == "minecraft:wolf_armor")
-                        && m.body_armor.is_none()
-                };
-                let ready = m.alive()
-                    && (!horse && m.species != Species::Wolf || m.tamed)
-                    && (!m.is_baby() || horse && !saddle);
-                (inside && wears && ready).then_some(id)
-            })
-        }?;
-        if self.wants(Event::DispenseArmor) {
-            let token = self.event_entity(target);
-            let one = self.slot_line(Some(Stack { count: 1, ..stack }));
-            if self.world_cancelled(Event::DispenseArmor, || {
-                format!("{} {token}\n{one}", world_events::xyz(dispenser))
-            }) {
-                return Some(false);
-            }
-        }
-        let worn = Stack { count: 1, ..stack };
-        let pos = {
-            let mut mobs = self.sim().mobs.lock().unwrap();
-            let m = &mut mobs.get_mut(&target)?.mob;
-            if saddle {
-                m.horse_saddle = true;
-            } else {
-                m.body_armor = Some(worn);
-            }
-            m.persistent = true;
-            m.pos
-        };
-        self.hub.send_about(
-            target,
-            play::set_equipment(
-                self.ids.set_equipment,
-                target,
-                &[(if saddle { 7 } else { 6 }, Some(worn))],
-            ),
-        );
-        if let Some(sound) = self.equip_sound(stack.item, stack.extra) {
-            self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
-        }
-        self.refresh_mob(target);
-        Some(true)
     }
 
     /// `Entity.interact` с приседом: игрок перевешивает своих мобов и лодки

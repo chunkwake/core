@@ -89,6 +89,117 @@ impl PlayPlan {
         arrow
     }
 
+    /// Стрела из стопки: спектральная светит 10 секунд, зельевая несёт
+    /// эффекты предмета ([`Self::tipped_effects`]), подбирается тот же предмет.
+    pub(super) fn arm_arrow(&self, arrow: &mut crate::arrows::Arrow, ammo: Stack) {
+        let one = Stack { count: 1, ..ammo };
+        match self.item_name(ammo.item) {
+            "minecraft:spectral_arrow" => {
+                arrow.entity = Some("minecraft:spectral_arrow");
+                arrow.pickup_item = Some(one);
+                let glow = self.survival.effects.get("minecraft:glowing");
+                arrow.arrow_effect = glow.map(|&id| (id, 0, 200));
+            }
+            "minecraft:tipped_arrow" => {
+                arrow.entity = Some("minecraft:tipped_arrow");
+                arrow.pickup_item = Some(one);
+            }
+            // Обычная с именем или данными возвращается такой же.
+            "minecraft:arrow" if ammo.extra != 0 => arrow.pickup_item = Some(one),
+            _ => {}
+        }
+    }
+
+    /// `Arrow.doPostHurtEffects`: эффекты зелья с `potion_duration_scale`
+    /// (1/8 у `tipped_arrow`). Пусто — стрела без зелья.
+    pub(super) fn tipped_effects(&self, arrow: &crate::arrows::Arrow) -> Vec<survival::Effect> {
+        let Some(item) = arrow
+            .pickup_item
+            .filter(|_| arrow.entity == Some("minecraft:tipped_arrow"))
+        else {
+            return Vec::new();
+        };
+        let mut effects = self.potion_effects(item.extra);
+        for e in &mut effects {
+            if e.duration > 0 {
+                e.duration = (e.duration / 8).max(1);
+            }
+        }
+        effects
+    }
+
+    /// `Arrow.updateColor` → `PotionContents.getColor`.
+    pub(super) fn potion_color(&self, extra: u32) -> i32 {
+        const WATER: i32 = -13_083_194;
+        if let Some(own) = chunkwake_protocol::components::get(extra).potion_color {
+            return own;
+        }
+        let (mut sum, mut weight) = ([0; 3], 0);
+        for e in self.potion_effects(extra).iter().filter(|e| e.particles) {
+            let Some(color) = self.effect_name(e.id).and_then(survival::effect_color) else {
+                continue;
+            };
+            let k = i32::from(e.amplifier) + 1;
+            for (i, part) in sum.iter_mut().enumerate() {
+                *part += k * (color >> (16 - 8 * i) & 255);
+            }
+            weight += k;
+        }
+        if weight == 0 {
+            return WATER;
+        }
+        let [r, g, b] = sum.map(|v| v / weight);
+        (255 << 24) | r << 16 | g << 8 | b
+    }
+
+    /// `ThrowableItemProjectile.setItem`: предмет, которым снаряд выглядит и
+    /// который хранит (`Item`). Обычный не запоминается.
+    pub(super) fn set_shot_item(&self, shot: &mut crate::arrows::Arrow, item: Stack) {
+        use crate::arrows::ThrownKind as T;
+        if matches!(shot.thrown_kind, Some(T::Potion | T::Lingering)) {
+            shot.potion_extra = item.extra;
+        }
+        let plain = item.extra == 0 && self.item_name(item.item) == shot.entity_name();
+        shot.pickup_item = (shot.thrown && !plain).then_some(Stack { count: 1, ..item });
+    }
+
+    /// `ProjectileItem.asProjectile`: снаряд предмета. `None` — предмет не
+    /// летает.
+    pub(super) fn item_shot(
+        &self,
+        st: Stack,
+        at: [f64; 3],
+        vel: [f64; 3],
+    ) -> Option<crate::arrows::Arrow> {
+        use crate::arrows::ThrownKind as T;
+        let kind = match self.item_name(st.item) {
+            "minecraft:arrow" | "minecraft:tipped_arrow" | "minecraft:spectral_arrow" => {
+                let mut arrow = crate::arrows::Arrow::flight(at, vel, false);
+                self.arm_arrow(&mut arrow, st);
+                return Some(arrow);
+            }
+            "minecraft:firework_rocket" => {
+                let mut rocket = self.new_rocket(st, at);
+                rocket.vel = vel;
+                rocket.angled = true;
+                return Some(rocket);
+            }
+            "minecraft:snowball" => T::Snowball,
+            "minecraft:ice_ball" => T::IceBall,
+            "minecraft:egg" | "minecraft:blue_egg" | "minecraft:brown_egg" => T::Egg,
+            "minecraft:splash_potion" => T::Potion,
+            "minecraft:lingering_potion" => T::Lingering,
+            "minecraft:experience_bottle" => T::Experience,
+            "minecraft:fire_charge" => T::SmallFireball,
+            "minecraft:wind_charge" => T::WindCharge,
+            _ => return None,
+        };
+        let mut shot = crate::arrows::Arrow::flight(at, vel, true);
+        shot.thrown_kind = Some(kind);
+        self.set_shot_item(&mut shot, st);
+        Some(shot)
+    }
+
     pub(super) fn trident_type(&self) -> Option<i32> {
         self.survival.entity_types.get("minecraft:trident").copied()
     }
@@ -436,11 +547,11 @@ impl PlayPlan {
         if kind == ThrownKind::SmallFireball {
             shot.base_damage = 5.0;
         }
-        if matches!(kind, ThrownKind::Potion | ThrownKind::Lingering)
+        if thrown
             && let Some(Tag::Compound(item)) = nbt.and_then(|n| n.get("Item"))
             && let Some(stack) = crate::stack_nbt::from_nbt(item, |n| self.item_id(n))
         {
-            shot.potion_extra = stack.extra;
+            self.set_shot_item(&mut shot, stack);
         }
         shot
     }

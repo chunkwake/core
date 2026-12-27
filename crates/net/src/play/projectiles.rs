@@ -249,6 +249,8 @@ impl PlayPlan {
         }
         let mut blasts: Vec<(BlastTarget, f32, [f64; 3], Option<Uuid>)> = Vec::new();
         let mut impacts = Vec::new();
+        // Каким яйцом бросили: от него окрас цыплёнка.
+        let mut eggs: FxHashMap<i32, i32> = FxHashMap::default();
         // `ProjectileUtil.computeMargin` разбившихся зелий.
         let mut margins: HashMap<i32, f64> = HashMap::new();
         // Блок, о который разбилась бутылка: вода гасит огонь вокруг.
@@ -638,6 +640,10 @@ impl PlayPlan {
                                     if let Some(effect) = a.arrow_effect {
                                         arrow_effects.push((alive_ids[k].0, effect, id));
                                     }
+                                    for e in self.tipped_effects(a) {
+                                        let e = (e.id, i32::from(e.amplifier), e.duration);
+                                        arrow_effects.push((alive_ids[k].0, e, id));
+                                    }
                                     if a.stopped {
                                         gone.push(id);
                                     }
@@ -709,6 +715,10 @@ impl PlayPlan {
                                 }
                                 if let Some(effect) = a.arrow_effect {
                                     mob_arrow_effects.push((mob_targets[k].3, effect, id));
+                                }
+                                for e in self.tipped_effects(a) {
+                                    let e = (e.id, i32::from(e.amplifier), e.duration);
+                                    mob_arrow_effects.push((mob_targets[k].3, e, id));
                                 }
                                 if a.stopped {
                                     gone.push(id);
@@ -784,6 +794,10 @@ impl PlayPlan {
                 }
                 gone.sort_unstable();
                 gone.dedup();
+                eggs.extend(impacts.iter().filter_map(|hit| {
+                    let egg = arrows.get(&hit.5)?.pickup_item?;
+                    (hit.0 == ar::ThrownKind::Egg).then_some((hit.5, egg.item))
+                }));
                 for id in &gone {
                     arrows.remove(id);
                 }
@@ -966,7 +980,15 @@ impl PlayPlan {
                         };
                         let (count, species) = self.egg_event(id, owner, count);
                         for _ in 0..count {
-                            self.spawn_mob(species, pos, 0.0, true, Some("EGG"));
+                            // `chicken/variant` предмета; обычное яйцо — умеренный.
+                            let shell = eggs.get(&id).map(|&egg| self.item_name(egg));
+                            let variant = match shell {
+                                Some("minecraft:blue_egg") => crate::mobs::CHICKEN_VARIANT_COLD,
+                                Some("minecraft:brown_egg") => crate::mobs::CHICKEN_VARIANT_WARM,
+                                _ => crate::mobs::CHICKEN_VARIANT_TEMPERATE,
+                            };
+                            let paint = |m: &mut crate::mobs::Mob| m.chicken_variant = variant;
+                            self.spawn_mob_with(species, pos, 0.0, true, Some("EGG"), paint);
                         }
                     }
                 }

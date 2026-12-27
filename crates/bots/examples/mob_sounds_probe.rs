@@ -199,7 +199,7 @@ async fn main() {
         let x = X + 2 + (i % 8);
         let z = Z - 2 + (i / 8);
         p.send_cmd(&format!(
-            "summon minecraft:parrot {}.5 {Y} {}.5 {{PersistenceRequired:1b,Tame:1b,Sitting:1b}}",
+            "summon minecraft:parrot {}.5 {Y} {}.5 {{PersistenceRequired:1b,Owner:[I;1,2,3,4],Sitting:1b}}",
             x, z
         ))
         .await;

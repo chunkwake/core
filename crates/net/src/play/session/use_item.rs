@@ -464,7 +464,7 @@ impl PlayPlan {
                 return Ok(Flow::Done);
             }
             if boats::is_boat_item(item) {
-                let placed = self.place_boat(uuid, item);
+                let placed = self.place_boat(uuid, stack);
                 if placed && sess.login.spawn.game_mode != 1 {
                     state.inv.consume_at(slot);
                     self.send_slots(conn, &mut state.inv, &[slot]).await?;
@@ -540,7 +540,7 @@ impl PlayPlan {
                     crate::arrows::ThrownKind::IceBall,
                     "minecraft:entity.ice_ball.throw",
                 )),
-                "minecraft:egg" => Some((
+                "minecraft:egg" | "minecraft:blue_egg" | "minecraft:brown_egg" => Some((
                     self.survival.egg_entity_type,
                     crate::arrows::ThrownKind::Egg,
                     "minecraft:entity.egg.throw",
@@ -605,12 +605,7 @@ impl PlayPlan {
                 );
                 let mut shot = crate::arrows::Arrow::flight(origin, vel, true);
                 shot.thrown_kind = Some(kind);
-                if matches!(
-                    kind,
-                    crate::arrows::ThrownKind::Potion | crate::arrows::ThrownKind::Lingering
-                ) {
-                    shot.potion_extra = stack.extra;
-                }
+                self.set_shot_item(&mut shot, stack);
                 shot.owner = Some(uuid);
                 shot.left_owner = false;
                 // `ProjectileLaunchEvent`: отмена — ни снаряда, ни траты предмета.

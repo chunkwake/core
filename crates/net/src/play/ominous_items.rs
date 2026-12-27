@@ -17,23 +17,6 @@ pub(super) struct ItemSpawner {
     after: u32,
 }
 
-/// `ProjectileItem.DispenseConfig`: сила и разброс.
-fn launch_config(name: &str) -> Option<(f64, f64)> {
-    Some(match name {
-        "minecraft:arrow"
-        | "minecraft:tipped_arrow"
-        | "minecraft:spectral_arrow"
-        | "minecraft:snowball"
-        | "minecraft:ice_ball"
-        | "minecraft:egg" => (1.1, 6.0),
-        "minecraft:splash_potion"
-        | "minecraft:lingering_potion"
-        | "minecraft:experience_bottle" => (1.375, 3.0),
-        "minecraft:fire_charge" | "minecraft:wind_charge" => (1.0, 6.666_666_5),
-        _ => return None,
-    })
-}
-
 #[own_unit]
 impl PlayPlan {
     /// `TrialSpawnerStateData.spawnOminousItemSpawner`; `true` — появился.
@@ -191,22 +174,8 @@ impl PlayPlan {
 
     /// `OminousItemSpawner.spawnItem`: снаряд вниз или просто предмет.
     fn release_ominous_item(&self, item: &ItemSpawner) {
-        let name = self.item_name(item.stack.item);
         let cell = item.pos.map(|v| v.floor() as i32);
-        if let Some((power, spread)) = launch_config(name) {
-            self.launch_ominous(item, name, power, spread);
-            let event = match name {
-                "minecraft:fire_charge" => Some(1018),
-                "minecraft:wind_charge" => Some(1051),
-                _ => None,
-            };
-            if let Some(event) = event {
-                self.hub.send(
-                    None,
-                    play::level_event(self.ids.level_event, event, cell, 0, false),
-                );
-            }
-        } else {
+        if !self.launch_ominous(item) {
             self.drop_item(item.pos, [0.0, 0.0, 0.0], item.stack, Duration::ZERO);
         }
         self.hub.send(
@@ -217,39 +186,33 @@ impl PlayPlan {
         self.hub.remove_tracked(&[item.id]);
     }
 
-    fn launch_ominous(&self, item: &ItemSpawner, name: &str, power: f64, spread: f64) {
-        use crate::arrows::ThrownKind;
-        let survival = &self.survival;
-        let entity =
-            |key: &str, fallback: i32| survival.entity_types.get(key).copied().unwrap_or(fallback);
-        let arrow = survival.arrow_entity_type;
-        let (ty, kind) = match name {
-            "minecraft:snowball" => (survival.snowball_entity_type, Some(ThrownKind::Snowball)),
-            "minecraft:ice_ball" => (self.ice_ball_type(), Some(ThrownKind::IceBall)),
-            "minecraft:egg" => (survival.egg_entity_type, Some(ThrownKind::Egg)),
-            "minecraft:splash_potion" => (survival.potion_entity_type, Some(ThrownKind::Potion)),
-            "minecraft:lingering_potion" => {
-                (survival.lingering_entity_type, Some(ThrownKind::Lingering))
-            }
-            "minecraft:experience_bottle" => (
-                entity("minecraft:experience_bottle", arrow),
-                Some(ThrownKind::Experience),
-            ),
-            "minecraft:fire_charge" => (
-                entity("minecraft:small_fireball", arrow),
-                Some(ThrownKind::SmallFireball),
-            ),
-            "minecraft:wind_charge" => (
-                entity("minecraft:wind_charge", arrow),
-                Some(ThrownKind::WindCharge),
-            ),
-            "minecraft:spectral_arrow" => (entity("minecraft:spectral_arrow", arrow), None),
-            _ => (arrow, None),
-        };
+    /// `OminousItemSpawner.spawnProjectile`: сила, разброс и звук — из
+    /// `shoot_projectile` поведения раздатчика. `false` — это не снаряд.
+    fn launch_ominous(&self, item: &ItemSpawner) -> bool {
+        use crate::dispense::Behavior;
+        let name = self.item_name(item.stack.item);
+        let list = self.survival.dispense.for_stack(name, item.stack.extra);
+        let config = list.iter().find_map(|b| match b {
+            Behavior::ShootProjectile(shoot) => Some(shoot),
+            _ => None,
+        });
+        // `ShootProjectileDispenseBehavior.DEFAULT`.
+        let (power, spread) = config.map_or((1.1, 6.0), |c| (c.power, c.uncertainty));
         let velocity = crate::arrows::shoot([0.0, -1.0, 0.0], power, spread, rand::random());
-        let mut shot = crate::arrows::Arrow::flight(item.pos, velocity, kind.is_some());
-        shot.thrown_kind = kind;
-        shot.potion_extra = item.stack.extra;
-        self.launch(ty, shot);
+        let Some(shot) = self.item_shot(item.stack, item.pos, velocity) else {
+            return false;
+        };
+        if let Some(c) = config.filter(|c| c.own_sound) {
+            self.play_sound(
+                None,
+                &c.sound,
+                crate::sounds::NEUTRAL,
+                item.pos,
+                c.volume.sample(rand::random()),
+                c.pitch.sample(rand::random()),
+            );
+        }
+        self.launch(self.shot_type(shot.entity_name()), shot);
+        true
     }
 }
