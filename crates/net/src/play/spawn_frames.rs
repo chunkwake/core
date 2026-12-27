@@ -212,7 +212,8 @@ impl PlayPlan {
             return;
         }
         match &b.entity {
-            None => {
+            Some(EntityEvent::Near(at, range)) if !view.hears(*at, *range) => {}
+            None | Some(EntityEvent::Near(..)) => {
                 if let (Some(raw), Some(hooks)) = (&b.raw, self.hooks())
                     && hooks.packet_events()
                     && let Some(id) = packet_id(raw)

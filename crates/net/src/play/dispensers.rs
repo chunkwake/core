@@ -387,7 +387,7 @@ impl PlayPlan {
             .is_some_and(|s| self.state_name(s).ends_with("air"))
     }
 
-    fn plain_stack(&self, name: &str) -> Slot {
+    pub(super) fn plain_stack(&self, name: &str) -> Slot {
         self.item_id(name).map(|id| Stack::new(id, 1))
     }
 
@@ -714,8 +714,9 @@ impl PlayPlan {
                 self.set_container_slots(target, &contents);
             }
         }
-        let sound = crate::sounds::place_sound(&item, |s| self.survival.sounds.contains_key(s));
-        self.block_sound(None, &sound, target, 1.0, 0.8);
+        if let Some(state) = self.block(target) {
+            self.placed_sound(None, state, target);
+        }
         self.emit_vibration(target.map(|v| f64::from(v) + 0.5), "minecraft:block_place");
         true
     }

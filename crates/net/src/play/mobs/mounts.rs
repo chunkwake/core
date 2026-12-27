@@ -1,5 +1,6 @@
 //! Верховая езда и инвентарь скакунов.
 
+use super::super::steps::Footing;
 use super::*;
 
 #[own_unit]
@@ -232,13 +233,15 @@ impl PlayPlan {
         uuid: Uuid,
         pos: [f64; 3],
         yaw: f32,
+        grounded: bool,
     ) -> Option<[f64; 3]> {
         if !pos.iter().all(|v| v.is_finite()) || !yaw.is_finite() {
             return None;
         }
         let now = self.game_time.load(Ordering::Relaxed);
         let border = self.border_at(now);
-        let (id, pos, corrected, pitch, seat) = {
+        let mut steps = Vec::new();
+        let (id, pos, corrected, pitch, seat, tread, source) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let (&id, e) = mobs
                 .iter_mut()
@@ -251,6 +254,24 @@ impl PlayPlan {
             }
             let clipped = border.clip_movement(now, e.mob.pos, pos, e.mob.size().0);
             let corrected = clipped != pos;
+            // `handleMoveVehicle` двигает лошадь через `Entity.move`: шаги её.
+            let width = e.mob.size().0;
+            let moved = std::array::from_fn(|i| clipped[i] - e.mob.pos[i]);
+            let tread = self.with_world(|w| {
+                let footing = Footing {
+                    pos: clipped,
+                    moved,
+                    width,
+                    grounded,
+                    crouching: false,
+                    swimming: false,
+                    in_water: self.water_at(w.block(clipped.map(|v| v.floor() as i32))),
+                    in_lava: false,
+                };
+                let stride = &mut e.stride;
+                self.mob_tread(w, &e.mob, true, stride, &footing, now, |_| true, &mut steps)
+            });
+            let tread = tread.map(|event| (clipped, event, e.mob.uuid));
             e.mob.pos = clipped;
             e.mob.yaw = yaw;
             e.mob.head_yaw = yaw;
@@ -259,14 +280,26 @@ impl PlayPlan {
                 seat = mb::riding::seat_pos(&e.mob, 0);
                 seat[1] -= 0.6;
             }
-            (id, clipped, corrected, e.mob.pitch, seat)
+            let source = sound_source(e.mob.species);
+            (id, clipped, corrected, e.mob.pitch, seat, tread, source)
         };
+        for (name, volume, pitch) in steps {
+            self.play_sound(None, &name, source, pos, volume, pitch);
+        }
+        self.emit_treads(tread.as_slice());
         self.hub.send_about_except(
             if corrected { None } else { Some(uuid) },
             id,
             play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, pitch, false),
         );
         Some(seat)
+    }
+
+    /// `AbstractHorse.gallopSoundCounter = 0`: галоп начнётся заново.
+    pub(in crate::play) fn break_gallop(&self, id: i32) {
+        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            e.stride.gallop = 0;
+        }
     }
 
     /// `AbstractHorse.handleStartJump`: сам прыжок считает клиент всадника и

@@ -1,6 +1,10 @@
 //! Движение, транспорт и состояние игрока.
 
+use super::super::steps::Footing;
 use super::*;
+
+/// `Player.STANDING_DIMENSIONS`: ширина тела.
+const PLAYER_WIDTH: f64 = 0.6;
 
 #[own_unit]
 impl PlayPlan {
@@ -246,13 +250,38 @@ impl PlayPlan {
         let feet = m
             .pos
             .or_else(|| self.player_at(uuid).map(|(pos, _, _)| pos));
-        let in_water = feet.is_some_and(|p| self.standing_in_water(p));
-        let landing = state.vitals.landing_fall(m.pos, m.on_ground);
+        // `updateFallDistanceAndCheckFallDamageForClientControlledEntity`:
+        // сначала сброс от задетых блоков, затем высота этого шага.
+        let (breaks, sink) = match (self.player_at(uuid), m.pos) {
+            (Some((from, _, _)), Some(to)) if to[1] < from[1] => {
+                (self.fall_breaks(from, to), from[1] - to[1])
+            }
+            _ => (FallBreaks::default(), 0.0),
+        };
+        let abilities = self.abilities(uuid);
+        // `Player.aiStep` в полёте; медленное падение и левитация — в
+        // `LivingEntity.aiStep`.
+        let floats = sess.flying
+            || slow
+            || self
+                .effect_amp(&state.vitals, "minecraft:levitation")
+                .is_some();
+        if breaks.reset || floats {
+            state.vitals.clear_fall();
+        } else if sess.gliding && sink < 0.5 {
+            // `checkFallDistanceAccumulation`: полого планируя, высоту не копят.
+            let fall = state.vitals.fall_distance().min(1.0);
+            state.vitals.set_fall(fall);
+        }
+        let in_water = breaks.water || feet.is_some_and(|p| self.standing_in_water(p));
+        // Лава вдвое гасит и накопленное, и высоту этого шага.
+        let soften = |fall: f64| if breaks.lava { fall * 0.5 } else { fall };
+        let landing = state.vitals.landing_fall(m.pos, m.on_ground).map(soften);
         if let Some(fall) = landing
             && fall >= 2.0
             && !in_water
             && !sess.gliding
-            && sess.login.spawn.game_mode != 1
+            && !abilities.may_fly
         {
             self.award_stat(
                 uuid,
@@ -261,9 +290,12 @@ impl PlayPlan {
                 (fall * 100.0).round() as i32,
             );
         }
+        let mut harm = 0;
         if let Some(fall) = state
             .vitals
             .on_move(m.pos, m.on_ground, sess.survival, slow)
+            .filter(|_| !abilities.may_fly)
+            .map(soften)
         {
             let on = feet.map_or(crate::mobs::Landing::HARD, |p| self.landing_at(p));
             let amount = if in_water {
@@ -271,6 +303,7 @@ impl PlayPlan {
             } else {
                 crate::mobs::fall_damage(fall, state.vitals.safe_fall as f32, on)
             };
+            harm = amount.floor() as i32;
             if amount > 0.0 && self.vars.flag("fall_damage") {
                 state.vitals.fallen = landing.unwrap_or(0.0);
                 self.hurt_at(
@@ -293,11 +326,51 @@ impl PlayPlan {
                 .await?;
             }
         }
+        // `Entity.move` с `noPhysics`: наблюдатель не ступает и не падает.
+        let solid = sess.login.spawn.game_mode != 3;
         if !in_water
-            && landing.is_some_and(|fall| fall > 0.0)
+            && solid
+            && let Some(fall) = landing.filter(|&fall| fall > 0.0)
             && let Some(feet) = feet
         {
-            self.emit_vibration_from(feet, "minecraft:hit_ground", uuid);
+            let under = [feet[0], feet[1] - 0.2, feet[2]].map(|v| v.floor() as i32);
+            let voice = [
+                "minecraft:entity.player.small_fall",
+                "minecraft:entity.player.big_fall",
+            ];
+            // `Player.causeFallDamage`: летающий падает беззвучно.
+            let heard = if abilities.may_fly {
+                Vec::new()
+            } else {
+                self.step_table()
+                    .fall_sounds(self.block(under), fall, harm, Some(voice))
+            };
+            for (name, volume, pitch) in heard {
+                let source = crate::sounds::PLAYERS;
+                self.play_sound(Some(uuid), &name, source, feet, volume, pitch);
+            }
+            if !self.with_world(|w| self.muffles(w, feet, PLAYER_WIDTH)) {
+                self.emit_vibration_from(feet, "minecraft:hit_ground", uuid);
+            }
+        }
+        if solid
+            && !sess.flying
+            && !(m.on_ground && sess.sneaking)
+            && let Some(to) = m.pos
+            && let Some((from, _, _)) = self.player_at(uuid)
+        {
+            let eyes = [to[0], to[1] + 1.62, to[2]];
+            let footing = Footing {
+                pos: to,
+                moved: std::array::from_fn(|i| to[i] - from[i]),
+                width: PLAYER_WIDTH,
+                grounded: m.on_ground,
+                crouching: sess.sneaking,
+                swimming: in_water && state.vitals.sprinting && self.standing_in_water(eyes),
+                in_water,
+                in_lava: false,
+            };
+            self.player_tread(uuid, &mut sess.stride, &footing);
         }
         if in_water
             && landing.is_some_and(|fall| fall > 0.0)
@@ -306,10 +379,9 @@ impl PlayPlan {
             self.emit_vibration_from(feet, "minecraft:splash", uuid);
         }
         if in_water {
-            if let Some(feet) = feet {
-                self.emit_vibration_from(feet, "minecraft:swim", uuid);
-            }
             state.vitals.clear_fall();
+        } else if breaks.lava {
+            state.vitals.set_fall(soften(state.vitals.fall_distance()));
         }
         if sess.survival
             && let (Some(fall), Some(feet)) = (landing, m.pos)
@@ -497,6 +569,10 @@ impl PlayPlan {
         // `handleStopJump` на отпускание (у верблюда — DASH).
         if let Some(mount) = sess.in_horse {
             self.nautilus_input(uuid, mount, input);
+            // `AbstractHorse.tickRidden`: без «вперёд» галоп сбивается.
+            if input & 3 != 1 {
+                self.break_gallop(mount);
+            }
         }
         let jump = input & 0x10 != 0;
         if jump != sess.jumping {
@@ -518,9 +594,9 @@ impl PlayPlan {
         r: &mut Reader<'_>,
     ) -> Handled {
         let uuid = me.entry.uuid;
-        let (pos, yaw, _pitch, _on_ground) = play::read_move_vehicle(r)?;
+        let (pos, yaw, _pitch, on_ground) = play::read_move_vehicle(r)?;
         if sess.in_horse.is_some() {
-            if let Some(at) = self.drive_horse(uuid, pos, yaw) {
+            if let Some(at) = self.drive_horse(uuid, pos, yaw, on_ground) {
                 self.moved(
                     uuid,
                     Move {

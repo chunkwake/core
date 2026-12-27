@@ -5812,3 +5812,28 @@ fn frostbite_throws_from_afar_and_strikes_slowly() {
     assert_eq!(goals::ice_ball_interval(1), (60, 60));
     assert_eq!(goals::ice_ball_interval(3), (15, 30));
 }
+
+/// `active_effects` из NBT ваниль берёт без `canBeAffected`.
+#[test]
+fn saved_effects_skip_immunity() {
+    use chunkwake_mechanics::survival::Effect;
+    let mut zombie = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    // Номер вне реестра: остальным тестам имя не мешает.
+    set_effect_names([("minecraft:regeneration", 900)].into_iter());
+    let regeneration = Effect::plain(900, 0, 100);
+    zombie.add_effect(regeneration);
+    assert!(!zombie.has_effect(900));
+    zombie.load_effect(regeneration);
+    assert!(zombie.has_effect(900));
+}
+
+/// Рыхлый снег держит упавшего на 0.9 блока, пока высота не сброшена.
+#[test]
+fn powder_snow_catches_a_long_fall() {
+    let mut cow = Mob::new(Species::Cow, [0.5, 64.0 + f64::from(0.9f32), 0.5], 1);
+    cow.on_ground = true;
+    assert!(perched_on_snow(&cow, 6.0));
+    assert!(!perched_on_snow(&cow, 0.0));
+    cow.pos[1] = 64.8;
+    assert!(!perched_on_snow(&cow, 6.0));
+}

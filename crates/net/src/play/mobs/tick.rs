@@ -1,5 +1,6 @@
 //! Тик мобов измерения.
 
+use super::super::steps::Footing;
 use super::*;
 
 /// `PowderSnowBlock.FALLING_COLLISION_SHAPE`.
@@ -378,6 +379,10 @@ impl PlayPlan {
         let mut vex_summons: Vec<[f64; 3]> = Vec::new();
         let mut trampling = Vec::new();
         let mut bee_works = Vec::new();
+        // Шаги и плавание: место, событие и кто идёт.
+        let mut treads: Vec<([f64; 3], &'static str, u128)> = Vec::new();
+        // `SulfurCube.onChangedBlock`: вода под холодным кубом.
+        let mut frosts: Vec<(i32, u128, [f64; 3], f64)> = Vec::new();
         let mut vibrations = Vec::new();
         // `OfferFlowerGoal.stop`: кому вручить цветок (UUID, item).
         let mut gift_poppies: Vec<(u128, i32)> = Vec::new();
@@ -1302,6 +1307,9 @@ impl PlayPlan {
                         let mut vex_summons = Vec::new();
                         let mut trampling = Vec::new();
                         let mut bee_works = Vec::new();
+                        let mut treads = Vec::new();
+                        let mut frosts = Vec::new();
+                        let mut steps = Vec::new();
                         let mut vibrations = Vec::new();
                         let mut gift_poppies = Vec::new();
                         let mut enderman_blocks = Vec::new();
@@ -2678,9 +2686,6 @@ impl PlayPlan {
                             if e.mob.levitation.is_some() || e.mob.slow_falling {
                                 e.fall = 0.0;
                             }
-                            if before.lava {
-                                e.fall *= 0.5;
-                            }
                             if (before.water || before.lava) && species.pushed_by_fluid() {
                                 self.fluid_push(w, e.mob.pos, e.mob.size(), &mut e.mob.vel);
                             }
@@ -2693,6 +2698,28 @@ impl PlayPlan {
                             let old_y = e.mob.pos[1];
                             e.mob.on_fire = e.environment.burning > 0;
                             let prev_target = e.mob.target;
+                            // `baseTick` → `onChangedBlock`, потом
+                            // `detectEquipmentUpdates`: оба до движения, поэтому
+                            // место и опора — с прошлого тика.
+                            if species == Species::SulfurCube && e.mob.alive() {
+                                let mut due = e.mob.sulfur.entered_cell(old_pos)
+                                    && e.mob.sulfur.frost.is_some();
+                                // Загрузка и команды меняют предмет мимо `sulfur_refresh`.
+                                let body = e.mob.body_armor.map(|s| s.item);
+                                if body != e.mob.sulfur.worn {
+                                    self.sulfur_refresh(
+                                        &mut e.mob,
+                                        body.map(|i| self.item_name(i)),
+                                    );
+                                }
+                                due |= std::mem::take(&mut e.mob.sulfur.frost_due);
+                                if due
+                                    && e.mob.on_ground
+                                    && let Some(radius) = e.mob.sulfur.frost
+                                {
+                                    frosts.push((id, e.mob.uuid, old_pos, radius));
+                                }
+                            }
                             let removed = mb::tick(&mut e.mob, &world, &mut senses);
                             if late_death {
                                 e.mob.just_died = 1;
@@ -3129,8 +3156,37 @@ impl PlayPlan {
                                 }
                             }
                             let descent = (old_y - e.mob.pos[1]).max(0.0);
+                            // Стоящий моб видит то же, что до движения.
+                            let view = if e.mob.pos == old_pos {
+                                before
+                            } else {
+                                look(&e.mob)
+                            };
+                            // `applyEffectsFromBlocks`: сначала задетые блоки —
+                            // паутина и рыхлый снег сбрасывают высоту, — затем
+                            // высота этого шага и урон от неё.
+                            let grounded_slime = e.mob.on_ground && e.mob.vel[1].abs() < 0.1;
+                            let perched = view.powder_snow && mb::perched_on_snow(&e.mob, e.fall);
+                            if (view.sticky || view.bubbles || grounded_slime)
+                                && !perched
+                                && mb::block_contact(&mut e.mob, &world)
+                            {
+                                e.fall = 0.0;
+                            }
+                            let soaked = view.water
+                                || before.water
+                                || descent >= 1.0
+                                    && self.water_between(w, old_y, e.mob.pos, e.mob.size().0);
+                            let soften = if soaked {
+                                0.0
+                            } else if before.lava {
+                                0.5
+                            } else {
+                                1.0
+                            };
+                            e.fall = (e.fall + descent) * soften;
                             let landed_fall = if !was_grounded && e.mob.on_ground {
-                                let fall = e.fall + descent;
+                                let fall = e.fall;
                                 if species != Species::Phantom
                                     && rand() < crate::soil::trample_chance(fall)
                                 {
@@ -3138,39 +3194,19 @@ impl PlayPlan {
                                 }
                                 e.fall = 0.0;
                                 Some(fall)
-                            } else if !e.mob.on_ground {
-                                e.fall += descent;
-                                None
                             } else {
-                                e.fall = 0.0;
+                                if e.mob.on_ground {
+                                    e.fall = 0.0;
+                                }
                                 None
                             };
-                            // Стоящий моб видит то же, что до движения.
-                            let view = if e.mob.pos == old_pos {
-                                before
-                            } else {
-                                look(&e.mob)
-                            };
-                            // `LivingEntity.checkFallDamage`: упавшего в воду течение
-                            // подхватывает ещё до трения этого же тика.
-                            if moving && view.water && !before.water && species.pushed_by_fluid() {
-                                let mut flow = [0.0; 3];
-                                self.fluid_push(w, e.mob.pos, e.mob.size(), &mut flow);
-                                let drag = if was_grounded {
-                                    mb::GROUND_FRICTION
-                                } else {
-                                    mb::AIR_FRICTION
-                                };
-                                e.mob.vel[0] += flow[0] * drag;
-                                e.mob.vel[2] += flow[2] * drag;
-                            }
                             e.seen =
                                 (inside_ignored.is_empty()).then_some((e.mob.pos, edits, view));
                             e.trigger = view.trigger;
                             // Беда для `ConversionTracker`: глаза в воде, рыхлый снег.
                             e.mob.eye_in_water = view.submerged;
                             e.mob.was_in_powder_snow = e.mob.in_powder_snow;
-                            e.mob.in_powder_snow = view.powder_snow;
+                            e.mob.in_powder_snow = view.powder_snow && !perched;
                             if view.powder_snow {
                                 e.mob.warm_clothes = self.warmly_dressed(&e.mob);
                             }
@@ -3179,17 +3215,50 @@ impl PlayPlan {
                                     self.item_name(s.item) == "minecraft:ice_ball"
                                 });
                             }
-                            if !view.water
-                                && !view.lava
-                                && landed_fall.is_some_and(|fall| fall > 0.0)
+                            // Рывок дальше четырёх блоков — перенос, а не ходьба.
+                            let moved: [f64; 3] =
+                                std::array::from_fn(|i| e.mob.pos[i] - old_pos[i]);
+                            if moving && e.mob.alive() && moved.iter().all(|d| d.abs() < 4.0) {
+                                let footing = Footing {
+                                    pos: e.mob.pos,
+                                    moved,
+                                    width: e.mob.size().0,
+                                    grounded: e.mob.on_ground,
+                                    crouching: false,
+                                    swimming: false,
+                                    in_water: view.water,
+                                    in_lava: view.lava,
+                                };
+                                let pos = e.mob.pos;
+                                let near = |range: f64| {
+                                    watchers
+                                        .iter()
+                                        .any(|p| mb::dist2(p.pos, pos) < range * range)
+                                };
+                                let ridden = e.rider.is_some();
+                                let stride = &mut e.stride;
+                                if let Some(event) = self.mob_tread(
+                                    w, &e.mob, ridden, stride, &footing, now, near, &mut steps,
+                                ) {
+                                    treads.push((pos, event, e.mob.uuid));
+                                }
+                                for (name, volume, pitch) in steps.drain(..) {
+                                    exact_sounds.push((
+                                        name,
+                                        pos,
+                                        volume,
+                                        pitch,
+                                        sound_source(species),
+                                    ));
+                                }
+                            }
+                            if landed_fall.is_some_and(|fall| fall > 0.0)
+                                && species != Species::Warden
+                                && !self.muffles(w, e.mob.pos, e.mob.size().0)
                             {
                                 vibrations.push((e.mob.pos, "minecraft:hit_ground"));
                             }
-                            // `LivingEntity.causeFallDamage`: в воде и лаве падение
-                            // сбрасывается без урона.
-                            if view.water || view.lava {
-                                e.fall = 0.0;
-                            } else if let Some(fall) = landed_fall {
+                            if let Some(fall) = landed_fall {
                                 mb::creeper_fall_swell(&mut e.mob, fall);
                                 // `Phantom.checkFallDamage` — пустой.
                                 let on = self.landing(w, e.mob.pos, e.mob.size().0);
@@ -3203,6 +3272,43 @@ impl PlayPlan {
                                         on,
                                     )
                                 };
+                                if fall > 0.0 && !e.mob.silent {
+                                    let big = e.mob.fall_sound(5);
+                                    let llama =
+                                        matches!(species, Species::Llama | Species::TraderLlama);
+                                    let voice = match e.mob.step_voice(false, false) {
+                                        // `AbstractHorse.causeFallDamage`: стук копыт
+                                        // уже с блока высоты.
+                                        mb::steps::StepVoice::Hooves => None,
+                                        _ if species.is_camel() || llama => None,
+                                        _ => Some([e.mob.fall_sound(1), big]),
+                                    };
+                                    let p = e.mob.pos;
+                                    if voice.is_none() && !llama && fall > 1.0 {
+                                        let baby = if e.mob.is_baby() { "baby_" } else { "" };
+                                        exact_sounds.push((
+                                            format!("minecraft:entity.{baby}horse.land"),
+                                            p,
+                                            0.4,
+                                            1.0,
+                                            sound_source(species),
+                                        ));
+                                    }
+                                    let under =
+                                        w.block([p[0], p[1] - 0.2, p[2]].map(|v| v.floor() as i32));
+                                    let harm = damage.floor() as i32;
+                                    for (name, volume, pitch) in
+                                        self.step_table().fall_sounds(under, fall, harm, voice)
+                                    {
+                                        exact_sounds.push((
+                                            name,
+                                            p,
+                                            volume,
+                                            pitch,
+                                            sound_source(species),
+                                        ));
+                                    }
+                                }
                                 let harm = if on.spike {
                                     mb::Source::of(on.damage_type())
                                 } else {
@@ -3557,13 +3663,7 @@ impl PlayPlan {
                                     }
                                 }
                             }
-                            // `applyEffectsFromBlocks` и мороз: после движения.
-                            let grounded_slime = e.mob.on_ground && e.mob.vel[1].abs() < 0.1;
-                            if (view.sticky || view.bubbles || grounded_slime)
-                                && mb::block_contact(&mut e.mob, &world)
-                            {
-                                e.fall = 0.0;
-                            }
+                            // Мороз и ожоги: после движения.
                             if view.trigger
                                 && e.mob.alive()
                                 && let Some(wither) = wither_id
@@ -3583,6 +3683,7 @@ impl PlayPlan {
                                 cracks.push([p[0], p[1] - 0.2, p[2]].map(|v| v.floor() as i32));
                             }
                             let mut touch = view;
+                            touch.powder_snow = e.mob.in_powder_snow;
                             touch.magma &= e.mob.on_ground;
                             if e.environment.burning > 0 && weather.rain {
                                 let cell = e.mob.eye().map(|v| v.floor() as i32);
@@ -3594,7 +3695,7 @@ impl PlayPlan {
                                     .effect_kinds()
                                     .freezing
                                     .is_some_and(|id| mb::effect_amplifier(&e.mob, id).is_some());
-                            let warm = (view.powder_snow || touch.freezing)
+                            let warm = (e.mob.in_powder_snow || touch.freezing)
                                 && (species.never_freezes() || self.warmly_dressed(&e.mob));
                             // Мёртвых блоки уже не трогают (`isAffectedByBlocks`).
                             let pulse = if e.mob.alive() {
@@ -4004,6 +4105,8 @@ impl PlayPlan {
                             sulfur_blasts,
                             bee_works,
                             cracks,
+                            treads,
+                            frosts,
                         )
                     })
                 };
@@ -4045,6 +4148,8 @@ impl PlayPlan {
                     sulfur_blasts.extend(part.18);
                     bee_works.extend(part.19);
                     cracks.extend(part.20);
+                    treads.extend(part.21);
+                    frosts.extend(part.22);
                 }
             });
             // `TransportItemsBetweenContainers`: отложенные операции големов
@@ -4236,6 +4341,11 @@ impl PlayPlan {
         }
         for (pos, event) in vibrations {
             self.emit_vibration(pos, event);
+        }
+        self.emit_treads(&treads);
+        for (id, uuid, feet, radius) in frosts {
+            let by = entity_events::mob_token(id, Species::SulfurCube);
+            self.freeze_water(&by, Uuid::from_u128(uuid), feet, radius);
         }
         for pos in cracks {
             self.step_brittle(pos, Stepper::Mob);
@@ -4532,11 +4642,7 @@ impl PlayPlan {
             // Сущность убираем после взрыва: `EntityExplodeEvent` её читает.
             for (_, uuid, powered, effects, pos, power, kind, token, fire) in blasts {
                 entity_events::as_exploder(token, fire, || {
-                    if kind == "minecraft:creeper" {
-                        self.explode_creeper(pos, power, uuid, powered);
-                    } else {
-                        self.explode_mob(pos, power, kind);
-                    }
+                    self.explode_self(pos, power, kind, uuid, powered);
                 });
                 self.spawn_creeper_cloud(pos, effects);
             }

@@ -110,6 +110,8 @@ pub fn support(pos: [f64; 3], width: f64, w: &World) -> Option<[i32; 3]> {
 pub fn on_cell(pos: [f64; 3], width: f64, down: f64, w: &World) -> [i32; 3] {
     let plain = [pos[0], pos[1] - down, pos[2]].map(|v| v.floor() as i32);
     match support(pos, width, w) {
+        // Забор, ограда и калитка выше блока: опора — они сами.
+        Some(c) if down <= 0.5 && (w.shape)(c).iter().any(|b| b[4] > 1.0) => c,
         Some(c) => [c[0], plain[1], c[2]],
         None => plain,
     }
@@ -324,6 +326,12 @@ fn sink(vy: f64, gravity: f64, falling: bool) -> f64 {
     } else {
         vy - step
     }
+}
+
+/// `PowderSnowBlock.FALLING_COLLISION_SHAPE`: упавшего с высоты больше 2.5
+/// блока рыхлый снег один тик держит на 0.9 — внутри него моб ещё не считается.
+pub fn perched_on_snow(m: &Mob, fall: f64) -> bool {
+    m.on_ground && fall > 2.5 && (m.pos[1] - m.pos[1].floor() - f64::from(0.9f32)).abs() < 1.0e-6
 }
 
 /// `Block.entityInside` и `stepOn` блоков, меняющих движение, после шага

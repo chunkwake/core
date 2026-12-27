@@ -158,9 +158,9 @@ public final class ChunkwakeBlockTraits {
         return out.toString();
     }
 
-    /** Простое поле плоского JSON: число или строка. */
+    /** Поле JSON: число, строка или звук объектом ({@code {"sound_id": …}}). */
     private static String field(String json, String name, String fallback) {
-        Matcher m = Pattern.compile("\"" + name + "\"\\s*:\\s*\"?([^\",}\\s]+)").matcher(json);
+        Matcher m = Pattern.compile("\"" + name + "\"\\s*:\\s*(?:\\{\\s*\"sound_id\"\\s*:\\s*)?\"?([^\",}\\s]+)").matcher(json);
         return m.find() ? m.group(1) : fallback;
     }
 }

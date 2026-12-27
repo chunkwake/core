@@ -64,6 +64,19 @@ fn voice_pitch() -> f32 {
     1.0 + (rand::random::<f32>() - rand::random::<f32>()) * 0.2
 }
 
+/// `#ignore_vibrations_sneaking`.
+fn quiet_when_sneaking(event: &str) -> bool {
+    matches!(
+        event,
+        "minecraft:hit_ground"
+            | "minecraft:projectile_shoot"
+            | "minecraft:step"
+            | "minecraft:swim"
+            | "minecraft:item_interact_start"
+            | "minecraft:item_interact_finish"
+    )
+}
+
 /// Центр блока.
 fn center(pos: [i32; 3]) -> [f64; 3] {
     [
@@ -75,38 +88,74 @@ fn center(pos: [i32; 3]) -> [f64; 3] {
 
 #[own_unit]
 impl PlayPlan {
-    /// Сенсоры секции: `GameEventListenerRegistry` строится один раз и
-    /// сбрасывается при изменении блоков (`after_block_change`).
-    fn vibration_section(&self, section: [i32; 3]) -> Vec<[i32; 3]> {
-        if let Some(list) = self.sim().sculk_sections.lock().unwrap().get(&section) {
-            return list.clone();
-        }
-        let base = [section[0] * 16, section[1] * 16, section[2] * 16];
-        let found = self.with_world(|w| {
+    /// Сенсоры секций вокруг точки. Есть ли они в секции, столбец помнит сам
+    /// (`Mark::Sculk`), поэтому пустые места ничего не стоят; клетки занятых
+    /// секций запоминаются до первой правки (`after_block_change`).
+    fn sensors_around(&self, origin: [f64; 3], range: i32) -> Vec<[i32; 3]> {
+        let min = origin.map(|v| (v.floor() as i32 - range).div_euclid(16));
+        let max = origin.map(|v| (v.floor() as i32 + range).div_euclid(16));
+        let sculk = |state: u32| {
+            let name = self.state_name(state);
+            crate::redstone::is_sculk_sensor(name) || crate::redstone::is_sculk_shrieker(name)
+        };
+        self.with_world(|w| {
             let mut out = Vec::new();
-            for x in base[0]..base[0] + 16 {
-                for y in base[1]..base[1] + 16 {
-                    for z in base[2]..base[2] + 16 {
-                        let Some(state) = w.block([x, y, z]) else {
+            let floor = self.min_y().div_euclid(16);
+            for sx in min[0]..=max[0] {
+                for sz in min[2]..=max[2] {
+                    let Some(column) = w.column(sx, sz) else {
+                        continue;
+                    };
+                    for i in column.sections_with(chunkwake_world::Mark::Sculk, sculk) {
+                        let sy = i as i32 + floor;
+                        if !(min[1]..=max[1]).contains(&sy) {
                             continue;
-                        };
-                        let name = self.state_name(state);
-                        if crate::redstone::is_sculk_sensor(name)
-                            || crate::redstone::is_sculk_shrieker(name)
-                        {
-                            out.push([x, y, z]);
                         }
+                        let mut known = self.sim().sculk_sections.lock().unwrap();
+                        let cells = known.entry([sx, sy, sz]).or_insert_with(|| {
+                            (0..4096)
+                                .map(|c| {
+                                    [
+                                        sx * 16 + (c & 15),
+                                        sy * 16 + (c >> 8),
+                                        sz * 16 + (c >> 4 & 15),
+                                    ]
+                                })
+                                .filter(|&at| w.block(at).is_some_and(sculk))
+                                .collect()
+                        });
+                        out.extend_from_slice(cells);
                     }
                 }
             }
             out
-        });
-        self.sim()
-            .sculk_sections
-            .lock()
-            .unwrap()
-            .insert(section, found.clone());
-        found
+        })
+    }
+
+    /// Шаги мобов за тик. Их сотни, а слушателей обычно нет: сначала
+    /// проверка, есть ли рядом сенсор или страж.
+    pub(super) fn emit_treads(&self, treads: &[([f64; 3], &str, u128)]) {
+        if treads.is_empty() {
+            return;
+        }
+        let wardens: Vec<[f64; 3]> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.values()
+                .filter(|e| e.mob.species == Species::Warden)
+                .map(|e| e.mob.eye())
+                .collect()
+        };
+        let asked = self.wants(Event::GenericGame);
+        for &(pos, event, who) in treads {
+            if asked
+                || wardens.iter().any(|&w| in_range(pos, w, 16))
+                || !self
+                    .sensors_around(pos, crate::redstone::SCULK_LISTENER_RANGE)
+                    .is_empty()
+            {
+                self.dispatch_vibration(pos, event, Some(who), None);
+            }
+        }
     }
 
     /// Есть ли между источником и сенсором блок `#occludes_vibration_signals`.
@@ -236,10 +285,32 @@ impl PlayPlan {
             return;
         }
         let range = crate::redstone::SCULK_LISTENER_RANGE;
+        // `VibrationSystem.User.isValidVibration`: наблюдателя не слышно, а
+        // крадущийся не шумит шагами, прыжками и предметами.
+        if let Some(who) = source.map(Uuid::from_u128) {
+            let (mode, sneaking) = self
+                .live
+                .lock()
+                .unwrap()
+                .get(&who)
+                .map_or((0, false), |l| (l.game_mode, l.sneaking));
+            if mode == 3 {
+                return;
+            }
+            if sneaking && quiet_when_sneaking(event) {
+                let heard = |s: &[i32; 3]| in_range(origin, center(*s), range);
+                if self.sensors_around(origin, range).iter().any(heard) {
+                    self.advancement_trigger(who, "minecraft:avoid_vibration", None);
+                }
+                return;
+            }
+        }
         let now = self.game_time.load(Ordering::Relaxed);
         // Слушатели-стражи (`Warden.VibrationUser`, радиус 16): снимок до
         // блокировки очереди, чтобы не держать замок мобов под замком вибраций.
-        let wardens: Vec<(i32, [f64; 3], f32)> = if crate::mobs::Mob::warden_can_listen(event) {
+        // `Warden.canReceiveVibration`: на творческого, наблюдателя и другого
+        // стража он не отзывается вовсе.
+        let mut wardens: Vec<(i32, [f64; 3], f32)> = if crate::mobs::Mob::warden_can_listen(event) {
             let mobs = self.sim().mobs.lock().unwrap();
             mobs.iter()
                 .filter_map(|(&id, e)| {
@@ -254,54 +325,45 @@ impl PlayPlan {
         } else {
             Vec::new()
         };
+        wardens.retain(|w| in_range(origin, w.1, 16));
+        if !wardens.is_empty()
+            && let Some(who) = source
+            && matches!(self.warden_entity_info(who), Some((_, false)))
+        {
+            wardens.clear();
+        }
+        let sensors = self.sensors_around(origin, range);
         let mut add = Vec::new();
         {
             let queue = self.sim().vibrations.lock().unwrap();
-            // Границы куба в секциях.
-            let min = [
-                (origin[0].floor() as i32 - range).div_euclid(16),
-                (origin[1].floor() as i32 - range).div_euclid(16),
-                (origin[2].floor() as i32 - range).div_euclid(16),
-            ];
-            let max = [
-                (origin[0].floor() as i32 + range).div_euclid(16),
-                (origin[1].floor() as i32 + range).div_euclid(16),
-                (origin[2].floor() as i32 + range).div_euclid(16),
-            ];
-            for sx in min[0]..=max[0] {
-                for sy in min[1]..=max[1] {
-                    for sz in min[2]..=max[2] {
-                        for sensor in self.vibration_section([sx, sy, sz]) {
-                            let at = center(sensor);
-                            let dx = at[0] - origin[0];
-                            let dy = at[1] - origin[1];
-                            let dz = at[2] - origin[2];
-                            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                            if !in_range(origin, at, range) {
-                                continue;
-                            }
-                            if self.vibration_occluded(origin, at) {
-                                continue;
-                            }
-                            // Сигнал уже летит к этому сенсору.
-                            let key = VibrationSensor::Block(sensor);
-                            if queue.iter().any(|v| v.sensor == key) {
-                                continue;
-                            }
-                            let ticks = travel_ticks(dist);
-                            add.push(PendingVibration {
-                                at: now + i64::from(ticks.max(1)),
-                                sensor: key,
-                                sensor_pos: at,
-                                origin,
-                                frequency,
-                                source,
-                                projectile_owner,
-                            });
-                            self.vibration_particle(origin, sensor, ticks);
-                        }
-                    }
+            for sensor in sensors {
+                let at = center(sensor);
+                let dx = at[0] - origin[0];
+                let dy = at[1] - origin[1];
+                let dz = at[2] - origin[2];
+                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                if !in_range(origin, at, range) {
+                    continue;
                 }
+                if self.vibration_occluded(origin, at) {
+                    continue;
+                }
+                // Сигнал уже летит к этому сенсору.
+                let key = VibrationSensor::Block(sensor);
+                if queue.iter().any(|v| v.sensor == key) {
+                    continue;
+                }
+                let ticks = travel_ticks(dist);
+                add.push(PendingVibration {
+                    at: now + i64::from(ticks.max(1)),
+                    sensor: key,
+                    sensor_pos: at,
+                    origin,
+                    frequency,
+                    source,
+                    projectile_owner,
+                });
+                self.vibration_particle(origin, sensor, ticks);
             }
             for (id, eye, eye_height) in wardens {
                 let key = VibrationSensor::Entity(id);

@@ -157,6 +157,19 @@ impl PlayPlan {
         serde_json::json!({"translate": key})
     }
 
+    /// `ItemStack.getDisplayName`: `[Название]` с предметом под курсором.
+    pub(crate) fn item_shown(&self, id: i32) -> serde_json::Value {
+        serde_json::json!({
+            "translate": "chat.square_brackets",
+            "with": [self.item_description(id)],
+            "hover_event": {
+                "action": "show_item",
+                "id": self.item_name_of(id),
+                "count": 1,
+            },
+        })
+    }
+
     /// ID предмета по полному имени (`/loot`).
     pub(crate) fn item_id_named(&self, name: &str) -> Option<i32> {
         self.item_id(name)

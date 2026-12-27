@@ -353,7 +353,7 @@ pub(super) fn give(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if count > most {
         return Outcome::Feedback(translate(
             "commands.give.failed.toomanyitems",
-            vec![Value::from(most), ctx.plan.item_description(parsed.id)],
+            vec![Value::from(most), ctx.plan.item_shown(parsed.id)],
         ));
     }
     let mut given = 0;
@@ -375,7 +375,7 @@ pub(super) fn give(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         "commands.give.success.single",
         "commands.give.success.multiple",
         &targets[..given.min(targets.len())],
-        vec![Value::from(count), ctx.plan.item_description(parsed.id)],
+        vec![Value::from(count), ctx.plan.item_shown(parsed.id)],
     )
 }
 

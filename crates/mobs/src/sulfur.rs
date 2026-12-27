@@ -84,6 +84,9 @@ pub struct Archetype {
     pub knockback_horizontal: f32,
     pub knockback_vertical: f32,
     pub sound: SoundSettings,
+    /// `location_based_effects`: радиус круга воды, который становится
+    /// инеистым льдом под стоящим кубом.
+    pub frost: Option<f64>,
 }
 
 #[chunkwake_units::own_unit]
@@ -124,6 +127,14 @@ pub struct State {
     pub air_drag_modifier: f64,
     /// Тело занято предметом (кэш `hasBodyItem`).
     pub body_filled: bool,
+    pub frost: Option<f64>,
+    /// Предмет, чей архетип сейчас действует; расходится с телом после
+    /// загрузки и команд — тик пересчитывает архетип.
+    pub worn: Option<i32>,
+    /// Предмет сменился: лёд ложится сразу, не дожидаясь новой клетки.
+    pub frost_due: bool,
+    /// Клетка прошлого тика (`LivingEntity.lastPos`).
+    cell: Option<[i32; 3]>,
 }
 
 impl Default for State {
@@ -146,16 +157,27 @@ impl Default for State {
             friction_modifier: 1.0,
             air_drag_modifier: 1.0,
             body_filled: false,
+            frost: None,
+            worn: None,
+            frost_due: false,
+            cell: None,
         }
     }
 }
 
 #[chunkwake_units::own_unit]
 impl State {
+    /// `onChangedBlock`: куб в новой клетке; первый тик — тоже новая.
+    pub fn entered_cell(&mut self, pos: [f64; 3]) -> bool {
+        let cell = Some(pos.map(|v| v.floor() as i32));
+        std::mem::replace(&mut self.cell, cell) != cell
+    }
+
     fn reset_archetype(&mut self) {
         self.floats_in_liquids = false;
         self.explosion = None;
         self.contact_damage.clear();
+        self.frost = None;
         self.knockback_horizontal = 0.33;
         self.knockback_vertical = 0.06;
         self.sound = SoundSettings::default();
@@ -172,6 +194,9 @@ impl State {
         }
         if let Some(explosion) = &a.explosion {
             self.explosion = Some(explosion.clone());
+        }
+        if a.frost.is_some() {
+            self.frost = a.frost;
         }
         if let Some(contact) = &a.contact_damage {
             self.contact_damage.push(contact.clone());
@@ -290,6 +315,17 @@ fn number(v: &serde_json::Value) -> f64 {
             }
         })
         .unwrap_or(0.0)
+}
+
+/// Радиус `replace_disk`, который кладёт инеистый лёд; другие эффекты места
+/// у ванильных архетипов не встречаются.
+fn frost_radius(effects: &serde_json::Value) -> Option<f64> {
+    effects.as_array()?.iter().find_map(|e| {
+        let e = e.get("effect")?;
+        let ice = e["type"] == "minecraft:replace_disk"
+            && e["block_state"]["id"] == "minecraft:frosted_ice";
+        ice.then(|| e.get("radius").map_or(0.0, number))
+    })
 }
 
 /// Загрузка архетипов из `data/minecraft/sulfur_cube_archetype`.
@@ -426,6 +462,7 @@ pub fn load_archetypes(data_dir: &Path) -> Vec<Archetype> {
             knockback_horizontal,
             knockback_vertical,
             sound,
+            frost: v.get("location_based_effects").and_then(frost_radius),
         });
     }
     out
@@ -455,6 +492,8 @@ pub fn refresh_equipment(
     }
     let now = m.body_armor.is_some();
     m.sulfur.body_filled = now;
+    m.sulfur.worn = m.body_armor.map(|s| s.item);
+    m.sulfur.frost_due = m.sulfur.frost.is_some();
     if was != now {
         if now {
             m.goals = Selector::default();
@@ -961,6 +1000,11 @@ mod tests {
         let tnt = list.iter().find(|a| a.id == "minecraft:explosive").unwrap();
         assert_eq!(tnt.explosion.as_ref().unwrap().fuse, 120);
         assert_eq!(tnt.explosion.as_ref().unwrap().power, 3);
+        // Воду морозит только холодный.
+        for a in &list {
+            let cold = a.id == "minecraft:cold";
+            assert_eq!(a.frost, cold.then_some(3.0), "{}", a.id);
+        }
     }
 
     #[test]
@@ -975,6 +1019,7 @@ mod tests {
         m.body_armor = Some(Stack::new(7, 1));
         refresh_equipment(&mut m, Some("minecraft:tnt"), &tags(), &list);
         assert!(m.sulfur.body_filled);
+        assert_eq!(m.sulfur.worn, Some(7));
         assert!(m.goals.goals.is_empty());
         assert!(m.sulfur.explosion.is_some());
         assert!(m.sulfur.floats_in_liquids);

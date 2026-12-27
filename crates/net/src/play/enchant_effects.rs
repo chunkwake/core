@@ -41,13 +41,14 @@ fn list_of(stack: &Slot) -> Vec<(i32, i32)> {
 }
 
 /// Клетки `replace_disk` вокруг `below`: центр ближе `radius`.
-fn frost_disk(feet: [f64; 3], radius: i32) -> Vec<[i32; 3]> {
+fn frost_disk(feet: [f64; 3], radius: f64) -> Vec<[i32; 3]> {
+    let reach = radius as i32;
     let o = feet.map(|v| v.floor() as i32);
     let mut out = Vec::new();
-    for x in o[0] - radius..=o[0] + radius {
-        for z in o[2] - radius..=o[2] + radius {
+    for x in o[0] - reach..=o[0] + reach {
+        for z in o[2] - reach..=o[2] + reach {
             let d = (f64::from(x) + 0.5 - feet[0]).powi(2) + (f64::from(z) + 0.5 - feet[2]).powi(2);
-            if d < f64::from(radius * radius) {
+            if d < radius * radius {
                 out.push([x, o[1] - 1, z]);
             }
         }
@@ -506,7 +507,8 @@ impl PlayPlan {
         };
         let riding = self.vehicle_of(uuid).is_some();
         if frost > 0 && step.changed_block && on_ground && !riding {
-            self.freeze_water(uuid, step.feet, (3 + frost - 1).clamp(0, 16));
+            let radius = f64::from((3 + frost - 1).clamp(0, 16));
+            self.freeze_water(&format!("P:{uuid}"), uuid, step.feet, radius);
         }
         if soul <= 0 || riding || step.flying {
             v.soul_speed = 0;
@@ -577,9 +579,9 @@ impl PlayPlan {
         }
     }
 
-    /// `replace_disk` Ледохода: стоячая вода без сущностей становится
+    /// `replace_disk` Ледохода и холодного серного куба: стоячая вода без сущностей становится
     /// инеистым льдом (`EntityBlockFormEvent`).
-    fn freeze_water(&self, uuid: Uuid, feet: [f64; 3], radius: i32) {
+    pub(super) fn freeze_water(&self, by: &str, uuid: Uuid, feet: [f64; 3], radius: f64) {
         let defaults = &self.survival.block_defaults;
         let (Some(&ice), Some(&water)) = (
             defaults.get("minecraft:frosted_ice"),
@@ -597,7 +599,7 @@ impl PlayPlan {
             {
                 continue;
             }
-            if self.form_block_by(pos, ice, &format!("P:{uuid}")) {
+            if self.form_block_by(pos, ice, by) {
                 self.emit_vibration_from(
                     pos.map(|c| f64::from(c) + 0.5),
                     "minecraft:block_place",
@@ -874,10 +876,10 @@ mod tests {
 
     #[test]
     fn frost_walker_disk_grows_with_level() {
-        let one = frost_disk([0.5, 64.0, 0.5], 3);
+        let one = frost_disk([0.5, 64.0, 0.5], 3.0);
         assert!(one.contains(&[0, 63, 0]) && one.contains(&[2, 63, 2]));
         assert!(!one.contains(&[3, 63, 0]), "центр ровно в трёх блоках");
         assert_eq!(one.len(), 25);
-        assert!(frost_disk([0.5, 64.0, 0.5], 4).len() > one.len());
+        assert!(frost_disk([0.5, 64.0, 0.5], 4.0).len() > one.len());
     }
 }

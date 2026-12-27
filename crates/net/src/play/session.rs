@@ -126,6 +126,8 @@ pub(super) struct Session {
     pub(super) environment: crate::environment::State,
     pub(super) burning_visual: bool,
     pub(super) last_environment_pos: [f64; 3],
+    /// Пройденный путь: когда звучит следующий шаг.
+    pub(super) stride: crate::mobs::steps::Stride,
     pub(super) digging: Option<([i32; 3], u64)>,
     pub(super) delayed: Option<([i32; 3], u64)>,
     /// Трещины, которые видят другие игроки (`destroyBlockProgress`).
@@ -363,6 +365,7 @@ impl PlayPlan {
             environment: crate::environment::State::default(),
             burning_visual: false,
             last_environment_pos: me.pos,
+            stride: Default::default(),
             digging: None,
             delayed: None,
             crack: None,

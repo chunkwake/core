@@ -468,9 +468,12 @@ impl PlayPlan {
             }
         }
         // `LivingEntity.hurt`: 20 тиков неуязвимости, сильный удар добирает разницу.
+        let full = amount;
         let Some(amount) = v.damage_cooldown(amount) else {
             return Ok(());
         };
+        // Добор разницы не толкает (`tookFullDamage`).
+        let flight = blame.flight.filter(|_| amount == full);
         // Слагаемые урона (`EntityDamageEvent.DamageModifier`).
         let raw = amount + blocked;
         let hit = amount;
@@ -577,7 +580,23 @@ impl PlayPlan {
         if !worn.is_empty() {
             self.send_slots(conn, inv, &worn).await?;
         }
+        if let Some(flight) = flight {
+            self.projectile_push(me, blame, flight);
+        }
         if amount <= 0.0 {
+            // `KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE`: снежок виден как удар.
+            if flight.is_some()
+                && let Some(&t) = self.survival.damage_ids.get(cause.damage_type())
+            {
+                self.hub.send(
+                    None,
+                    chunkwake_protocol::inventory::damage_event(
+                        self.ids.damage_event,
+                        me.entity_id,
+                        t,
+                    ),
+                );
+            }
             return Ok(());
         }
         // `LivingEntity.actuallyHurt`: жёлтые сердца списываются раньше тела,
@@ -623,6 +642,35 @@ impl PlayPlan {
             self.die(conn, me, inv, xp, cause, blame, fall).await?;
         }
         Ok(())
+    }
+
+    /// `LivingEntity.dealDefaultKnockback` от снаряда.
+    fn projectile_push(&self, me: &Online, blame: survival::Blame, flight: survival::Flight) {
+        let uuid = me.entry.uuid;
+        let yields = 1.0 - self.player_attribute(uuid, "minecraft:knockback_resistance");
+        let on_ground = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .is_some_and(|p| p.on_ground);
+        let Some(vel) = flight.push(yields, on_ground) else {
+            return;
+        };
+        let vel = if self.wants(Event::EntityKnockback) {
+            let by = blame.by.map_or_else(|| "-".into(), |u| self.token_of(u));
+            let token = format!("P:{uuid}");
+            self.knockback_event(&token, "ENTITY_ATTACK", &by, vel, [0.0; 3])
+        } else {
+            Some(vel)
+        };
+        if let Some(vel) = vel {
+            self.hub.send(
+                None,
+                play::set_entity_motion(self.ids.set_entity_motion, me.entity_id, vel),
+            );
+        }
     }
 
     /// `ServerPlayer.attack`: удар рукой по сущности — от клиента и от плагина.

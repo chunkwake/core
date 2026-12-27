@@ -3,6 +3,8 @@
 use super::use_on::UseOn;
 use super::*;
 
+const POWDER_SNOW: &str = "minecraft:powder_snow";
+
 #[own_unit]
 impl PlayPlan {
     /// `BlockItem.useOn`: установка блока.
@@ -253,12 +255,14 @@ impl PlayPlan {
                 // Одна правка: тик не разошлёт промежуточные состояния.
                 let edit = self.world_edit.lock().unwrap();
                 self.set_block(target, place);
-                let sound =
-                    crate::sounds::place_sound(&name, |s| self.survival.sounds.contains_key(s));
                 if name == dried_ghast::NAME {
                     self.dried_ghast_placed(target, place);
+                } else if name == POWDER_SNOW {
+                    // `SolidBucketItem.getPlaceSound`: у ведра свой звук.
+                    let sound = "minecraft:item.bucket.empty_powder_snow";
+                    self.placed_sound_as(Some(uuid), place, target, Some(sound));
                 } else {
-                    self.block_sound(Some(uuid), &sound, target, 1.0, 0.8);
+                    self.placed_sound(Some(uuid), place, target);
                 }
                 for &(p, s) in &extra {
                     self.set_block(p, s);
@@ -455,6 +459,10 @@ impl PlayPlan {
                     && let Some(i) = hand_slot
                     && state.inv.consume_at(i)
                 {
+                    // `SolidBucketItem.useOn`: в руке остаётся пустое ведро.
+                    if name == POWDER_SNOW {
+                        state.inv.slots[i] = self.plain_stack("minecraft:bucket");
+                    }
                     self.send_slots(conn, &mut state.inv, &[i]).await?;
                 }
                 // Новое состояние — до подтверждения: иначе клиент откатит

@@ -36,6 +36,7 @@ mod spawning;
 mod species;
 mod species_ticks;
 pub mod squid;
+pub mod steps;
 mod tick;
 mod variants;
 mod world;

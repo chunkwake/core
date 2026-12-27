@@ -43,6 +43,18 @@ impl PlayPlan {
         pos: [f64; 3],
         width: f64,
     ) -> mb::Landing {
+        self.surface(w.block(self.on_cell(w, pos, width, f64::from(0.2f32))))
+            .fall
+    }
+
+    /// `Entity.getOnPos(down)` в мире `w`.
+    pub(in crate::play) fn on_cell(
+        &self,
+        w: &WorldView<'_>,
+        pos: [f64; 3],
+        width: f64,
+        down: f64,
+    ) -> [i32; 3] {
         let shape = |c: [i32; 3]| self.shape_at(w.block(c), c);
         let world = mb::World {
             shape: &shape,
@@ -52,8 +64,7 @@ impl PlayPlan {
             surface: None,
             min_y: self.min_y(),
         };
-        let cell = mb::on_cell(pos, width, f64::from(0.2f32), &world);
-        self.surface(w.block(cell)).fall
+        mb::on_cell(pos, width, down, &world)
     }
 
     /// Клетка поиска пути: из таблицы состояний, без неё — по форме и воде.

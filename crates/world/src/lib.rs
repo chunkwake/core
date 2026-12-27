@@ -989,11 +989,13 @@ pub enum Mark {
     RandomTick,
     /// Есть блок портала.
     Portal,
+    /// Есть скалк-сенсор или скалк-крикун.
+    Sculk,
 }
 
 /// Маски секций по [`Mark`]; ноль — ещё не посчитано или блок сменился.
 #[derive(Debug, Default)]
-pub struct SectionMarks([std::sync::atomic::AtomicU64; 2]);
+pub struct SectionMarks([std::sync::atomic::AtomicU64; 3]);
 
 impl SectionMarks {
     /// Маска посчитана. Секций в столбце с маской не больше 63.

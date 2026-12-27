@@ -1536,7 +1536,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         m.vindicator_johnny = *johnny != 0;
     }
     for effect in effects_from_nbt(c, effects) {
-        m.add_effect(effect);
+        m.load_effect(effect);
     }
     // `Enderman.readAdditionalSaveData`.
     if species == Species::Enderman

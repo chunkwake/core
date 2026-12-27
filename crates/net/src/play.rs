@@ -171,6 +171,7 @@ mod spawners;
 mod spectate;
 mod speleothems;
 mod stats;
+mod steps;
 mod storage;
 mod stream;
 mod swing;

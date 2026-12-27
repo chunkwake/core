@@ -612,10 +612,19 @@ impl PlayPlan {
                                             id,
                                         ));
                                     }
-                                    if a.thrown_kind == Some(ar::ThrownKind::IceBall) {
+                                    // Снежок не ранит, но толкает
+                                    // (`#knocks_back_players_even_with_zero_damage`).
+                                    let ball = match a.thrown_kind {
+                                        Some(ar::ThrownKind::IceBall) => {
+                                            Some(ar::ice_ball_damage(vel))
+                                        }
+                                        Some(ar::ThrownKind::Snowball) => Some(0.0),
+                                        _ => None,
+                                    };
+                                    if let Some(ball) = ball {
                                         hurt.push((
                                             alive_ids[k],
-                                            ar::ice_ball_damage(vel),
+                                            ball,
                                             0,
                                             vel,
                                             a.owner,
@@ -1218,7 +1227,7 @@ impl PlayPlan {
                 self.refresh_mob(mob_id);
             }
         }
-        for ((uuid, entity), d, punch, vel, owner, pos, (arrow_id, arrow_name)) in hurt {
+        for ((uuid, _), d, punch, vel, owner, pos, (arrow_id, arrow_name)) in hurt {
             // Стрела моба: урон `arrow` со стрелком-не-игроком растёт со сложностью.
             let shooter = owner.and_then(|o| {
                 let mobs = self.sim().mobs.lock().unwrap();
@@ -1235,10 +1244,10 @@ impl PlayPlan {
             };
             let cause = match arrow_name {
                 "minecraft:trident" => Cause::Typed("minecraft:trident"),
-                "minecraft:ice_ball" => Cause::Typed("minecraft:thrown"),
+                "minecraft:ice_ball" | "minecraft:snowball" => Cause::Typed("minecraft:thrown"),
                 _ => cause,
             };
-            if d <= 0.0 {
+            if d <= 0.0 && arrow_name != "minecraft:snowball" {
                 continue;
             }
             self.push_control(
@@ -1249,25 +1258,18 @@ impl PlayPlan {
                     Some(pos),
                     0.0,
                     0,
-                    survival::Blame::owner(owner.map(|o| o.as_u128())).via(arrow_id, arrow_name),
+                    survival::Blame {
+                        flight: Some(survival::Flight {
+                            dir: [vel[0], vel[2]],
+                            punch,
+                        }),
+                        ..survival::Blame::owner(owner.map(|o| o.as_u128()))
+                            .via(arrow_id, arrow_name)
+                    },
                 ),
             );
             if burning_hits.contains(&arrow_id) {
                 self.push_control(uuid, Control::Ignite(ar::HIT_FIRE_TICKS));
-            }
-            if punch > 0 {
-                let h = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt();
-                if h > 1e-6 {
-                    let s = punch as f64 * 0.6;
-                    self.hub.send(
-                        None,
-                        play::set_entity_motion(
-                            self.ids.set_entity_motion,
-                            entity,
-                            [vel[0] / h * s, 0.1, vel[2] / h * s],
-                        ),
-                    );
-                }
             }
         }
         for (uuid, (effect, amplifier, duration), _) in arrow_effects {

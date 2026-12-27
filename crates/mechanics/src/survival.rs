@@ -377,6 +377,38 @@ pub struct Blame {
     pub sweep: bool,
     /// Урон плагина (`damage(amount, source)`): чары после удара не срабатывают.
     pub quiet: bool,
+    /// Полёт снаряда: куда он толкнёт (`dealDefaultKnockback`).
+    pub flight: Option<Flight>,
+}
+
+/// Снаряд толкает по своему полёту (`calculateHorizontalHurtKnockbackDirection`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flight {
+    pub dir: [f64; 2],
+    /// Уровень «Откидывания» лука.
+    pub punch: i32,
+}
+
+#[chunkwake_units::own_unit]
+impl Flight {
+    /// Скорость раненого: 0.4 по полёту, «Откидывание» — ещё 0.6 за уровень
+    /// (`AbstractArrow.doKnockback`). `yields` — доля после устойчивости.
+    pub fn push(self, yields: f64, on_ground: bool) -> Option<[f64; 3]> {
+        let len = self.dir[0].hypot(self.dir[1]);
+        let yields = yields.clamp(0.0, 1.0);
+        if len < 1.0e-6 || yields <= 0.0 {
+            return None;
+        }
+        let punch = f64::from(self.punch);
+        let power = (0.4 + punch * 0.6) * yields;
+        let lift = if on_ground { 0.4 * yields } else { 0.0 };
+        let kick = if self.punch > 0 { 0.1 } else { 0.0 };
+        Some([
+            self.dir[0] / len * power,
+            lift + kick,
+            self.dir[1] / len * power,
+        ])
+    }
 }
 
 #[chunkwake_units::own_unit]
@@ -387,6 +419,7 @@ impl Blame {
         crit: false,
         sweep: false,
         quiet: false,
+        flight: None,
     };
 
     pub fn by(uuid: u128) -> Self {
@@ -2010,6 +2043,23 @@ mod tests {
         assert_eq!(effect_color("minecraft:unknown"), None);
         assert_eq!(effect_particle_argb(0x33EBFF, false), 0xFF33EBFFu32 as i32);
         assert_eq!(effect_particle_argb(0x33EBFF, true), 0x2633EBFF);
+    }
+
+    #[test]
+    fn projectiles_push_along_their_flight() {
+        let hit = |punch| Flight {
+            dir: [-3.0, 0.0],
+            punch,
+        };
+        assert_eq!(hit(0).push(1.0, true), Some([-0.4, 0.4, 0.0]));
+        assert_eq!(hit(0).push(1.0, false), Some([-0.4, 0.0, 0.0]));
+        assert_eq!(hit(1).push(1.0, true), Some([-1.0, 0.5, 0.0]));
+        assert_eq!(hit(1).push(0.0, true), None);
+        let still = Flight {
+            dir: [0.0; 2],
+            punch: 0,
+        };
+        assert_eq!(still.push(1.0, true), None);
     }
 
     #[test]

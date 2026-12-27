@@ -26,6 +26,16 @@ pub(super) enum BrushHit {
     Done(u32, Vec<Stack>, &'static str),
 }
 
+/// Что прервало падение игрока на пути одного пакета.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct FallBreaks {
+    /// Лестница, лианы, паутина, рыхлый снег, мёд: высота считается заново.
+    pub reset: bool,
+    /// Вода гасит падение целиком, лава — вдвое (`getFallDistanceMultiplier`).
+    pub water: bool,
+    pub lava: bool,
+}
+
 #[own_unit]
 impl PlayPlan {
     pub(super) fn tool(&self, held: Slot) -> Option<chunkwake_data::tools::Tool> {
@@ -291,6 +301,58 @@ impl PlayPlan {
             }
         }
         kind
+    }
+
+    /// `ServerPlayer.fallDamageResettingHack` и `checkInsideBlocks`: что на
+    /// пути `from` → `to` прерывает падение игрока.
+    pub(super) fn fall_breaks(&self, from: [f64; 3], to: [f64; 3]) -> FallBreaks {
+        use crate::fluids::{Kind, state_fluid};
+        let mut out = FallBreaks::default();
+        let half = 0.6 / 2.0 - 1.0e-5;
+        let low = |i: usize, pad: f64| (from[i].min(to[i]) - pad).floor() as i32;
+        let high = |i: usize, pad: f64| (from[i].max(to[i]) + pad).floor() as i32;
+        // `centerPassedThroughBlock`: клетку пересёк путь самих ног.
+        let centre = |c: [i32; 3]| {
+            let step = low(1, 0.0)..=high(1, 0.0);
+            step.contains(&c[1])
+                && [from, to]
+                    .iter()
+                    .any(|p| p[0].floor() as i32 == c[0] && p[2].floor() as i32 == c[2])
+        };
+        let feet = to.map(|v| v.floor() as i32);
+        let table = self.step_table();
+        self.with_world(|w| {
+            for x in low(0, half)..=high(0, half) {
+                for y in low(1, 0.0)..=high(1, 1.8 - 1.0e-5) {
+                    for z in low(2, half)..=high(2, half) {
+                        let c = [x, y, z];
+                        let Some(s) = w.block(c).filter(|&s| s != AIR) else {
+                            continue;
+                        };
+                        if let Some(f) = state_fluid(&self.survival.placement, s) {
+                            // Вода считается и по пути (`touchedWhileMoving`),
+                            // лава — только там, откуда шагнули.
+                            let top = self.fluid_top(w, c, f);
+                            out.water |= f.kind == Kind::Water && top > to[1];
+                            out.lava |= f.kind == Kind::Lava
+                                && top > from[1]
+                                && f64::from(y) < from[1] + 1.8;
+                        }
+                        use crate::mobs::Grip;
+                        out.reset |= match self.surface(Some(s)).grip {
+                            Grip::Web | Grip::Berries | Grip::Bubbles { .. } => true,
+                            Grip::Snow => c == feet,
+                            // `HoneyBlock.isSlidingDown`.
+                            Grip::Honey => {
+                                to[1] - from[1] < -0.04 && to[1] <= f64::from(y) + 0.9375 - 1.0e-7
+                            }
+                            _ => table.climbable(s) && centre(c),
+                        };
+                    }
+                }
+            }
+        });
+        out
     }
 
     pub(super) fn landing_at(&self, feet: [f64; 3]) -> crate::mobs::Landing {

@@ -636,16 +636,24 @@ impl PlayPlan {
         );
     }
 
-    /// `Creeper.explodeCreeper`: взрыв приписан криперу (UUID в источнике
-    /// урона); `powered` разрешает головы из `charged_creeper/*`.
-    pub(crate) fn explode_creeper(&self, center: [f64; 3], power: f32, uuid: u128, powered: bool) {
+    /// `Creeper.explodeCreeper` и рождение визера: взрыв приписан мобу (UUID в
+    /// источнике урона) и его самого не ранит; `powered` разрешает головы из
+    /// `charged_creeper/*`.
+    pub(crate) fn explode_self(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        kind: &'static str,
+        uuid: u128,
+        powered: bool,
+    ) {
         self.explode_full(
             center,
             power,
             false,
             false,
             None,
-            Some("minecraft:creeper"),
+            Some(kind),
             Some((uuid, powered)),
             true,
             None,

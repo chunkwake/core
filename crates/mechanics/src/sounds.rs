@@ -15,140 +15,55 @@ pub const RECORDS: i32 = 2;
 /// `LevelEvent.PARTICLES_DESTROY_BLOCK`: частицы и звук ломки (клиент берёт звук блока сам).
 pub const DESTROY_BLOCK: i32 = 2001;
 
-/// Звук установки блока (`SoundType.getPlaceSound`). Таблицы типов звука в
-/// данных нет: сначала собственный `block.<имя>.place`, затем группа по имени.
-pub fn place_sound(block: &str, exists: impl Fn(&str) -> bool) -> String {
-    let path = block.strip_prefix("minecraft:").unwrap_or(block);
-    let own = format!("minecraft:block.{path}.place");
-    if exists(&own) {
-        return own;
+/// `BlockSoundSet`: громкость, тон и звуки блока.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundSet {
+    pub volume: f32,
+    pub pitch: f32,
+    pub breaking: Option<Box<str>>,
+    pub step: Option<Box<str>>,
+    pub place: Option<Box<str>>,
+    pub hit: Option<Box<str>>,
+    pub fall: Option<Box<str>>,
+}
+
+impl SoundSet {
+    /// Строка `reports/block_traits.csv` без метки `S`: громкость, тон и
+    /// звуки ломки, шага, установки, удара и падения (`-` — звука нет).
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut it = line.split(' ');
+        let mut num = || it.next()?.parse::<f32>().ok();
+        let (volume, pitch) = (num()?, num()?);
+        let mut name = || match it.next()? {
+            // `{` — след старого кэша: звук был записан объектом.
+            "-" | "{" => Some(None),
+            name => Some(Some(Box::from(name))),
+        };
+        Some(Self {
+            volume,
+            pitch,
+            breaking: name()?,
+            step: name()?,
+            place: name()?,
+            hit: name()?,
+            fall: name()?,
+        })
     }
-    let has = |s: &[&str]| s.iter().any(|p| path.contains(p));
-    let wooden = has(&[
-        "_planks",
-        "_log",
-        "_wood",
-        "_stem",
-        "_hyphae",
-        "fence",
-        "door",
-        "sign",
-        "chest",
-        "barrel",
-        "crafting_table",
-        "bookshelf",
-        "lectern",
-        "composter",
-        "loom",
-        "cartography_table",
-        "fletching_table",
-        "smithing_table",
-        "note_block",
-        "jukebox",
-        "beehive",
-        "_slab",
-        "_stairs",
-        "_button",
-        "_pressure_plate",
-    ]) && !has(&[
-        "stone",
-        "brick",
-        "iron",
-        "copper",
-        "quartz",
-        "purpur",
-        "prismarine",
-        "deepslate",
-        "tuff",
-        "blackstone",
-        "sandstone",
-        "andesite",
-        "diorite",
-        "granite",
-        "mud_brick",
-        "polished",
-    ]);
-    let group = if has(&["glass"]) {
-        "glass"
-    } else if has(&["wool", "carpet"]) {
-        "wool"
-    } else if has(&["sandstone"]) {
-        "stone"
-    } else if has(&["sand"]) {
-        "sand"
-    } else if has(&["gravel", "dirt", "farmland", "clay", "podzol", "mycelium"])
-        && !has(&["rooted"])
-    {
-        "gravel"
-    } else if has(&[
-        "grass",
-        "leaves",
-        "sapling",
-        "fern",
-        "flower",
-        "tulip",
-        "poppy",
-        "dandelion",
-        "orchid",
-        "allium",
-        "bluet",
-        "daisy",
-        "lily",
-        "rose",
-        "bush",
-        "wheat",
-        "carrots",
-        "potatoes",
-        "beetroots",
-        "melon_stem",
-        "pumpkin_stem",
-        "sugar_cane",
-        "kelp",
-        "seagrass",
-        "hay_block",
-        "sponge",
-        "tnt",
-    ]) {
-        "grass"
-    } else if has(&["snow", "powder_snow"]) {
-        "snow"
-    } else if has(&["ladder"]) {
-        "ladder"
-    } else if has(&["anvil"]) {
-        "anvil"
-    } else if has(&["copper"]) {
-        "copper"
-    } else if has(&["cherry"]) && wooden {
-        "cherry_wood"
-    } else if has(&["bamboo"]) && wooden {
-        "bamboo_wood"
-    } else if has(&["crimson", "warped"]) && wooden {
-        "nether_wood"
-    } else if wooden {
-        "wood"
-    } else if has(&[
-        "iron",
-        "gold_block",
-        "diamond_block",
-        "emerald_block",
-        "hopper",
-        "cauldron",
-        "rail",
-        "chain",
-        "lantern",
-        "bell",
-    ]) {
-        "metal"
-    } else if has(&["deepslate"]) {
-        "deepslate"
-    } else if has(&["netherrack", "nether_quartz_ore", "nether_gold_ore"]) {
-        "netherrack"
-    } else if has(&["nether_brick"]) {
-        "nether_bricks"
-    } else {
-        "stone"
-    };
-    format!("minecraft:block.{group}.place")
+
+    /// `#sounds_wooden`: копыта по такому блоку стучат по дереву. Звук шага
+    /// бывает общим с твёрдыми культурами, звук установки — только свой.
+    pub fn wooden(&self) -> bool {
+        matches!(
+            self.place.as_deref(),
+            Some(
+                "minecraft:block.wood.place"
+                    | "minecraft:block.nether_wood.place"
+                    | "minecraft:block.stem.place"
+                    | "minecraft:block.cherry_wood.place"
+                    | "minecraft:block.bamboo_wood.place"
+            )
+        )
+    }
 }
 
 /// Открывается ли рукой и каким звуком (`BlockSetType`/`WoodType`): двери, люки,
@@ -207,32 +122,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn groups_by_name() {
-        let none = |_: &str| false;
-        assert_eq!(
-            place_sound("minecraft:oak_planks", none),
-            "minecraft:block.wood.place"
-        );
-        assert_eq!(
-            place_sound("minecraft:crimson_planks", none),
-            "minecraft:block.nether_wood.place"
-        );
-        assert_eq!(
-            place_sound("minecraft:stone_bricks", none),
-            "minecraft:block.stone.place"
-        );
-        assert_eq!(
-            place_sound("minecraft:white_wool", none),
-            "minecraft:block.wool.place"
-        );
-        assert_eq!(
-            place_sound("minecraft:dirt", none),
-            "minecraft:block.gravel.place"
-        );
-        assert_eq!(
-            place_sound("minecraft:glass_pane", none),
-            "minecraft:block.glass.place"
-        );
+    fn sound_sets_are_read_from_the_report() {
+        let set = SoundSet::parse(
+            "0.3 1.5 minecraft:block.a.break - minecraft:block.wood.place - minecraft:block.a.fall",
+        )
+        .unwrap();
+        assert_eq!((set.volume, set.pitch), (0.3, 1.5));
+        assert_eq!((set.step.as_deref(), set.hit.as_deref()), (None, None));
+        assert_eq!(set.fall.as_deref(), Some("minecraft:block.a.fall"));
+        assert!(set.wooden());
+        assert_eq!(SoundSet::parse("1.0 1.0 a b c d"), None);
+    }
+
+    #[test]
+    fn doors_sound_by_their_wood() {
         assert_eq!(
             toggle_sound("minecraft:oak_door", true).as_deref(),
             Some("minecraft:block.wooden_door.open")
@@ -246,10 +149,5 @@ mod tests {
             Some("minecraft:block.copper_trapdoor.open")
         );
         assert_eq!(toggle_sound("minecraft:iron_door", true), None);
-        let own = |s: &str| s == "minecraft:block.deepslate_bricks.place";
-        assert_eq!(
-            place_sound("minecraft:deepslate_bricks", own),
-            "minecraft:block.deepslate_bricks.place"
-        );
     }
 }

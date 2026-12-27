@@ -22,6 +22,8 @@ pub struct FallingBlock {
     /// `Entity.isNoGravity`.
     pub no_gravity: bool,
     pub fall: f64,
+    /// Уже побывал в воде: высоту больше не копит.
+    pub soaked: bool,
     /// `dropItem`: не нашёл места — выпал предметом.
     pub drop_item: bool,
     /// `cancelDrop`: разбивается без следа.
@@ -43,6 +45,7 @@ impl FallingBlock {
             age: 0,
             no_gravity: false,
             fall: 0.0,
+            soaked: false,
             drop_item: true,
             cancel_drop: false,
             hurts: false,
@@ -341,7 +344,18 @@ impl PlayPlan {
                             fb.vel[i] = 0.0;
                         }
                     }
+                    // `applyEffectsFromBlocks`: паутина сбрасывает высоту до
+                    // этого шага, а вода — насовсем: след от неё у блока не
+                    // стирается, `baseTick` он не зовёт.
+                    let feet = cell_of(fb.pos);
+                    if self.surface(w.block(feet)).grip == crate::mobs::Grip::Web {
+                        fb.fall = 0.0;
+                    }
+                    fb.soaked |= self.water_between(w, old[1], fb.pos, SIZE);
                     fb.fall += (-got[1]).max(0.0);
+                    if fb.soaked {
+                        fb.fall = 0.0;
+                    }
                     let speed = fb.vel.iter().map(|v| v * v).sum::<f64>();
                     if got[1] != mv[1] {
                         fb.vel[1] = 0.0;

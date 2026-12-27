@@ -42,6 +42,8 @@ pub(super) enum EntityEvent {
     /// Новая сущность (`ChunkMap.addEntity` → `updatePlayers`): `packet` —
     /// кадры спавна, получатель берёт их, если она в его дальности.
     Spawn(Tracked),
+    /// Звук у точки: игрокам ближе стольких блоков (`PlayerList.broadcast`).
+    Near([f64; 3], f32),
 }
 
 /// Сущность (не игрок) для слежения: ID, позиция и дальность в блоках

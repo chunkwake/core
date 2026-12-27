@@ -170,6 +170,12 @@ impl ChunkStream {
             && self.tracks(((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4))
     }
 
+    /// `PlayerList.broadcast`: игрок ближе `range` блоков по всем осям.
+    pub(super) fn hears(&self, pos: [f64; 3], range: f32) -> bool {
+        let far: f64 = (0..3).map(|i| (self.pos[i] - pos[i]).powi(2)).sum();
+        far < f64::from(range).powi(2)
+    }
+
     pub(super) fn radius(&self) -> i32 {
         self.radius
     }

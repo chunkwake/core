@@ -1215,9 +1215,12 @@ impl PlayPlan {
                 .copied();
             if let Some(state_id) = state_id {
                 self.set_block(u.pos, state_id);
-                let sound =
-                    crate::sounds::place_sound(&potted, |s| self.survival.sounds.contains_key(s));
-                self.block_sound(Some(uuid), &sound, u.pos, 1.0, 0.8);
+                // `FlowerPotBlock.useItemOn`: событие есть, звука нет.
+                self.emit_vibration_from(
+                    u.pos.map(|v| f64::from(v) + 0.5),
+                    "minecraft:block_change",
+                    uuid,
+                );
                 if sess.login.spawn.game_mode != 1 {
                     state.inv.consume_at(slot);
                     self.send_slots(conn, &mut state.inv, &[slot]).await?;

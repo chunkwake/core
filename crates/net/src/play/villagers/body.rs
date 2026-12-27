@@ -7,6 +7,7 @@
 use super::*;
 use crate::environment as env;
 use crate::mobs as mb;
+use crate::play::steps::Footing;
 
 /// `LivingEntity.tickDeath`: через столько тиков умерший исчезает.
 const DEATH_TICKS: u8 = 20;
@@ -43,6 +44,7 @@ pub struct Body {
     /// Последние разосланные цвета частиц эффектов.
     effect_meta: EffectLook,
     blocked: bool,
+    stride: mb::steps::Stride,
     /// Последний осмотр блоков: место, номер правки мира и что задето.
     pub(super) seen: Option<([f64; 3], u64, env::View)>,
 }
@@ -65,6 +67,9 @@ pub(super) struct Toll {
     pub(super) flags: Vec<i32>,
     /// Хрупкий лёд под ногами.
     pub(super) cracks: Vec<[i32; 3]>,
+    /// Шаги и приземления: место, звук, громкость и тон.
+    pub(super) sounds: Vec<([f64; 3], String, f32, f32)>,
+    pub(super) treads: Vec<([f64; 3], &'static str, u128)>,
 }
 
 /// Правила мира и мелочи, одинаковые для всех жителей обхода.
@@ -406,9 +411,6 @@ impl PlayPlan {
                 return;
             }
             let before = self.villager_view(w, v, rules);
-            if before.lava {
-                v.body.fall *= 0.5;
-            }
             let mut deep = false;
             if before.water || before.lava {
                 let depth = self.fluid_push(w, v.pos, v.size(), &mut v.body.vel);
@@ -420,22 +422,47 @@ impl PlayPlan {
             }
             if moves {
                 self.villager_travel(w, v, shell, weightless, before, deep, rules);
+                self.villager_tread(w, v, shell, before, from, rules, toll);
             }
             let descent = (from[1] - v.pos[1]).max(0.0);
-            let landed = v.body.on_ground && v.body.fall + descent > 0.0;
-            let fall = v.body.fall + descent;
+            let view = self.villager_view(w, v, rules);
+            // `EntityFluidInteraction.getFallDistanceMultiplier`.
+            let soften = if view.water
+                || before.water
+                || descent >= 1.0 && self.water_between(w, from[1], v.pos, v.size().0)
+            {
+                0.0
+            } else if before.lava {
+                0.5
+            } else {
+                1.0
+            };
+            let fall = (v.body.fall + descent) * soften;
+            let landed = v.body.on_ground && fall > 0.0;
             let floats = v
                 .body
                 .pull
                 .is_some_and(|p| p.levitation.is_some() || p.slow_falling);
             let reset = v.body.on_ground || floats || !free;
             v.body.fall = if reset { 0.0 } else { fall };
-            let view = self.villager_view(w, v, rules);
-            if view.water || view.lava {
-                v.body.fall = 0.0;
-            } else if landed && v.alive() && moves {
+            if landed && v.alive() && moves {
                 let on = self.landing(w, v.pos, v.size().0);
                 let damage = mb::fall_damage(fall, 3.0, on);
+                let p = v.pos;
+                let under = w.block([p[0], p[1] - 0.2, p[2]].map(|v| v.floor() as i32));
+                let voice = Some([
+                    "minecraft:entity.generic.small_fall",
+                    "minecraft:entity.generic.big_fall",
+                ]);
+                let harm = damage.floor() as i32;
+                for (name, volume, pitch) in self.step_table().fall_sounds(under, fall, harm, voice)
+                {
+                    toll.sounds.push((p, name, volume, pitch));
+                }
+                if !self.muffles(w, p, v.size().0) {
+                    toll.treads
+                        .push((p, "minecraft:hit_ground", v.uuid.as_u128()));
+                }
                 if damage > 0.0 && rules.fall {
                     toll.harms.push(Harm {
                         id,
@@ -451,6 +478,47 @@ impl PlayPlan {
         v.body.jump = false;
         if v.jump_phase == 0 {
             v.airborne = !v.body.on_ground;
+        }
+    }
+
+    /// Шаги жителя — тем же кодом, что у мобов.
+    #[allow(clippy::too_many_arguments)]
+    fn villager_tread(
+        &self,
+        w: &WorldView<'_>,
+        v: &mut Villager,
+        shell: &mb::Mob,
+        view: env::View,
+        from: [f64; 3],
+        rules: &BodyRules,
+        toll: &mut Toll,
+    ) {
+        let moved: [f64; 3] = std::array::from_fn(|i| v.pos[i] - from[i]);
+        if moved == [0.0; 3] || !v.alive() {
+            return;
+        }
+        let footing = Footing {
+            pos: v.pos,
+            moved,
+            width: v.size().0,
+            grounded: v.body.on_ground,
+            crouching: false,
+            swimming: false,
+            in_water: view.water,
+            in_lava: view.lava,
+        };
+        let mut heard = Vec::new();
+        let stride = &mut v.body.stride;
+        let near = |_: f64| true;
+        if let Some(event) = self.mob_tread(
+            w, shell, false, stride, &footing, rules.now, near, &mut heard,
+        ) {
+            toll.treads.push((v.pos, event, v.uuid.as_u128()));
+        }
+        for (name, volume, pitch) in heard {
+            // Оболочка — вызыватель, а житель плещется не как враг.
+            let name = name.replace("hostile.swim", "generic.swim");
+            toll.sounds.push((v.pos, name, volume, pitch));
         }
     }
 
@@ -535,7 +603,8 @@ impl PlayPlan {
             }
         }
         let slimy = shell.on_ground && shell.vel[1].abs() < 0.1;
-        if (view.sticky || view.bubbles || slimy) && mb::block_contact(shell, &world) {
+        let perched = view.powder_snow && mb::perched_on_snow(shell, b.fall);
+        if (view.sticky || view.bubbles || slimy) && !perched && mb::block_contact(shell, &world) {
             b.fall = 0.0;
         }
         b.vel = shell.vel;

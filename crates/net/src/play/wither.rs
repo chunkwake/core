@@ -61,7 +61,7 @@ impl PlayPlan {
             if m.species == Species::EnderDragon {
                 dragons.push((id, m.pos, dragon_boxes(m.pos, m.yaw)));
             } else if std::mem::take(&mut m.wither_burst) {
-                bursts.push((id, m.pos, m.eye()));
+                bursts.push((id, m.uuid, m.pos, m.eye()));
             } else if m.wither_invul == 0 && m.wither_break > 0 {
                 m.wither_break -= 1;
                 if m.wither_break == 0 && griefing {
@@ -69,14 +69,12 @@ impl PlayPlan {
                 }
             }
         }
-        for (id, pos, eye) in bursts {
+        for (id, uuid, pos, eye) in bursts {
             let token = self.blast_token(|| entity_events::mob_token(id, Species::Wither));
             if let Some((power, fire)) = self.prime_explosion(&token, 7.0, false) {
                 entity_events::as_exploder(token, fire, || {
-                    let mob = Some("minecraft:wither");
-                    self.explode_full(
-                        eye, power, false, fire, None, mob, None, true, None, None, None,
-                    );
+                    // Сам визер — источник: свой взрыв его не ранит.
+                    self.explode_self(eye, power, "minecraft:wither", uuid, false);
                 });
             }
             // `globalLevelEvent`: рёв появления слышен всем.

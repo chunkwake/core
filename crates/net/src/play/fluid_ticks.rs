@@ -6,9 +6,10 @@ use super::*;
 const KEY_STEP: i32 = 1 << 16;
 
 /// Место жидкости в очереди тиков. Ваниль ведёт записи по паре «клетка и вид»
-/// (`LevelChunkTicks`): `water` и `flowing_water` ждут раздельно.
+/// (`LevelChunkTicks`). С 26.4 источник и течение — одна жидкость: запись,
+/// оставшаяся от убранной воды, разбудит и новую в той же клетке.
 pub(super) fn fluid_key(p: [i32; 3], f: crate::fluids::Fluid) -> [i32; 3] {
-    let kind = i32::from(!f.source) + 2 * i32::from(f.kind == crate::fluids::Kind::Lava);
+    let kind = i32::from(f.kind == crate::fluids::Kind::Lava);
     [p[0], p[1] + kind * KEY_STEP, p[2]]
 }
 
@@ -530,5 +531,21 @@ impl PlayPlan {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::{fluid_key, key_cell};
+    use crate::fluids::{Fluid, Kind, fluid_of};
+
+    #[test]
+    fn source_and_flow_share_a_pending_tick() {
+        let p = [7, -64, -3];
+        let flow = fluid_of("minecraft:water", Some("1")).unwrap();
+        assert_eq!(fluid_key(p, Fluid::source(Kind::Water)), fluid_key(p, flow));
+        let lava = fluid_key(p, Fluid::source(Kind::Lava));
+        assert_ne!(lava, fluid_key(p, flow));
+        assert_eq!(key_cell(lava), p);
     }
 }

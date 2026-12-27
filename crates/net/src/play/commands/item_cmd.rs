@@ -109,8 +109,12 @@ pub(super) fn unknown_slot(slot: &str) -> Outcome {
     failed("slot.unknown", vec![json!({"text": slot})])
 }
 
+/// Номера сразу за `mobs::EQUIPMENT_SLOTS`; у клиента такие же.
+pub(crate) const BODY: usize = 6;
+pub(crate) const SADDLE: usize = 7;
+
 /// Слоты снаряжения моба (`Mob.getSlot` → `EquipmentSlot`) в порядке
-/// `mobs::EQUIPMENT_SLOTS`; `None` — у моба такого нет.
+/// `mobs::EQUIPMENT_SLOTS`, за ними тело и седло; `None` — у моба такого нет.
 pub(super) fn mob_slots(slot: &str) -> Option<Vec<usize>> {
     Some(match slot {
         "weapon" | "weapon.mainhand" => vec![0],
@@ -120,7 +124,9 @@ pub(super) fn mob_slots(slot: &str) -> Option<Vec<usize>> {
         "armor.legs" => vec![3],
         "armor.chest" => vec![4],
         "armor.head" => vec![5],
-        "armor.*" => vec![5, 4, 3, 2],
+        "armor.body" => vec![BODY],
+        "armor.*" => vec![5, 4, 3, 2, BODY],
+        "saddle" => vec![SADDLE],
         _ => return None,
     })
 }
@@ -224,7 +230,7 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
         damage: parsed.damage.unwrap_or(0),
         extra,
     };
-    let shown = item_name(ctx, parsed.id);
+    let shown = ctx.plan.item_shown(parsed.id);
     if spread != Spread::Replace {
         return spread_with_entity(ctx, &targets, slot_token, stack, shown, spread);
     }
@@ -273,11 +279,7 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
     if targets.len() == 1 {
         Outcome::Feedback(translate(
             "commands.item.entity.replace.success.single.known_item",
-            vec![
-                json!(changed_slots),
-                json!({"text": targets[0].name}),
-                shown,
-            ],
+            vec![json!(changed_slots), targets[0].shown(), shown],
         ))
     } else {
         Outcome::Feedback(translate(
@@ -358,7 +360,7 @@ fn replace_block(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome 
     }
     slots[index] = filled(stack);
     ctx.plan.set_container_slots(pos, &slots);
-    let shown = item_name(ctx, parsed.id);
+    let shown = ctx.plan.item_shown(parsed.id);
     Outcome::Feedback(translate(
         "commands.item.block.set.success",
         vec![json!(pos[0]), json!(pos[1]), json!(pos[2]), shown],
@@ -420,7 +422,7 @@ fn replace_entity_from(
     if targets.len() == 1 {
         Outcome::Feedback(translate(
             "commands.item.entity.replace.success.single",
-            vec![json!(changed_slots), json!({"text": targets[0].name})],
+            vec![json!(changed_slots), targets[0].shown()],
         ))
     } else {
         Outcome::Feedback(translate(
@@ -520,11 +522,7 @@ fn spread_with_entity(
     if targets.len() == 1 {
         Outcome::Feedback(translate(
             "commands.item.entity.replace.success.single.known_item",
-            vec![
-                json!(changed_slots),
-                json!({"text": targets[0].name}),
-                shown,
-            ],
+            vec![json!(changed_slots), targets[0].shown(), shown],
         ))
     } else {
         Outcome::Feedback(translate(
@@ -606,7 +604,7 @@ fn read_stack(
         damage: parsed.damage.unwrap_or(0),
         extra,
     };
-    Ok((stack, item_name(ctx, parsed.id)))
+    Ok((stack, ctx.plan.item_shown(parsed.id)))
 }
 
 /// Стопки, которые реально пишутся: индекс слота и новое содержимое.
@@ -854,12 +852,6 @@ fn selected_slot(ctx: &Context<'_>, uuid: Uuid) -> usize {
         .map_or(0, |live| live.selected)
 }
 
-fn item_name(ctx: &Context<'_>, id: i32) -> Value {
-    let name = ctx.plan.item_name_of(id);
-    let path = name.strip_prefix("minecraft:").unwrap_or(name);
-    json!({"translate": format!("item.minecraft.{path}")})
-}
-
 fn red(text: String) -> Outcome {
     Outcome::Feedback(json!({"text": text, "color": "red"}))
 }
@@ -1036,7 +1028,7 @@ fn modify_entity(
     if targets.len() == 1 {
         Outcome::Feedback(translate(
             "commands.item.entity.modify.success.single",
-            vec![json!(changed_slots), json!({"text": targets[0].name})],
+            vec![json!(changed_slots), targets[0].shown()],
         ))
     } else {
         Outcome::Feedback(translate(

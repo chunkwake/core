@@ -24,6 +24,41 @@ impl PlayPlan {
         crate::fluids::state_fluid(&self.survival.placement, w.block(p)?)
     }
 
+    /// Верх жидкости в клетке (`FluidState.getHeight`): под такой же — полный блок.
+    pub(super) fn fluid_top(&self, w: &WorldView<'_>, p: [i32; 3], f: Fluid) -> f64 {
+        let same_above = self
+            .fluid_at(w, [p[0], p[1] + 1, p[2]])
+            .is_some_and(|a| a.kind == f.kind);
+        let own = if same_above {
+            1.0
+        } else {
+            f32::from(f.amount) / 9.0
+        };
+        f64::from(p[1]) + f64::from(own)
+    }
+
+    /// Задела ли воду коробка ширины `width`, спустившись с высоты `top` в `to`
+    /// (`collidedWithFluid` → `visitedFluidDuringMovement`).
+    pub(super) fn water_between(
+        &self,
+        w: &WorldView<'_>,
+        top: f64,
+        to: [f64; 3],
+        width: f64,
+    ) -> bool {
+        let half = width / 2.0 - 1.0e-5;
+        let span = |v: f64| (v - half).floor() as i32..=(v + half).floor() as i32;
+        (to[1].floor() as i32..=top.floor() as i32).any(|y| {
+            span(to[0]).any(|x| {
+                span(to[2]).any(|z| {
+                    self.fluid_at(w, [x, y, z]).is_some_and(|f| {
+                        f.kind == Kind::Water && self.fluid_top(w, [x, y, z], f) > to[1]
+                    })
+                })
+            })
+        })
+    }
+
     /// `Entity.updateFluidInteraction`: глубина в жидкостях под коробкой
     /// `width`×`height` и толчок их течением в `vel`.
     pub(super) fn fluid_push(
@@ -47,15 +82,7 @@ impl PlayPlan {
                     let Some(f) = self.fluid_at(w, [x, y, z]) else {
                         continue;
                     };
-                    let same_above = self
-                        .fluid_at(w, [x, y + 1, z])
-                        .is_some_and(|a| a.kind == f.kind);
-                    let own = if same_above {
-                        1.0
-                    } else {
-                        f32::from(f.amount) / 9.0
-                    };
-                    let top = f64::from(y) + f64::from(own);
+                    let top = self.fluid_top(w, [x, y, z], f);
                     if top < lo[1] {
                         continue;
                     }

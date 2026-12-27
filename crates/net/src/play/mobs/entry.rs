@@ -508,6 +508,8 @@ pub(in crate::play) struct MobEntry {
     /// гасте. У прочих мобов пусто.
     pub(in crate::play) rear_riders: Vec<(Uuid, i32)>,
     pub(super) fall: f64,
+    /// Пройденный путь: когда звучит следующий шаг.
+    pub(super) stride: mb::steps::Stride,
     /// Клиентам разослан флаг «агрессивен» (зомби с поднятыми руками).
     pub(super) aggressive: bool,
     /// Разосланные поля вида: набухание крипера, лазание паука, лук скелета.
@@ -1537,6 +1539,7 @@ impl MobEntry {
             rider: None,
             rear_riders: Vec::new(),
             fall: 0.0,
+            stride: mb::steps::Stride::default(),
             aggressive: false,
             effect_meta: (Vec::new(), false),
             sent_effects,

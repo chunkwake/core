@@ -1963,6 +1963,12 @@ impl Mob {
         }
     }
 
+    /// Эффект из NBT: `canBeAffected` спрашивают только при наложении.
+    pub fn load_effect(&mut self, effect: chunkwake_mechanics::survival::Effect) {
+        self.effects.retain(|e| e.id != effect.id);
+        self.effects.push(effect);
+    }
+
     pub fn has_effect(&self, id: i32) -> bool {
         self.effects.iter().any(|e| e.id == id)
     }

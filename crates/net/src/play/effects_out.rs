@@ -17,7 +17,9 @@ impl PlayPlan {
         let Some(&id) = self.survival.sounds.get(name) else {
             return;
         };
-        self.hub.send(
+        // `SoundEvent.getRange`: 16 блоков, громкий звук — дальше.
+        let range = 16.0 * volume.max(1.0);
+        self.hub.send_entity(
             skip,
             play::sound(
                 self.ids.sound,
@@ -28,6 +30,7 @@ impl PlayPlan {
                 pitch,
                 rand::random(),
             ),
+            Some(super::hub::EntityEvent::Near(pos, range)),
         );
     }
 

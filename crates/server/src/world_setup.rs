@@ -2598,6 +2598,7 @@ fn block_name_for_item(item: &str) -> &str {
         "minecraft:cocoa_beans" => "minecraft:cocoa",
         "minecraft:sweet_berries" => "minecraft:sweet_berry_bush",
         "minecraft:glow_berries" => "minecraft:cave_vines",
+        "minecraft:powder_snow_bucket" => "minecraft:powder_snow",
         other => other,
     }
 }
@@ -3438,6 +3439,7 @@ mod tests {
             ("minecraft:cocoa_beans", "minecraft:cocoa"),
             ("minecraft:sweet_berries", "minecraft:sweet_berry_bush"),
             ("minecraft:glow_berries", "minecraft:cave_vines"),
+            ("minecraft:powder_snow_bucket", "minecraft:powder_snow"),
             ("minecraft:stone", "minecraft:stone"),
             ("minecraft:repeater", "minecraft:repeater"),
             ("minecraft:stick", "minecraft:stick"),

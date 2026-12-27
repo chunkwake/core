@@ -616,6 +616,10 @@ impl PlayPlan {
         for pos in toll.cracks {
             self.step_brittle(pos, Stepper::Mob);
         }
+        for (pos, name, volume, pitch) in &toll.sounds {
+            self.play_sound(None, name, crate::sounds::NEUTRAL, *pos, *volume, *pitch);
+        }
+        self.emit_treads(&toll.treads);
         for harm in toll.harms {
             let blow = Blow {
                 amount: harm.amount,

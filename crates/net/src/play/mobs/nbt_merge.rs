@@ -702,7 +702,7 @@ impl PlayPlan {
         if nbt.contains_key("active_effects") {
             m.effects.clear();
             for effect in effects_from_nbt(nbt, &self.survival.effects) {
-                m.add_effect(effect);
+                m.load_effect(effect);
             }
         }
         let mut changed = Vec::new();

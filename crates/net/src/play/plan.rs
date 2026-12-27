@@ -105,6 +105,8 @@ pub struct PlayPlan {
     pub(super) mob_cells: std::sync::OnceLock<Vec<kinds::MobCell>>,
     /// Трение, отскок и вязкость по номеру состояния (`kinds::surfaces`).
     pub(super) surfaces: std::sync::OnceLock<Vec<crate::mobs::Surface>>,
+    /// Наборы звуков и признаки шага по номеру состояния (`steps`).
+    pub(super) step_cells: std::sync::OnceLock<super::steps::StepTable>,
     /// Состояние блока → имя (`minecraft:stone`), для событий плагинов.
     pub(super) block_names: Arc<Vec<Arc<str>>>,
     /// ID типов аргументов и подсказок для пакета `commands`.
@@ -741,6 +743,7 @@ impl PlayPlan {
             state_kinds: std::sync::OnceLock::new(),
             mob_cells: std::sync::OnceLock::new(),
             surfaces: std::sync::OnceLock::new(),
+            step_cells: std::sync::OnceLock::new(),
             block_names,
             parsers,
             survival,

@@ -1,5 +1,6 @@
 //! Запросы плагинов к мобам.
 
+use super::super::commands::item_cmd::{BODY, SADDLE};
 use super::*;
 
 #[own_unit]
@@ -69,7 +70,15 @@ impl PlayPlan {
             let Some(e) = mobs.get_mut(&id) else {
                 return false;
             };
-            e.mob.set_item(index, stack);
+            match index {
+                BODY => e.mob.body_armor = stack.map(|s| Stack { count: 1, ..s }),
+                SADDLE if e.mob.species == Species::CopperGolem => e.mob.antenna = stack,
+                SADDLE => {
+                    e.mob.horse_saddle =
+                        stack.is_some_and(|s| self.item_name(s.item) == "minecraft:saddle");
+                }
+                _ => e.mob.set_item(index, stack),
+            }
             // Модификаторы нового снаряжения видны сразу.
             let worn = e.mob.worn();
             crate::attributes::MobAttrs::refresh(
@@ -79,7 +88,9 @@ impl PlayPlan {
                 &self.survival.enchanting,
             );
         }
-        let network = mb::EQUIPMENT_SLOTS[index].1;
+        let network = mb::EQUIPMENT_SLOTS
+            .get(index)
+            .map_or(index as u8, |slot| slot.1);
         self.hub.send_about(
             id,
             play::set_equipment(self.ids.set_equipment, id, &[(network, stack)]),
@@ -91,7 +102,16 @@ impl PlayPlan {
     pub(crate) fn mob_worn(&self, id: i32, slots: &[usize]) -> Option<Vec<Slot>> {
         let mobs = self.sim().mobs.lock().unwrap();
         let mob = &mobs.get(&id)?.mob;
-        Some(slots.iter().map(|&i| mob.item(i)).collect())
+        let worn = |i: usize| match i {
+            BODY => mob.body_armor,
+            SADDLE if mob.species == Species::CopperGolem => mob.antenna,
+            SADDLE if mob.horse_saddle => {
+                self.item_id("minecraft:saddle").map(|id| Stack::new(id, 1))
+            }
+            SADDLE => None,
+            _ => mob.item(i),
+        };
+        Some(slots.iter().map(|&i| worn(i)).collect())
     }
 
     pub(in crate::play) fn mob_request(&self, line: &str) -> String {
