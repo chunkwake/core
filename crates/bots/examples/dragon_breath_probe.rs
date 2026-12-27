@@ -89,7 +89,7 @@ impl Probe {
                                 break;
                             }
                         }
-                        17 => {
+                        16 => {
                             let Ok(p) = r.var_int() else { break };
                             if index == 10 {
                                 self.particle = Some(p);

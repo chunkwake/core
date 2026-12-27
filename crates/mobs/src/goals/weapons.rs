@@ -191,6 +191,36 @@ pub(super) fn llama_spit_tick(attack_time: &mut i32, see_time: &mut i32, m: &mut
     }
 }
 
+/// `RangedAttackGoal.tick` визера: средняя голова раз в 40 тиков с 20 блоков.
+pub(super) fn wither_skulls_tick(
+    attack_time: &mut i32,
+    see_time: &mut i32,
+    m: &mut Mob,
+    c: &mut Ctx,
+) {
+    let Some(p) = m.target.and_then(|t| c.prey(t)) else {
+        return;
+    };
+    let see = c.sees(m, &p);
+    *see_time = if see { *see_time + 1 } else { 0 };
+    if dist2(m.pos, p.pos) > 400.0 || *see_time < 5 {
+        move_to(m, c, p.pos, 1, 1.0);
+    } else {
+        m.nav.stop();
+    }
+    m.look_ctl.set(p.eye(), 30.0, 30.0);
+    *attack_time -= 1;
+    if *attack_time < 0 {
+        *attack_time = 40;
+    } else if *attack_time == 0 && see {
+        m.out.push(Out::ShootSkull {
+            head: 0,
+            target: p.uuid,
+        });
+        *attack_time = 40;
+    }
+}
+
 /// `Frostbite.getMaxRangedAttackDistance`.
 const ICE_BALL_RANGE: f64 = 16.0;
 
@@ -298,6 +328,9 @@ pub(super) fn bow_tick(g: &mut RangedBow, m: &mut Mob, c: &mut Ctx) {
             if g.backwards { -0.5 } else { 0.5 },
             if g.clockwise { 0.5 } else { -0.5 },
         );
+        if let Some(steed) = &mut m.steed {
+            steed.look = Some(p.pos);
+        }
         look_at(m, &p, 30.0, 30.0);
     } else {
         m.look_ctl.set(p.eye(), 30.0, 30.0);

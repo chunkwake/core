@@ -8,6 +8,35 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::FloatAround { .. } => false,
         Goal::GhastTempt { .. } => can_use(g, m, c),
         Goal::Panic { .. } | Goal::Stroll { .. } => !m.nav.is_done(),
+        Goal::DrownedToWater { .. } => !m.nav.is_done(),
+        Goal::DrownedTrident { .. } => {
+            let alive = m.target.is_some_and(|t| target_prey(m, c, t).is_some());
+            alive && (m.throws || !m.nav.is_done())
+        }
+        Goal::DrownedToBeach {
+            block,
+            tries,
+            max_stay,
+            ..
+        } => *tries >= -*max_stay && *tries <= 1200 && beach_ok(c, *block),
+        Goal::DrownedSwimUp { stuck } => {
+            !*stuck && night_swim(m, c) && m.pos[1] < sea_level(m, c) - 2.0
+        }
+        Goal::WitherCharge => m.wither_invul > 0,
+        Goal::WitherSkulls { .. } => m.target.is_some_and(|t| c.prey(t).is_some()),
+        Goal::MoveBackToVillage { .. } | Goal::GolemStroll { .. } | Goal::FlyingStroll { .. } => {
+            !m.nav.is_done() && !m.ridden
+        }
+        Goal::RunCrazy { .. } => !m.tamed && !m.nav.is_done() && m.ridden,
+        Goal::MoveTowardsTarget { within, .. } => {
+            !m.nav.is_done()
+                && m.target
+                    .and_then(|t| target_prey(m, c, t))
+                    .is_some_and(|p| dist2(p.pos, m.pos) < *within * *within)
+        }
+        Goal::DefendVillage { tg, .. } => target_continue(tg, false, m, c),
+        Goal::AngryPlayer { tg } => target_continue(tg, true, m, c),
+        Goal::ResetAnger { .. } => false,
         Goal::SilverfishMerge { pos, .. } => pos.is_none() && !m.nav.is_done(),
         // `LlamaFollowCaravanGoal.canContinueToUse`: голова жива, цепочка
         // заканчивается поводком; дальше 26 блоков лама ускоряется.
@@ -100,7 +129,10 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 return false;
             }
             // Творческий и наблюдатель — не добыча. Без `follow` — пока не дошли.
-            m.target.and_then(|t| target_prey(m, c, t)).is_some() && (g.follow || !m.nav.is_done())
+            m.target
+                .and_then(|t| target_prey(m, c, t))
+                .is_some_and(|p| drowned_ok(m, c, &p))
+                && (g.follow || !m.nav.is_done())
         }
         Goal::PandaIdle { time, .. } => *time > 0 && m.target.is_none(),
         Goal::PandaSneeze => false,

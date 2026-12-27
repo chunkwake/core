@@ -1079,6 +1079,8 @@ mob_fields!(
     llama_variant,
     trader_despawn_delay,
     anger_time,
+    anger_end,
+    angry_at,
     axolotl_play_dead,
     axolotl_air,
     has_nectar,

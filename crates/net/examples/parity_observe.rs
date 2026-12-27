@@ -18,6 +18,7 @@ fn mob_ticks(case: &str, mut mob: Mob, ticks: u32) {
         min_y: -64,
     };
     let mut senses = Senses {
+        level: &mobs::PLAIN_LEVEL,
         untouchable: &[],
         players: &[],
         prey: &[],

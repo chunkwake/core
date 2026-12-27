@@ -482,9 +482,9 @@ pub(super) fn dolphin_ai_step(m: &mut Mob) {
 
 pub(super) fn bee_ai_step(m: &mut Mob, s: &mut Senses) {
     m.no_gravity = true;
-    if m.anger_time > 0 {
-        m.anger_time -= 1;
-    }
+    m.resolve_anger(s.level.now);
+    m.anger_time = m.anger_time.saturating_sub(1);
+    m.stamp_anger(s.level.now);
     if m.has_stung {
         m.time_since_sting = m.time_since_sting.saturating_add(1);
         if m.time_since_sting.is_multiple_of(5) {
@@ -618,41 +618,6 @@ pub(super) fn vex_ai_step(m: &mut Mob, s: &mut Senses) {
     let distance = (dx * dx + dy * dy + dz * dz).sqrt();
     if distance <= 1.5 && m.tick_count.is_multiple_of(20) {
         m.strike = Some(p.uuid);
-    }
-}
-
-pub(super) fn wither_ai_step(m: &mut Mob, s: &mut Senses) {
-    m.no_gravity = true;
-    let target = m
-        .target
-        .and_then(|t| s.players.iter().find(|p| p.uuid == t).copied())
-        .or_else(|| {
-            s.players
-                .iter()
-                .copied()
-                .filter(|p| dist2(p.pos, m.pos) <= 40.0 * 40.0)
-                .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
-        });
-    let Some(p) = target else {
-        m.zza = 0.0;
-        m.xxa = 0.0;
-        m.vel[1] *= 0.98;
-        return;
-    };
-    m.target = Some(p.uuid);
-    let dx = p.pos[0] - m.pos[0];
-    let dz = p.pos[2] - m.pos[2];
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    m.yaw = (path::atan2(dz, dx) * 57.295_776) as f32 - 90.0;
-    m.head_yaw = m.yaw;
-    let dy = p.pos[1] + 5.0 - m.pos[1];
-    m.pitch = -(path::atan2(dy, horizontal.max(1e-4)) * 57.295_776) as f32;
-    m.vel[1] = (dy * 0.08).clamp(-0.2, 0.2);
-    m.zza = if horizontal > 4.0 { 1.0 } else { 0.0 };
-    m.xxa = 0.0;
-    let period = wither_period(m.health, m.max_health());
-    if m.tick_count.is_multiple_of(period) {
-        m.out.push(Out::ShootSkull { target: p.uuid });
     }
 }
 
@@ -806,26 +771,48 @@ pub const ALLAY_THROW_PITCHES: [f32; 11] = [
     0.375, 0.5625, 0.625, 0.75, 1.0, 1.125, 1.25, 1.5, 1.875, 2.0, 2.25,
 ];
 
-/// `ItemBasedSteering`: 140..980 тиков бума, `DATA_BOOST_TIME`.
+/// `ItemBasedSteering`: рывок длится 140..700 тиков (`DATA_BOOST_TIME`).
 pub const STRIDER_BOOST_MIN: i32 = 140;
 
-pub const STRIDER_BOOST_MAX: i32 = 980;
+pub const STRIDER_BOOST_MAX: i32 = 700;
 
-/// `FoodOnAStickItem`: износ гриба на палке за один буст.
-pub const STRIDER_BOOST_DAMAGE: i32 = 7;
-
-/// `ItemBasedSteering.boost`: `140 + random.nextInt(841)`.
-pub fn strider_boost_total(roll: u32) -> i32 {
-    STRIDER_BOOST_MIN + (roll % 841) as i32
+/// Износ удочки за рывок (`FoodOnAStickItem.consumeItemDamage`) и кого она
+/// погоняет.
+pub fn food_on_a_stick(item: &str) -> Option<(Species, i32)> {
+    match item.strip_prefix("minecraft:").unwrap_or(item) {
+        "carrot_on_a_stick" => Some((Species::Pig, 7)),
+        "warped_fungus_on_a_stick" => Some((Species::Strider, 1)),
+        _ => None,
+    }
 }
 
-/// `ItemBasedSteering.tickBoost`: счётчик идёт, пока не превысит длительность.
-pub fn strider_boost_step(boosting: bool, time: i32, total: i32) -> (bool, i32) {
-    if !boosting {
-        return (false, time);
+/// `ItemBasedSteering.boost`: `nextIntBetweenInclusive(140, 700)`.
+pub fn strider_boost_total(roll: u32) -> i32 {
+    STRIDER_BOOST_MIN + (roll % (STRIDER_BOOST_MAX - STRIDER_BOOST_MIN + 1) as u32) as i32
+}
+
+#[chunkwake_units::own_unit]
+impl Mob {
+    /// `ItemBasedSteering.tickBoost`: длительность сбрасывается вместе с рывком.
+    pub fn tick_boost(&mut self) {
+        if !self.strider_boosting {
+            return;
+        }
+        let over = self.strider_boost_time > self.strider_boost;
+        self.strider_boost_time += 1;
+        if over {
+            self.strider_boosting = false;
+            self.strider_boost = 0;
+        }
     }
-    let time = time.saturating_add(1);
-    (time <= total, time)
+
+    /// `Pig.tickRidden` / `Strider.tickRidden`: взгляд седока — взгляд скакуна.
+    pub fn tick_steered(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = yaw % 360.0;
+        self.head_yaw = self.yaw;
+        self.pitch = pitch * 0.5;
+        self.tick_boost();
+    }
 }
 
 /// `Strider`: 1 HP раз в 10 тиков под водой или дождём.

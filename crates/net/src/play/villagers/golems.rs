@@ -30,7 +30,7 @@ impl PlayPlan {
 
     /// `Villager.wantsToSpawnGolem`: спал за последние 24000 тиков и не
     /// видел голема (`GOLEM_DETECTED_RECENTLY`, 599 тиков).
-    pub(super) fn wants_golem(v: &Villager, now: i64, golems: &[[f64; 3]]) -> bool {
+    pub(in crate::play) fn wants_golem(v: &Villager, now: i64, golems: &[[f64; 3]]) -> bool {
         let slept = golem_spawn_conditions_met(v.last_slept, now);
         let seen = now < v.golem_seen
             || golems

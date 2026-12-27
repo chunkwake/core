@@ -33,6 +33,8 @@ const LIQUID: u16 = 1 << 10;
 pub(super) struct StepTable {
     cells: Vec<(u8, u16)>,
     sets: Vec<SoundSet>,
+    /// `Block.getExplosionResistance` по номеру состояния.
+    resist: Vec<f32>,
 }
 
 #[own_unit]
@@ -81,7 +83,17 @@ impl StepTable {
         Self {
             cells: cells.collect(),
             sets,
+            resist: traits
+                .iter()
+                .map(|line| line.split(';').nth(3).and_then(|v| v.parse().ok()))
+                .map(|v| v.unwrap_or(6.0))
+                .collect(),
         }
+    }
+
+    /// `Block.getExplosionResistance`.
+    pub(super) fn resistance(&self, state: u32) -> f32 {
+        self.resist.get(state as usize).copied().unwrap_or(6.0)
     }
 
     fn flags(&self, state: u32) -> u16 {
@@ -478,6 +490,24 @@ mod tests {
             |tag, name| tagged(&json, tag, name),
         );
         Some((table, first))
+    }
+
+    /// `Block.getExplosionResistance`: числа из отчёта ванили.
+    #[test]
+    fn resistance_comes_from_vanilla() {
+        let Some((table, first)) = vanilla() else {
+            return;
+        };
+        for (name, want) in [
+            ("stone", 6.0),
+            ("dirt", 0.5),
+            ("obsidian", 1200.0),
+            ("bedrock", 3_600_000.0),
+            ("glass", 0.3),
+        ] {
+            let got = table.resistance(first[&format!("minecraft:{name}")]);
+            assert_eq!(got, want, "{name}");
+        }
     }
 
     /// Каждый набор отчёта есть в реестре `block_sound_set` слово в слово, а

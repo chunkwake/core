@@ -39,7 +39,7 @@ impl PlayPlan {
             let mut restored = std::collections::HashSet::new();
             for (e, passengers) in loaded {
                 restored.insert(e.mob.uuid);
-                let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+                let id = self.new_mob_id(e.mob.species);
                 let packets = self.mob_packets(id, &e.mob);
                 let tracked = self.mob_tracked(id, &e.mob);
                 let rich = e.shared.is_some();
@@ -331,6 +331,7 @@ impl PlayPlan {
             }
             homes
         };
+        let level = self.level_view();
         let difficulty = self.difficulty().id();
         let mob_griefing = self.vars.flag("mob_griefing");
         // Правила и ID эффектов не меняются за тик: каждый `vars.flag` — замок
@@ -513,6 +514,7 @@ impl PlayPlan {
             // зависит от числа живых кристаллов Края.
             let mut alive_crystals = 0i32;
             let mut iron_golem_uuids: FastSet<u128> = FastSet::default();
+            let mut golem_spots: Vec<[f64; 3]> = Vec::new();
             let has_warden = mobs
                 .values()
                 .any(|e| e.mob.species == Species::Warden && e.mob.alive());
@@ -614,6 +616,7 @@ impl PlayPlan {
                 }
                 if species == Species::IronGolem {
                     iron_golem_uuids.insert(e.mob.uuid);
+                    golem_spots.push(e.mob.pos);
                 }
                 // `Armadillo.isScaredBy` смотрит на `#minecraft:undead`; нежить
                 // попадает в общий снапшот соседей и не мешает `BreedGoal`
@@ -644,6 +647,7 @@ impl PlayPlan {
                     _ => {}
                 }
             }
+            self.sim().golem_watch.lock().unwrap().golems = golem_spots;
             // Один замок мира на все проверки воды, и только когда наутилус
             // реально тикает. `block()` на каждого моба ждал пролив света и
             // держал тик по 250–400 мс, пока клиент не получал чанки.
@@ -857,6 +861,21 @@ impl PlayPlan {
                             sprinting: false,
                         }),
                 );
+                // Скелеты — тоже добыча, прочим монстрам волк лишь отвечает.
+                let monsters = targets(|s| s.category() == mb::Category::Monster, false);
+                let bones: FastSet<u128> = mobs
+                    .values()
+                    .filter(|e| e.mob.species.is_skeleton_like())
+                    .map(|e| e.mob.uuid)
+                    .collect();
+                list.extend(monsters.into_iter().map(|p| mb::Prey {
+                    kind: if bones.contains(&p.uuid) {
+                        crate::mobs::PreyKind::Skeleton
+                    } else {
+                        crate::mobs::PreyKind::Enemy
+                    },
+                    ..p
+                }));
                 list
             } else {
                 Vec::new()
@@ -939,14 +958,31 @@ impl PlayPlan {
             let zombie_prey: Vec<mb::Prey> = if has_zombie {
                 let mut list = prey.clone();
                 list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
-                    kind: crate::mobs::PreyKind::Other,
+                    kind: crate::mobs::PreyKind::Villager,
                     uuid,
                     pos,
                     swimming: false,
                     gold: false,
                     sprinting: false,
                 }));
-                list.extend(targets(zombie_prey_target, false));
+                let kinds = [
+                    (Species::IronGolem, crate::mobs::PreyKind::IronGolem),
+                    (Species::Axolotl, crate::mobs::PreyKind::Axolotl),
+                ];
+                for (species, kind) in kinds {
+                    list.extend(
+                        mobs.values()
+                            .filter(|e| e.mob.alive() && e.mob.species == species)
+                            .map(|e| mb::Prey {
+                                kind,
+                                uuid: e.mob.uuid,
+                                pos: e.mob.pos,
+                                swimming: false,
+                                gold: false,
+                                sprinting: false,
+                            }),
+                    );
+                }
                 // `NearestAttackableTargetGoal<Turtle>` с `BABY_ON_LAND_SELECTOR`.
                 list.extend(
                     mobs.values()
@@ -1039,6 +1075,25 @@ impl PlayPlan {
             let zoglin_prey: Vec<mb::Prey> = if has_zoglin {
                 let mut list = prey.clone();
                 list.extend(targets(mb::zoglin_target, false));
+                list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
+                    kind: crate::mobs::PreyKind::Other,
+                    uuid,
+                    pos,
+                    swimming: false,
+                    gold: false,
+                    sprinting: false,
+                }));
+                list
+            } else {
+                Vec::new()
+            };
+            // `WitherBoss.LIVING_ENTITY_SELECTOR`: всё живое, кроме нежити.
+            let wither_prey: Vec<mb::Prey> = if mobs
+                .values()
+                .any(|e| e.mob.species == Species::Wither && e.mob.alive())
+            {
+                let mut list = prey.clone();
+                list.extend(targets(mb::wither_target, false));
                 list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
                     kind: crate::mobs::PreyKind::Other,
                     uuid,
@@ -1212,9 +1267,11 @@ impl PlayPlan {
             let server_tick = self.server_tick();
             let job = self.hooks().map_or(0, |h| h.job());
             if has_dragon {
+                let in_end = self.active_dim() == crate::play::Dimension::End;
                 for e in mobs.values_mut() {
                     if e.mob.species == Species::EnderDragon {
-                        e.mob.dragon_crystals = alive_crystals;
+                        // Вне Края боя нет (`getDragonFight() == null`).
+                        e.mob.dragon_crystals = if in_end { alive_crystals } else { -1 };
                     }
                 }
             }
@@ -1233,6 +1290,12 @@ impl PlayPlan {
                         .map(|sound| (e.mob.pos, e.mob.size(), sound))
                 })
                 .collect();
+            // Всадники-мобы берут поводья: ведут навигацию скакуна.
+            let reins = if any_vehicle {
+                take_reins(&mut mobs, min_y, difficulty)
+            } else {
+                Vec::new()
+            };
             // Один замок мира на всю фазу: коробки коллизий читаются тысячами раз.
             self.with_world(|w| {
                 // Мобы считаются кусками на пуле тика (`crate::par`): каждый
@@ -1330,8 +1393,8 @@ impl PlayPlan {
                                 continue;
                             }
                             e.mob.passenger = e.vehicle.is_some();
-                            // `Entity.rideTick`: в транспорте моб не думает и не идёт,
-                            // позицию ему каждый тик ставит лодка.
+                            // `Entity.rideTick`: моб думает, но не идёт — место ему
+                            // каждый тик задаёт транспорт.
                             if let Some(vehicle) = e.vehicle {
                                 if let Some((vpos, yaw, height, back)) = vehicle_pos.get(&vehicle) {
                                     let wide = vehicle_sizes.get(&vehicle);
@@ -1353,11 +1416,13 @@ impl PlayPlan {
                                         e.mob.pos = camel_seat_pos(e.mob.pos, *yaw, e.vehicle_seat);
                                     }
                                     e.mob.yaw = *yaw;
-                                    e.mob.head_yaw = *yaw;
+                                    if e.mob.no_ai {
+                                        e.mob.head_yaw = *yaw;
+                                    }
                                 }
                                 e.mob.vel = [0.0; 3];
                                 e.mob.on_ground = false;
-                                continue;
+                                e.fall = 0.0;
                             }
                             let species = e.mob.species;
                             if species.is_raider() {
@@ -1393,7 +1458,7 @@ impl PlayPlan {
                                 }
                             }
                             // `RunAroundLikeCrazyGoal`: под всадником дикая
-                            // лошадь раз в два тика (2%) сравнивает Temper с
+                            // лошадь раз в два тика (4%) сравнивает Temper с
                             // порогом: приручение (сердца) или брыкание.
                             if let Some((rider, _)) = e.rider
                                 && !e.mob.tamed
@@ -1402,11 +1467,13 @@ impl PlayPlan {
                                 e.mob.horse_tame_check += 1;
                                 if e.mob.horse_tame_check >= 2 {
                                     e.mob.horse_tame_check = 0;
-                                    if rand() < 0.02 {
-                                        if crate::mobs::horse_tamed_by(
-                                            e.mob.horse_temper,
-                                            e.mob.horse_tame_threshold,
-                                        ) {
+                                    // `nextInt(adjustedTickDelay(50))`.
+                                    if rand() < 0.04 {
+                                        let roll = crate::mobs::horse_tame_threshold(
+                                            rand::random(),
+                                            crate::mobs::horse_max_temper(species),
+                                        );
+                                        if crate::mobs::horse_tamed_by(e.mob.horse_temper, roll) {
                                             e.mob.tamed = true;
                                             e.mob.owner = Some(rider.as_u128());
                                             e.mob.horse_tame_threshold = -1;
@@ -1455,18 +1522,22 @@ impl PlayPlan {
                                     e.mob.allay_can_duplicate = true;
                                 }
                             }
-                            // `Strider.tickRidden` → `ItemBasedSteering.tickBoost`.
-                            if species == Species::Strider
-                                && e.rider.is_some()
-                                && e.mob.strider_boosting
-                            {
-                                let (boosting, time) = mb::strider_boost_step(
-                                    true,
-                                    e.mob.strider_boost_time,
-                                    e.mob.strider_boost,
-                                );
-                                e.mob.strider_boosting = boosting;
-                                e.mob.strider_boost_time = time;
+                            // `Pig.tickRidden`, `Strider.tickRidden`: правит
+                            // седок с удочкой в любой руке.
+                            if matches!(species, Species::Pig | Species::Strider) {
+                                let hand = e.rider.and_then(|(rider, _)| {
+                                    hands.iter().find(|h| h.2 == rider.as_u128())
+                                });
+                                e.mob.steer_held = hand.is_some_and(|h| {
+                                    h.1.iter().flatten().any(|item| {
+                                        mb::food_on_a_stick(item).is_some_and(|s| s.0 == species)
+                                    })
+                                });
+                                if e.mob.steered()
+                                    && let Some(h) = hand
+                                {
+                                    e.mob.tick_steered(h.4, h.5);
+                                }
                             }
                             // `OfferFlowerGoal` + `IronGolem.offerFlower`.
                             if species == Species::IronGolem && e.mob.alive() {
@@ -1571,9 +1642,11 @@ impl PlayPlan {
                                                 self.state_name(s),
                                             )
                                         }),
-                                    air: matches!(species, Species::Phantom | Species::Bat)
-                                        && state
-                                            .is_some_and(|s| self.state_name(s).ends_with(":air")),
+                                    air: matches!(
+                                        species,
+                                        Species::Phantom | Species::Bat | Species::Drowned
+                                    ) && state
+                                        .is_some_and(|s| self.state_name(s).ends_with(":air")),
                                     sweet_berry_age: state.and_then(|s| {
                                         (self.state_name(s) == "minecraft:sweet_berry_bush")
                                             .then(|| {
@@ -2018,6 +2091,8 @@ impl PlayPlan {
                                     &hunt[..]
                                 } else if species == Species::Zoglin {
                                     &zoglin_prey[..]
+                                } else if species == Species::Wither {
+                                    &wither_prey[..]
                                 } else if species == Species::PiglinBrute {
                                     &brute_prey[..]
                                 } else if species == Species::Ocelot {
@@ -2118,6 +2193,7 @@ impl PlayPlan {
                                 jump_boost,
                                 nautilus_targets: &nautilus_targets,
                                 team,
+                                level: &level,
                             };
                             if species == Species::Creaking {
                                 if e.mob.creaking_home.is_none()
@@ -2686,7 +2762,10 @@ impl PlayPlan {
                             if e.mob.levitation.is_some() || e.mob.slow_falling {
                                 e.fall = 0.0;
                             }
-                            if (before.water || before.lava) && species.pushed_by_fluid() {
+                            if (before.water || before.lava)
+                                && species.pushed_by_fluid()
+                                && !e.mob.swims
+                            {
                                 self.fluid_push(w, e.mob.pos, e.mob.size(), &mut e.mob.vel);
                             }
                             let was_grounded = e.mob.on_ground;
@@ -3101,30 +3180,6 @@ impl PlayPlan {
                                 statues.push(id);
                                 continue;
                             }
-                            // `EnderDragon`: контактный урон 6 с кулдауном 20 тиков.
-                            if e.mob.species == Species::EnderDragon && e.mob.dragon_cooldown == 0 {
-                                let (width, height) = e.mob.size();
-                                let half = width / 2.0;
-                                if let Some(p) = watchers.iter().find(|p| {
-                                    (p.pos[0] - e.mob.pos[0]).abs() <= half + 0.3
-                                        && (p.pos[2] - e.mob.pos[2]).abs() <= half + 0.3
-                                        && p.pos[1] + 1.8 >= e.mob.pos[1]
-                                        && p.pos[1] <= e.mob.pos[1] + height
-                                }) {
-                                    e.mob.dragon_cooldown = 20;
-                                    self.push_control(
-                                        Uuid::from_u128(p.uuid),
-                                        Control::Hurt(
-                                            6.0,
-                                            Cause::Mob("minecraft:ender_dragon"),
-                                            Some(e.mob.pos),
-                                            0.4,
-                                            0,
-                                            survival::Blame::by(e.mob.uuid),
-                                        ),
-                                    );
-                                }
-                            }
                             if removed {
                                 // Крипер взорвался (`discard`): без лута и анимации смерти.
                                 let blast = e.mob.out.iter().find_map(|o| match o {
@@ -3210,10 +3265,14 @@ impl PlayPlan {
                             if view.powder_snow {
                                 e.mob.warm_clothes = self.warmly_dressed(&e.mob);
                             }
-                            if species == Species::Frostbite {
-                                e.mob.throws = e.mob.equipment[0].is_some_and(|s| {
-                                    self.item_name(s.item) == "minecraft:ice_ball"
-                                });
+                            let missile = match species {
+                                Species::Frostbite => "minecraft:ice_ball",
+                                Species::Drowned => "minecraft:trident",
+                                _ => "",
+                            };
+                            if !missile.is_empty() {
+                                e.mob.throws = e.mob.equipment[0]
+                                    .is_some_and(|s| self.item_name(s.item) == missile);
                             }
                             // Рывок дальше четырёх блоков — перенос, а не ходьба.
                             let moved: [f64; 3] =
@@ -3769,7 +3828,10 @@ impl PlayPlan {
                             {
                                 e.mob.health = (e.mob.health + 1.0).min(e.mob.max_health());
                             }
-                            if old.burning == 0 && e.environment.burning > 0
+                            let swims = e.mob.swims;
+                            let posed = std::mem::replace(&mut e.swims, swims) != swims;
+                            if posed
+                                || old.burning == 0 && e.environment.burning > 0
                                 || old.burning > 0 && e.environment.burning == 0
                             {
                                 packets.push((
@@ -4046,10 +4108,30 @@ impl PlayPlan {
                             }
                             let q = play::quantize(m.pos);
                             let rot = (m.yaw, m.pitch, m.head_yaw);
+                            // Место седока клиент считает сам (`ServerEntity`),
+                            // а после высадки ему нужна точная точка.
+                            let seated = e.vehicle.is_some();
+                            if seated {
+                                e.sent = q;
+                                e.moves = 59;
+                            }
                             let moved = q != e.sent;
                             let turned = (rot.0 - e.sent_rot.0).abs() > 1.0
                                 || (rot.1 - e.sent_rot.1).abs() > 1.0;
-                            if moved || turned {
+                            if seated && turned {
+                                let [yaw, pitch] = [m.yaw, m.pitch];
+                                packets.push((
+                                    id,
+                                    play::move_entity_rot(
+                                        self.ids.move_entity_rot,
+                                        id,
+                                        yaw,
+                                        pitch,
+                                        false,
+                                    ),
+                                ));
+                                (e.sent_rot.0, e.sent_rot.1) = (yaw, pitch);
+                            } else if moved || turned {
                                 e.moves += 1;
                                 let packet = match play::delta(e.sent, q)
                                     .filter(|_| !e.moves.is_multiple_of(60))
@@ -4152,6 +4234,7 @@ impl PlayPlan {
                     frosts.extend(part.22);
                 }
             });
+            drop_reins(&mut mobs, &reins);
             // `TransportItemsBetweenContainers`: отложенные операции големов
             // применяются после снятия читающего снимка мира.
             let mut transport_ops = Vec::new();
@@ -4754,10 +4837,14 @@ impl PlayPlan {
                 if !e.looted {
                     self.mob_loot(id, &e);
                 }
-                if e.mob.species == Species::EnderDragon
-                    && self.active_dim() == crate::play::Dimension::End
-                {
-                    self.dragon_killed();
+                if e.mob.species == Species::EnderDragon {
+                    // Последняя порция опыта — до отметки «убит впервые».
+                    if !e.mob.discard {
+                        self.dragon_throes(e.mob.pos, e.mob.death_time as i32, true);
+                    }
+                    if self.active_dim() == crate::play::Dimension::End {
+                        self.dragon_killed();
+                    }
                 }
                 if let Some(&(_, count)) = splits.iter().find(|s| s.0 == id) {
                     self.slime_split(&e.mob, count);

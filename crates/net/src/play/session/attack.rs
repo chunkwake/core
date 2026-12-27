@@ -33,7 +33,7 @@ impl PlayPlan {
         r: &mut Reader<'_>,
     ) -> Handled {
         let uuid = me.entry.uuid;
-        let target = r.var_int()?;
+        let target = self.struck_entity(r.var_int()?);
         if self.event_listens(Event::UseUnknownEntity) && self.event_entity(target) == "-" {
             self.notify_event(Event::UseUnknownEntity, uuid, || {
                 format!("{target} 1 HAND -")

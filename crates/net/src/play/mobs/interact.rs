@@ -117,6 +117,44 @@ impl PlayPlan {
         Some((*self.survival.effects.get(effect)?, duration))
     }
 
+    /// Седок садится и с предметом в руке: `Pig`/`Strider.mobInteract` — с
+    /// любым, кроме корма; приручённая лошадь и верблюд — когда предмет им не
+    /// нужен.
+    fn mounts_with_item(&self, target: i32, item: Option<&str>, sneaking: bool) -> bool {
+        let mobs = self.sim().mobs.lock().unwrap();
+        let Some(e) = mobs.get(&target) else {
+            return false;
+        };
+        let m = &e.mob;
+        let Some(item) = item.filter(|_| !sneaking && m.alive()) else {
+            return false;
+        };
+        let steed = matches!(
+            m.species,
+            Species::Pig
+                | Species::Strider
+                | Species::Horse
+                | Species::Donkey
+                | Species::Mule
+                | Species::SkeletonHorse
+                | Species::Llama
+                | Species::TraderLlama
+                | Species::Camel
+        ) || m.species == Species::ZombieHorse && m.tamed;
+        let food = m.species.is_food(item) || m.species.is_tempted(item);
+        let steers = mb::food_on_a_stick(item).is_some();
+        let wears = item == "minecraft:saddle" && !m.horse_saddle
+            || m.body_armor.is_none() && mb::mount_armor_acceptable(m.species, item)
+            || item == "minecraft:chest" && mb::accepts_donkey_chest(m);
+        steed
+            && (!food || steers)
+            && !wears
+            && !matches!(item, "minecraft:name_tag" | "minecraft:lead")
+            && !item.ends_with("_spawn_egg")
+            && mb::horse_can_be_ridden(m.species, m.tamed, m.horse_saddle, m.is_baby())
+            && e.player_seat(&mobs, target).is_some()
+    }
+
     pub(in crate::play) async fn interact_mob(
         &self,
         uuid: Uuid,
@@ -159,6 +197,9 @@ impl PlayPlan {
                 inv.slots[slot] = (!self.wear_player(uuid, &mut tool, 1)).then_some(tool);
             }
             return Some(MobUse::Slots(vec![slot]));
+        }
+        if self.mounts_with_item(target, held.map(|s| self.item_name(s.item)), sneaking) {
+            return Some(MobUse::Ride);
         }
         if species == Species::HappyGhast {
             let item = held.map(|s| self.item_name(s.item));
@@ -433,6 +474,7 @@ impl PlayPlan {
                     || matches!(
                         m.species,
                         Species::Strider
+                            | Species::Pig
                             | Species::Camel
                             | Species::CamelHusk
                             | Species::ZombieHorse

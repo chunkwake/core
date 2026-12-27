@@ -122,7 +122,7 @@ impl PlayPlan {
             .flat_map(|drop| self.drop_stacks(&drop, Some(origin)))
             .collect();
         let mut xp = if killer.is_some() && !barren && drops_on {
-            m.xp(rand::random())
+            m.xp_reward(&mut rand::random)
         } else {
             0
         };
@@ -249,7 +249,7 @@ impl PlayPlan {
             return None;
         }
         // `SculkCatalystBlockEntity`: смерть моба рядом со скалк-катализатором.
-        let charge = m.xp(rand::random()).max(1);
+        let charge = m.xp_reward(&mut rand::random).max(1);
         self.sculk_catalyst_death(m.pos, charge);
         None
     }

@@ -55,7 +55,7 @@ pub fn horse_inherit(mother: (u8, u8), father: (u8, u8), rolls: [u32; 4]) -> (u8
 }
 
 /// `#minecraft:can_equip_saddle` для видов, у которых есть слот седла в
-/// `HorseInventoryMenu` (`Pig` надевает седло без GUI и здесь не участвует).
+/// `HorseInventoryMenu`, и для свиньи со страйдером: они обходятся без окна.
 pub fn mount_can_equip_saddle(species: Species) -> bool {
     matches!(
         species,
@@ -67,6 +67,7 @@ pub fn mount_can_equip_saddle(species: Species) -> bool {
             | Species::Donkey
             | Species::Mule
             | Species::Strider
+            | Species::Pig
             | Species::Camel
             | Species::CamelHusk
     )
@@ -98,31 +99,21 @@ pub fn mount_armor_acceptable(species: Species, item: &str) -> bool {
     }
 }
 
+/// Взрослого можно оседлать без приручения на ходу. Седло здесь нужно только
+/// `ItemSteerable`: лошадь и верблюд без него везут, но не слушаются.
 pub fn horse_can_be_ridden(species: Species, tamed: bool, saddle: bool, baby: bool) -> bool {
-    // `AbstractNautilus.doPlayerRide`: седло нужно для управления, не для посадки.
-    if species.is_nautilus() {
-        return tamed && !baby;
-    }
-    if species == Species::CamelHusk {
-        return !baby;
-    }
     !baby
-        && (tamed
-            || matches!(
-                species,
-                Species::Camel | Species::ZombieHorse | Species::Strider
-            ))
-        && saddle
-        && matches!(
-            species,
+        && match species {
+            Species::Camel | Species::CamelHusk | Species::ZombieHorse => true,
+            Species::Pig | Species::Strider => saddle,
             Species::Horse
-                | Species::Donkey
-                | Species::Mule
-                | Species::SkeletonHorse
-                | Species::ZombieHorse
-                | Species::Camel
-                | Species::Strider
-        )
+            | Species::Donkey
+            | Species::Mule
+            | Species::SkeletonHorse
+            | Species::Llama
+            | Species::TraderLlama => tamed,
+            s => s.is_nautilus() && tamed,
+        }
 }
 
 /// `AbstractHorse.mobInteract`: дикую взрослую лошадь/осла/мула/ламу можно

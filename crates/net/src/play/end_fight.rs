@@ -129,9 +129,13 @@ impl PlayPlan {
             .filter(|(_, e)| {
                 e.mob.species == crate::mobs::Species::EndCrystal && e.mob.death_time > 0
             })
-            .map(|(&id, e)| (id, e.mob.pos, e.mob.last_damage_kind))
+            .map(|(&id, e)| {
+                let by = e.mob.last_hurt_by.map(|h| h.0);
+                (id, e.mob.pos, e.mob.last_damage_kind, by)
+            })
             .collect();
-        for (id, pos, kind) in broken {
+        for (id, pos, kind, by) in broken {
+            let vandal = self.crystal_vandal(pos, by);
             self.remove_entity(id);
             self.dragon_fight
                 .lock()
@@ -146,12 +150,19 @@ impl PlayPlan {
                     .values_mut()
                     .find(|d| d.mob.dragon_crystal == Some(id) && d.mob.alive())
                 {
+                    d.mob.dragon_head_hit = true;
                     let _ = crate::mobs::hurt(
                         &mut d.mob,
                         10.0,
                         crate::mobs::Source::at(pos, None).kind("minecraft:explosion"),
                         0.0,
                     );
+                }
+                // `DragonHoldingPatternPhase.onCrystalDestroyed`.
+                for d in mobs.values_mut() {
+                    if let Some(mind) = &mut d.mob.dragon {
+                        mind.provoked = vandal;
+                    }
                 }
             }
             // `EndCrystal.kill` (`/kill`) убирает кристалл без взрыва.

@@ -176,6 +176,8 @@ pub struct Senses<'a> {
     pub nautilus_targets: &'a [NautilusTarget],
     /// Команда моба (`Mob.getTeam()` / `isAlliedTo`) для защитной цели шалкера.
     pub team: Option<TeamView<'a>>,
+    /// Время, правила и деревня.
+    pub level: &'a LevelView,
 }
 
 /// Снимок команды для `ShulkerDefenseAttackGoal`: имя моба в таблице команд —
@@ -204,6 +206,10 @@ pub enum PreyKind {
     Villager,
     IronGolem,
     Hoglin,
+    /// `AbstractSkeleton` — добыча волка.
+    Skeleton,
+    /// Аксолотль — добыча утопленника.
+    Axolotl,
     Other,
     /// `Vindicator` Johnnny: любая живая цель.
     Any,
@@ -257,7 +263,9 @@ pub fn always_visible(_: [f64; 3], _: [f64; 3]) -> bool {
 /// Рамка моба, раздутая на досягаемость, задевает рамку игрока
 /// (`Mob.isWithinMeleeAttackRange`: `getAttackBoundingBox().intersects(getHitbox())`).
 pub fn in_reach(m: &Mob, p: &Prey) -> bool {
-    let (w, h) = m.size();
+    let (own, h) = m.size();
+    // Верхом рамка удара шириной не меньше скакуна.
+    let w = m.steed.as_ref().map_or(own, |s| own.max(s.walker.width));
     let half = w / 2.0 + ATTACK_REACH;
     let ph = PLAYER_SIZE.0 / 2.0;
     (m.pos[0] - p.pos[0]).abs() < half + ph

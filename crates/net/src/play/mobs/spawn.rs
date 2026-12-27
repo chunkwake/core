@@ -404,9 +404,13 @@ impl PlayPlan {
         {
             return None;
         }
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.new_mob_id(species);
         let mut m = Mob::new(species, pos, rand::random());
         (m.yaw, m.head_yaw) = (yaw, yaw);
+        // `/summon` всегда проходит через чтение NBT: отметки злости нет.
+        if reason == Some("COMMAND") {
+            m.anger_end = -1;
+        }
         // `Zombie.finalizeSpawn`: `setCanPickUpLoot` до выбора детёныша,
         // `ZombieGroupData` с `getSpawnAsBabyOdds` (5%). Для `NATURAL` группу
         // считает вызывающий (`NaturalSpawner` делит детёныша на всю группу).
@@ -697,6 +701,7 @@ impl PlayPlan {
             None => MobEntry::new(m),
         };
         if let Some(reason) = reason {
+            let reason = bukkit_reason(species, reason).unwrap_or("CHUNK_GEN");
             entry.spawn_reason = Some(reason.into());
         }
         {
@@ -721,7 +726,7 @@ impl PlayPlan {
             }
         }
         // Моб уже в мире (плагин может спросить о нём), но клиентам — только после события.
-        if let Some(reason) = reason
+        if let Some(reason) = reason.and_then(|r| bukkit_reason(species, r))
             && self
                 .sync_event(Event::CreatureSpawn, || {
                     format!(
@@ -894,4 +899,34 @@ impl PlayPlan {
             );
         }
     }
+}
+
+/// `CreatureSpawnEvent.SpawnReason` как его ставит Paper; `None` — события нет:
+/// мобы генерации и структур попадают в чанк мимо `addFreshEntity`.
+pub(super) fn bukkit_reason(species: Species, reason: &str) -> Option<&str> {
+    use Species::*;
+    Some(match reason {
+        "STRUCTURE" | "CHUNK_GEN" => return None,
+        "TRIGGERED" => match species {
+            SnowGolem => "BUILD_SNOWMAN",
+            IronGolem => "BUILD_IRONGOLEM",
+            CopperGolem => "BUILD_COPPERGOLEM",
+            Wither => "BUILD_WITHER",
+            _ => "DEFAULT",
+        },
+        "CONVERSION" => match species {
+            Drowned | Zombie => "DROWNED",
+            ZombieVillager => "INFECTION",
+            Stray | Frostbite => "FROZEN",
+            ZombifiedPiglin | Zoglin => "PIGLIN_ZOMBIFIED",
+            Frog => "METAMORPHOSIS",
+            Cow => "SHEARED",
+            _ => "DEFAULT",
+        },
+        "MOB_SUMMONED" => "VILLAGE_DEFENSE",
+        "EVENT" => "NATURAL",
+        "REINFORCEMENT" => "REINFORCEMENTS",
+        "SILVERFISH_WAKE" => "SILVERFISH_BLOCK",
+        same => same,
+    })
 }

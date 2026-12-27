@@ -265,6 +265,8 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
     if m.species == Species::EnderDragon {
         c.insert("DragonPhase".into(), Tag::Int(i32::from(m.dragon_phase)));
         c.insert("DragonDeathTime".into(), Tag::Int(m.death_time as i32));
+        let sat = m.dragon.as_ref().map_or(0.0, |d| d.sat_through);
+        c.insert("sitting_damage_received".into(), Tag::Float(sat));
     }
     // Кристалл — не живая сущность: здоровья в его записи нет.
     if m.species != Species::EndCrystal {
@@ -574,7 +576,6 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
             }
         }
         Species::Bee => {
-            c.insert("AngerTime".into(), Tag::Int(m.anger_time as i32));
             c.insert("HasNectar".into(), Tag::Byte(i8::from(m.has_nectar)));
             c.insert("HasStung".into(), Tag::Byte(i8::from(m.has_stung)));
             if let Some(h) = m.hive_pos {
@@ -868,6 +869,24 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         }
         _ => {}
     }
+    // `ItemBasedSteering.save`.
+    if matches!(m.species, Species::Pig | Species::Strider) {
+        let mut steer = Compound::new();
+        steer.insert("boosting".into(), Tag::Byte(i8::from(m.strider_boosting)));
+        steer.insert("boost_time".into(), Tag::Int(m.strider_boost_time));
+        steer.insert("boost_time_total".into(), Tag::Int(m.strider_boost));
+        c.insert("item_based_steering".into(), Tag::Compound(steer));
+    }
+    // `NeutralMob.addPersistentAngerSaveData`.
+    if m.species.holds_anger() || m.species == Species::Bee {
+        c.insert("anger_end_time".into(), Tag::Long(m.anger_end));
+        let who = m
+            .angry_at
+            .or(m.target.filter(|_| m.species == Species::Bee));
+        if let Some(who) = who {
+            c.insert("angry_at".into(), Tag::IntArray(uuid_ints(who)));
+        }
+    }
     // `LivingEntity.addAdditionalSaveData`: `Brain` (`Brain.Packed.CODEC`)
     // хранит `memories` с `ExpirableValue { value, ttl? }`.
     if m.species.is_nautilus() {
@@ -956,6 +975,45 @@ pub(super) fn load_mob_attributes(m: &mut Mob, c: &Compound) {
     }
     states.retain(|(_, s)| !s.is_empty());
     m.set_attr_states(states);
+}
+
+/// `ItemBasedSteering.load`.
+pub(super) fn read_steering(m: &mut Mob, c: &Compound) {
+    if let Some(Tag::Compound(steer)) = c.get("item_based_steering") {
+        let num = |k: &str| {
+            let v = steer.get(k).and_then(crate::play::commands::snbt::number);
+            v.unwrap_or(0.0) as i32
+        };
+        m.strider_boosting = num("boosting") != 0;
+        m.strider_boost_time = num("boost_time");
+        m.strider_boost = if m.strider_boosting {
+            num("boost_time_total")
+        } else {
+            0
+        };
+    }
+}
+
+/// `NeutralMob.readPersistentAngerSaveData`: конец злости или, в старых мирах,
+/// остаток `AngerTime`.
+pub(super) fn read_anger(m: &mut Mob, c: &Compound) {
+    let num = |k: &str| c.get(k).and_then(crate::play::commands::snbt::number);
+    if let Some(end) = num("anger_end_time") {
+        m.anger_end = end as i64;
+        m.anger_time = if m.anger_end > 0 {
+            crate::mobs::ANGER_UNRESOLVED
+        } else {
+            0
+        };
+    } else if let Some(left) = num("AngerTime").or_else(|| num("anger_time")) {
+        m.anger_time = left.max(0.0) as u32;
+    } else {
+        m.anger_end = -1;
+    }
+    if let Some(Tag::IntArray(a)) = c.get("angry_at") {
+        m.angry_at = ints_uuid(a);
+        m.target = m.angry_at;
+    }
 }
 
 #[cfg(test)]
@@ -1067,6 +1125,9 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     if species == Species::EnderDragon {
         if let Some(phase) = dragon_phase_of(c) {
             m.dragon_phase = phase;
+        }
+        if let Some(Tag::Float(v)) = c.get("sitting_damage_received") {
+            m.dragon.get_or_insert_default().sat_through = *v;
         }
         if let Some(Tag::Int(v)) = c.get("DragonDeathTime") {
             m.death_time = (*v).max(0) as _;
@@ -1373,8 +1434,11 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     if species == Species::TropicalFish {
         m.tropical_variant = int("Variant").unwrap_or(0);
     }
+    read_steering(&mut m, c);
+    if species.holds_anger() || species == Species::Bee {
+        read_anger(&mut m, c);
+    }
     if species == Species::Bee {
-        m.anger_time = int("AngerTime").unwrap_or(0).max(0) as u32;
         m.has_nectar = byte("HasNectar").is_some_and(|b| b != 0);
         m.has_stung = byte("HasStung").is_some_and(|b| b != 0);
         m.crops_grown = int("CropsGrownSincePollination").unwrap_or(0).clamp(0, 10) as u8;

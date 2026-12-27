@@ -470,20 +470,15 @@ impl PlayPlan {
     /// `DragonStrafePlayerPhase`: выстрел драконьим шаром из пасти
     /// (`EnderDragonShootFireballEvent`).
     pub(super) fn mob_dragon_fireball(&self, id: i32, target: Uuid) {
-        let Some((yaw, uuid, pos)) = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|e| (e.mob.yaw, e.mob.uuid, e.mob.pos))
-        else {
+        let Some((from, uuid, pos, silent)) = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+            let m = &e.mob;
+            (crate::mobs::dragon_mouth(m), m.uuid, m.pos, m.silent)
+        }) else {
             return;
         };
         let Some(feet) = self.hub.players.lock().unwrap().get(&target).map(|p| p.pos) else {
             return;
         };
-        let from = crate::mobs::dragon_mouth(pos, yaw);
         let d = [
             feet[0] - from[0],
             feet[1] + crate::mobs::PLAYER_SIZE.1 / 2.0 - from[1],
@@ -510,6 +505,9 @@ impl PlayPlan {
             return;
         }
         self.release_shot(shot, ty);
+        if silent {
+            return;
+        }
         self.hub.send(
             None,
             play::level_event(

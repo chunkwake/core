@@ -430,11 +430,7 @@ fn pickup_prefers_own_weapon_and_respects_binding() {
 }
 
 #[test]
-fn zombie_prey_includes_golems_and_baby_turtles_on_land() {
-    assert!(zombie_prey_target(Species::IronGolem));
-    assert!(!zombie_prey_target(Species::Cow));
-    assert!(!zombie_prey_target(Species::Zombie));
-
+fn zombie_prey_includes_baby_turtles_on_land() {
     let mut turtle = crate::mobs::Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
     assert!(!turtle_baby_on_land(&turtle), "adults are ignored");
     turtle.age = crate::mobs::BABY_AGE;
@@ -684,6 +680,24 @@ fn dragon_phase_survives_a_restart() {
     assert_eq!(read(&nbt), crate::mobs::DRAGON_HOLDING);
     nbt.remove("DragonPhase");
     assert_eq!(read(&nbt), crate::mobs::DRAGON_HOVERING);
+
+    // Урон, полученный сидя, тоже переживает перезапуск.
+    m.dragon.get_or_insert_default().sat_through = 12.5;
+    let nbt = mob_to_nbt_with_blocks(&m, &HashMap::new(), &[], &[]);
+    assert_eq!(nbt["sitting_damage_received"], Tag::Float(12.5));
+    let back = mob_from_nbt_with_blocks(&nbt, &HashMap::new(), &HashMap::new(), &HashMap::new());
+    assert_eq!(back.unwrap().dragon.unwrap().sat_through, 12.5);
+}
+
+/// `NeutralMob.addPersistentAngerSaveData`: злость голема и цель.
+#[test]
+fn golem_anger_survives_a_restart() {
+    let mut m = Mob::new(Species::IronGolem, [0.5, 64.0, 0.5], 1);
+    m.anger_end = 4321;
+    let nbt = mob_to_nbt(&m, &HashMap::new(), &[]);
+    assert_eq!(nbt["anger_end_time"], Tag::Long(4321));
+    let back = mob_from_nbt(&nbt, &HashMap::new(), &HashMap::new()).unwrap();
+    assert_eq!(back.anger_end, 4321);
 }
 
 #[test]
@@ -2765,4 +2779,21 @@ fn phantom_size_metadata_nbt_and_merge() {
     assert_eq!(m.phantom_anchor, Some([1, 70, -3]));
     assert!(m.should_burn_in_day);
     assert!(m.phantom_spawning_entity.is_some());
+}
+
+/// Плагин получает только имена из `CreatureSpawnEvent.SpawnReason`.
+#[test]
+fn spawn_reasons_use_bukkit_names() {
+    use super::spawn::bukkit_reason;
+    for (species, ours, theirs) in [
+        (Species::IronGolem, "TRIGGERED", Some("BUILD_IRONGOLEM")),
+        (Species::Wither, "TRIGGERED", Some("BUILD_WITHER")),
+        (Species::EnderDragon, "TRIGGERED", Some("DEFAULT")),
+        (Species::IronGolem, "MOB_SUMMONED", Some("VILLAGE_DEFENSE")),
+        (Species::Drowned, "CONVERSION", Some("DROWNED")),
+        (Species::Zombie, "NATURAL", Some("NATURAL")),
+        (Species::Zombie, "STRUCTURE", None),
+    ] {
+        assert_eq!(bukkit_reason(species, ours), theirs, "{species:?} {ours}");
+    }
 }

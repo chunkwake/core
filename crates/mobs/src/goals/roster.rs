@@ -2,8 +2,22 @@
 
 use super::*;
 
-/// Цели вида (`registerGoals`, `addBehaviourGoals`): движение и выбор цели.
+/// Цели вида; у приручаемых лошадей к ним добавляется `RunAroundLikeCrazyGoal`.
 pub fn for_species(species: Species) -> (Selector, Selector) {
+    let (mut goals, targets) = registered(species);
+    if crate::horse_tameable(species) {
+        let to = [0.0; 3];
+        goals.goals.push(Wrapped {
+            priority: 1,
+            running: false,
+            goal: Goal::RunCrazy { speed: 1.2, to },
+        });
+    }
+    (goals, targets)
+}
+
+/// Цели вида (`registerGoals`, `addBehaviourGoals`): движение и выбор цели.
+fn registered(species: Species) -> (Selector, Selector) {
     let info = species.info();
     let stroll_at = |p, speed| {
         (
@@ -71,6 +85,19 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 },
             },
         )
+    };
+    // `Zombie.addBehaviourGoals`: обидчик, игрок, житель сквозь стены, голем и
+    // детёныш черепахи на суше.
+    let zombie_foes = |more: Vec<(u8, Goal)>| {
+        let mut list = vec![
+            hurt_by(1, true),
+            of_kind(2, PreyKind::Player, true, false, 60),
+            of_kind(3, PreyKind::Villager, false, false, 60),
+            of_kind(3, PreyKind::IronGolem, true, false, 60),
+        ];
+        list.extend(more);
+        list.push(of_kind(5, PreyKind::Other, true, false, 60));
+        list
     };
     match species {
         // `Vex`: полёт и удар — в `vex_ai_step`; цели назначает он же.
@@ -749,29 +776,64 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     look(8, 8.0),
                     around(8),
                 ]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(zombie_foes(vec![])),
             );
         }
-        Species::Zombie | Species::ZombieVillager | Species::Drowned | Species::Husk => {
-            let float = if species == Species::Drowned {
-                vec![(0, Goal::Float)]
-            } else {
-                Vec::new()
-            };
+        // `Drowned.addBehaviourGoals`.
+        Species::Drowned => {
             return (
-                Selector::new(
-                    float
-                        .into_iter()
-                        .chain([
-                            (1, Goal::BreakDoor(BreakDoor::new())),
-                            (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
-                            stroll_at(7, 1.0),
-                            look(8, 8.0),
-                            around(8),
-                        ])
-                        .collect(),
-                ),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![
+                    (1, Goal::DrownedToWater { to: [0.0; 3] }),
+                    (
+                        2,
+                        Goal::DrownedTrident {
+                            attack_time: -1,
+                            see_time: 0,
+                        },
+                    ),
+                    (2, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                    (
+                        5,
+                        Goal::DrownedToBeach {
+                            block: [0; 3],
+                            next_start: 0,
+                            tries: 0,
+                            max_stay: 0,
+                        },
+                    ),
+                    (6, Goal::DrownedSwimUp { stuck: false }),
+                    (
+                        7,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 120,
+                            avoid_water: false,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    look(8, 8.0),
+                    around(8),
+                ]),
+                Selector::new(zombie_foes(vec![of_kind(
+                    3,
+                    PreyKind::Axolotl,
+                    true,
+                    false,
+                    60,
+                )])),
+            );
+        }
+        Species::Zombie | Species::ZombieVillager | Species::Husk => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::BreakDoor(BreakDoor::new())),
+                    (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                    stroll_at(7, 1.0),
+                    look(8, 8.0),
+                    around(8),
+                ]),
+                Selector::new(zombie_foes(vec![])),
             );
         }
         Species::Creeper => {
@@ -1011,7 +1073,11 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     look(6, 8.0),
                     around(6),
                 ]),
-                Selector::new(vec![hurt_by(1, true)]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    angry_player(2),
+                    reset_anger(3, true),
+                ]),
             );
         }
         // `Enderman`: нейтрален, пока его не ударят; провокация взглядом
@@ -1024,7 +1090,11 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     look(6, 8.0),
                     around(6),
                 ]),
-                Selector::new(vec![hurt_by(1, true)]),
+                Selector::new(vec![
+                    hurt_by(2, false),
+                    angry_player(1),
+                    reset_anger(4, false),
+                ]),
             );
         }
         // Аксолотль: вода/суша (`AmphibiousPathNavigation`), охота на
@@ -1341,14 +1411,26 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     hurt_by(3, true),
+                    angry_player(4),
                     (
-                        4,
+                        5,
                         Goal::NearestPrey {
                             interval: reduced(10),
                             see: false,
                             tg: TargetState::default(),
                         },
                     ),
+                    (
+                        7,
+                        Goal::NearestOfKind {
+                            kind: PreyKind::Skeleton,
+                            interval: reduced(10),
+                            see: false,
+                            day_neutral: false,
+                            tg: TargetState::default(),
+                        },
+                    ),
+                    reset_anger(8, true),
                 ]),
             );
         }
@@ -1375,12 +1457,42 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (1, Goal::Melee(Box::new(attack))),
-                    stroll_at(4, 0.6),
+                    (
+                        2,
+                        Goal::MoveTowardsTarget {
+                            speed: 0.9,
+                            within: 32.0,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::MoveBackToVillage {
+                            speed: 0.6,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::GolemStroll {
+                            speed: 0.6,
+                            to: [0.0; 3],
+                        },
+                    ),
                     look(7, 6.0),
                     around(8),
                 ]),
                 Selector::new(vec![
+                    (
+                        1,
+                        Goal::DefendVillage {
+                            foe: None,
+                            tg: TargetState::default(),
+                        },
+                    ),
                     hurt_by(2, false),
+                    angry_player(3),
+                    reset_anger(4, false),
                     (
                         3,
                         Goal::NearestPrey {
@@ -1442,7 +1554,41 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 )]),
             );
         }
-        Species::Wither | Species::EnderDragon | Species::EndCrystal | Species::Parrot => {
+        Species::Wither => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::WitherCharge),
+                    (
+                        2,
+                        Goal::WitherSkulls {
+                            attack_time: -1,
+                            see_time: 0,
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::FlyingStroll {
+                            speed: 1.0,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    look(6, 8.0),
+                    around(7),
+                ]),
+                Selector::new(vec![
+                    hurt_by(1, false),
+                    (
+                        2,
+                        Goal::NearestPrey {
+                            interval: 0,
+                            see: false,
+                            tg: TargetState::default(),
+                        },
+                    ),
+                ]),
+            );
+        }
+        Species::EnderDragon | Species::EndCrystal | Species::Parrot => {
             return (
                 Selector::new(vec![stroll_at(5, 1.0), look(6, 8.0), around(8)]),
                 Selector::default(),
@@ -2222,7 +2368,11 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     look(7, 6.0),
                     around(8),
                 ]),
-                Selector::new(vec![hurt_by(1, true)]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    angry_player(3),
+                    reset_anger(5, false),
+                ]),
             );
         }
         _ => {}
@@ -2306,4 +2456,15 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
     goals.push(look(6 + shift, 6.0));
     goals.push(around(7 + shift));
     (Selector::new(goals), Selector::default())
+}
+
+/// `NearestAttackableTargetGoal<Player>` с `isAngryAt`.
+fn angry_player(priority: u8) -> (u8, Goal) {
+    let tg = TargetState::default();
+    (priority, Goal::AngryPlayer { tg })
+}
+
+fn reset_anger(priority: u8, alert: bool) -> (u8, Goal) {
+    let timestamp = 0;
+    (priority, Goal::ResetAnger { alert, timestamp })
 }

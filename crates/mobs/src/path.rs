@@ -272,7 +272,7 @@ pub fn load_cells(
 }
 
 /// Моб глазами поиска пути: рамка, шаг, падение и умения навигации.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Walker {
     pub pos: [f64; 3],
     /// `getBbWidth`, `getBbHeight`.
@@ -2326,12 +2326,17 @@ fn phantom_move_control(m: &mut Mob) {
 /// `FlyingMoveControl.tick`: `noGravity`, поворот, скорость полёта,
 /// вертикальный ход `yya` по знаку `dy` и тангаж.
 fn fly_move_control(m: &mut Mob) {
-    let base = if m.species == super::Species::HappyGhast && !m.on_ground {
+    let wither = m.species == super::Species::Wither;
+    let base = if (wither || m.species == super::Species::HappyGhast) && !m.on_ground {
         m.flying_speed()
     } else {
         m.speed()
     };
     if m.move_ctl.op != MoveOp::MoveTo {
+        if wither {
+            // `hoversInPlace` = false: без пути визер тяжелеет.
+            m.no_gravity = false;
+        }
         m.yya = 0.0;
         m.zza = 0.0;
         return;
@@ -2355,12 +2360,37 @@ fn fly_move_control(m: &mut Mob) {
         let pitch = -(atan2(dy, horizontal.max(1.0e-6)) * 57.2957763671875) as f32;
         let turn = if m.species == super::Species::HappyGhast {
             180.0
+        } else if wither {
+            10.0
         } else {
             90.0
         };
         m.pitch = rotlerp(m.pitch, pitch, turn);
         m.yya = if dy > 0.0 { speed } else { -speed };
     }
+}
+
+/// `DrownedMoveControl.tick` в воде: `dives` — хочет плыть.
+fn drowned_swim(m: &mut Mob) {
+    if m.rises {
+        m.vel[1] += 0.002;
+    }
+    if m.move_ctl.op != MoveOp::MoveTo || m.nav.is_done() {
+        m.set_speed(0.0);
+        return;
+    }
+    let [x, y, z] = m.move_ctl.wanted;
+    let (dx, dy, dz) = (x - m.pos[0], y - m.pos[1], z - m.pos[2]);
+    let dy = dy / (dx * dx + dy * dy + dz * dz).sqrt().max(1.0e-9);
+    let yaw = (atan2(dz, dx) * 57.295_776) as f32 - 90.0;
+    m.yaw = rotlerp(m.yaw, yaw, 90.0);
+    let speed = m.move_speed as f32;
+    let speed = speed + 0.125 * ((m.move_ctl.speed * m.speed()) as f32 - speed);
+    m.set_speed(speed);
+    let speed = f64::from(speed);
+    m.vel[0] += speed * dx * 0.005;
+    m.vel[1] += speed * dy * 0.1;
+    m.vel[2] += speed * dz * 0.005;
 }
 
 /// `MoveControl.tick`: поворот к точке, скорость и прыжок на ступень.
@@ -2375,13 +2405,21 @@ pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
             | super::Species::Bee
             | super::Species::Allay
             | super::Species::HappyGhast
+            | super::Species::Wither
     ) {
         fly_move_control(m);
         return;
     }
-    // `DrownedMoveControl`: вне плавания утопленника чуть тянет вниз.
-    if m.species == super::Species::Drowned && !m.on_ground && !(in_water && m.target.is_some()) {
-        m.vel[1] -= 0.008;
+    // `DrownedMoveControl`: плывёт к цели по всем осям, а вне плавания его
+    // чуть тянет вниз.
+    if m.species == super::Species::Drowned {
+        if m.dives && in_water {
+            drowned_swim(m);
+            return;
+        }
+        if !m.on_ground {
+            m.vel[1] -= 0.008;
+        }
     }
     let base = m.speed();
     if m.species.is_nautilus() {

@@ -113,3 +113,53 @@ pub fn sink(m: &Mob, mount: Option<f64>) -> f64 {
     };
     f64::from(y)
 }
+
+/// Скакун глазами всадника-моба.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Steed {
+    pub walker: path::Walker,
+    /// Куда всадник поворачивает скакуна (`vehicle.lookAt(target, 30, 30)`).
+    pub look: Option<[f64; 3]>,
+}
+
+/// Правит ли первый седок-моб скакуном (`Mob.getControllingPassenger`).
+///
+/// Рейдер на разорителе не мешает ему думать (`Ravager.updateControlFlags`),
+/// а мозг наутилуса ходит сам.
+pub fn holds_reins(rider: &Mob, mount: &Mob) -> bool {
+    let raid = mount.species == Species::Ravager && rider.species.is_raider();
+    rider.alive()
+        && mount.alive()
+        && !mount.no_ai
+        && !raid
+        && !mount.species.is_nautilus()
+        && !rider.species.is_cube()
+}
+
+/// Перед тиком: навигация скакуна переходит всаднику (`Mob.getNavigation`
+/// и `getMoveControl` у всадника — скакуновы).
+pub fn take_reins(rider: &mut Mob, mount: &mut Mob, min_y: i32, difficulty: u8) {
+    let wet = mount.wet.map_or(mount.in_water, |(water, _)| water);
+    let walker = own_walker(mount, min_y, difficulty, wet);
+    std::mem::swap(&mut rider.nav, &mut mount.nav);
+    rider.move_ctl = MoveControl::default();
+    rider.steed = Some(Box::new(Steed { walker, look: None }));
+    mount.led = true;
+}
+
+/// После тика: навигация возвращается, а приказ всадника скакун исполнит
+/// своим следующим шагом.
+pub fn drop_reins(rider: &mut Mob, mount: &mut Mob) {
+    let Some(steed) = rider.steed.take() else {
+        return;
+    };
+    std::mem::swap(&mut rider.nav, &mut mount.nav);
+    if rider.move_ctl.op != path::MoveOp::Wait {
+        mount.move_ctl = std::mem::take(&mut rider.move_ctl);
+    }
+    if let Some(at) = steed.look {
+        let (dx, dz) = (at[0] - mount.pos[0], at[2] - mount.pos[2]);
+        let yaw = (path::atan2(dz, dx) * 57.295_776) as f32 - 90.0;
+        mount.yaw = path::rotlerp(mount.yaw, yaw, 30.0);
+    }
+}

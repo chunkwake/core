@@ -104,6 +104,8 @@ pub(crate) struct DimSim {
     pub(super) creaking_scan: Mutex<i64>,
     /// Живые мобы по ID сущности.
     pub(super) mobs: Mutex<FastMap<i32, mobs::MobEntry>>,
+    /// Деревня для целей железных големов.
+    pub(super) golem_watch: Mutex<mobs::golem_watch::Watch>,
     /// Лодки и плоты по ID сущности.
     pub(super) boats: Mutex<FastMap<i32, boats::Boat>>,
     /// Узлы поводков на заборах (`LeashFenceKnotEntity`).

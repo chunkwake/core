@@ -471,13 +471,6 @@ final class SpeciesFacets {
     static final class StriderFacet extends Facet {
         StriderFacet(Ctx c) { super(c); }
         public boolean isShivering() { return nbt.bool("cw.strider_suffocating"); }
-        public int getBoostTicks() { return nbt.i("cw.strider_boost"); }
-        public void setBoostTicks(int ticks) {
-            if (ticks < 0) throw new IllegalArgumentException("ticks must be >= 0");
-            nbt.write("cw.strider_boost", ticks, "cw.strider_boost_time", 0);
-        }
-        public int getCurrentBoostTicks() { return nbt.i("cw.strider_boost_time"); }
-        public void setCurrentBoostTicks(int ticks) { nbt.write("cw.strider_boost_time", ticks); }
     }
 
     static final class AbstractHorseFacet extends Facet {

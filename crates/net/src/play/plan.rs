@@ -548,6 +548,7 @@ impl PlayPlan {
                 explode: cb("explode")?,
                 set_held_slot: cb("set_held_slot")?,
                 move_entity_pos_rot: cb("move_entity_pos_rot")?,
+                move_entity_rot: cb("move_entity_rot")?,
                 block_update: cb("block_update")?,
                 block_entity_data: cb("block_entity_data")?,
                 tag_query: cb("tag_query")?,

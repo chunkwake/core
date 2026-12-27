@@ -6,6 +6,7 @@
 //! проход по отсортированной оси X, поэтому стадо в тысячу голов не даёт
 //! миллиона сравнений.
 
+use super::mobs::golem_watch::golem_takes_on;
 use super::*;
 
 /// `collisions.max-entity-collisions` в Paper.
@@ -37,6 +38,8 @@ struct Body {
     pushable: bool,
     /// Сам толкает соседей (`pushEntities`).
     pushes: bool,
+    /// Вид моба (`IronGolem.doPush`).
+    species: Option<crate::mobs::Species>,
     /// `Parrot.doPush` пропускает игроков.
     spares_players: bool,
 }
@@ -185,6 +188,7 @@ impl PlayPlan {
                 carries: carrying.contains(&uuid),
                 pushable,
                 pushes: pushable,
+                species: None,
                 spares_players: false,
             };
             (p.dimension, body)
@@ -241,6 +245,7 @@ impl PlayPlan {
                 pushable: true,
                 // У вредины свой тик идёт без физики (`noPhysics`).
                 pushes: m.species != Species::Vex,
+                species: Some(m.species),
                 spares_players: m.species == Species::Parrot,
             });
         }
@@ -273,6 +278,7 @@ impl PlayPlan {
                 carries: v.sleeping.is_some(),
                 pushable: true,
                 pushes: true,
+                species: None,
                 spares_players: false,
             });
         }
@@ -291,6 +297,7 @@ impl PlayPlan {
                 carries: false,
                 pushable: true,
                 pushes: false,
+                species: None,
                 spares_players: false,
             });
         };
@@ -361,11 +368,23 @@ impl PlayPlan {
                 e.mob.vel[2] += z * sign;
             }
         };
+        let mut angered: Vec<(i32, u128)> = Vec::new();
         for (by, whom) in shoves {
             let (by, whom) = (&bodies[by], &bodies[whom]);
+            if let (Some(golem), Some(foe)) = (by.species, whom.species)
+                && golem_takes_on(golem, foe, rand::random())
+                && let Id::Mob(id) = by.id
+            {
+                angered.push((id, whom.uuid.as_u128()));
+            }
             if let Some(push) = boats::push_impulse(whom.pos, by.pos) {
                 kick(whom, push, -1.0);
                 kick(by, push, 1.0);
+            }
+        }
+        for (id, foe) in angered {
+            if let Some(e) = mobs.get_mut(&id) {
+                e.mob.target = Some(foe);
             }
         }
     }
@@ -421,6 +440,7 @@ mod tests {
             carries: false,
             pushable: true,
             pushes: true,
+            species: None,
             spares_players: false,
         }
     }

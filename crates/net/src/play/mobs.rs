@@ -18,6 +18,7 @@ mod copper_transport;
 mod creaking;
 mod dispensed;
 mod entry;
+pub(in crate::play) mod golem_watch;
 mod happy_ghast;
 mod interact;
 mod loot;

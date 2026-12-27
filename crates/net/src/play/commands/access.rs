@@ -582,6 +582,19 @@ impl PlayPlan {
         {
             return self.hurt_villager(target.entity_id, f32::MAX, None);
         }
+        // `EnderDragon.kill`: исчезает сразу, а бой засчитан.
+        let dragon = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let e = mobs.get(&target.entity_id);
+            e.filter(|e| e.mob.species == crate::mobs::Species::EnderDragon)
+                .map(|e| e.mob.pos)
+        };
+        if let Some(pos) = dragon {
+            self.emit_vibration(pos, "minecraft:entity_die");
+            let gone = self.remove_entity(target.entity_id);
+            self.dragon_killed();
+            return gone;
+        }
         let killed = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             mobs.get_mut(&target.entity_id).map(|entry| {

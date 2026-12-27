@@ -419,19 +419,17 @@ impl PlayPlan {
                     .await?;
                 return Ok(Flow::Done);
             }
-            // `FoodOnAStickItem.use` (`WarpedFungusOnAStickItem`):
-            // буст страйдера и износ 7, при поломке — удочка.
-            if item == "minecraft:warped_fungus_on_a_stick"
-                && sess.login.spawn.game_mode != 3
-                && self.strider_boost(uuid)
+            // `FoodOnAStickItem.use`: рывок свиньи или страйдера и износ,
+            // при поломке — удочка.
+            if let Some((steed, wear)) = crate::mobs::food_on_a_stick(item)
+                && self.steer_boost(uuid, steed)
             {
                 sess.eating = None;
                 sess.drinking = None;
                 sess.drawing = None;
                 if sess.login.spawn.game_mode != 1 {
                     let mut worn = stack;
-                    let broken =
-                        self.wear_player(uuid, &mut worn, crate::mobs::STRIDER_BOOST_DAMAGE);
+                    let broken = self.wear_player(uuid, &mut worn, wear);
                     state.inv.slots[slot] = if broken {
                         self.item_id("minecraft:fishing_rod")
                             .map(|id| Stack::new(id, 1))

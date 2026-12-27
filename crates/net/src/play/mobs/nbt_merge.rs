@@ -409,13 +409,12 @@ impl PlayPlan {
                 }
             }
         }
-        if m.species == Species::Bee
-            && let Some(anger) = nbt
-                .get("AngerTime")
-                .or_else(|| nbt.get("anger_time"))
-                .and_then(crate::play::commands::snbt::number)
+        super::nbt::read_steering(m, nbt);
+        if nbt
+            .keys()
+            .any(|k| k.starts_with("anger") || k == "angry_at" || k == "AngerTime")
         {
-            m.anger_time = anger.max(0.0) as u32;
+            super::nbt::read_anger(m, nbt);
         }
         if m.species == Species::Bee {
             if let Some(Tag::Byte(nectar)) = nbt.get("HasNectar") {

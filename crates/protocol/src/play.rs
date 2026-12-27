@@ -1669,6 +1669,14 @@ pub fn move_entity_pos_rot(
     w.buf
 }
 
+/// `move_entity_rot`: поворот без сдвига.
+pub fn move_entity_rot(id: i32, entity_id: i32, yaw: f32, pitch: f32, on_ground: bool) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(entity_id).u8(u8::from(on_ground));
+    w.u8(angle(yaw)).u8(angle(pitch));
+    w.buf
+}
+
 /// Позиция в единицах дельты (`VecDeltaCodec.encode`: round(v * 4096)).
 pub fn quantize(pos: [f64; 3]) -> [i64; 3] {
     pos.map(|v| (v * 4096.0).round() as i64)
@@ -1713,7 +1721,7 @@ mod move_tests {
             r.var_int().unwrap()
         };
         assert_eq!(ids(Meta::Bool(true)), 8);
-        assert_eq!(ids(Meta::Particle(1)), 16);
+        assert_eq!(ids(Meta::Particle(1, 1.0)), 16);
         assert_eq!(ids(Meta::Particles(vec![])), 17);
         assert_eq!(ids(Meta::Pose(1)), 20);
         assert_eq!(ids(Meta::CatVariant(1)), 21);
@@ -1767,6 +1775,10 @@ mod move_tests {
         );
         let p = move_entity_pos_rot(0x33, 7, [1, -1, 0], 90.0, 0.0, true);
         assert_eq!(p, [0x33, 7, 1, 0, 1, 0xff, 0xff, 0, 0, 64, 0]);
+        assert_eq!(
+            move_entity_rot(0x34, 7, 90.0, 0.0, false),
+            [0x34, 7, 0, 64, 0]
+        );
     }
 
     #[test]
@@ -2653,7 +2665,7 @@ pub enum Meta {
     /// `EntityDataSerializers.PARTICLES` (id 17): частицы и их цвет, если есть.
     Particles(Vec<(i32, Option<i32>)>),
     /// `EntityDataSerializers.PARTICLES` (id 17): одна частица без данных.
-    Particle(i32),
+    Particle(i32, f32),
     VillagerData {
         kind: i32,
         profession: i32,
@@ -2773,8 +2785,8 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                     }
                 }
             }
-            Meta::Particle(particle) => {
-                w.u8(*i).var_int(16).var_int(*particle);
+            Meta::Particle(particle, power) => {
+                w.u8(*i).var_int(16).var_int(*particle).f32(*power);
             }
             Meta::VillagerData {
                 kind,
@@ -2945,6 +2957,13 @@ mod lp_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dragon_breath_particle_carries_its_power() {
+        let ids = |m| entity_meta(1, 2, &[(10, m)]);
+        let body = ids(Meta::Particle(8, 1.0));
+        assert_eq!(body, [1, 2, 10, 16, 8, 0x3F, 0x80, 0, 0, 0xFF]);
     }
 
     #[test]

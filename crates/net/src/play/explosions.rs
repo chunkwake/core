@@ -208,6 +208,7 @@ impl PlayPlan {
         direct: Option<u128>,
         blast: Option<(f32, bool)>,
         vel: Option<[f64; 3]>,
+        blue: bool,
     ) {
         use crate::arrows::ThrownKind as K;
         let owner_name = owner.and_then(|o| {
@@ -257,7 +258,7 @@ impl PlayPlan {
             self.villager_shot(villager, kind, owner, at, blame.direct);
             match kind {
                 K::LargeFireball => self.explode_fireball(pos, blast),
-                K::WitherSkull => self.explode_skull(id, pos, blast),
+                K::WitherSkull => self.explode_skull(id, pos, blast, blue),
                 K::WindCharge => self.wind_burst(pos, blast),
                 _ => {}
             }
@@ -377,7 +378,7 @@ impl PlayPlan {
             }
             K::WitherSkull => {
                 self.wither_skull_hit(target, player, owner, from, blame);
-                self.explode_skull(id, pos, blast);
+                self.explode_skull(id, pos, blast, blue);
             }
             K::SmallFireball => {
                 if let Some(uuid) = player {
@@ -618,24 +619,6 @@ impl PlayPlan {
         );
     }
 
-    /// Взрыв моба (`ExplosionInteraction.MOB`): блоки рушатся только при
-    /// `mob_griefing`, а дроп — с шансом `1 / мощность` (`mob_explosion_drop_decay`).
-    pub(crate) fn explode_mob(&self, center: [f64; 3], power: f32, species: &'static str) {
-        self.explode_full(
-            center,
-            power,
-            false,
-            false,
-            None,
-            Some(species),
-            None,
-            true,
-            None,
-            None,
-            None,
-        );
-    }
-
     /// `Creeper.explodeCreeper` и рождение визера: взрыв приписан мобу (UUID в
     /// источнике урона) и его самого не ранит; `powered` разрешает головы из
     /// `charged_creeper/*`.
@@ -689,14 +672,35 @@ impl PlayPlan {
     }
 
     /// `WitherSkull.onHit`: взрыв мощностью 1 без огня.
-    pub(super) fn explode_skull(&self, id: i32, center: [f64; 3], blast: Option<(f32, bool)>) {
+    pub(super) fn explode_skull(
+        &self,
+        id: i32,
+        center: [f64; 3],
+        blast: Option<(f32, bool)>,
+        blue: bool,
+    ) {
         let name = "minecraft:wither_skull";
         let token = self.blast_token(|| self.object_token(id, name));
         let (power, fire) = blast.unwrap_or((1.0, false));
         let Some((power, fire)) = self.prime_explosion(&token, power, fire) else {
             return;
         };
-        entity_events::as_exploder(token, fire, || self.explode_mob(center, power, name));
+        let cells = blue.then(|| self.blast_cells(center, power, false, None, true));
+        entity_events::as_exploder(token, fire, || {
+            self.explode_full(
+                center,
+                power,
+                false,
+                false,
+                None,
+                Some(name),
+                None,
+                true,
+                None,
+                cells.as_deref(),
+                None,
+            );
+        });
     }
 
     /// Клетки взрыва (`ServerExplosion.calculateExplodedPositions`) без правок
@@ -707,6 +711,18 @@ impl PlayPlan {
         power: f32,
         rails_safe: bool,
         water_shield: Option<[i32; 3]>,
+    ) -> Vec<[i32; 3]> {
+        self.blast_cells(center, power, rails_safe, water_shield, false)
+    }
+
+    /// `blue` — синий череп визера: прочность блоков ему почти не помеха.
+    fn blast_cells(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        rails_safe: bool,
+        water_shield: Option<[i32; 3]>,
+        blue: bool,
     ) -> Vec<[i32; 3]> {
         let cache = std::cell::RefCell::new(HashMap::<[i32; 3], Option<f32>>::new());
         let is_rail = |p: [i32; 3]| {
@@ -724,43 +740,21 @@ impl PlayPlan {
                     if water_shield == Some(p) {
                         return Some(100.0);
                     }
-                    if state == AIR {
+                    if self.state_name(state).ends_with("air") {
                         return None;
                     }
                     if rails_safe && (is_rail(p) || is_rail([p[0], p[1] + 1, p[2]])) {
                         // Сопротивление 0, но блок остаётся (отсев ниже).
                         return Some(0.0);
                     }
-                    let name = self.state_name(state);
-                    if name == "minecraft:water"
-                        || name == "minecraft:lava"
-                        || crate::fluids::state_fluid(&self.survival.placement, state)
-                            .is_some_and(|f| f.kind == crate::fluids::Kind::Water)
-                    {
-                        return Some(f32::INFINITY);
+                    let own = self.step_table().resistance(state);
+                    // `Math.max(block, fluid)`: вода и лава держат 100.
+                    let wet = crate::fluids::state_fluid(&self.survival.placement, state);
+                    let resistance = if wet.is_some() { own.max(100.0) } else { own };
+                    // `WitherSkull.getBlockExplosionResistance`.
+                    if blue && !self.state_tagged("minecraft:wither_immune", state) {
+                        return Some(resistance.min(0.8));
                     }
-                    if matches!(
-                        name,
-                        "minecraft:bedrock"
-                            | "minecraft:barrier"
-                            | "minecraft:end_portal_frame"
-                            | "minecraft:reinforced_deepslate"
-                    ) {
-                        return Some(f32::INFINITY);
-                    }
-                    let hardness = self
-                        .survival
-                        .hardness
-                        .get(state as usize)
-                        .copied()
-                        .unwrap_or(6.0);
-                    let resistance = if name.contains("obsidian") {
-                        1200.0
-                    } else if name.ends_with("stone") || name.ends_with("stone_bricks") {
-                        6.0
-                    } else {
-                        (hardness.max(0.0) * 3.0).max(0.3)
-                    };
                     Some(resistance)
                 })
             },

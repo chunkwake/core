@@ -31,7 +31,12 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::FollowParent { parent, .. } => *parent = None,
         Goal::FollowOwner { .. } => m.nav.stop(),
-        Goal::Stroll { .. } | Goal::SilverfishMerge { .. } => m.nav.stop(),
+        Goal::Stroll { .. }
+        | Goal::MoveBackToVillage { .. }
+        | Goal::GolemStroll { .. }
+        | Goal::FlyingStroll { .. }
+        | Goal::SilverfishMerge { .. } => m.nav.stop(),
+        Goal::RunCrazy { .. } | Goal::MoveTowardsTarget { .. } | Goal::ResetAnger { .. } => {}
         Goal::LookAtPlayer { at, .. } => *at = None,
         Goal::EatBlock { tick } => {
             *tick = 0;
@@ -51,6 +56,8 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::NearestPlayer { tg, .. }
         | Goal::HurtBy { tg, .. }
+        | Goal::DefendVillage { tg, .. }
+        | Goal::AngryPlayer { tg }
         | Goal::NearestPrey { tg, .. }
         | Goal::NearestOfKind { tg, .. }
         | Goal::HuntHoglin { tg } => {
@@ -134,6 +141,24 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             g.see_time = 0;
             g.attack_time = -1;
             m.using_item = None;
+        }
+        Goal::WitherCharge | Goal::DrownedToWater { .. } | Goal::DrownedToBeach { .. } => {}
+        Goal::DrownedSwimUp { .. } => m.seeks_land = false,
+        Goal::DrownedTrident {
+            attack_time,
+            see_time,
+        } => {
+            *attack_time = -1;
+            *see_time = 0;
+            m.using_item = None;
+            m.aggressive = false;
+        }
+        Goal::WitherSkulls {
+            attack_time,
+            see_time,
+        } => {
+            *attack_time = -1;
+            *see_time = 0;
         }
         Goal::LlamaSpit {
             attack_time,

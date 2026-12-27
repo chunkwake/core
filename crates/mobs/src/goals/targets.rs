@@ -91,6 +91,8 @@ pub(super) fn target_prey(m: &Mob, c: &Ctx, uuid: u128) -> Option<Prey> {
         let player_ok = match m.species {
             Species::Llama | Species::TraderLlama => true,
             Species::IronGolem => !m.player_created,
+            // `TamableAnimal.canAttack`: хозяина не трогает.
+            Species::Wolf => m.owner != Some(uuid),
             _ => false,
         };
         player_ok.then(|| c.player_target(uuid)).flatten()

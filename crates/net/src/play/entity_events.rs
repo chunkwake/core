@@ -1001,8 +1001,7 @@ impl PlayPlan {
                 });
                 match reply.as_deref().map(str::trim) {
                     Some("c") => edit(id, &|e| {
-                        e.mob.anger_time = 0;
-                        e.mob.target = None;
+                        e.mob.stop_being_angry();
                     }),
                     Some(r) => {
                         if let Ok(t) = r.parse::<u32>() {

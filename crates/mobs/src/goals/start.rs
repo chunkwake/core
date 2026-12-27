@@ -20,7 +20,27 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *recalc = 0;
             *teleport_cooldown = 0;
         }
-        Goal::Stroll { speed, to, .. } => {
+        Goal::DefendVillage { foe, tg } => {
+            m.target = *foe;
+            tg.unseen = 0;
+        }
+        Goal::AngryPlayer { tg } => {
+            m.target = tg.target_mob;
+            tg.unseen = 0;
+        }
+        Goal::ResetAnger { alert, timestamp } => {
+            *timestamp = m.last_hurt_by.map_or(0, |(_, at)| at);
+            m.forget_and_stay_angry(c.next_double());
+            if *alert {
+                m.out.push(Out::ResetAnger);
+            }
+        }
+        Goal::Stroll { speed, to, .. }
+        | Goal::MoveTowardsTarget { speed, to, .. }
+        | Goal::RunCrazy { speed, to }
+        | Goal::MoveBackToVillage { speed, to }
+        | Goal::GolemStroll { speed, to }
+        | Goal::FlyingStroll { speed, to } => {
             let (speed, to) = (*speed, *to);
             move_to(m, c, to, 1, speed);
         }
@@ -307,6 +327,31 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *target = m.target;
         }
         Goal::RangedBow(_) | Goal::RangedCrossbow(_) => m.aggressive = true,
+        Goal::WitherCharge | Goal::WitherSkulls { .. } => {}
+        Goal::DrownedToWater { to } => {
+            let to = *to;
+            move_to(m, c, to, 1, 1.0);
+        }
+        Goal::DrownedTrident { .. } => {
+            m.aggressive = true;
+            m.using_item = Some(0);
+        }
+        Goal::DrownedToBeach {
+            block,
+            tries,
+            max_stay,
+            ..
+        } => {
+            m.seeks_land = false;
+            beach_walk(m, c, *block);
+            *tries = 0;
+            let bound = c.next_int(1200) + 1200;
+            *max_stay = c.next_int(bound) + 1200;
+        }
+        Goal::DrownedSwimUp { stuck } => {
+            m.seeks_land = true;
+            *stuck = false;
+        }
         Goal::LlamaSpit {
             attack_time,
             see_time,

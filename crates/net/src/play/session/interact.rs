@@ -14,7 +14,8 @@ impl PlayPlan {
         r: &mut Reader<'_>,
     ) -> Handled {
         let uuid = me.entry.uuid;
-        let it = play::read_interact(r)?;
+        let mut it = play::read_interact(r)?;
+        it.entity = self.dragon_part(it.entity).map_or(it.entity, |(id, _)| id);
         // `PlayerUseUnknownEntityEvent`: клиент тронул то, чего на сервере нет.
         if self.event_listens(Event::UseUnknownEntity) && self.event_entity(it.entity) == "-" {
             let hand = if it.hand == 0 { "HAND" } else { "OFF_HAND" };

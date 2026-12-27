@@ -289,9 +289,13 @@ pub(super) fn outside(c: &Ctx, p: [i32; 3]) -> bool {
     p[1] < c.w.min_y || p[1] >= c.w.min_y + 384
 }
 
-/// `GroundPathNavigation.isStableDestination`: под точкой цельный блок.
-pub(super) fn stable(c: &Ctx, p: [i32; 3]) -> bool {
-    crate::full_block((c.w.shape)([p[0], p[1] - 1, p[2]]))
+/// `PathNavigation.isStableDestination`: под точкой цельный блок, а
+/// `AmphibiousPathNavigation` довольна всем, кроме воздуха.
+pub(super) fn stable(m: &Mob, c: &Ctx, p: [i32; 3]) -> bool {
+    let below = [p[0], p[1] - 1, p[2]];
+    let shape = (c.w.shape)(below);
+    crate::full_block(shape)
+        || m.nav.kind == path::NavKind::Amphibious && (!shape.is_empty() || (c.w.water)(below))
 }
 
 /// `GoalUtils.hasMalus`.
@@ -331,7 +335,7 @@ pub fn default_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32) -> Option<[f64; 3]> {
     generate(m, c, |m, c| {
         let d = random_dir(c, h, v);
         let p = toward(m, d);
-        (!outside(c, p) && stable(c, p) && !has_malus(m, c, p)).then_some(p)
+        (!outside(c, p) && stable(m, c, p) && !has_malus(m, c, p)).then_some(p)
     })
 }
 
@@ -352,7 +356,7 @@ pub(super) fn pos_away(m: &Mob, c: &mut Ctx, h: i32, v: i32, from: [f64; 3]) -> 
         }
         let y = c.next_int(2 * v + 1) - v;
         let p = toward(m, [dx.floor() as i32, y, dz.floor() as i32]);
-        (!outside(c, p) && stable(c, p) && !has_malus(m, c, p)).then_some(p)
+        (!outside(c, p) && stable(m, c, p) && !has_malus(m, c, p)).then_some(p)
     })
 }
 
@@ -366,40 +370,88 @@ pub(crate) fn pos_towards(
     towards: [f64; 3],
     max_xz_radians_from_dir: f64,
 ) -> Option<[f64; 3]> {
-    let dir = [
-        towards[0] - m.pos[0],
-        towards[1] - m.pos[1],
-        towards[2] - m.pos[2],
-    ];
+    let dir = [towards[0] - m.pos[0], towards[2] - m.pos[2]];
     generate(m, c, |m, c| {
-        let y_radians_center = dir[2].atan2(dir[0]) - std::f64::consts::FRAC_PI_2;
-        let y_radians = (2.0 * c.next_double() - 1.0) * max_xz_radians_from_dir + y_radians_center;
-        let dist = c.next_double().sqrt() * f64::from(h) * std::f64::consts::SQRT_2;
-        let xt = -dist * y_radians.sin();
-        let zt = dist * y_radians.cos();
-        if xt.abs() > f64::from(h) || zt.abs() > f64::from(h) {
+        let p = toward(m, dir_within(c, h, v, dir, max_xz_radians_from_dir)?);
+        (!outside(c, p) && stable(m, c, p) && !has_malus(m, c, p)).then_some(p)
+    })
+}
+
+/// `LandRandomPos.getPosTowards`: как [`pos_towards`], но точка выталкивается
+/// из блоков вверх и не бывает в воде.
+pub(super) fn land_towards(
+    m: &Mob,
+    c: &mut Ctx,
+    h: i32,
+    v: i32,
+    towards: [f64; 3],
+) -> Option<[f64; 3]> {
+    let dir = [towards[0] - m.pos[0], towards[2] - m.pos[2]];
+    generate(m, c, |m, c| {
+        let d = dir_within(c, h, v, dir, std::f64::consts::FRAC_PI_2)?;
+        land_cell(m, c, toward(m, d))
+    })
+}
+
+/// `WaterAvoidingRandomFlyingGoal.getPosition`: зависнуть над землёй в той
+/// стороне, куда моб смотрит, а нет земли — точка в воздухе.
+pub(super) fn fly_pos(m: &Mob, c: &mut Ctx) -> Option<[f64; 3]> {
+    let view = -m.yaw.to_radians();
+    let dir = [f64::from(view.sin()), f64::from(view.cos())];
+    let hover = generate(m, c, |m, c| {
+        let d = dir_within(c, 8, 7, dir, std::f64::consts::FRAC_PI_2)?;
+        let mut p = toward(m, d);
+        // `FlyingPathNavigation.isStableDestination`: сам блок — опора.
+        if outside(c, p) || !crate::full_block((c.w.shape)(p)) {
             return None;
         }
-        let yt = c.next_int(2 * v + 1) - v;
-        let p = toward(m, [xt.floor() as i32, yt, zt.floor() as i32]);
-        (!outside(c, p) && stable(c, p) && !has_malus(m, c, p)).then_some(p)
-    })
+        let max = c.w.min_y + 383;
+        let above = c.next_int(3) + 1;
+        let solid = |p: [i32; 3]| path::cell(c.w, p).has(path::Cell::SOLID);
+        if solid(p) {
+            while p[1] <= max && solid(p) {
+                p[1] += 1;
+            }
+            let floor = p[1];
+            while p[1] <= max && p[1] - floor < above && !solid([p[0], p[1] + 1, p[2]]) {
+                p[1] += 1;
+            }
+        }
+        (!(c.w.water)(p) && !has_malus(m, c, p)).then_some(p)
+    });
+    hover.or_else(|| crate::ghast::air_pos(m, c, 8, 4, -2))
+}
+
+/// `RandomPos.generateRandomDirectionWithinRadians`.
+fn dir_within(c: &mut Ctx, h: i32, v: i32, dir: [f64; 2], spread: f64) -> Option<[i32; 3]> {
+    let center = dir[1].atan2(dir[0]) - std::f64::consts::FRAC_PI_2;
+    let theta = center + (2.0 * c.next_double() - 1.0) * spread;
+    let dist = c.next_double().sqrt() * f64::from(h) * std::f64::consts::SQRT_2;
+    let (x, z) = (-dist * theta.sin(), dist * theta.cos());
+    if x.abs() > f64::from(h) || z.abs() > f64::from(h) {
+        return None;
+    }
+    let y = c.next_int(2 * v + 1) - v;
+    Some([x.floor() as i32, y, z.floor() as i32])
+}
+
+/// `LandRandomPos.movePosUpOutOfSolid` вместе с проверками точки.
+fn land_cell(m: &Mob, c: &Ctx, mut p: [i32; 3]) -> Option<[i32; 3]> {
+    if outside(c, p) || !stable(m, c, p) {
+        return None;
+    }
+    let max = c.w.min_y + 383;
+    while p[1] <= max && path::cell(c.w, p).has(path::Cell::SOLID) {
+        p[1] += 1;
+    }
+    (!(c.w.water)(p) && !has_malus(m, c, p)).then_some(p)
 }
 
 /// `LandRandomPos.getPos`.
 pub fn land_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32) -> Option<[f64; 3]> {
     generate(m, c, |m, c| {
         let d = random_dir(c, h, v);
-        let mut p = toward(m, d);
-        if outside(c, p) || !stable(c, p) {
-            return None;
-        }
-        // `RandomPos.moveUpOutOfSolid`.
-        let max = c.w.min_y + 383;
-        while p[1] <= max && path::cell(c.w, p).has(path::Cell::SOLID) {
-            p[1] += 1;
-        }
-        (!(c.w.water)(p) && !has_malus(m, c, p)).then_some(p)
+        land_cell(m, c, toward(m, d))
     })
 }
 

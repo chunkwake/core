@@ -479,6 +479,13 @@ final class MoreFacets {
         public Material getSteerMaterial() {
             return c.api.get() instanceof Strider ? Material.WARPED_FUNGUS_ON_A_STICK : Material.CARROT_ON_A_STICK;
         }
+        public int getBoostTicks() { return nbt.i("cw.strider_boost"); }
+        public void setBoostTicks(int ticks) {
+            if (ticks < 0) throw new IllegalArgumentException("ticks must be >= 0");
+            nbt.write("cw.strider_boost", ticks, "cw.strider_boost_time", 0);
+        }
+        public int getCurrentBoostTicks() { return nbt.i("cw.strider_boost_time"); }
+        public void setCurrentBoostTicks(int ticks) { nbt.write("cw.strider_boost_time", ticks); }
     }
 
     static final class FrogFacet extends Facet {

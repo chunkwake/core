@@ -293,14 +293,25 @@ impl PlayPlan {
         let difficulty = self.difficulty().id();
         // `Mob.doHurtTarget`: чары оружия (`EnchantmentHelper.modifyDamage`).
         let attack = attack + self.mob_weapon_bonus(attacker.as_u128(), target.as_u128());
-        let mut damage = survival::mob_damage_for(self.difficulty(), attack);
+        // `Player.hurtServer`: сложность меняет урон только игроку.
+        let is_player = self.hub.players.lock().unwrap().contains_key(&target);
+        let mut damage = if is_player {
+            survival::mob_damage_for(self.difficulty(), attack)
+        } else {
+            attack
+        };
         if damage <= 0.0 {
             return;
         }
+        // У моба неуязвимость своя (`mobs::hurt`).
+        let is_mob = !is_player && {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.values().any(|e| e.mob.uuid == target.as_u128())
+        };
         // `LivingEntity.hurtServer`: 10 тиков после удара (`invulnerableTime`
         // > 10) проходит только превышение над прошлым ударом. Слизень бьёт
         // касанием каждый тик — без этого он наносил бы 20 ударов в секунду.
-        {
+        if !is_mob {
             let now = self.game_time.load(Ordering::Relaxed);
             let mut hits = self.mob_hits.lock().unwrap();
             match hits.get(&target).copied() {

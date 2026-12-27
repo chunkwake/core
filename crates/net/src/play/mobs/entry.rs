@@ -75,6 +75,45 @@ pub(super) fn sort_jockeys(mobs: &FastMap<i32, MobEntry>, ids: &mut [i32]) {
     ids.sort_unstable_by_key(|id| (mobs[id].vehicle_seat, *id));
 }
 
+/// Кто из мобов правит скакуном: (всадник, скакун). Поводья уже у всадника.
+pub(super) fn take_reins(
+    mobs: &mut FastMap<i32, MobEntry>,
+    min_y: i32,
+    difficulty: u8,
+) -> Vec<(i32, i32)> {
+    let mut pairs: Vec<(i32, i32)> = mobs
+        .iter()
+        .filter(|(_, e)| e.vehicle_seat == 0)
+        .filter_map(|(&id, e)| Some((id, e.vehicle?, e)))
+        .filter(|(_, mount, rider)| {
+            mobs.get(mount)
+                .is_some_and(|m| m.rider.is_none() && mb::riding::holds_reins(&rider.mob, &m.mob))
+        })
+        .map(|(id, mount, _)| (id, mount))
+        .collect();
+    // Башню из мобов ведёт верхний: он забирает поводья последним.
+    pairs.sort_unstable_by_key(|p| p.1);
+    pairs.dedup_by_key(|p| p.1);
+    pairs.retain(|&(rider, mount)| {
+        let [Some(rider), Some(mount)] = mobs.get_disjoint_mut([&rider, &mount]) else {
+            return false;
+        };
+        mb::riding::take_reins(&mut rider.mob, &mut mount.mob, min_y, difficulty);
+        true
+    });
+    pairs
+}
+
+/// Поводья возвращаются в обратном порядке.
+pub(super) fn drop_reins(mobs: &mut FastMap<i32, MobEntry>, pairs: &[(i32, i32)]) {
+    for (rider, mount) in pairs.iter().rev() {
+        if let [Some(rider), Some(mount)] = mobs.get_disjoint_mut([rider, mount]) {
+            mb::riding::drop_reins(&mut rider.mob, &mut mount.mob);
+            mount.mob.led = false;
+        }
+    }
+}
+
 /// `Entity.addPassenger`: игрок занимает переднее место перед мобом.
 /// Перенумеровываем и после высадки, чтобы единственный пассажир сидел спереди.
 pub(super) fn reseat(mobs: &mut FastMap<i32, MobEntry>, vehicle: i32) -> Vec<i32> {
@@ -361,11 +400,6 @@ pub(super) fn pickup_better(slot: usize, new: Gear, old: Option<Gear>) -> bool {
     }
 }
 
-/// `Zombie.registerGoals`: дополнительные цели-мобы.
-pub(super) fn zombie_prey_target(species: Species) -> bool {
-    species == Species::IronGolem
-}
-
 /// `Turtle.BABY_ON_LAND_SELECTOR`: детёныш черепахи не в воде.
 pub(super) fn turtle_baby_on_land(m: &Mob) -> bool {
     m.species == Species::Turtle && m.is_baby() && !m.in_water
@@ -502,6 +536,8 @@ pub(in crate::play) struct MobEntry {
     pub(in crate::play) vehicle: Option<i32>,
     /// Порядок в `Passengers` не зависит от порядка обхода хеш-таблицы.
     pub(super) vehicle_seat: u8,
+    /// Поза плавания, о которой знает клиент.
+    pub(super) swims: bool,
     /// Игрок-наездник на этом мобе (`rideTick`); для верблюда это переднее место.
     pub(in crate::play) rider: Option<(Uuid, i32)>,
     /// Остальные игроки за передним: один на верблюде, трое на счастливом
@@ -679,6 +715,8 @@ pub(super) struct MobMeta {
     pub(super) piglin_dancing: bool,
     pub(super) piglin_charging: bool,
     pub(super) wither_invul: i32,
+    /// `DATA_TARGET_A..C`: номера сущностей.
+    pub(super) wither_targets: [i32; 3],
 }
 
 impl Default for MobMeta {
@@ -782,6 +820,7 @@ impl Default for MobMeta {
             piglin_dancing: false,
             piglin_charging: false,
             wither_invul: 0,
+            wither_targets: [0; 3],
         }
     }
 }
@@ -902,6 +941,7 @@ impl MobMeta {
             piglin_dancing: m.piglin_dancing,
             piglin_charging: m.piglin_charging,
             wither_invul: m.wither_invul,
+            wither_targets: m.wither_target_ids,
         }
     }
 
@@ -968,6 +1008,10 @@ impl MobMeta {
             // `Zombie.DATA_DROWNED_CONVERSION_ID` (18).
             // и `DATA_FROSTBITE_CONVERSION_ID` (19).
             Species::Zombie | Species::Husk | Species::Drowned | Species::Frostbite => {
+                // `DATA_LIVING_ENTITY_FLAGS`: утопленник замахнулся трезубцем.
+                if changed(|m| m.using_item) {
+                    out.push((8, Meta::Byte(u8::from(self.using_item))));
+                }
                 if old.is_none_or(|m| m.drowned_converting != self.drowned_converting) {
                     out.push((18, Meta::Bool(self.drowned_converting)));
                 }
@@ -1017,13 +1061,18 @@ impl MobMeta {
                     out.push((19, Meta::Bool(self.piglin_dancing)));
                 }
             }
-            // `WitherBoss.DATA_ID_INV`: 19.
-            Species::Wither
-                if old.map_or(self.wither_invul != 0, |m| {
-                    m.wither_invul != self.wither_invul
-                }) =>
-            {
-                out.push((19, Meta::Int(self.wither_invul)));
+            // `WitherBoss`: цели голов — 16..18, `DATA_ID_INV` — 19.
+            Species::Wither => {
+                let (heads, charge) =
+                    old.map_or(([0; 3], 0), |m| (m.wither_targets, m.wither_invul));
+                for (i, (&now, was)) in self.wither_targets.iter().zip(heads).enumerate() {
+                    if now != was {
+                        out.push((16 + i as u8, Meta::Int(now)));
+                    }
+                }
+                if self.wither_invul != charge {
+                    out.push((19, Meta::Int(self.wither_invul)));
+                }
             }
             // `CopperGolem.DATA_WEATHER_STATE`/`DATA_COPPER_GOLEM_STATE`.
             Species::CopperGolem => {
@@ -1140,9 +1189,12 @@ impl MobMeta {
                     out.push((19, Meta::CowSoundVariant(self.cow_sound_variant)));
                 }
             }
-            // `Pig`: DATA_BOOST_TIME (18) не синхронизируется, вариант —
-            // 19 (PIG_VARIANT/28), звуковой вариант — 20 (PIG_SOUND_VARIANT/29).
+            // `Pig`: 18 — boost time (INT), вариант — 19 (PIG_VARIANT/28),
+            // звуковой вариант — 20 (PIG_SOUND_VARIANT/29).
             Species::Pig => {
+                if old.map_or(0, |m| m.strider_boost) != self.strider_boost {
+                    out.push((18, Meta::Int(self.strider_boost)));
+                }
                 if old.is_none_or(|m| m.pig_variant != self.pig_variant) {
                     out.push((19, Meta::PigVariant(self.pig_variant)));
                 }
@@ -1501,7 +1553,7 @@ impl MobEntry {
     }
 
     pub(in crate::play) fn shared_bits(&self) -> u8 {
-        self.shared.as_ref().map_or(0, |s| s.bits())
+        self.shared.as_ref().map_or(0, |s| s.bits()) | u8::from(self.mob.swims) << 4
     }
 
     /// `setPersistent(false)`: моб не пишется в сохранение.
@@ -1536,6 +1588,7 @@ impl MobEntry {
             trigger: false,
             vehicle: None,
             vehicle_seat: 0,
+            swims: false,
             rider: None,
             rear_riders: Vec::new(),
             fall: 0.0,

@@ -348,7 +348,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let water = crate::in_water(m, c.w);
             let walk = crate::walker(m, c.w, c.s.difficulty, water);
             g.path = m.nav.path_to(c.w, &walk, p.pos, 0, m.follow_range());
-            g.path.is_some() || crate::in_reach(m, &p)
+            (g.path.is_some() || crate::in_reach(m, &p)) && drowned_ok(m, c, &p)
         }
         Goal::NearestPlayer {
             interval,
@@ -395,10 +395,89 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .map(|p| p.uuid);
             found.is_some()
         }
+        Goal::MoveTowardsTarget { within, to, .. } => {
+            let Some(p) = m.target.and_then(|t| target_prey(m, c, t)) else {
+                return false;
+            };
+            if dist2(p.pos, m.pos) > *within * *within {
+                return false;
+            }
+            pos_towards(m, c, 16, 7, p.pos, std::f64::consts::FRAC_PI_2)
+                .inspect(|p| *to = *p)
+                .is_some()
+        }
+        Goal::RunCrazy { to, .. } => {
+            !m.tamed && m.ridden && default_pos(m, c, 5, 4).inspect(|p| *to = *p).is_some()
+        }
+        Goal::MoveBackToVillage { to, .. } => {
+            !m.ridden && back_to_village(m, c).inspect(|p| *to = *p).is_some()
+        }
+        Goal::GolemStroll { to, .. } => {
+            !m.ridden
+                && c.next_int(reduced(240)) == 0
+                && golem_stroll(m, c).inspect(|p| *to = *p).is_some()
+        }
+        Goal::DrownedToWater { to } => water_spot(m, c).inspect(|p| *to = *p).is_some(),
+        Goal::DrownedTrident { .. } => {
+            m.throws && m.target.is_some_and(|t| target_prey(m, c, t).is_some())
+        }
+        Goal::DrownedToBeach {
+            block, next_start, ..
+        } => {
+            if *next_start > 0 {
+                *next_start -= 1;
+                return false;
+            }
+            *next_start = reduced(200 + c.next_int(200));
+            night_swim(m, c)
+                && m.pos[1] >= sea_level(m, c) - 3.0
+                && beach(m, c).inspect(|p| *block = *p).is_some()
+        }
+        Goal::DrownedSwimUp { .. } => night_swim(m, c) && m.pos[1] < sea_level(m, c) - 2.0,
+        Goal::WitherCharge => m.wither_invul > 0,
+        Goal::WitherSkulls { .. } => m.target.is_some_and(|t| c.prey(t).is_some()),
+        Goal::FlyingStroll { to, .. } => {
+            !m.ridden
+                && m.no_action < 100
+                && c.next_int(reduced(120)) == 0
+                && fly_pos(m, c).inspect(|p| *to = *p).is_some()
+        }
+        Goal::DefendVillage { foe, .. } => {
+            if let Some(found) = village_foe(m, c) {
+                *foe = Some(found);
+            }
+            foe.is_some_and(|f| target_prey(m, c, f).is_some())
+        }
+        Goal::AngryPlayer { tg } => {
+            // Злиться не на кого: без перебора игроков.
+            if (m.angry_at.is_none() && !c.s.level.universal_anger) || c.next_int(reduced(10)) != 0
+            {
+                return false;
+            }
+            let range = m.follow_range();
+            let eye = m.eye();
+            tg.target_mob =
+                c.s.players
+                    .iter()
+                    .filter(|p| angry_at(m, c, p.uuid) && target_prey(m, c, p.uuid).is_some())
+                    .filter(|p| combat_ok(m, c, p, range, true))
+                    .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
+                    .map(|p| p.uuid);
+            tg.target_mob.is_some()
+        }
+        Goal::ResetAnger { timestamp, .. } => {
+            c.s.level.universal_anger
+                && m.last_hurt_by
+                    .is_some_and(|(who, at)| at > *timestamp && c.player(who).is_some())
+        }
         Goal::HurtBy { timestamp, .. } => {
             let Some((attacker, stamp)) = m.last_hurt_by else {
                 return false;
             };
+            // При `universalAnger` обидчиком-игроком займётся общая злость.
+            if c.s.level.universal_anger && c.player(attacker).is_some() {
+                return false;
+            }
             // `HURT_BY_TARGETING` без дальности и взгляда: лишь бы можно было бить.
             stamp != *timestamp && target_prey(m, c, attacker).is_some()
         }
@@ -758,9 +837,12 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }
             let range = m.follow_range();
             let eye = m.eye();
+            // Волку в списке нужны и те, кому он лишь отвечает.
+            let wolf = m.species == Species::Wolf;
             tg.target_mob =
                 c.s.prey
                     .iter()
+                    .filter(|p| !wolf || p.kind == PreyKind::Other)
                     .filter(|p| combat_ok(m, c, p, range, *see))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
@@ -800,6 +882,8 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 c.s.prey
                     .iter()
                     .filter(|p| *kind == PreyKind::Any || p.kind == *kind)
+                    // `Drowned.okTarget` касается только игроков.
+                    .filter(|p| *kind != PreyKind::Player || drowned_ok(m, c, p))
                     .filter(|p| (!johnny_any && !shulker_defense) || p.uuid != m.uuid)
                     .filter(|p| !piglin_player || (!p.gold && !m.is_baby()))
                     .filter(|p| !cube_y || (p.pos[1] - m.pos[1]).abs() <= 4.0)

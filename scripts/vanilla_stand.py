@@ -267,6 +267,21 @@ class Entities(Regions):
                 add(p)
         for e in nbt.get('Entities', []):
             add(e)
+        # UUID и срок злости случайны: сверяется, злится ли моб и на кого.
+        names = {}
+
+        def name(e):
+            if e.get('UUID'):
+                names[tuple(e['UUID'])] = e.get('id')
+            for p in e.get('Passengers', []):
+                name(p)
+        for e in nbt.get('Entities', []):
+            name(e)
+        for e in out:
+            if e.get('angry_at'):
+                e['angry_at'] = names.get(tuple(e['angry_at']), '?')
+            if e.get('anger_end_time', 0) > 0:
+                e['anger_end_time'] = 1
         return out
 
 

@@ -71,6 +71,7 @@ fn species_priorities_match_register_goals() {
                         Goal::AllayDeliver { .. } => "allay_deliver",
                         Goal::AllayFollow { .. } => "allay_follow",
                         Goal::StriderLava { .. } => "strider_lava",
+                        Goal::RunCrazy { .. } => "crazy",
                         Goal::LlamaSpit { .. } => "llama_spit",
                         Goal::LlamaCaravan { .. } => "llama_caravan",
                         Goal::Leap { .. } => "leap",
@@ -291,7 +292,8 @@ fn species_priorities_match_register_goals() {
             (6, "stroll"),
             (7, "stand"),
             (7, "look"),
-            (8, "around")
+            (8, "around"),
+            (1, "crazy")
         ]
     );
     assert_eq!(
@@ -305,7 +307,8 @@ fn species_priorities_match_register_goals() {
             (6, "stroll"),
             (7, "stand"),
             (7, "look"),
-            (8, "around")
+            (8, "around"),
+            (1, "crazy")
         ]
     );
     assert_eq!(
@@ -330,7 +333,8 @@ fn species_priorities_match_register_goals() {
             (6, "follow"),
             (7, "stroll"),
             (8, "look"),
-            (9, "around")
+            (9, "around"),
+            (1, "crazy")
         ]
     );
     assert_eq!(
@@ -616,6 +620,7 @@ fn fox_defends_trusted_player() {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -681,6 +686,7 @@ fn trader_llama_defends_its_wandering_trader() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -774,6 +780,7 @@ fn llama_joins_a_caravan_tail_or_a_leashed_head() {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -855,6 +862,7 @@ fn rabbit_raids_carrot_garden() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -929,6 +937,7 @@ fn fox_searches_for_items_with_empty_mouth() {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -998,6 +1007,7 @@ fn allay_seeks_only_matching_item_while_holding() {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -1060,6 +1070,7 @@ fn allay_delivers_to_note_block_and_liked_player() {
         let mut s = Senses {
             untouchable: &[],
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players,
             rand: &mut rnd,
@@ -1181,6 +1192,7 @@ fn allay_follows_liked_player_beyond_sixteen_blocks() {
         let mut s = Senses {
             untouchable: &[],
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players,
             rand: &mut rnd,
@@ -1264,6 +1276,7 @@ fn horse_eating_grass_sets_the_horse_flag() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -1310,6 +1323,7 @@ fn horse_random_stand_sets_and_clears_the_flag() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -1369,6 +1383,7 @@ fn strider_lava_goal_finds_nearest_lava() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -1427,6 +1442,7 @@ fn sniffer_skips_explored_dig_position() {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -1498,6 +1514,7 @@ fn llama_spits_after_forty_ticks() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[player],
         untouchable: &[],
@@ -1563,6 +1580,7 @@ fn turtle_goes_to_water_when_on_land() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -1614,6 +1632,7 @@ fn turtle_goes_home_with_egg() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -1668,6 +1687,7 @@ fn turtle_travels_only_in_water() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -1744,6 +1764,7 @@ fn fox_eats_sweet_berries_after_wait() {
         let mut rnd = || 0.5;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -1830,6 +1851,7 @@ fn fox_avoids_wild_wolf_but_not_tamed() {
         let mut rnd = || 0.25;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -1894,6 +1916,7 @@ fn guardian_targets_only_prey_outside_three_blocks() {
     ];
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -1984,6 +2007,7 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
     };
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: Some(team),
         players: &[],
         untouchable: &[],
@@ -2036,6 +2060,7 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
     // Без команды `ShulkerDefenseAttackGoal.canUse` ложна.
     let mut no_team = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -2076,6 +2101,7 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
     }];
     let mut with_player = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -2149,6 +2175,7 @@ fn ghast_targets_only_players_within_four_vertical_blocks() {
     ];
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -2208,6 +2235,7 @@ fn sun_goals_skip_mobs_with_head_equipment() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -2278,6 +2306,7 @@ fn skeleton_avoids_all_wolves() {
         let mut rnd = || 0.25;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -2355,6 +2384,7 @@ fn creeper_avoids_cat_and_ocelot() {
         let mut rnd = || 0.25;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -2409,6 +2439,7 @@ fn goat_long_jump_starts_and_lands() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -2478,6 +2509,7 @@ fn break_door_goal_breaks_wooden_door_on_hard() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -2547,6 +2579,7 @@ fn tempt_goal_scare_matches_vanilla() {
         let mut rnd = || 0.5;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -2721,6 +2754,7 @@ fn raider_hold_ground_goal_matches_vanilla() {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &players,
             untouchable: &[],
@@ -2857,6 +2891,7 @@ fn raider_raid_goals_match_vanilla() {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -3069,6 +3104,7 @@ fn cat_relax_and_stray_avoid_match_vanilla() {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &players,
             untouchable: &[],
@@ -3207,6 +3243,7 @@ fn turtle_walk_value_prefers_water_and_sand() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3255,6 +3292,7 @@ fn silverfish_merge_goal_hides_in_adjacent_host_block() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3347,6 +3385,7 @@ fn phantom_target_scans_highest_player_on_cooldown() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3392,6 +3431,7 @@ fn phantom_target_scans_highest_player_on_cooldown() {
     let hidden = |_: [f64; 3], _: [f64; 3]| false;
     let mut s_hidden = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3450,6 +3490,7 @@ fn phantom_swoops_hits_and_updates_anchor() {
     let mut rnd = || 0.9;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &prey,
         untouchable: &[],
@@ -3544,6 +3585,7 @@ fn phantom_sweep_is_scared_by_cat() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &prey,
         untouchable: &[],
@@ -3601,6 +3643,7 @@ fn phantom_circle_around_anchor_and_block_avoidance() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3647,6 +3690,7 @@ fn phantom_circle_around_anchor_and_block_avoidance() {
     let mut rnd2 = || 0.99;
     let mut s2 = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3712,6 +3756,7 @@ fn golem_ignores_creative_attacker() {
         let mut rnd = || 0.5;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &players,
             untouchable,

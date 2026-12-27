@@ -237,21 +237,14 @@ impl PlayPlan {
     pub(super) fn spawn_dragon_breath_cloud(&self, pos: [f64; 3]) -> i32 {
         let x = pos[0].floor() as i32;
         let z = pos[2].floor() as i32;
-        let mut y = pos[1].floor() as i32;
-        for _ in 0..16 {
-            let air = self.block([x, y, z]).is_none_or(|s| {
-                matches!(
-                    self.state_name(s),
-                    "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-                )
-            });
-            if !air {
-                y += 1;
-                break;
-            }
-            y -= 1;
-        }
-        let at = [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5];
+        // Вниз до опоры, а без неё — на высоте пасти.
+        let start = pos[1].floor() as i32;
+        let air = |y: i32| {
+            self.block([x, y, z])
+                .is_none_or(|s| self.state_name(s).ends_with("air"))
+        };
+        let y = (0..=start).rev().find(|&y| !air(y)).unwrap_or(start) + 1;
+        let at = [pos[0], f64::from(y), pos[2]];
         let effect = self
             .survival
             .effects
@@ -483,7 +476,7 @@ impl PlayPlan {
             .get(&id)
             .and_then(|c| c.particle)
         {
-            fields.push((META_PARTICLE, Meta::Particle(particle)));
+            fields.push((META_PARTICLE, Meta::Particle(particle, 1.0)));
         }
         self.hub.send(
             None,

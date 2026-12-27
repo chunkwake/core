@@ -505,6 +505,9 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         AIR_ACCEL
     } else if m.species == Species::HappyGhast {
         m.flying_speed() * 5.0 / 3.0
+    } else if water && m.swims {
+        // `Drowned.travelInWater`.
+        f64::from(0.01f32)
     } else if water && m.species.is_nautilus() {
         m.move_speed
     } else if water || bogged {
@@ -617,8 +620,8 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
             0.91
         };
         m.vel = m.vel.map(|v| v * drag);
-    } else if water && m.species.is_nautilus() {
-        // `AbstractNautilus.travelInWater`: нейтральная плавучесть и сопротивление 0.9.
+    } else if water && (m.swims || m.species.is_nautilus()) {
+        // `Drowned` и `AbstractNautilus.travelInWater`: нейтральная плавучесть и сопротивление 0.9.
         m.vel = m.vel.map(|v| v * 0.9);
     } else if water || bogged {
         // `travelInWater`/`travelInLava`. Всплывают сами только с `FloatGoal`
@@ -708,7 +711,7 @@ pub(super) fn navigation_for(species: Species) -> Navigation {
         Species::Bat | Species::Phantom | Species::Ghast | Species::HappyGhast | Species::Allay => {
             Navigation::flying()
         }
-        Species::Bee => Navigation::flying(),
+        Species::Bee | Species::Wither => Navigation::flying(),
         Species::Drowned => Navigation::amphibious(),
         Species::Axolotl => Navigation::amphibious(),
         _ => Navigation::new(matches!(species, Species::Spider | Species::CaveSpider)),
@@ -717,6 +720,14 @@ pub(super) fn navigation_for(species: Species) -> Navigation {
 
 /// Моб для поиска пути.
 pub fn walker(m: &Mob, w: &World, difficulty: u8, in_water: bool) -> path::Walker {
+    // Всадник прокладывает путь ногами скакуна.
+    if let Some(steed) = &m.steed {
+        return steed.walker;
+    }
+    own_walker(m, w.min_y, difficulty, in_water)
+}
+
+pub(crate) fn own_walker(m: &Mob, min_y: i32, difficulty: u8, in_water: bool) -> path::Walker {
     let (width, height) = m.size();
     let animal = m.species.is_animal();
     let aquatic = matches!(
@@ -759,6 +770,6 @@ pub fn walker(m: &Mob, w: &World, difficulty: u8, in_water: bool) -> path::Walke
         } else {
             &[]
         },
-        min_y: w.min_y,
+        min_y,
     }
 }

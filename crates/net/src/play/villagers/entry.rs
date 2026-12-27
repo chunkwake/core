@@ -458,6 +458,15 @@ impl Villager {
         self.add_gossip(player, GossipType::MinorPositive, 25);
     }
 
+    /// Кого житель невзлюбил: репутация не выше `limit`.
+    pub(in crate::play) fn despised(&self, limit: i32) -> Vec<u128> {
+        self.gossips
+            .keys()
+            .copied()
+            .filter(|&who| self.reputation(who) <= limit)
+            .collect()
+    }
+
     /// `Villager.getPlayerReputation`: взвешенная сумма слухов.
     pub(in crate::play) fn reputation(&self, target: u128) -> i32 {
         self.gossips.get(&target).map_or(0, |values| {

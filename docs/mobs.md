@@ -34,7 +34,7 @@
 | Группа | Виды | Статус |
 |---|---|---|
 | Базовые животные | `Cow`, `Pig`, `Sheep`, `Chicken` | готово |
-| Боссы | `EnderDragon`, `Wither` | частично: полёт дракона упрощён |
+| Боссы | `EnderDragon`, `Wither` | частично: возрождение дракона упрощено |
 | Наутилусы | `Nautilus`, `ZombieNautilus` | частично |
 | Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Illusioner`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `CamelHusk`, `Parched`, `Frostbite` | частично |
 | Мирные, нейтральные и водные | `Wolf`, `Cod`, `IronGolem`, `SnowGolem`, `CopperGolem`, `Parrot`, `Cat`, `Bat`, `Salmon`, `GlowSquid`, `Bee`, `Squid`, `Dolphin`, `TropicalFish`, `Pufferfish`, `Axolotl`, `Donkey`, `Mooshroom`, `Rabbit`, `PolarBear`, `Armadillo`, `Ocelot`, `Fox`, `Goat`, `Panda`, `Frog`, `Sniffer`, `Strider`, `Turtle`, `Allay`, `Tadpole`, `Camel`, `Horse`, `Mule`, `SkeletonHorse`, `Llama`, `TraderLlama` | готово |
@@ -66,9 +66,23 @@
 
 ### Боссы
 
-- **EnderDragon:** полёт по кругу, фазы, дыхание, кристаллы, лечение, смерть,
-  возрождение, босс-бар, лут и события.
-- **Wither:** ритуал, неуязвимость и взрыв при появлении, полёт, черепа, босс-бар, ломает блоки после удара, роза визера.
+- **EnderDragon:** полёт по трём кольцам узлов (`findPath`), фазы, восемь частей
+  тела со своим уроном, удары крыльями и головой, дыхание, кристаллы, лечение,
+  смерть с опытом, возрождение, босс-бар, лут и события.
+- **Wither:** ритуал, неуязвимость и взрыв при появлении, полёт, три головы со
+  своими целями, синие черепа, босс-бар, ломает блоки после удара, роза визера.
+
+### Езда мобов и свинья
+
+Моб верхом на мобе думает и правит им: скелет на пауке стреляет, детёныш зомби
+на курице гонится за целью. Свинью седлает игрок и ведёт удочкой с морковью, рывок
+(`ItemSteerable.boost`) тот же, что у страйдера.
+
+### Железный голем
+
+Мстит за жителей (`DefendVillageTargetGoal`), идёт к цели и возвращается в деревню
+(`MoveBackToVillageGoal`, `GolemRandomStrollInVillageGoal`). Злость хранится в NBT
+(`anger_end_time`).
 
 ### Счастливый гаст
 
@@ -140,6 +154,8 @@
 Наездник сохраняется в `Passengers`. Так же сохраняется детёныш зомби на курице.
 При повторном входе в зону видимости клиент получает `set_passengers` после
 обоих `add_entity`. Конверсия зомби переносит снаряжение без повторных бросков.
+Утопленник ночью выходит на берег, днём уходит в воду и не трогает игрока на
+суше, всплывает к цели и бросает трезубец.
 [Живая проба](../crates/bots/examples/nautilus_probe.rs)
 проверяет детёныша, коралловый вариант и раковину у призванных утопленников.
 
@@ -284,9 +300,6 @@
   памяти или паузе, поэтому житель возвращается к `WorkAtPoi`); проверки
   `gossip_merge_decay_and_reputation`, `replenish_event_payload_has_offer_and_entity`
   и `NewEventsTest.villagerReplenishTradeEvent`.
-- Утопленник ходит и дерётся как зомби: нет броска трезубца, похода к воде и
-  на берег и всплытия (`DrownedTridentAttackGoal`, `DrownedGoToWaterGoal`,
-  `DrownedGoToBeachGoal`, `DrownedSwimUpGoal`).
 - Полной поведенческой parity для всех 90 видов нет; статус вида смотрите в
   [фич-матрице](feature-matrix.md).
 

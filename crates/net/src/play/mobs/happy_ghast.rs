@@ -114,7 +114,9 @@ impl PlayPlan {
                 for (seat, (uuid, _)) in e.players().enumerate() {
                     let at = player_seat_pos(&e.mob, seat);
                     travelled.extend(stat.map(|s| (uuid, s)));
-                    if e.mob.species == Species::HappyGhast {
+                    // Скакуна без узды ведёт сервер, и седока вместе с ним.
+                    let led = !e.mob.species.is_nautilus() && !e.mob.steered();
+                    if led || e.mob.species == Species::HappyGhast {
                         seats.push((uuid, at));
                     }
                     if sheds {

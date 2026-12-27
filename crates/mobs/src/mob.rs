@@ -87,6 +87,10 @@ pub struct Mob {
     pub wither_break: i32,
     /// Неуязвимость после ритуала кончилась: пора взорваться.
     pub wither_burst: bool,
+    /// Номера сущностей, на которые смотрят головы (`DATA_TARGET_A..C`).
+    pub wither_target_ids: [i32; 3],
+    /// Цели и скука голов визера.
+    pub wither_heads: Option<Box<WitherHeads>>,
     /// `EnderDragon.inWall`: дракон задел то, чего не может сломать.
     pub dragon_in_wall: bool,
     /// `EnderDragon.nearestCrystal`: id кристалла, который его лечит.
@@ -248,8 +252,6 @@ pub struct Mob {
     pub transport_ticks: i32,
     /// Операции транспорта, ждущие применения вне `with_world`.
     pub transport_ops: Vec<TransportOp>,
-    /// `EnderDragon`: кулдаун контактного урона (тиков).
-    pub dragon_cooldown: u8,
     /// `Mob.ambientSoundTime`: таймер случайного ambient-звука.
     pub ambient: i32,
     /// `BlazeAttackGoal`: шаг залпа, задержка, потеря цели и флаг заряда.
@@ -296,8 +298,6 @@ pub struct Mob {
     pub bat_target: Option<[i32; 3]>,
     /// Удар по спящей летучей мыши: проснётся на тике (там спросят плагины).
     pub bat_disturbed: bool,
-    /// `DragonStrafePlayerPhase.fireballCharge`.
-    pub dragon_charge: u8,
     /// Игрок, только что взглядом разозливший эндермена
     /// (`EndermanAttackPlayerEvent` спрашивается после тика).
     pub enderman_stare: Option<u128>,
@@ -381,6 +381,14 @@ pub struct Mob {
     pub warm_clothes: bool,
     /// `getMainHandItem().is(getRangedWeaponType())` обмороженного.
     pub throws: bool,
+    /// `Drowned.isSearchingForLand`.
+    pub seeks_land: bool,
+    /// `Drowned.wantsToSwim` этого тика.
+    pub dives: bool,
+    /// Цель выше или ищет берег: утопленника тянет вверх.
+    pub rises: bool,
+    /// `Entity.isSwimming`: утопленник плывёт лёжа.
+    pub swims: bool,
     /// `Creaking`: на моба смотрит игрок — замер и неуязвимость.
     pub creaking_observed: bool,
     /// `Hoglin`: ближайший блок `#minecraft:hoglin_repellents`.
@@ -446,6 +454,9 @@ pub struct Mob {
     /// `ItemBasedSteering`: локальный отсчёт бума и признак активного бума.
     pub strider_boost_time: i32,
     pub strider_boosting: bool,
+    /// Наездник держит свою удочку: свинья — с морковью, страйдер — с грибом
+    /// (`ItemSteerable`, `getControllingPassenger`).
+    pub steer_held: bool,
     /// `Turtle.HAS_EGG`/`LAYING_EGG`, дом и счётчик кладки.
     pub turtle_has_egg: bool,
     pub turtle_laying: bool,
@@ -564,8 +575,12 @@ pub struct Mob {
     pub guardian_beam: bool,
     pub guardian_target_id: i32,
     pub guardian_last_target: Option<u128>,
-    /// `Bee`: оставшиеся тики злости (`AngerTime`).
+    /// Оставшиеся тики злости (`NeutralMob.isAngry`).
     pub anger_time: u32,
+    /// `anger_end_time`: тик мира, когда злость пройдёт; -1 — не злится.
+    pub anger_end: i64,
+    /// `angry_at`: на кого зол.
+    pub angry_at: Option<u128>,
     /// `Axolotl`: оставшиеся тики притворной смерти (`PLAY_DEAD_TICKS`).
     pub axolotl_play_dead: u16,
     /// `Axolotl`: запас воздуха до высыхания (`getAirSupply`, максимум 6000).
@@ -652,18 +667,12 @@ pub struct Mob {
     pub antenna: Option<Stack>,
     /// Текущая фаза `EnderDragonPhase`.
     pub dragon_phase: u8,
-    /// Тики в текущей фазе.
-    pub dragon_phase_time: u32,
-    /// Цель фазы (точка полёта/рывка).
-    pub dragon_target: Option<[f64; 3]>,
-    /// `DragonSittingFlamingPhase.flameCount`: 0..=4.
-    pub dragon_flame_count: u32,
-    /// Счётчик циклов holding pattern.
-    pub dragon_cycle: u32,
-    /// `DragonHoldingPatternPhase`: узел кольца (0..12) и направление облёта.
-    pub dragon_node: i32,
-    pub dragon_clockwise: bool,
-    /// Живых кристаллов Края: шанс посадки `1/(кристаллы + 3)`.
+    /// Фазы и полёт дракона.
+    pub dragon: Option<Box<DragonMind>>,
+    /// Следующий удар придётся дракону в голову или шею.
+    pub dragon_head_hit: bool,
+    /// Живых кристаллов Края: шанс посадки `1/(кристаллы + 3)`; `-1` — дракон
+    /// не из боя (`getDragonFight() == null`).
     pub dragon_crystals: i32,
     /// `PatrollingMonster.patrolling`: идёт в патруле (спавн `PATROL`).
     pub patrolling: bool,
@@ -688,6 +697,11 @@ pub struct Mob {
     pub raid_homes: Vec<[i32; 3]>,
     /// `Entity.isPassenger`: едет на транспорте (праздник не прыгает).
     pub passenger: bool,
+    /// Скакун, которым правит этот моб ([`riding::take_reins`]).
+    pub steed: Option<Box<riding::Steed>>,
+    /// Мобом правит всадник-моб: свои цели ходьбы и взгляда стоят
+    /// (`Mob.updateControlFlags`).
+    pub led: bool,
     /// `Witch`: кулдаун лечения союзников (`RangedAttackGoal`, 60 тиков).
     pub witch_heal_cooldown: u32,
     /// `Witch.RangedAttackGoal(1.0, 60, 10.0)`: задержка броска.
@@ -812,6 +826,8 @@ impl Mob {
             wither_invul: 0,
             wither_break: 0,
             wither_burst: false,
+            wither_target_ids: [0; 3],
+            wither_heads: None,
             dragon_in_wall: false,
             dragon_crystal: None,
             last_damage: 0.0,
@@ -879,7 +895,6 @@ impl Mob {
             transport_interaction: TRANSPORT_INTERACT_NONE,
             transport_ticks: 0,
             transport_ops: Vec::new(),
-            dragon_cooldown: 0,
             ambient: 0,
             blaze_step: 0,
             blaze_time: 0,
@@ -903,7 +918,6 @@ impl Mob {
             bat_resting: species == Species::Bat,
             bat_target: None,
             bat_disturbed: false,
-            dragon_charge: 0,
             enderman_stare: None,
             enderman_escape: "",
             phantom_size: 0,
@@ -944,6 +958,10 @@ impl Mob {
             freezing_conversion: -1,
             warm_clothes: false,
             throws: false,
+            seeks_land: false,
+            dives: false,
+            rises: false,
+            swims: false,
             creaking_observed: false,
             flee_from: None,
             creaking_home: None,
@@ -984,6 +1002,7 @@ impl Mob {
             strider_suffocating: false,
             strider_boost_time: 0,
             strider_boosting: false,
+            steer_held: false,
             turtle_has_egg: false,
             turtle_laying: false,
             turtle_home: None,
@@ -1067,6 +1086,16 @@ impl Mob {
             guardian_target_id: 0,
             guardian_last_target: None,
             anger_time: 0,
+            // `persistentAngerEndTime` — простое поле, у волка и пчелы его
+            // задаёт `defineSynchedData`.
+            anger_end: match species {
+                Species::IronGolem
+                | Species::PolarBear
+                | Species::Enderman
+                | Species::ZombifiedPiglin => 0,
+                _ => -1,
+            },
+            angry_at: None,
             axolotl_play_dead: 0,
             axolotl_air: 6000,
             in_water: false,
@@ -1116,13 +1145,9 @@ impl Mob {
             offer_target: None,
             antenna: None,
             dragon_phase: DRAGON_HOVERING,
-            dragon_phase_time: 0,
-            dragon_target: None,
-            dragon_flame_count: 0,
-            dragon_cycle: 0,
-            dragon_node: 0,
-            dragon_clockwise: true,
-            dragon_crystals: 0,
+            dragon: None,
+            dragon_head_hit: false,
+            dragon_crystals: -1,
             patrolling: false,
             patrol_leader: false,
             patrol_target: None,
@@ -1137,6 +1162,8 @@ impl Mob {
             raider_celebrating: false,
             raid_homes: Vec::new(),
             passenger: false,
+            steed: None,
+            led: false,
             witch_heal_cooldown: 0,
             witch_attack_time: -1,
             witch_drink_time: 0,
@@ -1999,6 +2026,20 @@ impl Mob {
         self.effect_speed = pull.speed;
         self.effect_weakness = pull.weakness;
         out
+    }
+
+    /// Опыт за убийство: основа и по 1–3 за каждую вещь, которую моб не
+    /// подобрал сам (шанс дропа не выше 1).
+    pub fn xp_reward(&self, rnd: &mut dyn FnMut() -> f64) -> i32 {
+        let base = self.xp(rnd());
+        if base == 0 || !self.species.pays_for_gear() {
+            return base;
+        }
+        (0..EQUIPMENT_SLOTS.len())
+            .filter(|&slot| self.item(slot).is_some() && self.drop_chance(slot) <= 1.0)
+            .fold(base, |sum, _| {
+                sum + 1 + (rnd() * 3.0).floor().min(2.0) as i32
+            })
     }
 
     /// Опыт за убийство игроком: у слизня `xpReward` = размер, у серного

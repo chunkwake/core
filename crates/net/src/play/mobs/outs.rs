@@ -790,6 +790,7 @@ impl PlayPlan {
                 Out::GuardianBeam { target } => self.mob_guardian_beam(id, Uuid::from_u128(target)),
                 Out::PiglinBarter => self.mob_piglin_barter(id),
                 Out::PiglinHunt { target } => self.mob_piglin_hunt(id, target),
+                Out::ThrowTrident { target } => self.mob_throw_trident(id, Uuid::from_u128(target)),
                 Out::IceBall { target } => self.mob_ice_ball(id, Uuid::from_u128(target)),
                 Out::Snowball { target } => self.mob_snowball(id, Uuid::from_u128(target)),
                 Out::EvokerFang { pos, warmup } => self.mob_evoker_fang(id, pos, warmup),
@@ -815,11 +816,20 @@ impl PlayPlan {
                 }
                 Out::RavagerRoar => self.mob_ravager_roar(id),
                 Out::RavagerStunParticle => self.mob_ravager_stun_particle(id),
-                Out::ShootSkull { target } => self.mob_shoot_skull(id, Uuid::from_u128(target)),
-                Out::DragonBreath { target } => self.spawn_dragon_breath(Uuid::from_u128(target)),
+                Out::ShootSkull { head, target } => {
+                    self.wither_shoot(id, head.into(), Uuid::from_u128(target));
+                }
+                Out::WitherSpit { head, to } => {
+                    self.wither_skull_at(id, head.into(), to, true);
+                }
+                Out::DragonBreathEnd(cloud) => self.drop_cloud(cloud),
                 Out::DragonBreathAt(pos) => {
                     let cloud = self.spawn_dragon_breath_cloud(pos);
                     self.dragon_flame(id, cloud);
+                    let mut mobs = self.sim().mobs.lock().unwrap();
+                    if let Some(d) = mobs.get_mut(&id).and_then(|e| e.mob.dragon.as_mut()) {
+                        d.flame = Some(cloud);
+                    }
                 }
                 // `Pufferfish.tick`: звук раздувания/сдувания.
                 Out::PufferSound { blow_up } => {
@@ -1122,6 +1132,7 @@ impl PlayPlan {
                     self.break_mob_door(pos);
                 }
                 // `HurtByTargetGoal.alertOthers`: свои того же вида рядом без цели.
+                Out::ResetAnger => self.spread_universal_anger(id),
                 Out::Alert(attacker) => {
                     let mut mobs = self.sim().mobs.lock().unwrap();
                     let Some((species, pos)) = mobs.get(&id).map(|e| (e.mob.species, e.mob.pos))

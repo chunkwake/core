@@ -72,6 +72,7 @@ impl PlayPlan {
         self.leave_minecart(me.entry.uuid);
         if let Some((pos, _, _)) = self.player_at(me.entry.uuid) {
             self.emit_vibration_from(pos, "minecraft:entity_die", me.entry.uuid);
+            self.forgive_the_dead(me.entry.uuid, pos);
         }
         {
             self.hub.send(

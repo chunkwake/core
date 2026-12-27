@@ -212,6 +212,19 @@ pub fn enderman_hit(projectile: bool, has_attacker: bool, roll: u32) -> Enderman
     }
 }
 
+/// `WitherBoss.isPowered`: от щита отскакивают только стрелы, ветряной заряд
+/// и ледяной шар.
+fn repels(shot: &str) -> bool {
+    matches!(
+        shot,
+        "minecraft:arrow"
+            | "minecraft:spectral_arrow"
+            | "minecraft:trident"
+            | "minecraft:wind_charge"
+            | "minecraft:ice_ball"
+    )
+}
+
 /// Кого-то ранили в этом тике; гасит начало следующего.
 pub static HURT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -229,7 +242,12 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
         return None;
     }
     // `WitherBoss.hurtServer`: пока идёт фаза неуязвимости.
-    if m.wither_invul > 0 && src.kind != "minecraft:generic_kill" {
+    if m.wither_invul > 0
+        && !matches!(
+            src.kind,
+            "minecraft:out_of_world" | "minecraft:generic_kill"
+        )
+    {
         return None;
     }
     if m.species == Species::SulfurCube {
@@ -262,9 +280,9 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     if m.species == Species::Armadillo && m.armadillo_state != ARMADILLO_IDLE {
         amount = ((amount - 1.0) / 2.0).max(0.0);
     }
-    // `EnderDragon.hurt`: в фазе `DYING` урон не проходит.
-    if m.species == Species::EnderDragon && m.dragon_phase == DRAGON_DYING {
-        return None;
+    if m.species == Species::EnderDragon {
+        let head = std::mem::take(&mut m.dragon_head_hit);
+        amount = dragon_blow(m, &src, amount, head)?;
     }
     // `Axolotl.hurtServer`: в воде после не смертельного удара притворяется
     // мёртвым на 200 тиков (`PLAY_DEAD_TICKS`).
@@ -279,11 +297,13 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     }
     // `WitherBoss.hurtServer`: во второй половине здоровья (`isPowered`)
     // стрелы и ветряные заряды не ранят.
-    if src.projectile && m.species == Species::Wither && m.health <= m.max_health() / 2.0 {
-        return None;
-    }
-    if m.species == Species::Wither && m.wither_invul == 0 && m.wither_break <= 0 {
-        m.wither_break = 20;
+    if m.species == Species::Wither {
+        let repelled = src.kind == "minecraft:drown"
+            || src.projectile && m.wither_powered() && src.direct.is_none_or(|d| repels(d.1));
+        if repelled {
+            return None;
+        }
+        wither_hurt(m);
     }
     // `Shulker.hurtServer`: закрытая крышка (`isClosed`) не пропускает стрелы.
     if src.projectile && m.species == Species::Shulker && m.shulker_peek == 0 {
@@ -429,19 +449,24 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
             m.out.push(Out::Reinforce { attacker: a });
         }
     }
-    if let Some(from) = src.from {
+    // `EnderDragon.knockback`: сидящего не отбросить.
+    let rooted = m.species == Species::EnderDragon && dragon_sits(m.dragon_phase);
+    if let Some(from) = src.from.filter(|_| !rooted) {
         knockback(m, knockback_power, from[0] - m.pos[0], from[2] - m.pos[2]);
+    }
+    if m.species == Species::EnderDragon && m.health > 0.0 {
+        dragon_hurt(m, wound.lost);
     }
     if !src.asked && dealt > 0.0 && LOG_WOUNDS.load(std::sync::atomic::Ordering::Relaxed) {
         wound.knock = std::array::from_fn(|i| m.vel[i] - wound.knock[i]);
         m.wounds.push(wound);
     }
     if m.health <= 0.0 {
-        // `EnderDragon.handleKillingBlow`: кроме `HOVERING` (`isSitting`)
+        // `EnderDragon.handleKillingBlow`: если не сидит (`isSitting`),
         // дракон остаётся с 1 HP и уходит в `DYING`, чтобы долететь до подиума.
-        if m.species == Species::EnderDragon && m.dragon_phase != DRAGON_HOVERING {
+        if m.species == Species::EnderDragon && !dragon_sits(m.dragon_phase) {
             m.health = 1.0;
-            dragon_begin(m, DRAGON_DYING, None);
+            dragon_begin(m, DRAGON_DYING);
             return Some(false);
         }
         m.death_time = 1;

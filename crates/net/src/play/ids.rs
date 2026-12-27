@@ -71,6 +71,7 @@ pub(super) struct Ids {
     pub(super) explode: i32,
     pub(super) set_held_slot: i32,
     pub(super) move_entity_pos_rot: i32,
+    pub(super) move_entity_rot: i32,
     pub(super) block_update: i32,
     pub(super) block_entity_data: i32,
     pub(super) tag_query: i32,

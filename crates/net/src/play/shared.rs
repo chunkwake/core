@@ -414,7 +414,7 @@ impl PlayPlan {
     fn own_flags(&self, id: i32) -> u8 {
         let sim = self.sim();
         if let Some(e) = sim.mobs.lock().unwrap().get(&id) {
-            return u8::from(e.environment.burning > 0) * ON_FIRE;
+            return (u8::from(e.environment.burning > 0) * ON_FIRE) | (u8::from(e.mob.swims) << 4);
         }
         if let Some(v) = sim.villagers.lock().unwrap().get(&id) {
             return u8::from(v.body.environment.burning > 0) * ON_FIRE;

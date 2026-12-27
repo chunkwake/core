@@ -55,7 +55,7 @@ pub(super) fn dist_sqr(a: [i32; 3], b: [i32; 3]) -> i64 {
 impl PlayPlan {
     /// Занятые точки деревни (`PoiTypeTags.VILLAGE`, `IS_OCCUPIED`). Память
     /// жителя нужна после перезапуска: билеты точек на диск не пишутся.
-    pub(super) fn village_points(&self) -> Vec<[i32; 3]> {
+    pub(in crate::play) fn village_points(&self) -> Vec<[i32; 3]> {
         let mut all: FastSet<[i32; 3]> = self
             .dim_state()
             .poi_claims

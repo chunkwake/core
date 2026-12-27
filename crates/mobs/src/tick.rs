@@ -84,29 +84,8 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         goals::look_tick(m);
         return;
     }
-    if m.species == Species::Wither {
-        // `WitherBoss.customServerAiStep`: неуязвимый визер висит и лечится
-        // на 10 каждые полсекунды, потом взрывается.
-        if m.wither_invul > 0 {
-            m.wither_invul -= 1;
-            m.wither_burst = m.wither_invul == 0;
-            m.no_gravity = true;
-            m.vel = [0.0; 3];
-            m.zza = 0.0;
-            m.xxa = 0.0;
-            if m.tick_count.is_multiple_of(10) {
-                m.health = (m.health + 10.0).min(m.max_health());
-            }
-            return;
-        }
-        wither_ai_step(m, s);
-        if m.tick_count.is_multiple_of(20) {
-            m.health = (m.health + 1.0).min(m.max_health());
-        }
-        return;
-    }
     if m.species == Species::EnderDragon {
-        dragon_ai_step(m, s);
+        dragon_ai_step(m, w, s);
         return;
     }
     // `Ghast.GhastShootFireballGoal`: заряд растёт, пока цель ближе 64
@@ -144,7 +123,8 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         let full = m.tick_count <= 1 || (i64::from(m.tick_count) + i64::from(s.entity_id)) % 2 == 0;
         let mut c = goals::Ctx { w, s };
         for (list, rest) in [(&mut targets, REST_TARGETS), (&mut goals, REST_GOALS)] {
-            if m.resting & rest != 0 {
+            // `updateControlFlags`: под всадником-мобом остаются только цели.
+            if m.resting & rest != 0 || m.led && rest == REST_GOALS {
                 list.stop_all(m, &mut c);
             } else if full {
                 list.tick(m, &mut c);
@@ -155,6 +135,9 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
     m.goals = goals;
     m.targets = targets;
+    if m.species.holds_anger() {
+        update_anger(m, s);
+    }
     // `PolarBear`: игрок в 16 блоках становится целью, пока рядом детёныш;
     // без детёныша защитная цель снимается (обидчик остаётся через `HurtBy`).
     if m.species == Species::PolarBear {
@@ -285,6 +268,9 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     if m.species == Species::SnowGolem {
         snow_golem_ai_step(m, s);
     }
+    if m.species == Species::Wither {
+        wither_step(m, s);
+    }
     if matches!(m.species, Species::Guardian | Species::ElderGuardian) {
         guardian_ai_step(m, s);
     }
@@ -302,12 +288,25 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     if let Some((to, speed)) = m.nav.tick(w, &walk, m.follow_range()) {
         m.move_ctl.set_wanted(to, speed);
     }
+    if m.steed.is_some() {
+        // Приказ исполнит скакун: у всадника свой только взгляд.
+        goals::look_tick(m);
+        return;
+    }
     if m.species == Species::HappyGhast {
         ghast::happy_step(m, w, s);
     } else if m.species.is_cube() {
         // `CubeMobMoveControl` сам ставит голову и тело; `LookControl` не трогает.
         cube::move_control(m, s.rand);
     } else {
+        if m.species == Species::Drowned {
+            m.dives = goals::wants_to_swim(m, s, w);
+            m.rises = m.seeks_land
+                || m.target
+                    .and_then(|t| s.prey.iter().find(|p| p.uuid == t))
+                    .is_some_and(|p| p.pos[1] > m.pos[1]);
+            m.swims = m.dives && m.eye_in_water && !m.passenger;
+        }
         if m.species == Species::Ghast {
             ghast::move_control(m, w, s.rand);
         } else {
@@ -358,26 +357,21 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         }
         m.xxa = 0.0;
         if m.species == Species::EnderDragon {
-            // `EnderDragon.tickDeath`: 200 тиков частиц и опыта, без движения.
+            // `EnderDragon.tickDeath`: 200 тиков медленно поднимается.
+            m.pos[1] += f64::from(0.1f32);
             return m.death_time >= DRAGON_DEATH_TICKS;
         }
         // `Tadpole.aiStep` растит и мёртвого.
         if m.species == Species::Tadpole && !m.age_locked {
             m.age += 1;
         }
-        if !m.no_ai {
+        if !m.no_ai && !m.passenger {
             let _ = travel(m, 0.0, w);
         }
         if matches!(m.species, Species::Squid | Species::GlowSquid) {
             squid::after_move(m, w);
         }
         return m.death_time >= DEATH_TICKS;
-    }
-    if m.species == Species::EnderDragon && m.dragon_phase == DRAGON_DYING {
-        dragon_death_tick(m, w);
-        if m.death_time > 0 {
-            return false;
-        }
     }
     copper_golem_weathering(m);
     m.out.clear();
@@ -569,10 +563,22 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     // `applyInput`: ход затухает до ИИ (`WAIT` гасит только `zza`).
     m.xxa = f64::from(m.xxa as f32 * 0.98);
     m.zza = f64::from(m.zza as f32 * 0.98);
+    if m.species == Species::Wither && !m.no_ai {
+        wither_pull(m, s);
+    }
     if m.species == Species::Axolotl {
         axolotl_tick(m, w);
     }
     let nautilus_charging = m.species.is_nautilus() && nautilus::tick(m, w, s);
+    // `LivingEntity.aiStep`: малая скорость гаснет до нуля — раньше, чем ИИ
+    // толкнёт моба. У дракона `aiStep` свой.
+    if m.species != Species::EnderDragon {
+        for v in &mut m.vel {
+            if v.abs() < 0.003 {
+                *v = 0.0;
+            }
+        }
+    }
     if nautilus_charging {
         // `ChargeAttack` — активность FIGHT: обычные цели и навигация не тикают.
     } else if m.sulfur_filled() {
@@ -616,12 +622,6 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             }
         }
     }
-    // `LivingEntity.aiStep`: малая скорость гаснет до нуля.
-    for v in &mut m.vel {
-        if v.abs() < 0.003 {
-            *v = 0.0;
-        }
-    }
     // Прыжок: в воде — всплытие (`jumpInLiquid`, +0.04), с земли — не чаще
     // раза в 10 тиков подряд.
     let water = in_water(m, w);
@@ -639,7 +639,12 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     // `LivingEntity.aiStep`: без `isEffectiveAi` нет и `travel` — моба не
     // двигают ни гравитация, ни удар, а набранная скорость не гаснет.
     let old_y = m.pos[1];
-    let blocked = if m.no_ai && !m.ridden {
+    let blocked = if m.passenger {
+        // `Entity.rideTick`: место седоку задаёт транспорт.
+        m.vel = [0.0; 3];
+        false
+    } else if m.no_ai && !m.ridden || m.species == Species::EnderDragon {
+        // Дракона уже передвинул `dragon_ai_step`.
         m.horizontal_collision
     } else {
         travel(m, m.zza, w)

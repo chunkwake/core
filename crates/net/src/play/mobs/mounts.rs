@@ -246,10 +246,7 @@ impl PlayPlan {
             let (&id, e) = mobs
                 .iter_mut()
                 .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))?;
-            if (e.mob.species.is_nautilus() || e.mob.species == Species::CamelHusk)
-                && !e.mob.horse_saddle
-                || !e.mob.steered()
-            {
+            if e.mob.species.is_nautilus() && !e.mob.horse_saddle || !e.mob.steered() {
                 return None;
             }
             let clipped = border.clip_movement(now, e.mob.pos, pos, e.mob.size().0);
@@ -336,9 +333,9 @@ impl PlayPlan {
         );
     }
 
-    /// `Strider.boost`/`ItemBasedSteering.boost`: взбадривает страйдера
-    /// грибом на палке. Возвращает `false`, если буст уже идёт.
-    pub(in crate::play) fn strider_boost(&self, uuid: Uuid) -> bool {
+    /// `ItemSteerable.boost`: рывок свиньи или страйдера (`kind`) под
+    /// игроком. `false` — рывок уже идёт или игрок правит кем-то другим.
+    pub(in crate::play) fn steer_boost(&self, uuid: Uuid, kind: Species) -> bool {
         let id = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let Some((&id, e)) = mobs
@@ -347,11 +344,7 @@ impl PlayPlan {
             else {
                 return false;
             };
-            if e.mob.species != Species::Strider
-                || !e.mob.horse_saddle
-                || e.mob.is_baby()
-                || e.mob.strider_boosting
-            {
+            if e.mob.species != kind || !e.mob.horse_saddle || e.mob.strider_boosting {
                 return false;
             }
             e.mob.strider_boosting = true;

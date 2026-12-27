@@ -22,6 +22,8 @@ pub const MAX_HEAD_Y: f32 = 75.0;
 /// других мобов.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Out {
+    /// `ResetUniversalAngerTargetGoal`: сородичи тоже забывают цель.
+    ResetAnger,
     /// `DragonStrafePlayerPhase`: выстрел драконьим шаром.
     DragonFireball { target: u128 },
     /// `Bat` сорвалась с потолка (`levelEvent 1025`).
@@ -140,10 +142,12 @@ pub enum Out {
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
     GuardianBeam { target: u128 },
-    /// WitherBoss.performRangedAttack: черёп визера в цель.
-    ShootSkull { target: u128 },
-    /// EnderDragon breath: облако dragon_breath у цели.
-    DragonBreath { target: u128 },
+    /// `WitherBoss.performRangedAttack(head, target)`: череп в цель.
+    ShootSkull { head: u8, target: u128 },
+    /// Синий череп скучающей боковой головы — в случайную точку.
+    WitherSpit { head: u8, to: [f64; 3] },
+    /// `DragonSittingFlamingPhase.end`: облако дыхания исчезает.
+    DragonBreathEnd(i32),
     /// EnderDragon sitting-flaming: облако в заданной точке.
     DragonBreathAt([f64; 3]),
     /// Слизень прыгнул (`jump`) или шлёпнулся на землю: звук `jump`/`squish`.
@@ -181,6 +185,8 @@ pub enum Out {
     Snowball { target: u128 },
     /// `RangedZombie.performRangedAttack`: ледяной шар в цель.
     IceBall { target: u128 },
+    /// `Drowned.performRangedAttack`: трезубец в цель.
+    ThrowTrident { target: u128 },
     /// `Evoker.EvokerAttackSpellGoal`: клык в точке с задержкой warmup.
     EvokerFang { pos: [f64; 3], warmup: u16 },
     /// `Evoker.EvokerWololoSpellGoal`: синяя овца становится красной.
@@ -374,6 +380,24 @@ pub enum Goal {
         swim: bool,
         to: [f64; 3],
     },
+    /// `MoveTowardsTargetGoal`: к цели ближе `within` блоков.
+    MoveTowardsTarget {
+        speed: f64,
+        within: f64,
+        to: [f64; 3],
+    },
+    /// `RunAroundLikeCrazyGoal`: дикая лошадь мечется под седоком.
+    RunCrazy { speed: f64, to: [f64; 3] },
+    /// `MoveBackToVillageGoal`.
+    MoveBackToVillage { speed: f64, to: [f64; 3] },
+    /// `GolemRandomStrollInVillageGoal`.
+    GolemStroll { speed: f64, to: [f64; 3] },
+    /// `DefendVillageTargetGoal`: `foe` — `potentialTarget`, не забывается.
+    DefendVillage { foe: Option<u128>, tg: TargetState },
+    /// `NearestAttackableTargetGoal<Player>(10, true, false, isAngryAt)`.
+    AngryPlayer { tg: TargetState },
+    /// `ResetUniversalAngerTargetGoal`.
+    ResetAnger { alert: bool, timestamp: u32 },
     /// `Silverfish.SilverfishMergeWithStoneGoal`: при удачном броске и
     /// подходящем соседнем блоке прячется в него (`pos`), иначе ведёт себя
     /// как `RandomStrollGoal` с интервалом 10.
@@ -435,6 +459,25 @@ pub enum Goal {
     RangedBow(Box<RangedBow>),
     /// `Llama`/`RangedAttackGoal`: плевок раз в 40 тиков с дистанции до 20.
     LlamaSpit { attack_time: i32, see_time: i32 },
+    /// `RangedAttackGoal(1.0, 40, 20)` визера.
+    WitherSkulls { attack_time: i32, see_time: i32 },
+    /// `DrownedGoToWaterGoal`.
+    DrownedToWater { to: [f64; 3] },
+    /// `DrownedTridentAttackGoal`.
+    DrownedTrident { attack_time: i32, see_time: i32 },
+    /// `DrownedGoToBeachGoal` (`MoveToBlockGoal`).
+    DrownedToBeach {
+        block: [i32; 3],
+        next_start: i32,
+        tries: i32,
+        max_stay: i32,
+    },
+    /// `DrownedSwimUpGoal`.
+    DrownedSwimUp { stuck: bool },
+    /// `WitherDoNothingGoal`: пока визер неуязвим, остальные цели стоят.
+    WitherCharge,
+    /// `WaterAvoidingRandomFlyingGoal`.
+    FlyingStroll { speed: f64, to: [f64; 3] },
     /// `RangedZombie.RangedZombieRangedAttackGoal`: бросок предмета из руки.
     ZombieThrow { attack_time: i32 },
     /// `LlamaFollowCaravanGoal`: непривязанная лама идёт за караваном.
@@ -641,7 +684,8 @@ impl Goal {
             Goal::LookAround { .. } => MOVE | LOOK,
             Goal::EatBlock { .. } => MOVE | LOOK | JUMP,
             Goal::FoxEatBerries { .. } => MOVE | JUMP,
-            Goal::RabbitRaidGarden { .. } => MOVE | JUMP,
+            Goal::RabbitRaidGarden { .. } | Goal::DrownedToBeach { .. } => MOVE | JUMP,
+            Goal::DrownedSwimUp { .. } => 0,
             Goal::FoxSearchForItems { .. } => MOVE,
             Goal::BreakDoor(_) => 0,
             Goal::NearestPlayer { .. }
@@ -651,7 +695,17 @@ impl Goal {
             | Goal::HuntHoglin { .. }
             | Goal::DefendTrusted { .. }
             | Goal::TraderDefend { .. }
+            | Goal::DefendVillage { .. }
+            | Goal::AngryPlayer { .. }
             | Goal::PhantomTarget { .. } => TARGET,
+            Goal::ResetAnger { .. } => 0,
+            Goal::MoveTowardsTarget { .. }
+            | Goal::MoveBackToVillage { .. }
+            | Goal::RunCrazy { .. }
+            | Goal::GolemStroll { .. }
+            | Goal::DrownedToWater { .. }
+            | Goal::FlyingStroll { .. } => MOVE,
+            Goal::WitherCharge => MOVE | JUMP | LOOK,
             Goal::PhantomAttackStrategy { .. } => 0,
             Goal::PhantomSweepAttack { .. } | Goal::PhantomCircleAroundAnchor { .. } => MOVE,
             Goal::Swell { .. }
@@ -676,6 +730,8 @@ impl Goal {
             Goal::RangedBow(_)
             | Goal::RangedCrossbow(_)
             | Goal::LlamaSpit { .. }
+            | Goal::WitherSkulls { .. }
+            | Goal::DrownedTrident { .. }
             | Goal::ZombieThrow { .. } => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
             Goal::ObtainBanner { .. }
@@ -716,6 +772,9 @@ impl Goal {
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
                 | Goal::LlamaSpit { .. }
+                | Goal::WitherSkulls { .. }
+                | Goal::DrownedTrident { .. }
+                | Goal::DrownedToBeach { .. }
                 | Goal::ZombieThrow { .. }
                 | Goal::HoldGround { .. }
                 | Goal::CatSitOnBlock

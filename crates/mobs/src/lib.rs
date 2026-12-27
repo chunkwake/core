@@ -21,6 +21,7 @@ use path::{MoveControl, Navigation};
 #[cfg(test)]
 mod tests;
 
+mod anger;
 mod damage;
 mod dragon;
 mod effects;
@@ -39,8 +40,10 @@ pub mod squid;
 pub mod steps;
 mod tick;
 mod variants;
+mod wither;
 mod world;
 
+pub use anger::*;
 pub use damage::*;
 pub use dragon::*;
 pub use effects::*;
@@ -57,4 +60,5 @@ pub use species::*;
 pub use species_ticks::*;
 pub use tick::*;
 pub use variants::*;
+pub use wither::*;
 pub use world::*;

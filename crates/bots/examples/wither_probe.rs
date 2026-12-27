@@ -245,8 +245,11 @@ async fn main() {
     );
     println!("wither boss bar ok");
 
-    // Полёт: визер поднимается над целью.
-    p.pump(2500).await;
+    // Полёт: визер поднимается над целью. Творческий игрок ему не цель.
+    p.cmd("effect give @s minecraft:resistance infinite 5")
+        .await;
+    p.cmd("gamemode survival").await;
+    p.pump(3500).await;
     let pos = p.wither_pos().await;
     assert!(pos[1] > f64::from(Y) + 1.0, "визер не взлетел: {pos:?}");
     println!("wither flight ok (y={})", pos[1]);

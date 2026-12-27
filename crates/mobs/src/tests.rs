@@ -84,7 +84,7 @@ fn horse_variant_is_inherited_like_vanilla() {
 fn horse_riding_and_taming_rules() {
     assert!(horse_can_be_ridden(Species::Horse, true, true, false));
     assert!(!horse_can_be_ridden(Species::Horse, false, true, false));
-    assert!(!horse_can_be_ridden(Species::Horse, true, false, false));
+    assert!(horse_can_be_ridden(Species::Horse, true, false, false));
     assert!(!horse_can_be_ridden(Species::Horse, true, true, true));
     assert!(horse_can_be_ridden(Species::Camel, false, true, false));
     assert!(horse_can_be_ridden(Species::Strider, false, true, false));
@@ -102,14 +102,15 @@ fn horse_riding_and_taming_rules() {
         true,
         false
     ));
-    assert!(!horse_can_be_ridden(Species::Pig, true, true, false));
+    assert!(horse_can_be_ridden(Species::Pig, false, true, false));
+    assert!(!horse_can_be_ridden(Species::Pig, false, false, false));
     assert!(horse_can_mount(Species::Horse, false, false, false));
     assert!(horse_can_mount(Species::Camel, false, true, false));
     assert!(horse_can_mount(Species::ZombieHorse, false, true, false));
-    assert!(!horse_can_mount(Species::Camel, false, false, false));
+    assert!(horse_can_mount(Species::Camel, false, false, false));
     assert!(!horse_can_mount(Species::SkeletonHorse, false, true, false));
     assert!(!horse_can_mount(Species::Horse, false, false, true));
-    assert!(!horse_can_mount(Species::Pig, false, true, false));
+    assert!(!horse_can_mount(Species::Pig, false, true, true));
     assert!(camel_dash_ready(false, 0));
     assert!(!camel_dash_ready(true, 0));
     assert!(!camel_dash_ready(false, 1));
@@ -871,6 +872,7 @@ fn armadillo_fears_undead_and_peeks() {
     }];
     let senses = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -1151,107 +1153,6 @@ fn enderman_projectiles_teleport_and_melee_hurts() {
 }
 
 #[test]
-fn wither_shoots_faster_in_second_phase() {
-    assert_eq!(wither_period(300.0, 300.0), 40);
-    assert_eq!(wither_period(151.0, 300.0), 40);
-    assert_eq!(wither_period(150.0, 300.0), 20);
-    assert_eq!(wither_period(1.0, 300.0), 20);
-}
-
-#[test]
-fn dragon_flies_without_gravity() {
-    let mut m = Mob::new(Species::EnderDragon, [0.0; 3], 1);
-    m.dragon_phase = DRAGON_HOLDING;
-    let mut rnd = || 0.5;
-    let sight = |_: [f64; 3], _: [f64; 3]| true;
-    let mut s = Senses {
-        nautilus_targets: &[],
-        team: None,
-        players: &[],
-        untouchable: &[],
-        rand: &mut rnd,
-        prey: &[],
-        tempters: &[],
-        kin: &[],
-        sight: &sight,
-        difficulty: 2,
-        entity_id: 1,
-        bright_outside: true,
-        mob_griefing: true,
-        jump_boost: None,
-        items: &[],
-        trusted_hurts: &[],
-    };
-    dragon_ai_step(&mut m, &mut s);
-    assert!(m.no_gravity);
-    assert!(m.vel[1].abs() <= 0.3);
-}
-
-#[test]
-fn dragon_hovers_until_a_fight_starts() {
-    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 1);
-    // `EnderDragonPhaseManager` в конструкторе выставляет `HOVERING`.
-    assert_eq!(m.dragon_phase, DRAGON_HOVERING);
-    let mut rnd = || 0.99;
-    let sight = |_: [f64; 3], _: [f64; 3]| true;
-    let mut s = dragon_senses(&[], &mut rnd, &sight);
-    dragon_ai_step(&mut m, &mut s);
-    assert_eq!(m.dragon_phase, DRAGON_HOVERING);
-    assert_eq!(m.vel, [0.0; 3]);
-    assert_eq!(m.dragon_target, None);
-}
-
-#[test]
-fn dragon_lethal_blow_enters_dying_and_lands_at_podium() {
-    let (shape, water) = flat_world(&floor);
-    let w = World {
-        shape: &*shape,
-        water: &*water,
-        cell: None,
-        info: None,
-        surface: None,
-        min_y: -64,
-    };
-    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 1);
-    m.dragon_phase = DRAGON_HOLDING;
-    let mut rnd = || 0.5;
-    let sight = |_: [f64; 3], _: [f64; 3]| true;
-    let mut s = dragon_senses(&[], &mut rnd, &sight);
-    // `handleKillingBlow`: 1 HP и `DYING` вместо мгновенной смерти.
-    assert_eq!(
-        hurt(&mut m, 1000.0, Source::at([0.5, 80.0, 0.5], None), 0.0),
-        Some(false)
-    );
-    assert_eq!(m.dragon_phase, DRAGON_DYING);
-    assert_eq!(m.health, 1.0);
-    assert_eq!(
-        hurt(&mut m, 1000.0, Source::at([0.5, 80.0, 0.5], None), 0.0),
-        None
-    );
-    let start = m.pos[1];
-    let mut landed = false;
-    for _ in 0..600 {
-        assert!(!tick(&mut m, &w, &mut s));
-        if m.death_time > 0 {
-            landed = true;
-            break;
-        }
-    }
-    assert!(landed, "дракон не долетел до подиума");
-    assert!(m.pos[1] < start, "дракон должен снижаться");
-    assert!(m.pos[1] < 75.0, "погиб слишком далеко: {}", m.pos[1]);
-    // `EnderDragon.tickDeath`: 200 тиков до исчезновения.
-    let mut removed = false;
-    for _ in 0..250 {
-        if tick(&mut m, &w, &mut s) {
-            removed = true;
-            break;
-        }
-    }
-    assert!(removed, "дракон не исчез через 200 тиков");
-}
-
-#[test]
 fn summoned_wither_charges_up_and_bursts() {
     let (shape, water) = flat_world(&floor);
     let w = World {
@@ -1276,103 +1177,6 @@ fn summoned_wither_charges_up_and_bursts() {
     assert_eq!(m.health, m.max_health());
 }
 
-#[test]
-fn wither_flies_without_gravity() {
-    let mut m = Mob::new(Species::Wither, [0.0; 3], 1);
-    let mut rnd = || 0.5;
-    let sight = |_: [f64; 3], _: [f64; 3]| true;
-    let mut s = Senses {
-        nautilus_targets: &[],
-        team: None,
-        players: &[],
-        untouchable: &[],
-        rand: &mut rnd,
-        prey: &[],
-        tempters: &[],
-        kin: &[],
-        sight: &sight,
-        difficulty: 2,
-        entity_id: 1,
-        bright_outside: true,
-        mob_griefing: true,
-        jump_boost: None,
-        items: &[],
-        trusted_hurts: &[],
-    };
-    wither_ai_step(&mut m, &mut s);
-    assert!(m.no_gravity);
-}
-
-#[test]
-fn dragon_phases_include_landing_and_flaming_breath() {
-    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 3);
-    m.dragon_phase = DRAGON_HOLDING;
-    let players = [Prey {
-        kind: crate::PreyKind::Other,
-        uuid: 7,
-        pos: [0.5, 70.0, 5.5],
-        swimming: false,
-        gold: false,
-        sprinting: false,
-    }];
-    // Детерминированный `RandomSource` (LCG), чтобы расписание фаз
-    // охватило и посадку, и атаку.
-    let mut state = 0x2545_f491_4f6c_dd1du64;
-    let mut rnd = move || {
-        state = state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (state >> 11) as f64 / (1u64 << 53) as f64
-    };
-    let sight = |_: [f64; 3], _: [f64; 3]| true;
-    let mut s = Senses {
-        nautilus_targets: &[],
-        team: None,
-        players: &players,
-        untouchable: &[],
-        rand: &mut rnd,
-        prey: &[],
-        tempters: &[],
-        kin: &[],
-        sight: &sight,
-        difficulty: 2,
-        entity_id: 3,
-        bright_outside: true,
-        mob_griefing: true,
-        jump_boost: None,
-        items: &[],
-        trusted_hurts: &[],
-    };
-    let mut seen = [false; 11];
-    let mut breaths = 0;
-    for _ in 0..4000 {
-        m.out.clear();
-        dragon_ai_step(&mut m, &mut s);
-        // Простая интеграция скорости: цель кольца должна быть достигнута.
-        for (p, v) in m.pos.iter_mut().zip(m.vel) {
-            *p += v;
-        }
-        seen[usize::from(m.dragon_phase)] = true;
-        breaths += m
-            .out
-            .iter()
-            .filter(|o| matches!(o, Out::DragonBreathAt(_)))
-            .count();
-    }
-    for phase in [
-        DRAGON_STRAFE,
-        DRAGON_LANDING_APPROACH,
-        DRAGON_LANDING,
-        DRAGON_SITTING_SCANNING,
-        DRAGON_SITTING_ATTACKING,
-        DRAGON_SITTING_FLAMING,
-        DRAGON_TAKEOFF,
-    ] {
-        assert!(seen[usize::from(phase)], "фаза {phase} не встретилась");
-    }
-    assert!(breaths >= 1, "дыхание не появилось в sitting flaming");
-}
-
 fn dragon_senses<'a>(
     players: &'a [Prey],
     rnd: &'a mut dyn FnMut() -> f64,
@@ -1381,6 +1185,7 @@ fn dragon_senses<'a>(
     Senses {
         untouchable: &[],
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players,
         rand: rnd,
@@ -1396,41 +1201,6 @@ fn dragon_senses<'a>(
         items: &[],
         trusted_hurts: &[],
     }
-}
-
-/// `DragonHoldingPatternPhase.findNewTarget`: бросок 0 при нуле кристаллов
-/// сразу уводит в посадку (`nextInt(0 + 3) == 0`).
-#[test]
-fn dragon_holding_lands_when_roll_is_zero() {
-    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 3);
-    m.dragon_phase = DRAGON_HOLDING;
-    let mut rnd = || 0.0;
-    let sight = |_: [f64; 3], _: [f64; 3]| true;
-    let mut s = dragon_senses(&[], &mut rnd, &sight);
-    dragon_ai_step(&mut m, &mut s);
-    assert_eq!(m.dragon_phase, DRAGON_LANDING_APPROACH);
-    assert_eq!(m.dragon_target, Some([0.5, 70.0, 0.5]));
-}
-
-/// Иначе выбирается соседний узел кольца радиуса 24 на высоте 80.
-#[test]
-fn dragon_holding_targets_next_ring_node() {
-    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 3);
-    m.dragon_phase = DRAGON_HOLDING;
-    let mut rnd = || 0.99;
-    let sight = |_: [f64; 3], _: [f64; 3]| true;
-    let mut s = dragon_senses(&[], &mut rnd, &sight);
-    dragon_ai_step(&mut m, &mut s);
-    assert_eq!(m.dragon_phase, DRAGON_HOLDING);
-    let t = m.dragon_target.expect("нет цели облёта");
-    let radius = ((t[0] - 0.5).powi(2) + (t[2] - 0.5).powi(2)).sqrt();
-    assert!((radius - 24.0).abs() < 1e-6, "{t:?}");
-    assert!((t[1] - 80.0).abs() < 1e-6, "{t:?}");
-    assert_eq!(m.dragon_node, 1);
-    // Долетели — выбирается следующий узел (2).
-    m.pos = t;
-    dragon_ai_step(&mut m, &mut s);
-    assert_eq!(m.dragon_node, 2);
 }
 
 #[test]
@@ -1723,6 +1493,7 @@ fn slime_player_touch_hits_every_overlapping_player() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &prey,
         untouchable: &[],
@@ -1781,6 +1552,7 @@ fn walk_speed_matches_vanilla() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -1979,6 +1751,7 @@ fn wall_stops_and_jumps() {
     let mut rnd = || 0.9;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -2031,6 +1804,7 @@ fn panics_away_from_attacker() {
     let mut rnd = lcg(7);
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -2074,6 +1848,7 @@ fn dies_and_despawns() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -2116,6 +1891,7 @@ fn follows_food() {
     let mut rnd = || 0.99;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -2311,6 +2087,7 @@ fn zombie_run(
     let mut rnd = || 0.05;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &players,
         untouchable: &[],
@@ -2385,6 +2162,7 @@ fn zombie_walks_around_wall() {
     let mut rnd = || 0.05;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &players,
         untouchable: &[],
@@ -2495,6 +2273,7 @@ fn zombie_leaves_fence_pen_like_vanilla() {
     let mut rnd = || 0.05;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &players,
         untouchable: &[],
@@ -2634,6 +2413,7 @@ fn zombie_forgets_unseen_target() {
     let mut rnd = || 0.05;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &prey,
         untouchable: &[],
@@ -2692,6 +2472,7 @@ fn zombie_targets_attacker_and_alerts() {
         let mut rnd = || 0.9;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[player],
             untouchable: &[],
@@ -2738,6 +2519,7 @@ fn monsters_do_not_panic_and_babies_stay_babies() {
     let mut rnd = || 0.9;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3086,6 +2868,7 @@ fn blaze_charge_and_volley_follow_vanilla_steps() {
     let mut rnd = || 0.5;
     let s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3160,6 +2943,7 @@ fn ghast_is_a_flying_nether_monster() {
     let mut rnd = || 0.5;
     let s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3298,6 +3082,7 @@ fn happy_ghast_keeps_near_home() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3364,6 +3149,7 @@ fn ghastling_follows_a_friendly_adult() {
         m.tick_count = t;
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &[],
             untouchable: &[],
@@ -3428,6 +3214,7 @@ fn shulker_attack_timing_range_peaceful_and_peek() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3488,6 +3275,7 @@ fn shulker_attack_timing_range_peaceful_and_peek() {
     let mut peek_rnd = || 0.0;
     let mut peek_s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3588,6 +3376,7 @@ fn piglin_admire_timer_barters_and_hurt_disables_admiring() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3747,7 +3536,7 @@ fn structure_mob_goals_are_hostile() {
     )));
     // Зомбифицированный пиглин нейтрален: целится только после удара.
     let (_, targets) = goals::for_species(Species::ZombifiedPiglin);
-    assert_eq!(targets.goals.len(), 1);
+    assert_eq!(targets.goals.len(), 3);
     assert!(matches!(targets.goals[0].goal, goals::Goal::HurtBy { .. }));
 }
 
@@ -3898,6 +3687,7 @@ fn axolotl_dries_out_after_air_runs_out() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3936,6 +3726,7 @@ fn axolotl_stays_still_while_playing_dead() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -3986,6 +3777,7 @@ fn pufferfish_puffs_and_stings_nearby_player() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &prey,
         untouchable: &[],
@@ -4043,6 +3835,7 @@ fn bee_collects_nectar_at_flower() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -4083,6 +3876,7 @@ fn bee_returns_and_enters_hive() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -4121,6 +3915,7 @@ fn bee_dies_after_sting() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -4159,6 +3954,7 @@ fn dolphin_swims_to_item_target() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -4213,6 +4009,7 @@ fn dolphin_grace_only_for_swimming_player() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &swimmer,
         untouchable: &[],
@@ -4237,6 +4034,7 @@ fn dolphin_grace_only_for_swimming_player() {
     );
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &walker,
         untouchable: &[],
@@ -4463,6 +4261,7 @@ fn monster_run_armed(
     }];
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &prey,
         untouchable: &[],
@@ -4541,6 +4340,7 @@ fn creeper_deflates_and_powered_doubles() {
     };
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -4804,6 +4604,7 @@ fn spider_leaps_at_target() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &prey,
         untouchable: &[],
@@ -4893,6 +4694,7 @@ fn cod_swims_along_water_path() {
     let mut rnd = || 0.99;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -4963,6 +4765,7 @@ fn phantom_move_control_flies_to_target() {
     let mut rnd = || 0.99;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -5140,6 +4943,7 @@ fn bee_stings_target_and_anger_expires() {
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &prey,
         untouchable: &[],
@@ -5211,11 +5015,44 @@ fn strider_warm_blocks_prevent_suffocation() {
 #[test]
 fn strider_boost_roll_and_tick() {
     assert_eq!(strider_boost_total(0), STRIDER_BOOST_MIN);
-    assert_eq!(strider_boost_total(840), STRIDER_BOOST_MAX);
-    assert_eq!(strider_boost_total(841), STRIDER_BOOST_MIN);
-    assert_eq!(strider_boost_step(false, 5, 140), (false, 5));
-    assert_eq!(strider_boost_step(true, 0, 140), (true, 1));
-    assert_eq!(strider_boost_step(true, 140, 140), (false, 141));
+    assert_eq!(strider_boost_total(560), STRIDER_BOOST_MAX);
+    assert_eq!(strider_boost_total(561), STRIDER_BOOST_MIN);
+    let mut m = Mob::new(Species::Pig, [0.0; 3], 1);
+    m.strider_boosting = true;
+    m.strider_boost = 140;
+    // `boostTime++ > total`: 142-й вызов гасит рывок.
+    for _ in 0..141 {
+        m.tick_boost();
+        assert!(m.strider_boosting);
+    }
+    m.tick_boost();
+    assert!(!m.strider_boosting);
+    assert_eq!(m.strider_boost, 0);
+}
+
+/// `Pig.getControllingPassenger`: нужны седло и удочка в руках седока.
+#[test]
+fn pig_obeys_only_a_rider_with_a_carrot_on_a_stick() {
+    let mut m = Mob::new(Species::Pig, [0.0; 3], 1);
+    m.ridden = true;
+    m.horse_saddle = true;
+    assert!(!m.steered());
+    m.steer_held = true;
+    assert!(m.steered());
+    m.tick_steered(400.0, 30.0);
+    assert_eq!((m.yaw, m.head_yaw, m.pitch), (40.0, 40.0, 15.0));
+    assert!(Species::Pig.is_tempted("minecraft:carrot_on_a_stick"));
+    assert!(!Species::Pig.is_food("minecraft:carrot_on_a_stick"));
+    assert_eq!(
+        food_on_a_stick("minecraft:carrot_on_a_stick"),
+        Some((Species::Pig, 7))
+    );
+    // Лошадь без седла везёт, но не слушается.
+    let mut horse = Mob::new(Species::Horse, [0.0; 3], 1);
+    horse.ridden = true;
+    assert!(!horse.steered());
+    horse.horse_saddle = true;
+    assert!(horse.steered());
 }
 
 #[test]
@@ -5303,6 +5140,7 @@ fn strider_settles_on_lava_surface() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -5368,6 +5206,7 @@ fn sniffer_digs_after_cooldown() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &[],
         untouchable: &[],
@@ -5470,6 +5309,7 @@ fn skeleton_trap_triggers_near_a_player_and_becomes_persistent() {
     let mut rnd = || 0.0;
     let mut s = Senses {
         nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
         team: None,
         players: &players,
         untouchable: &[],
@@ -5762,6 +5602,7 @@ fn frostbite_throws_from_afar_and_strikes_slowly() {
         let mut rnd = lcg(4);
         let mut s = Senses {
             nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
             team: None,
             players: &prey,
             untouchable: &[],
@@ -5836,4 +5677,518 @@ fn powder_snow_catches_a_long_fall() {
     assert!(!perched_on_snow(&cow, 0.0));
     cow.pos[1] = 64.8;
     assert!(!perched_on_snow(&cow, 6.0));
+}
+
+/// Прогон с произвольным видом уровня: игрок 7 стоит в `at`.
+fn level_run(m: &mut Mob, level: &LevelView, at: [f64; 3], ticks: usize) -> Vec<Out> {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        surface: None,
+        min_y: -64,
+    };
+    let prey = [Prey {
+        kind: crate::PreyKind::Player,
+        uuid: 7,
+        pos: at,
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let mut rnd = lcg(11);
+    let mut s = Senses {
+        nautilus_targets: &[],
+        level,
+        team: None,
+        players: &prey,
+        untouchable: &[],
+        rand: &mut rnd,
+        // Голем ищет в добыче только монстров.
+        prey: if m.species == Species::IronGolem {
+            &[]
+        } else {
+            &prey
+        },
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let mut outs = Vec::new();
+    for _ in 0..ticks {
+        tick(m, &w, &mut s);
+        outs.append(&mut m.out);
+    }
+    outs
+}
+
+/// `DefendVillageTargetGoal`: голем бьёт того, кого невзлюбил житель рядом,
+/// и не трогает остальных.
+#[test]
+fn golem_defends_villagers_from_offenders_only() {
+    for (foes, angry) in [(vec![7u128], true), (Vec::new(), false)] {
+        let level = LevelView {
+            villagers: vec![VillagerView {
+                pos: [3.5, 64.0, 0.5],
+                wants_golem: false,
+                foes,
+            }],
+            ..LevelView::default()
+        };
+        let mut m = Mob::new(Species::IronGolem, [0.5, 64.0, 0.5], 1);
+        m.on_ground = true;
+        level_run(&mut m, &level, [5.5, 64.0, 3.5], 60);
+        assert_eq!(m.target == Some(7), angry);
+    }
+}
+
+/// `MoveBackToVillageGoal`: ушедший голем возвращается к деревне.
+#[test]
+fn golem_walks_back_to_the_village() {
+    let level = LevelView {
+        village_sections: vec![[0, 4, 0]],
+        ..LevelView::default()
+    };
+    let mut m = Mob::new(Species::IronGolem, [70.5, 64.0, 8.5], 1);
+    m.on_ground = true;
+    level_run(&mut m, &level, [900.0, 64.0, 900.0], 1500);
+    assert!(m.pos[0] < 50.0, "{:?}", m.pos);
+}
+
+/// `Mob.getNavigation`: скелет на пауке стреляет сам, а идёт под ним паук.
+#[test]
+fn skeleton_rider_shoots_and_drives_the_spider() {
+    let target = [30.5, 64.0, 0.5];
+    let mut spider = Mob::new(Species::Spider, [0.5, 64.0, 0.5], 1);
+    spider.on_ground = true;
+    let mut rider = Mob::new(Species::Skeleton, [0.5, 64.6, 0.5], 2);
+    rider.passenger = true;
+    assert!(riding::holds_reins(&rider, &spider));
+    let mut shots = 0;
+    for _ in 0..500 {
+        riding::take_reins(&mut rider, &mut spider, -64, 2);
+        rider.target = Some(7);
+        for o in level_run(&mut rider, &PLAIN_LEVEL, target, 1) {
+            shots += usize::from(matches!(o, Out::Shoot { target: 7, .. }));
+        }
+        level_run(&mut spider, &PLAIN_LEVEL, target, 1);
+        riding::drop_reins(&mut rider, &mut spider);
+        spider.led = false;
+        assert_eq!(rider.pos[0], rider.pos[0].clamp(-1.0, 60.0));
+        rider.pos = [spider.pos[0], spider.pos[1] + 0.6, spider.pos[2]];
+    }
+    assert!(shots >= 3, "{shots}");
+    assert!(spider.pos[0] > 10.0, "{:?}", spider.pos);
+    assert!(spider.nav.climber && !rider.nav.climber);
+}
+
+/// `Ravager.updateControlFlags`: рейдер на спине не мешает разорителю думать.
+#[test]
+fn who_holds_the_reins() {
+    let mob = |s| Mob::new(s, [0.5, 64.0, 0.5], 1);
+    for (rider, mount, led) in [
+        (Species::Skeleton, Species::Spider, true),
+        (Species::Zombie, Species::Chicken, true),
+        (Species::Pillager, Species::Ravager, false),
+        (Species::Zombie, Species::Ravager, true),
+        (Species::Slime, Species::Spider, false),
+    ] {
+        assert_eq!(riding::holds_reins(&mob(rider), &mob(mount)), led);
+    }
+}
+
+/// Визер против игрока в 12 блоках: средняя голова раз в 40 тиков, боковые
+/// сами находят ту же цель, все три смотрят на неё.
+#[test]
+fn wither_uses_all_three_heads() {
+    let mut m = Mob::new(Species::Wither, [0.5, 64.0, 0.5], 1);
+    let outs = level_run(&mut m, &PLAIN_LEVEL, [12.5, 64.0, 0.5], 400);
+    let shots = |n: u8| {
+        outs.iter()
+            .filter(|o| matches!(o, Out::ShootSkull { head, target: 7 } if *head == n))
+            .count()
+    };
+    assert!((8..=10).contains(&shots(0)), "{}", shots(0));
+    // Боковые: `40 + nextInt(20)` между выстрелами.
+    for head in [1, 2] {
+        assert!((6..=10).contains(&shots(head)), "{head}: {}", shots(head));
+    }
+    assert_eq!(m.wither_heads.as_ref().unwrap().targets, [Some(7); 3]);
+    // Полный здоровья держится выше цели на пять блоков.
+    assert!(m.pos[1] > 66.0, "{:?}", m.pos);
+}
+
+/// Без добычи боковые головы скучают и пускают синие черепа наугад.
+#[test]
+fn bored_wither_spits_blue_skulls() {
+    let mut m = Mob::new(Species::Wither, [0.5, 64.0, 0.5], 1);
+    let outs = level_run(&mut m, &PLAIN_LEVEL, [500.0, 64.0, 0.5], 1200);
+    let mut spits = 0;
+    for o in &outs {
+        match o {
+            Out::WitherSpit { head, to } => {
+                assert!((1..=2).contains(head));
+                assert!((to[1] - m.pos[1]).abs() < 20.0);
+                spits += 1;
+            }
+            Out::ShootSkull { .. } => panic!("{o:?}"),
+            _ => {}
+        }
+    }
+    // 17 проверок по 10–19 тиков на голову.
+    assert!((6..=14).contains(&spits), "{spits}");
+}
+
+/// Щит второй половины здоровья держит стрелы, но не снежки; удар злит.
+#[test]
+fn wither_shield_repels_arrows_only() {
+    let shot = |name| Source::projectile([3.0, 64.0, 0.0], Some(7)).via(Some((5, name)));
+    let mut m = Mob::new(Species::Wither, [0.5, 64.0, 0.5], 1);
+    m.health = 100.0;
+    assert_eq!(hurt(&mut m, 5.0, shot("minecraft:arrow"), 0.0), None);
+    assert_eq!(hurt(&mut m, 5.0, shot("minecraft:ice_ball"), 0.0), None);
+    assert_eq!(m.wither_break, 0);
+    assert!(hurt(&mut m, 5.0, shot("minecraft:fireball"), 0.0).is_some());
+    assert_eq!(m.wither_break, 20);
+}
+
+/// Море глубиной 63 (дно `y = 40`), справа с `x = 6` — берег вровень с водой.
+fn sea_run(
+    m: &mut Mob,
+    target: Option<[f64; 3]>,
+    day: bool,
+    ticks: usize,
+    seen: &mut dyn FnMut(&Mob),
+) -> Vec<Out> {
+    let solid = |p: [i32; 3]| p[1] <= 40 || (p[0] >= 6 && p[1] <= 62);
+    let shape = move |p: [i32; 3]| -> &'static [[f64; 6]] {
+        if solid(p) {
+            &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        } else {
+            &[]
+        }
+    };
+    let water = move |p: [i32; 3]| !solid(p) && p[1] <= 62;
+    let info = move |p: [i32; 3]| goals::CellInfo {
+        water: water(p),
+        air: !solid(p) && !water(p),
+        ..Default::default()
+    };
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: Some(&info),
+        surface: None,
+        min_y: -64,
+    };
+    let prey: Vec<Prey> = target
+        .map(|pos| Prey {
+            kind: crate::PreyKind::Player,
+            uuid: 7,
+            pos,
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        })
+        .into_iter()
+        .collect();
+    let mut rnd = lcg(5);
+    let mut s = Senses {
+        nautilus_targets: &[],
+        level: &LevelView::default(),
+        team: None,
+        players: &prey,
+        untouchable: &[],
+        rand: &mut rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: day,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let mut outs = Vec::new();
+    for _ in 0..ticks {
+        m.eye_in_water = water(m.eye().map(|v| v.floor() as i32));
+        tick(m, &w, &mut s);
+        seen(m);
+        outs.append(&mut m.out);
+    }
+    outs
+}
+
+/// `Drowned.addBehaviourGoals`: ночью всплывает и выходит на берег, днём нет.
+#[test]
+fn drowned_comes_ashore_at_night_only() {
+    let mut night = Mob::new(Species::Drowned, [2.5, 45.0, 2.5], 3);
+    let mut top = 45.0f64;
+    let mut lay = false;
+    sea_run(&mut night, None, false, 3000, &mut |m| {
+        top = top.max(m.pos[1]);
+        lay |= m.swims;
+    });
+    assert!(lay, "плывёт лёжа, пока ищет берег");
+    assert!(top > 60.0, "всплыл до {top}");
+    let mut day = Mob::new(Species::Drowned, [2.5, 41.0, 2.5], 3);
+    let mut top = 41.0f64;
+    sea_run(&mut day, None, true, 1500, &mut |m| top = top.max(m.pos[1]));
+    assert!(top < 50.0, "днём остаётся у дна, а не на {top}");
+}
+
+/// `Drowned.okTarget`: днём сухой игрок не добыча, мокрый — добыча.
+#[test]
+fn drowned_ignores_dry_players_by_day() {
+    let shore = [7.5, 63.0, 2.5];
+    let picked = |at, day| {
+        let mut m = Mob::new(Species::Drowned, [4.5, 60.0, 2.5], 3);
+        let mut any = false;
+        sea_run(&mut m, Some(at), day, 100, &mut |m| {
+            any |= m.target == Some(7)
+        });
+        any
+    };
+    assert!(!picked(shore, true));
+    assert!(picked(shore, false));
+    assert!(picked([1.5, 60.0, 2.5], true));
+}
+
+/// `DrownedTridentAttackGoal`: броски раз в 40 тиков, только с трезубцем.
+#[test]
+fn drowned_throws_its_trident() {
+    let throws = |armed| {
+        let mut m = Mob::new(Species::Drowned, [0.5, 60.0, 0.5], 3);
+        m.throws = armed;
+        let outs = sea_run(&mut m, Some([4.5, 60.0, 0.5]), false, 200, &mut |_| {});
+        outs.iter()
+            .filter(|o| matches!(o, Out::ThrowTrident { target: 7 }))
+            .count()
+    };
+    let n = throws(true);
+    assert!((3..=5).contains(&n), "бросков {n}");
+    assert_eq!(throws(false), 0);
+}
+
+/// Край в разрезе: плита на `y = 60` и подиум в центре до `y = 66`.
+fn end_shape(p: [i32; 3]) -> &'static [[f64; 6]] {
+    let podium = p[0].abs() <= 1 && p[2].abs() <= 1 && p[1] <= 66;
+    if p[1] <= 60 || podium {
+        &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+    } else {
+        &[]
+    }
+}
+
+/// `ticks` тиков дракона в Крае; `seen` смотрит на него после каждого.
+fn end_run(
+    m: &mut Mob,
+    player: Option<[f64; 3]>,
+    ticks: usize,
+    seen: &mut dyn FnMut(&Mob) -> bool,
+) {
+    let w = World {
+        shape: &end_shape,
+        water: &|_| false,
+        cell: None,
+        info: None,
+        surface: None,
+        min_y: 0,
+    };
+    let players: Vec<Prey> = player
+        .map(|pos| Prey {
+            kind: crate::PreyKind::Player,
+            uuid: 7,
+            pos,
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        })
+        .into_iter()
+        .collect();
+    let mut rnd = lcg(3);
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = dragon_senses(&players, &mut rnd, &sight);
+    for _ in 0..ticks {
+        tick(m, &w, &mut s);
+        if seen(m) {
+            break;
+        }
+    }
+}
+
+fn end_dragon(pos: [f64; 3], phase: u8) -> Mob {
+    let mut m = Mob::new(Species::EnderDragon, pos, 1);
+    m.dragon_phase = phase;
+    m.dragon_crystals = 0;
+    m
+}
+
+/// Без боя дракон висит (`DragonHoverPhase`).
+#[test]
+fn dragon_hovers_until_a_fight_starts() {
+    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 1);
+    assert_eq!(m.dragon_phase, DRAGON_HOVERING);
+    end_run(&mut m, Some([0.5, 61.0, 9.5]), 300, &mut |m| {
+        assert_eq!(m.dragon_phase, DRAGON_HOVERING);
+        assert!(
+            dist2(m.pos, [0.5, 80.0, 0.5]) < 225.0,
+            "уплыл в {:?}",
+            m.pos
+        );
+        false
+    });
+}
+
+/// `DragonHoldingPatternPhase`: с кристаллами облетает остров далеко от
+/// центра, а спина (`yaw`) смотрит туда, куда он летит.
+#[test]
+fn dragon_circles_the_island() {
+    let mut m = end_dragon([0.5, 128.0, 0.5], DRAGON_HOLDING);
+    m.dragon_crystals = 10;
+    let (mut quarters, mut far, mut backwards) = ([false; 4], 0.0f64, 0);
+    let mut prev = m.pos;
+    end_run(&mut m, None, 2500, &mut |m| {
+        if m.dragon_phase == DRAGON_HOLDING {
+            far = far.max(m.pos[0].hypot(m.pos[2]));
+            quarters[usize::from(m.pos[0] > 0.0) * 2 + usize::from(m.pos[2] > 0.0)] = true;
+            let yaw = f64::from(m.yaw).to_radians();
+            let step = [m.pos[0] - prev[0], m.pos[2] - prev[2]];
+            backwards += usize::from(yaw.sin() * step[0] - yaw.cos() * step[1] < 0.0);
+        }
+        prev = m.pos;
+        false
+    });
+    assert_eq!(quarters, [true; 4]);
+    assert!((40.0..90.0).contains(&far), "радиус {far}");
+    assert!(backwards < 250, "летел задом {backwards} тиков");
+}
+
+/// Полный бой с игроком у подиума проходит через все фазы.
+#[test]
+fn dragon_goes_through_every_phase() {
+    let mut seen = [false; 11];
+    let (mut breaths, mut fireballs) = (0, 0);
+    for player in [[4.5, 61.0, 4.5], [30.5, 61.0, 8.5]] {
+        let mut m = end_dragon([0.5, 100.0, 0.5], DRAGON_HOLDING);
+        end_run(&mut m, Some(player), 12_000, &mut |m| {
+            seen[usize::from(m.dragon_phase)] = true;
+            for o in &m.out {
+                breaths += usize::from(matches!(o, Out::DragonBreathAt(_)));
+                fireballs += usize::from(matches!(o, Out::DragonFireball { target: 7 }));
+            }
+            false
+        });
+    }
+    assert_eq!(seen[..9], [true; 9], "фазы 0..=8");
+    assert!(breaths > 0 && fireballs > 0, "{breaths} {fireballs}");
+}
+
+/// `handleKillingBlow`: 1 HP, `DYING`, полёт к подиуму и 200 тиков смерти.
+#[test]
+fn dragon_dies_over_the_podium() {
+    let mut m = end_dragon([50.5, 90.0, 0.5], DRAGON_HOLDING);
+    let blow = Source::at([0.0; 3], Some(7)).kind("minecraft:player_attack");
+    assert_eq!(hurt(&mut m, 4000.0, blow, 0.0), Some(false));
+    assert_eq!((m.dragon_phase, m.health), (DRAGON_DYING, 1.0));
+    assert_eq!(hurt(&mut m, 4000.0, blow, 0.0), None);
+    end_run(&mut m, None, 600, &mut |m| m.death_time > 0);
+    assert_eq!(m.health, 0.0);
+    assert!(dist2(m.pos, [0.5, 67.0, 0.5]) < 100.0, "умер в {:?}", m.pos);
+    let y = m.pos[1];
+    end_run(&mut m, None, 100, &mut |_| false);
+    assert!((m.pos[1] - y - 10.0).abs() < 0.01, "поднимается по 0.1");
+}
+
+/// `EnderDragon.hurt`: тело берёт четверть удара, голова — весь; сидящего не
+/// ранят стрелы, а четверть здоровья поднимает его в воздух.
+#[test]
+fn dragon_takes_blows_by_part_and_phase() {
+    let blow = Source::at([0.0; 3], Some(7)).kind("minecraft:player_attack");
+    let lost = |phase, head, src: Source| {
+        let mut m = end_dragon([0.5, 70.0, 0.5], phase);
+        m.dragon_head_hit = head;
+        let _ = hurt(&mut m, 8.0, src, 0.0);
+        200.0 - m.health
+    };
+    assert_eq!(lost(DRAGON_HOLDING, true, blow), 8.0);
+    assert_eq!(lost(DRAGON_HOLDING, false, blow), 3.0);
+    let arrow = Source::at([0.0; 3], Some(7)).kind("minecraft:arrow");
+    assert_eq!(lost(DRAGON_HOLDING, true, arrow), 8.0);
+    assert_eq!(lost(DRAGON_SITTING_SCANNING, true, arrow), 0.0);
+    let golem = Source::at([0.0; 3], Some(9)).kind("minecraft:mob_attack");
+    assert_eq!(lost(DRAGON_HOLDING, true, golem), 0.0);
+    assert_eq!(
+        lost(DRAGON_HOLDING, true, Source::of("minecraft:explosion")),
+        8.0
+    );
+
+    let mut m = end_dragon([0.5, 70.0, 0.5], DRAGON_SITTING_SCANNING);
+    for (hit, phase) in [(40.0, DRAGON_SITTING_SCANNING), (20.0, DRAGON_TAKEOFF)] {
+        m.dragon_head_hit = true;
+        m.invulnerable = 0;
+        let _ = hurt(&mut m, hit, blow, 0.4);
+        assert_eq!(m.dragon_phase, phase);
+        assert_eq!(m.vel, [0.0; 3], "сидящего не толкнуть");
+    }
+}
+
+/// `EnderDragon.tickPart`: голова в 6.5 блоках по курсу, хвост позади.
+#[test]
+fn dragon_parts_lie_along_the_body() {
+    let mut m = Mob::new(Species::EnderDragon, [0.0, 80.0, 0.0], 1);
+    m.yaw = 180.0;
+    let p = dragon_parts(&m);
+    let z = |i: usize| p[i].pos[2];
+    assert!((z(DRAGON_HEAD) - 6.5).abs() < 0.01, "{:?}", p[0]);
+    assert!((z(DRAGON_NECK) - 5.5).abs() < 0.01);
+    assert!(z(3) < -3.0 && z(5) < z(4) && z(4) < z(3));
+    let wings = DRAGON_WINGS.map(|i| p[i].pos[0]);
+    assert!((wings[0] + wings[1]).abs() < 0.01 && wings[0].abs() > 4.4);
+}
+
+/// `xpReward` по классам ванили и прибавка за снаряжение.
+#[test]
+fn experience_matches_vanilla_classes() {
+    for (species, want) in [
+        (Species::Zombie, 5),
+        (Species::Blaze, 10),
+        (Species::Guardian, 10),
+        (Species::Breeze, 10),
+        (Species::Evoker, 10),
+        (Species::Ravager, 20),
+        (Species::PiglinBrute, 20),
+        (Species::Wither, 50),
+        (Species::Endermite, 3),
+        (Species::Vex, 3),
+        (Species::Creaking, 0),
+        (Species::EnderDragon, 0),
+        (Species::IronGolem, 0),
+        (Species::Bat, 0),
+        (Species::ZombieHorse, 1),
+    ] {
+        assert_eq!(species.xp(false, 0.0), want, "{species:?}");
+    }
+    assert_eq!(Species::Hoglin.xp(true, 0.0), 3);
+    assert_eq!(Species::Piglin.xp(true, 0.0), 5);
+
+    let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    m.equipment = Default::default();
+    assert_eq!(m.xp_reward(&mut || 0.99), 5);
+    m.equipment[0] = Some(Stack::new(1, 1));
+    m.equipment[4] = Some(Stack::new(2, 1));
+    assert_eq!(m.xp_reward(&mut || 0.99), 11);
 }

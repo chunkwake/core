@@ -402,6 +402,7 @@ mod tests {
             mob_griefing: true,
             jump_boost: None,
             nautilus_targets: targets,
+            level: &crate::PLAIN_LEVEL,
             team: None,
         }
     }

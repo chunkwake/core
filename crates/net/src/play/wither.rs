@@ -5,6 +5,7 @@
 //! 0.4 без гравитации, при попадании в блок/сущность взрывается (сила 1,
 //! `mobGriefing`) и наносит 8 урона прямой цели.
 
+use super::dragon::Sweep;
 use super::*;
 use crate::mobs::dist2;
 use std::collections::HashSet;
@@ -15,19 +16,6 @@ const WITHER_HEALTH: f32 = 300.0;
 const DRAGON_HEALTH: f32 = 200.0;
 /// Дальность, на которой виден босс-бар.
 const BAR_RANGE: f64 = 48.0;
-/// Голова, шея и туловище дракона (`EnderDragonPart`): ими он ломает блоки.
-fn dragon_boxes(pos: [f64; 3], yaw: f32) -> [([f64; 3], [f64; 3]); 3] {
-    let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
-    [(6.5, 1.0, 1.0), (5.5, 3.0, 3.0), (0.5, 5.0, 3.0)].map(|(ahead, width, height)| {
-        let (x, z) = (pos[0] - sin * ahead, pos[2] + cos * ahead);
-        let half = width / 2.0;
-        (
-            [x - half, pos[1], z - half],
-            [x + half, pos[1] + height, z + half],
-        )
-    })
-}
-
 pub(crate) struct WitherBar {
     bar: Uuid,
     players: HashSet<Uuid>,
@@ -52,30 +40,44 @@ impl PlayPlan {
         let mut withers = Vec::new();
         let mut bursts = Vec::new();
         let mut dragons = Vec::new();
+        let mut dying = Vec::new();
+        let mut heads = Vec::new();
         for (&id, e) in self.sim().mobs.lock().unwrap().iter_mut() {
             let m = &mut e.mob;
+            if m.species == Species::EnderDragon && m.death_time > 0 {
+                dying.push((id, m.pos, m.death_time, m.silent));
+            }
             if !matches!(m.species, Species::Wither | Species::EnderDragon) || !m.alive() || m.no_ai
             {
                 continue;
             }
+            if let Some(h) = &m.wither_heads {
+                heads.push((id, h.targets));
+            }
             if m.species == Species::EnderDragon {
-                dragons.push((id, m.pos, dragon_boxes(m.pos, m.yaw)));
+                // `wasHurtRecently`: только что раненный никого не задевает.
+                let calm = m.invulnerable <= m.invulnerable_duration / 2;
+                dragons.push((id, Sweep::of(m, calm)));
             } else if std::mem::take(&mut m.wither_burst) {
-                bursts.push((id, m.uuid, m.pos, m.eye()));
+                bursts.push((id, m.uuid, m.pos, m.eye(), m.silent));
             } else if m.wither_invul == 0 && m.wither_break > 0 {
                 m.wither_break -= 1;
                 if m.wither_break == 0 && griefing {
-                    withers.push((id, m.uuid, m.pos.map(|v| v.floor() as i32)));
+                    withers.push((id, m.uuid, m.pos.map(|v| v.floor() as i32), m.silent));
                 }
             }
         }
-        for (id, uuid, pos, eye) in bursts {
+        self.wither_gaze(heads);
+        for (id, uuid, pos, eye, silent) in bursts {
             let token = self.blast_token(|| entity_events::mob_token(id, Species::Wither));
             if let Some((power, fire)) = self.prime_explosion(&token, 7.0, false) {
                 entity_events::as_exploder(token, fire, || {
                     // Сам визер — источник: свой взрыв его не ранит.
                     self.explode_self(eye, power, "minecraft:wither", uuid, false);
                 });
+            }
+            if silent {
+                continue;
             }
             // `globalLevelEvent`: рёв появления слышен всем.
             let at = pos.map(|v| v.floor() as i32);
@@ -84,25 +86,31 @@ impl PlayPlan {
                 play::level_event(self.ids.level_event, 1023, at, 0, true),
             );
         }
-        for (id, uuid, at) in withers {
-            self.wither_break_around(id, uuid, at);
+        for (id, uuid, at, silent) in withers {
+            self.wither_break_around(id, uuid, at, silent);
         }
-        for (id, at, boxes) in dragons {
-            let in_wall = self.dragon_break(id, at, &boxes, griefing);
+        for (_, pos, time, silent) in dying {
+            self.dragon_throes(pos, time as i32, silent);
+        }
+        for (id, sweep) in dragons {
+            if sweep.calm {
+                self.dragon_sweep(&sweep);
+            }
+            let in_wall = self.dragon_break(id, sweep.pos, &sweep.walls(), griefing);
             if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
                 e.mob.dragon_in_wall = in_wall;
             }
         }
     }
 
-    fn state_tagged(&self, tag: &str, state: u32) -> bool {
+    pub(super) fn state_tagged(&self, tag: &str, state: u32) -> bool {
         self.survival
             .block_tags
             .get(tag)
             .is_some_and(|set| set.contains(self.state_name(state)))
     }
 
-    fn wither_break_around(&self, id: i32, uuid: u128, at: [i32; 3]) {
+    fn wither_break_around(&self, id: i32, uuid: u128, at: [i32; 3], silent: bool) {
         let uuid = Uuid::from_u128(uuid);
         let mut broke = false;
         for x in -1..=1 {
@@ -142,7 +150,7 @@ impl PlayPlan {
                 }
             }
         }
-        if broke {
+        if broke && !silent {
             self.hub.send(
                 None,
                 play::level_event(self.ids.level_event, 1022, at, 0, false),
@@ -350,42 +358,80 @@ impl PlayPlan {
         );
     }
 
-    /// `WitherBoss.performRangedAttack`: череп из глаз визера в цель.
-    pub(super) fn mob_shoot_skull(&self, owner: i32, target: Uuid) {
-        let Some((uuid, eye)) = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&owner)
-            .map(|e| (e.mob.uuid, e.mob.eye()))
-        else {
+    /// `WitherBoss.performRangedAttack(head, target)`: в середину цели; средняя
+    /// голова изредка (1 к 1000) плюётся синим черепом.
+    pub(super) fn wither_shoot(&self, id: i32, head: usize, target: Uuid) {
+        let who = target.as_u128();
+        let player = self.hub.players.lock().unwrap().get(&target).map(|p| {
+            let [x, y, z] = p.pos;
+            [x, y + crate::mobs::PLAYER_EYE * 0.5, z]
+        });
+        let Some(to) = player.or_else(|| self.middle_of(who)) else {
             return;
         };
-        let Some(feet) = self.hub.players.lock().unwrap().get(&target).map(|p| p.pos) else {
+        let blue = head == 0 && rand::random::<f32>() < 0.001;
+        self.wither_skull_at(id, head, to, blue);
+    }
+
+    /// Точка на половине высоты глаз моба или жителя.
+    fn middle_of(&self, uuid: u128) -> Option<[f64; 3]> {
+        if let Some(id) = self.villager_by_uuid(uuid) {
+            let v = self.sim().villagers.lock().unwrap().get(&id)?.pos;
+            return Some([v[0], v[1] + 0.81, v[2]]);
+        }
+        let mobs = self.sim().mobs.lock().unwrap();
+        let m = &mobs.values().find(|e| e.mob.uuid == uuid)?.mob;
+        Some([m.pos[0], m.pos[1] + m.eye_height() * 0.5, m.pos[2]])
+    }
+
+    /// Череп из головы `head` в точку; `blue` — `setDangerous`.
+    pub(super) fn wither_skull_at(&self, id: i32, head: usize, to: [f64; 3], blue: bool) {
+        let mobs = self.sim().mobs.lock().unwrap();
+        let Some(m) = mobs.get(&id).map(|e| &e.mob) else {
             return;
         };
-        let to = [feet[0], feet[1] + crate::mobs::PLAYER_SIZE.1 * 0.6, feet[2]];
+        let (uuid, from, feet, silent) = (m.uuid, m.wither_head(head), m.pos, m.silent);
+        drop(mobs);
         let Some(&ty) = self.survival.entity_types.get("minecraft:wither_skull") else {
             return;
         };
-        let d: [f64; 3] = std::array::from_fn(|i| to[i] - eye[i]);
+        let d: [f64; 3] = std::array::from_fn(|i| to[i] - from[i]);
         let len = d.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-6);
         let kind = crate::arrows::ThrownKind::WitherSkull;
-        let mut skull =
-            self.thrown_shot(eye, d.map(|v| v / len * crate::arrows::ACCEL), kind, None);
+        let vel = d.map(|v| v / len * crate::arrows::ACCEL);
+        let mut skull = self.thrown_shot(from, vel, kind, None);
         skull.owner = Some(Uuid::from_u128(uuid));
+        skull.dangerous = blue;
         self.launch(ty, skull);
-        self.hub.send(
-            None,
-            play::level_event(
-                self.ids.level_event,
-                1024,
-                eye.map(|c| c.floor() as i32),
-                0,
-                false,
-            ),
-        );
+        if !silent {
+            let at = feet.map(|c| c.floor() as i32);
+            self.hub.send(
+                None,
+                play::level_event(self.ids.level_event, 1024, at, 0, false),
+            );
+        }
+    }
+
+    /// Номера сущностей, на которые смотрят головы: клиент крутит их сам.
+    fn wither_gaze(&self, heads: Vec<(i32, [Option<u128>; 3])>) {
+        for (id, targets) in heads {
+            let ids = targets.map(|t| {
+                t.and_then(|t| {
+                    let player = {
+                        let players = self.hub.players.lock().unwrap();
+                        players.get(&Uuid::from_u128(t)).map(|p| p.entity_id)
+                    };
+                    player.or_else(|| self.villager_by_uuid(t)).or_else(|| {
+                        let mobs = self.sim().mobs.lock().unwrap();
+                        mobs.iter().find(|(_, e)| e.mob.uuid == t).map(|(&i, _)| i)
+                    })
+                })
+                .unwrap_or(0)
+            });
+            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+                e.mob.wither_target_ids = ids;
+            }
+        }
     }
 
     /// `WitherSkull.onHitEntity`: 8 урона от визера (убил — лечится на 5),
@@ -506,22 +552,5 @@ impl PlayPlan {
         if !placed && let Some(item) = self.item_id("minecraft:wither_rose") {
             self.drop_item(at, [0.0; 3], Stack::new(item, 1), Duration::ZERO);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dragon_parts_lie_ahead_of_the_body() {
-        // Курс 0 — на юг (+Z): голова впереди туловища.
-        let [head, neck, body] = dragon_boxes([0.0, 80.0, 0.0], 0.0);
-        assert_eq!(head, ([-0.5, 80.0, 6.0], [0.5, 81.0, 7.0]));
-        assert_eq!(neck, ([-1.5, 80.0, 4.0], [1.5, 83.0, 7.0]));
-        assert_eq!(body, ([-2.5, 80.0, -2.0], [2.5, 83.0, 3.0]));
-        // Курс 90 — на запад.
-        let [head, ..] = dragon_boxes([0.0, 80.0, 0.0], 90.0);
-        assert!((head.0[0] + 7.0).abs() < 1e-9 && (head.0[2] + 0.5).abs() < 1e-9);
     }
 }

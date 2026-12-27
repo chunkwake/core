@@ -2069,16 +2069,39 @@ impl Species {
     /// у монстров 5 (`Monster.xpReward`), у детёныша зомби ×2.5
     /// (`Zombie.getBaseExperienceReward`).
     pub fn xp(self, baby: bool, r: f64) -> i32 {
-        if self == Species::ElderGuardian {
-            return 10;
+        use Species::*;
+        // `Animal`, `WaterAnimal` и `AgeableWaterCreature`: 1 + nextInt(3), в
+        // том числе у нежити и хищников, которые по классу звери.
+        let beast = !self.is_monster()
+            || matches!(
+                self,
+                ZombieNautilus | CamelHusk | ZombieHorse | SkeletonHorse
+            );
+        match self {
+            // `xpReward` не задан; дракон раздаёт опыт сам (`tickDeath`).
+            EnderDragon | EndCrystal | Creaking | IronGolem | SnowGolem | CopperGolem | Bat
+            | Allay => 0,
+            Endermite | Vex => 3,
+            Hoglin if baby => 3,
+            Blaze | Breeze | Guardian | ElderGuardian | Evoker => 10,
+            Ravager | PiglinBrute => 20,
+            Wither => 50,
+            _ if beast => 1 + (r * 3.0).floor().min(2.0) as i32,
+            // `Zombie.getBaseExperienceReward`.
+            Zombie | Husk | Drowned | ZombieVillager | ZombifiedPiglin | Frostbite if baby => 12,
+            _ => 5,
         }
-        if !self.is_monster() || matches!(self, Species::ZombieNautilus | Species::CamelHusk) {
-            1 + (r * 3.0).floor().min(2.0) as i32
-        } else if baby {
-            (5.0 * 2.5) as i32
-        } else {
-            5
-        }
+    }
+
+    /// `Mob.getBaseExperienceReward` прибавляет за снаряжение; звери, хоглин и
+    /// пиглин его переопределяют.
+    pub(crate) fn pays_for_gear(self) -> bool {
+        use Species::*;
+        self.is_monster()
+            && !matches!(
+                self,
+                ZombieNautilus | CamelHusk | ZombieHorse | SkeletonHorse | Hoglin | Piglin
+            )
     }
 
     /// Имя без пространства (`cow`) — для плагинов.
@@ -2343,7 +2366,10 @@ impl Species {
             // `CatTemptGoal`: тег `#minecraft:cat_food`.
             matches!(item, "cod" | "salmon")
         } else {
-            self.is_food(item)
+            // Свинью и страйдера манит и удочка с кормом.
+            self == Species::Pig && item == "carrot_on_a_stick"
+                || self == Species::Strider && item == "warped_fungus_on_a_stick"
+                || self.is_food(item)
         }
     }
 

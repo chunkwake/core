@@ -202,6 +202,10 @@ impl PlayPlan {
             .map(|(&id, entry)| (entry.mob.uuid, entry.mob.pos, entry.mob.size(), id))
             .collect();
         mob_targets.extend(self.villager_marks());
+        // Дракон целиком не мишень: попадают в его части. Первые `heads`
+        // отметок — головы и шеи, им достаётся весь урон.
+        let heads = self.mark_dragon_parts(&mut mob_targets);
+        let mut head_shots: Vec<i32> = Vec::new();
         let mob_boxes: Vec<_> = mob_targets
             .iter()
             .map(|(uuid, pos, size, _)| (*uuid, *pos, *size))
@@ -268,6 +272,8 @@ impl PlayPlan {
         let mut special_blocks: Vec<(ar::ThrownKind, [f64; 3], i32)> = Vec::new();
         // Взрывы с мощностью плагина (`Explosive.setYield`).
         let mut yields: HashMap<i32, (f32, bool)> = HashMap::new();
+        // Синие черепа визера (`WitherSkull.isDangerous`).
+        let mut blues: Vec<i32> = Vec::new();
         let mut landed = Vec::new();
         // Попадания в мишень: `set_block` нельзя звать под `with_world`
         // (там уже держится чтение `edited`, а запись ждёт его же).
@@ -554,6 +560,9 @@ impl PlayPlan {
                                 if a.special() {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
                                     special_blocks.push((kind, a.pos, id));
+                                    if a.dangerous {
+                                        blues.push(id);
+                                    }
                                     if let Some(blast) = a.blast {
                                         yields.insert(id, blast);
                                     }
@@ -588,6 +597,9 @@ impl PlayPlan {
                                     if a.special() {
                                         let kind =
                                             a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
+                                        if a.dangerous {
+                                            blues.push(id);
+                                        }
                                         if let Some(blast) = a.blast {
                                             yields.insert(id, blast);
                                         }
@@ -661,6 +673,9 @@ impl PlayPlan {
                             ar::Hit::Mob(k, d, push) => {
                                 if a.special() {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
+                                    if a.dangerous {
+                                        blues.push(id);
+                                    }
                                     if let Some(blast) = a.blast {
                                         yields.insert(id, blast);
                                     }
@@ -707,6 +722,9 @@ impl PlayPlan {
                                 } else {
                                     d
                                 };
+                                if k < heads {
+                                    head_shots.push(id);
+                                }
                                 hurt_mobs.push((
                                     mob_targets[k].3,
                                     d,
@@ -1085,7 +1103,7 @@ impl PlayPlan {
                 ar::ThrownKind::WindCharge => self.wind_burst(pos, yields.get(&id).copied()),
                 ar::ThrownKind::DragonFireball => self.dragon_fireball_hit(id, pos),
                 ar::ThrownKind::WitherSkull => {
-                    self.explode_skull(id, pos, yields.get(&id).copied());
+                    self.explode_skull(id, pos, yields.get(&id).copied(), blues.contains(&id));
                 }
                 _ => {}
             }
@@ -1093,7 +1111,8 @@ impl PlayPlan {
         for (kind, owner, pos, direct, id) in special_hits {
             let blast = yields.get(&id).copied();
             let vel = shoves.get(&id).copied();
-            self.special_projectile_hit(id, kind, owner, pos, direct, blast, vel);
+            let blue = blues.contains(&id);
+            self.special_projectile_hit(id, kind, owner, pos, direct, blast, vel, blue);
         }
         for hit in target_hits {
             self.target_hit(hit.arrow, hit.pos, hit.vel, hit.owner, &hit.direct);
@@ -1392,7 +1411,21 @@ impl PlayPlan {
                 } else {
                     "minecraft:arrow"
                 };
+                // `WitherBoss.hurtServer`: своих (`#wither_friends`) не ранит.
+                let friendly = victim == Some(crate::mobs::Species::Wither)
+                    && owner.is_some_and(|o| {
+                        mobs.values()
+                            .any(|e| e.mob.uuid == o && e.mob.species.is_undead())
+                    });
+                // `EnderDragon.hurt`: ранит только игрок.
+                let friendly = friendly
+                    || victim == Some(crate::mobs::Species::EnderDragon)
+                        && owner.is_none_or(|o| mobs.values().any(|e| e.mob.uuid == o));
+                if let Some(e) = mobs.get_mut(&id) {
+                    e.mob.dragon_head_hit = head_shots.contains(&arrow_id);
+                }
                 if (damage > 0.0 || soft)
+                    && !friendly
                     && let Some(entry) = mobs.get_mut(&id)
                     && let feet = entry.mob.pos
                     && let Some(dead) = crate::mobs::hurt(

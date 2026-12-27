@@ -1320,6 +1320,47 @@ impl PlayPlan {
         );
     }
 
+    /// `Drowned.performRangedAttack`: копия трезубца из руки летит в цель,
+    /// сам он остаётся.
+    pub(super) fn mob_throw_trident(&self, id: i32, target: Uuid) {
+        let mobs = self.sim().mobs.lock().unwrap();
+        let Some(m) = mobs.get(&id).map(|e| &e.mob) else {
+            return;
+        };
+        let (eye, uuid, held) = (m.eye(), m.uuid, m.equipment[0]);
+        drop(mobs);
+        let (Some((feet, height)), Some(ty), Some(item)) = (
+            self.shot_target(target),
+            self.trident_type(),
+            held.or_else(|| Some(Stack::new(self.item_id("minecraft:trident")?, 1))),
+        ) else {
+            return;
+        };
+        let from = [eye[0], eye[1] - 0.1, eye[2]];
+        let (dx, dz) = (feet[0] - from[0], feet[2] - from[2]);
+        let dy = feet[1] + height / 3.0 - from[1];
+        let spread = f64::from(14 - i32::from(self.difficulty().id()) * 4);
+        let up = dy + dx.hypot(dz) * f64::from(0.2f32);
+        let vel = crate::arrows::shoot([dx, up, dz], 1.6, spread, rand::random());
+        let mut trident = crate::arrows::Arrow::flight(from, vel, false);
+        trident.owner = Some(Uuid::from_u128(uuid));
+        trident.left_owner = false;
+        trident.base_damage = 8.0;
+        trident.trident = true;
+        trident.trident_item = Some(item);
+        // Поднять его нельзя: `AbstractArrow.Pickup.DISALLOWED` у мобов.
+        trident.unclaimed = true;
+        self.launch(ty, trident);
+        self.play_sound(
+            None,
+            "minecraft:entity.drowned.shoot",
+            crate::sounds::HOSTILE,
+            eye,
+            1.0,
+            crate::sounds::pitch_throw() * 2.5,
+        );
+    }
+
     /// Ноги и рост цели выстрела: игрок, моб или житель.
     fn shot_target(&self, target: Uuid) -> Option<([f64; 3], f64)> {
         if let Some(p) = self.hub.players.lock().unwrap().get(&target) {

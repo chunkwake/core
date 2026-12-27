@@ -118,11 +118,17 @@ impl Mob {
     }
 
     /// Мобом правит игрок (`getControllingPassenger() instanceof Player`):
-    /// счастливому гасту нужна упряжь, и он не должен замереть.
+    /// счастливому гасту нужна упряжь, и он не должен замереть, остальным —
+    /// седло, а свинье и страйдеру ещё и удочка в руках седока.
     pub fn steered(&self) -> bool {
         self.ridden
-            && (self.species != Species::HappyGhast
-                || self.body_armor.is_some() && !self.stays_still())
+            && match self.species {
+                Species::HappyGhast => self.body_armor.is_some() && !self.stays_still(),
+                Species::Pig | Species::Strider => self.horse_saddle && self.steer_held,
+                // Наутилус без ИИ под седоком и так: его ход — ввод игрока.
+                s if s.is_nautilus() => true,
+                _ => self.horse_saddle,
+            }
     }
 
     /// `Attributes.FLYING_SPEED`.
@@ -634,7 +640,7 @@ pub(super) fn walk_value(w: &World, p: [i32; 3]) -> f64 {
 }
 
 /// `AirAndWaterRandomPos.getPos` в секторе ±90° от взгляда; дом держит рядом.
-fn air_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32, lift: i32) -> Option<[f64; 3]> {
+pub(crate) fn air_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32, lift: i32) -> Option<[f64; 3]> {
     let reach = f64::from(h);
     let restrict = m.home.is_some_and(|(p, r)| {
         let far = f64::from(r) + reach + 1.0;

@@ -603,6 +603,25 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             attack_time,
             see_time,
         } => llama_spit_tick(attack_time, see_time, m, c),
+        Goal::DrownedTrident {
+            attack_time,
+            see_time,
+        } => trident_tick(attack_time, see_time, m, c),
+        Goal::DrownedToBeach { block, tries, .. } => {
+            if closer_to_above(m.pos, *block, 1.0) {
+                *tries -= 1;
+            } else {
+                *tries += 1;
+                if *tries % 40 == 0 {
+                    beach_walk(m, c, *block);
+                }
+            }
+        }
+        Goal::DrownedSwimUp { stuck } => *stuck |= swim_up(m, c),
+        Goal::WitherSkulls {
+            attack_time,
+            see_time,
+        } => wither_skulls_tick(attack_time, see_time, m, c),
         Goal::ZombieThrow { attack_time } => zombie_throw_tick(attack_time, m, c),
         Goal::RangedCrossbow(g) => crossbow_tick(g, m, c),
         Goal::Patrol {
@@ -781,6 +800,16 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::SilverfishMerge { .. }
         | Goal::NearestPlayer { .. }
         | Goal::HurtBy { .. }
+        | Goal::MoveTowardsTarget { .. }
+        | Goal::MoveBackToVillage { .. }
+        | Goal::RunCrazy { .. }
+        | Goal::GolemStroll { .. }
+        | Goal::FlyingStroll { .. }
+        | Goal::WitherCharge
+        | Goal::DrownedToWater { .. }
+        | Goal::DefendVillage { .. }
+        | Goal::AngryPlayer { .. }
+        | Goal::ResetAnger { .. }
         | Goal::NearestPrey { .. }
         | Goal::NearestOfKind { .. }
         | Goal::HuntHoglin { .. }
