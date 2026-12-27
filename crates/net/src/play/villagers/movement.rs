@@ -349,12 +349,10 @@ impl PlayPlan {
                 .and_then(|to| find_path(from, to, |p| self.nav_passable(p)))
                 .unwrap_or_default();
         }
-        // Узел считается достигнутым чуть раньше прямого шага (0.8), иначе
-        // `walk_step_direct` сбросил бы `move_target` на промежуточной точке.
+        // Кто срезает угол раньше, упирается в косяк двери: проём с открытой
+        // створкой всего на 0.2 шире жителя.
         while let Some(&node) = v.nav_path.first() {
-            let ox = f64::from(node[0]) + 0.5 - v.pos[0];
-            let oz = f64::from(node[2]) + 0.5 - v.pos[2];
-            if ox * ox + oz * oz < 0.9 * 0.9 && (v.pos[1] - f64::from(node[1])).abs() < 1.2 {
+            if node_reached(v.pos, node) {
                 v.nav_path.remove(0);
             } else {
                 break;
@@ -366,7 +364,9 @@ impl PlayPlan {
                 f64::from(node[1]),
                 f64::from(node[2]) + 0.5,
             ];
-            let out = self.walk_step_direct(v, step, speed, ARRIVED);
+            // Узел пройден выше, поэтому «пришёл» здесь не бывает: иначе
+            // прямой шаг сбросил бы `move_target` на промежуточной точке.
+            let out = self.walk_step_direct(v, step, speed, 0.0);
             if out.is_none() {
                 // Путь устарел (дверь/блок/динамическая преграда) —
                 // перестроим чуть позже, не каждый тик.

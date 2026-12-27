@@ -560,11 +560,22 @@ impl Menu<'_> {
                     self.move_to(&mut s, inv..end, false);
                 }
             }
-            Kind::Chest(_) | Kind::EnderChest | Kind::Merchant => {
+            Kind::Chest(_) | Kind::EnderChest => {
                 if i < inv {
                     self.move_to(&mut s, inv..end, true);
                 } else {
                     self.move_to(&mut s, 0..inv, false);
+                }
+            }
+            Kind::Merchant => {
+                // `MerchantMenu.quickMoveStack`: оплату кладёт только выбор
+                // сделки, из инвентаря предмет уходит в хотбар и обратно.
+                if i < inv {
+                    self.move_to(&mut s, inv..end, false);
+                } else if i < hotbar {
+                    self.move_to(&mut s, hotbar..end, false);
+                } else {
+                    self.move_to(&mut s, inv..hotbar, false);
                 }
             }
             Kind::Mount(_) => {
@@ -1540,6 +1551,60 @@ mod tests {
         assert_eq!(menu.slots[0], Some(Stack::new(1, 2)));
         assert_eq!(menu.slots[1], Some(Stack::new(2, 4)));
         assert_eq!(menu.slots[2], Some(Stack::new(7, 1)));
+    }
+
+    /// `MerchantMenu.quickMoveStack`: из инвентаря в слоты оплаты не кладёт,
+    /// а товар забирает, пока сделка возможна.
+    #[test]
+    fn merchant_shift_swaps_rows_and_repeats_the_trade() {
+        let mut slots = vec![None; Kind::Merchant.size()];
+        slots[3] = st(4, 5);
+        slots[0] = st(5, 25);
+        slots[2] = st(6, 1);
+        let mut carried = None;
+        let mut drag = Drag::default();
+        let rules = Rules {
+            max_stack: &|_| 64,
+            mount_saddle: None,
+            mount_armor: None,
+            equip: &|_, _| None,
+            smeltable: &|_| false,
+            fuel: &|_| false,
+            bucket: None,
+            lapis: None,
+            grindable: &|_| false,
+            creative: false,
+            can_take_output: true,
+            smithing_accept: &|_, _| false,
+            loom_accept: &|_, _| false,
+            brewing_accept: &|_, _| false,
+            cartography_accept: &|_, _| false,
+            beacon_payment: &|_| false,
+        };
+        // Сделка: 10 штук за одну.
+        let mut craft = |slots: &mut [Slot]| {
+            let pay = slots[0].as_mut().unwrap();
+            pay.count -= 10;
+            slots[2] = (pay.count >= 10).then_some(Stack::new(6, 1));
+        };
+        let mut menu = Menu {
+            kind: Kind::Merchant,
+            slots: &mut slots,
+            carried: &mut carried,
+            drag: &mut drag,
+            rules: &rules,
+            craft: &mut craft,
+            taken: Vec::new(),
+        };
+        menu.click(3, 1, QUICK_MOVE);
+        assert_eq!((menu.slots[1], menu.slots[3]), (None, None));
+        assert_eq!(menu.slots[30], st(4, 5));
+        menu.click(30, 0, QUICK_MOVE);
+        assert_eq!(menu.slots[3], st(4, 5));
+        menu.click(2, 1, QUICK_MOVE);
+        assert_eq!(menu.slots[0], st(5, 5));
+        assert_eq!(menu.slots[2], None);
+        assert_eq!(menu.slots[38], st(6, 2));
     }
 
     #[test]

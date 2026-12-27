@@ -28,12 +28,18 @@ impl Ctx<'_, '_, '_, '_, '_> {
         self.s.players.iter().find(|p| p.uuid == uuid).copied()
     }
 
+    /// Игрок, которого можно атаковать (`TargetingConditions.forCombat`).
+    pub(super) fn player_target(&self, uuid: u128) -> Option<Prey> {
+        self.player(uuid)
+            .filter(|_| !self.s.untouchable.contains(&uuid))
+    }
+
     pub(super) fn prey(&self, uuid: u128) -> Option<Prey> {
         self.s
             .prey
             .iter()
             .chain(self.s.trusted_hurts.iter().map(|h| &h.attacker))
-            .find(|p| p.uuid == uuid)
+            .find(|p| p.uuid == uuid && !self.s.untouchable.contains(&uuid))
             .copied()
     }
 

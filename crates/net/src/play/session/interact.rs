@@ -111,11 +111,10 @@ impl PlayPlan {
                 return Ok(Flow::Done);
             }
         }
-        // `Villager.mobInteract`: ПКМ без приседа открывает торговлю.
+        // `Villager.mobInteract`: присед торговле не мешает.
         if !state.vitals.dead
             && sess.login.spawn.game_mode != 3
             && it.hand == 0
-            && !it.sneaking
             && let Some((vpos, vyaw)) = self.villager_at(it.entity)
         {
             let _ = vyaw;

@@ -31,11 +31,12 @@ impl PlayPlan {
         // `GoToPotentialJobSite`: 1200 тиков на дорогу, `stop` освобождает POI.
         if let Some(site) = v.potential_job_site {
             let dist = crate::mobs::dist2(v.pos, Self::poi_center(site));
-            let kind = self.block(site).and_then(|s| self.poi_kind(s));
+            let state = self.block(site);
+            let kind = state.and_then(|s| self.poi_kind(s));
             // `ValidateNearbyPoi(POTENTIAL_JOB_SITE)`: только ближе 16; при
             // исчезновении POI память стирается без `release` (claim снимает
             // `note_poi` при изменении блока).
-            if dist < 16.0 * 16.0 && kind.is_none() {
+            if dist < 16.0 * 16.0 && state.is_some() && kind.is_none() {
                 v.potential_job_site = None;
                 v.potential_job_since = 0;
                 return None;
@@ -126,7 +127,10 @@ impl PlayPlan {
                 .is_some()
             });
             if !reachable {
-                v.failed_job_pois.insert(site, JobRetry::new(now));
+                // `computeIfAbsent`: задержка прежней записи продолжает расти.
+                v.failed_job_pois
+                    .entry(site)
+                    .or_insert_with(|| JobRetry::new(now));
                 checked += 1;
                 if checked >= 5 {
                     break;

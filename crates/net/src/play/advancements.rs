@@ -53,6 +53,9 @@ pub struct AdvancementCriterion {
     pub trigger: String,
     /// `conditions.item.items`: какие предметы закрывают критерий.
     pub items: Vec<String>,
+    /// `conditions.items` из нескольких предикатов (`inventory_changed`): в
+    /// инвентаре должны лежать все сразу — четыре части незеритовой брони.
+    pub item_sets: Vec<Vec<String>>,
     /// `conditions.entity.predicate.minecraft:entity_type`.
     pub entities: Vec<String>,
     /// `conditions.recipes` (для `recipe_unlocked`).
@@ -393,6 +396,28 @@ fn parse_entity_pred(v: &serde_json::Value, ok: &mut bool) -> Option<EntityPred>
     }
 }
 
+#[own_unit]
+impl AdvancementCriterion {
+    /// `LocationPredicate.position` в точке игрока.
+    fn position_ok(&self, pos: [f64; 3]) -> bool {
+        self.position.iter().all(|(axis, (min, max))| {
+            let v = match axis.as_str() {
+                "x" => pos[0],
+                "y" => pos[1],
+                _ => pos[2],
+            };
+            v >= *min && v <= *max
+        })
+    }
+
+    /// `LocationPredicate.dimension`.
+    fn dimension_ok(&self, dim: &str) -> bool {
+        self.dimension
+            .as_ref()
+            .is_none_or(|want| short(want) == short(dim))
+    }
+}
+
 /// Пересечение AABB с положительным объёмом (`Shapes.joinIsNotEmpty`).
 fn box_overlaps(a: [f64; 6], b: [f64; 6]) -> bool {
     a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
@@ -682,6 +707,7 @@ fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDe
                 .and_then(|i| i.get("items"))
                 .map(json_string_list)
                 .unwrap_or_default();
+            let mut item_sets: Vec<Vec<String>> = Vec::new();
             // `inventory_changed`: `conditions.items` — список предикатов.
             if let Some(list) = c
                 .get("conditions")
@@ -698,8 +724,12 @@ fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDe
                                 .map(|t| vec![format!("#{t}")])
                         })
                         .unwrap_or_default();
+                    item_sets.push(names.clone());
                     items.extend(names);
                 }
+            }
+            if item_sets.len() < 2 {
+                item_sets.clear();
             }
             let entities = c
                 .get("conditions")
@@ -1203,6 +1233,7 @@ fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDe
                 name: name.clone(),
                 trigger,
                 items,
+                item_sets,
                 entities,
                 recipes,
                 blocks,
@@ -1485,7 +1516,18 @@ impl PlayPlan {
 
     /// Добавить критерии по триггеру и отправить прогресс.
     pub(crate) fn advancement_trigger(&self, uuid: Uuid, trigger: &str, item: Option<&str>) {
+        let at = self.player_at(uuid).map(|p| p.0);
+        let dim = self.active_dim();
         self.advancement_run(uuid, trigger, |c| {
+            // `player` с местом: «Звёздный торговец» — сделка на высоте 319.
+            if !at.is_some_and(|at| c.position_ok(at)) || !c.dimension_ok(dim.key()) {
+                return false;
+            }
+            // Набор предметов проверяет `inventory_triggers`: здесь известен
+            // только один.
+            if !c.item_sets.is_empty() {
+                return false;
+            }
             // Без позиции свойства блока проверить нельзя (нужен
             // `advancement_placed_block`).
             if !c.block_state.is_empty() || c.block_nbt.is_some() {
@@ -1514,6 +1556,37 @@ impl PlayPlan {
                 return false;
             }
             true
+        });
+    }
+
+    /// `InventoryChangeTrigger` по содержимому инвентаря: предмет мог прийти
+    /// из сундука, со стола или от плагина, а не только с земли. `known` —
+    /// чем игрок владел при прошлой проверке.
+    pub(super) fn inventory_triggers(&self, uuid: Uuid, slots: &[Option<Stack>]) {
+        let mut held: Vec<i32> = slots.iter().flatten().map(|s| s.item).collect();
+        held.sort_unstable();
+        held.dedup();
+        {
+            let mut seen = self.inventory_seen.lock().unwrap();
+            let known = seen.entry(uuid).or_default();
+            let fresh = held.iter().any(|item| known.binary_search(item).is_err());
+            known.clone_from(&held);
+            if !fresh {
+                return;
+            }
+        }
+        let names: Vec<&str> = held.iter().map(|&item| self.item_name(item)).collect();
+        let has = |wants: &[String]| {
+            wants
+                .iter()
+                .any(|want| names.iter().any(|name| self.item_matches(want, name)))
+        };
+        self.advancement_run(uuid, "minecraft:inventory_changed", |c| {
+            if c.item_sets.is_empty() {
+                c.items.is_empty() || has(&c.items)
+            } else {
+                c.item_sets.iter().all(|wants| has(wants))
+            }
         });
     }
 
@@ -1754,23 +1827,13 @@ impl PlayPlan {
                 || c.structures
                     .iter()
                     .any(|w| w.strip_prefix('#').is_none() && inside(w));
-            let position_ok = c.position.iter().all(|(axis, (min, max))| {
-                let v = match axis.as_str() {
-                    "x" => pos[0],
-                    "y" => pos[1],
-                    _ => pos[2],
-                };
-                v >= *min && v <= *max
-            });
+            let position_ok = c.position_ok(pos);
             let feet = [
                 pos[0].floor() as i32,
                 pos[1].floor() as i32,
                 pos[2].floor() as i32,
             ];
-            let dimension_ok = c
-                .dimension
-                .as_ref()
-                .is_none_or(|want| short(want) == short(self.active_dim().key()));
+            let dimension_ok = c.dimension_ok(self.active_dim().key());
             let block_ok = match &c.block {
                 None => {
                     (c.block_state.is_empty() || self.block_state_matches(feet, &c.block_state))
@@ -2341,52 +2404,44 @@ impl PlayPlan {
         {
             let mut all = self.advancement_progress.lock().unwrap();
             let progress = all.entry(uuid).or_default();
-            // Событие может закрыть и родителя, и ребёнка (первое размножение:
-            // `breed_an_animal` + критерий `minecraft:cow` в `bred_all_animals`).
-            // Поэтому проходим, пока появляются новые критерии: только что
-            // выполненный родитель открывает своих детей в этом же событии.
-            loop {
-                let mut pass = false;
-                for def in self.survival.advancements.iter() {
-                    // Событие чаще всего не относится к этому достижению:
-                    // без дешёвой проверки триггера мы бы заводили запись в
-                    // карте прогресса и клонировали id на каждое событие.
-                    if !def.criteria.iter().any(|c| c.trigger == trigger) {
-                        continue;
-                    }
-                    if !self.adv_parent_done(progress, def.parent.as_deref()) {
-                        continue;
-                    }
-                    let was = progress
-                        .get(&def.id)
-                        .is_some_and(|p| Self::adv_done(p, def));
-                    let mut touched = false;
-                    {
-                        let entry = progress.entry(def.id.clone()).or_default();
-                        for c in &def.criteria {
-                            if c.trigger != trigger || !accept(c) {
-                                continue;
-                            }
-                            if !entry.contains_key(&c.name) {
-                                entry.insert(c.name.clone(), now);
-                                touched = true;
-                                if watched {
-                                    granted.push((def.id.clone(), c.name.clone()));
-                                }
-                            }
+            for def in self.survival.advancements.iter() {
+                // Событие чаще всего не относится к этому достижению:
+                // без дешёвой проверки триггера мы бы заводили запись в
+                // карте прогресса и клонировали id на каждое событие.
+                if !def.criteria.iter().any(|c| c.trigger == trigger) {
+                    continue;
+                }
+                // `PlayerAdvancements.award` на родителя не смотрит: «Не отходя
+                // от кассы!» выдают и без «Приключений». Рецепты открывает
+                // книга рецептов, их достижения ждут корня `recipes/root`.
+                if def.display.is_none() && !self.adv_parent_done(progress, def.parent.as_deref()) {
+                    continue;
+                }
+                let was = progress
+                    .get(&def.id)
+                    .is_some_and(|p| Self::adv_done(p, def));
+                let mut touched = false;
+                {
+                    let entry = progress.entry(def.id.clone()).or_default();
+                    for c in &def.criteria {
+                        if c.trigger != trigger || !accept(c) {
+                            continue;
                         }
-                    }
-                    if touched {
-                        pass = true;
-                        changed.push(def.id.clone());
-                        let entry = &progress[&def.id];
-                        if !was && Self::adv_done(entry, def) {
-                            completed.push(def.id.clone());
+                        if !entry.contains_key(&c.name) {
+                            entry.insert(c.name.clone(), now);
+                            touched = true;
+                            if watched {
+                                granted.push((def.id.clone(), c.name.clone()));
+                            }
                         }
                     }
                 }
-                if !pass {
-                    break;
+                if touched {
+                    changed.push(def.id.clone());
+                    let entry = &progress[&def.id];
+                    if !was && Self::adv_done(entry, def) {
+                        completed.push(def.id.clone());
+                    }
                 }
             }
         }
@@ -2455,10 +2510,11 @@ impl PlayPlan {
             return;
         };
         // Тост уходит пакетом прогресса и при выключенном правиле. Чат — нет.
+        // Скрытые достижения ваниль тоже объявляет.
         let display = def
             .display
             .as_ref()
-            .filter(|d| d.announce && !d.hidden && self.vars.flag("show_advancement_messages"));
+            .filter(|d| d.announce && self.vars.flag("show_advancement_messages"));
         let Some(display) = display else {
             self.advancement_done(uuid, id, None);
             return;
@@ -2650,6 +2706,7 @@ impl PlayPlan {
 
     pub(crate) fn forget_advancements(&self, uuid: Uuid) {
         self.advancement_progress.lock().unwrap().remove(&uuid);
+        self.inventory_seen.lock().unwrap().remove(&uuid);
     }
 
     /// `/advancement grant|revoke`: список id для `everything` и потомков.
@@ -2821,6 +2878,27 @@ mod tests {
         });
         let def = parse_advancement("test/pos", &json).expect("advancement");
         def.criteria.into_iter().next().expect("criterion")
+    }
+
+    /// Файлы самой игры: набор — это все предметы сразу, а высота сделки —
+    /// условие игрока.
+    #[test]
+    fn vanilla_sets_and_trade_height() {
+        let Ok(dir) = std::env::var("CHUNKWAKE_DATA") else {
+            return;
+        };
+        let all = load_advancements(Path::new(&dir));
+        let first = |id: &str| {
+            let def = all.iter().find(|a| a.id == id).expect(id);
+            def.criteria[0].clone()
+        };
+        assert_eq!(first("nether/netherite_armor").item_sets.len(), 4);
+        assert_eq!(first("husbandry/froglights").item_sets.len(), 3);
+        assert!(first("nether/obtain_blaze_rod").item_sets.is_empty());
+        let trade = first("adventure/trade_at_world_height");
+        assert!(!trade.position_ok([0.0, 128.0, 0.0]));
+        assert!(trade.position_ok([0.0, 319.0, 0.0]));
+        assert!(first("adventure/trade").position_ok([0.0, 64.0, 0.0]));
     }
 
     #[test]

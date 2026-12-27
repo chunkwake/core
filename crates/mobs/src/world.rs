@@ -149,6 +149,9 @@ pub struct TrustedHurt {
 
 pub struct Senses<'a> {
     pub players: &'a [Prey],
+    /// Игроки, которых нельзя бить (`Player.canBeSeenAsEnemy`): творческий
+    /// режим и наблюдатель.
+    pub untouchable: &'a [u128],
     pub rand: &'a mut dyn FnMut() -> f64,
     pub prey: &'a [Prey],
     /// `ActiveEffects`: эффект действия зелья на мобе.

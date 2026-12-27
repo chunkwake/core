@@ -125,6 +125,9 @@ impl PlayPlan {
         let mut loom_took = false;
         let mut carto_took = false;
         let mut trade_vetoed = false;
+        // Состояние окна после последней удачной сделки: отказ плагина на
+        // третьей сделке shift-клика не отменяет первые две.
+        let mut traded: Option<Vec<Slot>> = None;
         let mut craft = |slots: &mut [Slot]| {
             if kind == Kind::Merchant {
                 if let Some(m) = merchant
@@ -134,9 +137,13 @@ impl PlayPlan {
                     // `MerchantResultSlot.onTake`: `take(slot0, slot1)`, иначе
                     // `take(slot1, slot0)` (оплата могла лежать в любом слоте).
                     let (mut a, mut b) = (slots[0], slots[1]);
+                    slots[2] = None;
                     if offer.take(&mut a, &mut b) || offer.take(&mut b, &mut a) {
                         match self.trade_event(me, m.villager, &offer) {
-                            None => trade_vetoed = true,
+                            None => {
+                                trade_vetoed = true;
+                                return;
+                            }
                             Some((uses, exp)) => {
                                 slots[0] = a;
                                 slots[1] = b;
@@ -154,7 +161,10 @@ impl PlayPlan {
                         }
                     }
                 }
-                slots[2] = None;
+                // `MerchantContainer.updateSellItem`: товар появляется снова,
+                // и shift-клик торгует, пока хватает оплаты и запаса.
+                fill(slots);
+                traded = Some(slots.to_vec());
                 return;
             }
             if kind == Kind::Cartography {
@@ -431,7 +441,7 @@ impl PlayPlan {
                 .any(|s| self.item_name(s.item).ends_with("shulker_box"));
         // `PlayerTradeEvent` отменён: товар не выдан, оплата на месте.
         if shulker_reject || trade_vetoed {
-            view = view_before.clone();
+            view = traded.take().unwrap_or_else(|| view_before.clone());
             inv.slots = inv_before;
             inv.carried = carried_before;
             thrown.clear();

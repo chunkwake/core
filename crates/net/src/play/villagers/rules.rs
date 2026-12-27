@@ -283,6 +283,15 @@ pub(super) const NAV_DIAG: i32 = 14;
 /// Максимальная разница по горизонтали, для которой строим путь.
 pub(super) const NAV_MAX_DIST: i32 = 64;
 
+/// `PathNavigation.followThePath`: узел пройден, когда по каждой оси до его
+/// середины меньше `0.75 - ширина / 2`, а по высоте — меньше блока.
+pub(super) fn node_reached(pos: [f64; 3], node: [i32; 3]) -> bool {
+    const REACHED: f64 = 0.75 - 0.6 / 2.0;
+    (f64::from(node[0]) + 0.5 - pos[0]).abs() < REACHED
+        && (f64::from(node[2]) + 0.5 - pos[2]).abs() < REACHED
+        && (pos[1] - f64::from(node[1])).abs() < 1.0
+}
+
 /// A* по клеткам ног (`WalkNodeEvaluator`/`PathFinder`): 8 направлений,
 /// подъём/спуск на один блок, диагонали без срезания углов.
 pub(super) fn find_path(

@@ -2060,6 +2060,14 @@ impl PlayPlan {
 
     /// `lastHurtByMob` живёт 100 тиков.
     fn attacker_of(&self, uuid: Uuid) -> Option<Uuid> {
+        // `LivingEntity.getLastAttacker`: игрок помнит обидчика те же 100 тиков.
+        if let Some(l) = self.live.lock().unwrap().get(&uuid) {
+            let now = self.game_time();
+            return l
+                .last_hurt_by
+                .filter(|_| now - l.last_hurt_by_at <= 100)
+                .map(Uuid::from_u128);
+        }
         let who = self.mob_field(uuid, |m| {
             let (who, stamp) = m.last_hurt_by?;
             (m.tick_count.wrapping_sub(stamp) <= 100).then_some(who)

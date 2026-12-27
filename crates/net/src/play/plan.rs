@@ -148,6 +148,8 @@ pub struct PlayPlan {
     pub(super) stats: Mutex<FastMap<Uuid, PlayerStats>>,
     /// Прогресс достижений по игрокам.
     pub(super) advancement_progress: Mutex<FastMap<Uuid, AdvProgress>>,
+    /// Предметы инвентаря при прошлой проверке `inventory_changed`.
+    pub(super) inventory_seen: Mutex<FastMap<Uuid, Vec<i32>>>,
     /// Книга рецептов по игрокам.
     pub(super) recipe_books: Mutex<FastMap<Uuid, recipe_book::BookState>>,
     /// `SignBlockEntity.playerWhoMayEdit`: кому открыт редактор таблички.
@@ -769,6 +771,7 @@ impl PlayPlan {
             root_vehicles: Mutex::new(FastMap::default()),
             stats: Mutex::new(FastMap::default()),
             advancement_progress: Mutex::new(FastMap::default()),
+            inventory_seen: Mutex::new(FastMap::default()),
             recipe_books: Mutex::new(FastMap::default()),
             sign_editors: Mutex::new(FastMap::default()),
             won_game: Mutex::new(HashSet::new()),

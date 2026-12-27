@@ -25,6 +25,7 @@ impl PlayPlan {
                 range: self.tracking_range(self.type_of(v.trader).unwrap_or(0)),
             };
             let (uuid, named) = (v.uuid, v.custom_name.is_some());
+            self.restore_poi_claims(id, &v);
             self.sim().villagers.lock().unwrap().insert(id, v);
             self.hub.spawn_tracked(tracked, packets);
             self.note_spawned(id, uuid, named);

@@ -286,6 +286,11 @@ impl PlayPlan {
                 sprinting: false,
             })
             .collect();
+        let untouchable: Vec<u128> = player_modes
+            .iter()
+            .filter(|(_, mode)| matches!(mode, 1 | 3))
+            .map(|(uuid, _)| *uuid)
+            .collect();
         let lookers: Vec<(u128, [f64; 3], f32, f32, bool)> =
             hands.iter().map(|h| (h.2, h.0, h.4, h.5, h.6)).collect();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
@@ -1993,6 +1998,7 @@ impl PlayPlan {
                             });
                             let mut senses = mb::Senses {
                                 players: &watchers,
+                                untouchable: &untouchable,
                                 rand: &mut rand,
                                 prey: if species == Species::Wolf {
                                     &wolf_prey[..]

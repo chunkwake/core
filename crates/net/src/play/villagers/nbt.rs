@@ -181,6 +181,9 @@ impl PlayPlan {
             }
         }
         c.insert("Offers".into(), self.offers_nbt(v));
+        if v.trader == TraderKind::Villager {
+            c.insert("Brain".into(), brain_to_nbt(v, self.active_dim().key()));
+        }
         c.insert("Age".into(), Tag::Int(v.age));
         c.insert("Health".into(), Tag::Float(v.health));
         c.insert("FoodLevel".into(), Tag::Byte(v.food_level as i8));
@@ -448,6 +451,7 @@ impl PlayPlan {
         };
         let names = &self.survival.effects;
         apply_villager_nbt(&mut v, c, names, |n| self.item_id(n), |i| self.max_stack(i));
+        brain_from_nbt(&mut v, c, self.active_dim().key());
         if v.profession == "minecraft:none" {
             v.offers.clear();
         } else if v.offers.is_empty() {
@@ -455,6 +459,79 @@ impl PlayPlan {
         }
         self.sim().villagers_loaded.lock().unwrap().push(v);
         true
+    }
+}
+
+/// `Brain.Packed`: память, у которой в `MemoryModuleType` есть кодек. Без
+/// рабочего места житель без опыта теряет профессию (`ResetProfession`).
+pub(super) fn brain_to_nbt(v: &Villager, dim: &str) -> Tag {
+    let mut memories = Compound::new();
+    let mut put = |name: &str, value: Tag| {
+        // `ExpirableValue`: само значение в `value`, срок — в `ttl`.
+        let cell = Compound::from([("value".to_owned(), value)]);
+        memories.insert(name.to_owned(), Tag::Compound(cell));
+    };
+    for (name, pos) in [
+        ("minecraft:home", v.home),
+        ("minecraft:job_site", v.job_site),
+        ("minecraft:potential_job_site", v.potential_job_site),
+        ("minecraft:meeting_point", v.meeting_point),
+    ] {
+        if let Some(p) = pos {
+            let global = Compound::from([
+                ("dimension".to_owned(), Tag::String(full_name(dim))),
+                ("pos".to_owned(), Tag::IntArray(p.to_vec())),
+            ]);
+            put(name, Tag::Compound(global));
+        }
+    }
+    for (name, time) in [
+        ("minecraft:last_slept", v.last_slept),
+        ("minecraft:last_woken", v.last_woken),
+        ("minecraft:last_worked_at_poi", v.last_worked_at),
+    ] {
+        if time != 0 {
+            put(name, Tag::Long(time));
+        }
+    }
+    let brain = Compound::from([("memories".to_owned(), Tag::Compound(memories))]);
+    Tag::Compound(brain)
+}
+
+/// Обратное к [`brain_to_nbt`]; точки другого измерения отбрасываются
+/// (`ValidateNearbyPoi` стёр бы их на первом тике).
+pub(super) fn brain_from_nbt(v: &mut Villager, c: &Compound, dim: &str) {
+    let Some(Tag::Compound(brain)) = c.get("Brain") else {
+        return;
+    };
+    let Some(Tag::Compound(memories)) = brain.get("memories") else {
+        return;
+    };
+    let value = |name: &str| match memories.get(name) {
+        Some(Tag::Compound(cell)) => cell.get("value"),
+        _ => None,
+    };
+    for (name, slot) in [
+        ("minecraft:home", &mut v.home),
+        ("minecraft:job_site", &mut v.job_site),
+        ("minecraft:potential_job_site", &mut v.potential_job_site),
+        ("minecraft:meeting_point", &mut v.meeting_point),
+    ] {
+        if let Some(Tag::Compound(global)) = value(name)
+            && matches!(global.get("dimension"), Some(Tag::String(d)) if full_name(d) == full_name(dim))
+            && let Some(Tag::IntArray(p)) = global.get("pos")
+        {
+            *slot = <[i32; 3]>::try_from(p.as_slice()).ok();
+        }
+    }
+    for (name, slot) in [
+        ("minecraft:last_slept", &mut v.last_slept),
+        ("minecraft:last_woken", &mut v.last_woken),
+        ("minecraft:last_worked_at_poi", &mut v.last_worked_at),
+    ] {
+        if let Some(time) = value(name).and_then(number) {
+            *slot = time as i64;
+        }
     }
 }
 

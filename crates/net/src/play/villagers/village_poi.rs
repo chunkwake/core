@@ -23,6 +23,30 @@ impl PlayPlan {
         }
     }
 
+    /// Житель прочитан с диска: его точки снова заняты. Ваниль хранит
+    /// тикеты в `poi/*.mca`, у нас владелец — номер сущности, а он новый.
+    pub(super) fn restore_poi_claims(&self, id: i32, v: &Villager) {
+        for pos in [v.home, v.job_site, v.potential_job_site]
+            .into_iter()
+            .flatten()
+        {
+            self.claim_poi(pos, id);
+        }
+        let Some(bell) = v.meeting_point else { return };
+        let loaded: Vec<i32> = self
+            .sim()
+            .villagers
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect();
+        if let Some(owners) = self.dim_state().poi_claims.lock().unwrap().get_mut(&bell) {
+            owners.retain(|owner| loaded.contains(owner));
+        }
+        self.add_poi_claim(bell, id);
+    }
+
     /// `PoiManager.release`: освободить точку.
     pub(crate) fn release_poi(&self, pos: [i32; 3]) {
         self.dim_state().poi_claims.lock().unwrap().remove(&pos);
@@ -469,7 +493,11 @@ impl PlayPlan {
             return;
         };
         let dist = crate::mobs::dist2(v.pos, Self::poi_center(bell));
-        let exists = self.block(bell).and_then(|s| self.poi_kind(s)) == Some("minecraft:meeting");
+        // Чанк точки ещё не загружен: `PoiManager` помнил бы её с диска.
+        let Some(state) = self.block(bell) else {
+            return;
+        };
+        let exists = self.poi_kind(state) == Some("minecraft:meeting");
         if validate_poi(dist, exists, false, false, false) != PoiValidation::Keep {
             v.meeting_point = None;
         }
@@ -487,10 +515,11 @@ impl PlayPlan {
         if dist >= 16.0 * 16.0 {
             return;
         }
-        let state = self.block(home);
-        let exists = state.and_then(|s| self.poi_kind(s)) == Some("minecraft:home");
-        let occupied =
-            state.is_some_and(|s| self.survival.placement.prop(s, "occupied") == Some("true"));
+        let Some(state) = self.block(home) else {
+            return;
+        };
+        let exists = self.poi_kind(state) == Some("minecraft:home");
+        let occupied = self.survival.placement.prop(state, "occupied") == Some("true");
         // `bedIsOccupiedByVillager` нужен только для занятой кровати, когда
         // сам житель не спит; позиции собраны под уже взятым lock.
         let sleeper = occupied
@@ -520,7 +549,10 @@ impl PlayPlan {
         if dist >= 16.0 * 16.0 {
             return;
         }
-        let exists = self.block(site).and_then(|s| self.poi_kind(s)) == Some(v.profession.as_str());
+        let Some(state) = self.block(site) else {
+            return;
+        };
+        let exists = self.poi_kind(state) == Some(v.profession.as_str());
         if validate_poi(dist, exists, false, false, false) != PoiValidation::Keep {
             v.job_site = None;
         }

@@ -618,6 +618,7 @@ fn fox_defends_trusted_player() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -682,6 +683,7 @@ fn trader_llama_defends_its_wandering_trader() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -774,6 +776,7 @@ fn llama_joins_a_caravan_tail_or_a_leashed_head() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -854,6 +857,7 @@ fn rabbit_raids_carrot_garden() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -927,6 +931,7 @@ fn fox_searches_for_items_with_empty_mouth() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -995,6 +1000,7 @@ fn allay_seeks_only_matching_item_while_holding() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -1052,6 +1058,7 @@ fn allay_delivers_to_note_block_and_liked_player() {
     let run = |m: &mut Mob, players: &[Prey]| {
         let mut rnd = || 0.5;
         let mut s = Senses {
+            untouchable: &[],
             nautilus_targets: &[],
             team: None,
             players,
@@ -1172,6 +1179,7 @@ fn allay_follows_liked_player_beyond_sixteen_blocks() {
     let run = |m: &mut Mob, players: &[Prey]| {
         let mut rnd = || 0.5;
         let mut s = Senses {
+            untouchable: &[],
             nautilus_targets: &[],
             team: None,
             players,
@@ -1258,6 +1266,7 @@ fn horse_eating_grass_sets_the_horse_flag() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1303,6 +1312,7 @@ fn horse_random_stand_sets_and_clears_the_flag() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1361,6 +1371,7 @@ fn strider_lava_goal_finds_nearest_lava() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1418,6 +1429,7 @@ fn sniffer_skips_explored_dig_position() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -1488,6 +1500,7 @@ fn llama_spits_after_forty_ticks() {
         nautilus_targets: &[],
         team: None,
         players: &[player],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1552,6 +1565,7 @@ fn turtle_goes_to_water_when_on_land() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1602,6 +1616,7 @@ fn turtle_goes_home_with_egg() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1655,6 +1670,7 @@ fn turtle_travels_only_in_water() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1730,6 +1746,7 @@ fn fox_eats_sweet_berries_after_wait() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -1815,6 +1832,7 @@ fn fox_avoids_wild_wolf_but_not_tamed() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -1878,6 +1896,7 @@ fn guardian_targets_only_prey_outside_three_blocks() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -1967,6 +1986,7 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
         nautilus_targets: &[],
         team: Some(team),
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2018,6 +2038,7 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2057,6 +2078,7 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &player,
         tempters: &[],
@@ -2129,6 +2151,7 @@ fn ghast_targets_only_players_within_four_vertical_blocks() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2187,6 +2210,7 @@ fn sun_goals_skip_mobs_with_head_equipment() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -2256,6 +2280,7 @@ fn skeleton_avoids_all_wolves() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -2332,6 +2357,7 @@ fn creeper_avoids_cat_and_ocelot() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -2385,6 +2411,7 @@ fn goat_long_jump_starts_and_lands() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -2453,6 +2480,7 @@ fn break_door_goal_breaks_wooden_door_on_hard() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -2521,6 +2549,7 @@ fn tempt_goal_scare_matches_vanilla() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &tempters,
@@ -2694,6 +2723,7 @@ fn raider_hold_ground_goal_matches_vanilla() {
             nautilus_targets: &[],
             team: None,
             players: &players,
+            untouchable: &[],
             rand: &mut rnd,
             prey: &players,
             tempters: &[],
@@ -2829,6 +2859,7 @@ fn raider_raid_goals_match_vanilla() {
             nautilus_targets: &[],
             team: None,
             players: &[],
+            untouchable: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -3040,6 +3071,7 @@ fn cat_relax_and_stray_avoid_match_vanilla() {
             nautilus_targets: &[],
             team: None,
             players: &players,
+            untouchable: &[],
             rand: &mut rnd,
             prey: &players,
             tempters: &[],
@@ -3177,6 +3209,7 @@ fn turtle_walk_value_prefers_water_and_sand() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3224,6 +3257,7 @@ fn silverfish_merge_goal_hides_in_adjacent_host_block() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3315,6 +3349,7 @@ fn phantom_target_scans_highest_player_on_cooldown() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -3359,6 +3394,7 @@ fn phantom_target_scans_highest_player_on_cooldown() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -3416,6 +3452,7 @@ fn phantom_swoops_hits_and_updates_anchor() {
         nautilus_targets: &[],
         team: None,
         players: &prey,
+        untouchable: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -3509,6 +3546,7 @@ fn phantom_sweep_is_scared_by_cat() {
         nautilus_targets: &[],
         team: None,
         players: &prey,
+        untouchable: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -3565,6 +3603,7 @@ fn phantom_circle_around_anchor_and_block_avoidance() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3610,6 +3649,7 @@ fn phantom_circle_around_anchor_and_block_avoidance() {
         nautilus_targets: &[],
         team: None,
         players: &[],
+        untouchable: &[],
         rand: &mut rnd2,
         prey: &[],
         tempters: &[],
@@ -3641,4 +3681,64 @@ fn phantom_circle_around_anchor_and_block_avoidance() {
     };
     assert!((height + 1.0).abs() < 1e-6, "height={height}");
     assert!((m.phantom_move_target[1] - 65.0).abs() < 1e-5);
+}
+
+/// `TargetingConditions.forCombat` → `Player.canBeSeenAsEnemy`: обидчик в
+/// творческом режиме голему не цель, и начатая погоня за ним кончается.
+#[test]
+fn golem_ignores_creative_attacker() {
+    let shape = |p: [i32; 3]| {
+        if p[1] < 64 { crate::FULL } else { &[][..] }
+    };
+    let water = |_: [i32; 3]| false;
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: None,
+        surface: None,
+        min_y: -64,
+    };
+    let players = [Prey {
+        kind: PreyKind::Player,
+        uuid: 7,
+        pos: [2.5, 64.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    for (untouchable, attacks) in [(&[][..], true), (&[7][..], false)] {
+        let mut rnd = || 0.5;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &players,
+            untouchable,
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut m = Mob::new(Species::IronGolem, [0.5, 64.0, 0.5], 1);
+        m.last_hurt_by = Some((7, 10));
+        let (_, mut targets) = for_species(Species::IronGolem);
+        let hurt = targets
+            .goals
+            .iter_mut()
+            .find(|g| matches!(g.goal, Goal::HurtBy { .. }))
+            .expect("цель обидчика");
+        assert_eq!(can_use(&mut hurt.goal, &mut m, &mut c), attacks);
+        m.target = Some(7);
+        assert_eq!(can_continue(&mut hurt.goal, &mut m, &mut c), attacks);
+    }
 }

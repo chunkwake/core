@@ -2021,3 +2021,13 @@ fn gift_tables_match_professions() {
     );
 }
 use super::*;
+
+/// Косяк двери: узел проёма пройден не раньше, чем житель встал в него по
+/// обеим осям (`PathNavigation.followThePath`).
+#[test]
+fn path_node_is_reached_per_axis() {
+    let node = [-863, 132, -10705];
+    assert!(node_reached([-862.1, 131.9375, -10704.6], node));
+    assert!(!node_reached([-862.7, 132.0, -10704.02], node));
+    assert!(!node_reached([-862.5, 133.0, -10704.5], node));
+}

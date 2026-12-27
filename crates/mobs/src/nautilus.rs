@@ -388,6 +388,7 @@ mod tests {
     ) -> Senses<'a> {
         Senses {
             players: &[],
+            untouchable: &[],
             rand: roll,
             prey: &[],
             tempters,

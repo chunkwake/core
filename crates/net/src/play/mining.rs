@@ -242,6 +242,7 @@ impl PlayPlan {
                         })
                         .contains(name)
                 };
+                self.inventory_triggers(uuid, slots);
                 self.advancement_location(
                     uuid,
                     pos,

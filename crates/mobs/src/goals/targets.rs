@@ -93,7 +93,7 @@ pub(super) fn target_prey(m: &Mob, c: &Ctx, uuid: u128) -> Option<Prey> {
             Species::IronGolem => !m.player_created,
             _ => false,
         };
-        player_ok.then(|| c.player(uuid)).flatten()
+        player_ok.then(|| c.player_target(uuid)).flatten()
     })
 }
 
