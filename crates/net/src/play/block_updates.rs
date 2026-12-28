@@ -97,6 +97,7 @@ impl PlayPlan {
             | Habit::Gate
             | Habit::Chest
             | Habit::Fire
+            | Habit::Portal
             | Habit::Rail => {}
             Habit::Falls(delay) => {
                 if sup.free(at(crate::redstone::step(p, 0))) {
@@ -141,6 +142,28 @@ impl PlayPlan {
         } else {
             Reaction::Put(now)
         }
+    }
+
+    /// `NetherPortalBlock.updateShape`: портал гаснет, когда сосед в его
+    /// плоскости (`changed`) перестал быть порталом, а форма уже не цельная.
+    pub(super) fn portal_reaction(
+        &self,
+        p: [i32; 3],
+        s: u32,
+        changed: &dyn Fn([i32; 3]) -> bool,
+    ) -> Reaction {
+        let pl = &self.survival.placement;
+        let along_x = pl.prop(s, "axis") == Some("x");
+        let sides = if along_x { [4, 5] } else { [2, 3] };
+        let broken = [0, 1].into_iter().chain(sides).any(|d| {
+            let q = crate::redstone::step(p, d);
+            changed(q) && self.block(q).is_some_and(|n| !pl.support.is_portal(n))
+        });
+        if !broken || self.portal_complete(p, along_x) {
+            return Reaction::Keep;
+        }
+        self.pop_block(p, s);
+        Reaction::Changed
     }
 
     /// `VegetationBlock.updateShape` Paper: отменённый `BlockPhysicsEvent`

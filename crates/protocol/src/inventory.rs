@@ -2477,13 +2477,14 @@ pub fn open_screen(id: i32, window: i32, menu: i32, title: &serde_json::Value) -
 }
 
 /// `ClientboundMountScreenOpenPacket`: окно верхового животного (лошадь, осёл,
-/// лама). Число колонок задаёт высоту сундучного инвентаря (3 ряда).
+/// лама). Число колонок задаёт высоту сундучного инвентаря (3 ряда). Номер
+/// сущности здесь — целый `int`, а не `VarInt`.
 pub fn mount_screen_open(id: i32, window: i32, columns: i32, entity_id: i32) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id)
         .var_int(window)
         .var_int(columns)
-        .var_int(entity_id);
+        .i32(entity_id);
     w.buf
 }
 
@@ -3265,7 +3266,7 @@ mod tests {
         assert_eq!(r.var_int().unwrap(), 90);
         assert_eq!(r.var_int().unwrap(), 7);
         assert_eq!(r.var_int().unwrap(), 5);
-        assert_eq!(r.var_int().unwrap(), 1234);
+        assert_eq!(r.i32().unwrap(), 1234);
         assert!(r.remaining().is_empty());
     }
 

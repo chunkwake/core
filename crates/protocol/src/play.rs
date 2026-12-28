@@ -2550,6 +2550,7 @@ pub const STOP_SLEEPING: i32 = 0;
 pub const START_SPRINTING: i32 = 1;
 pub const STOP_SPRINTING: i32 = 2;
 pub const START_RIDING_JUMP: i32 = 3;
+pub const OPEN_INVENTORY: i32 = 5;
 /// Клиент уже включил бит «полёт на элитрах» локально и ждёт, что сервер его погасит.
 pub const START_FALL_FLYING: i32 = 6;
 
@@ -2719,6 +2720,7 @@ mod block_tests {
         assert_eq!(r.u8().unwrap(), 2);
         assert!(!r.bool().unwrap());
         assert!(r.remaining().is_empty());
+        assert_eq!(OPEN_INVENTORY, 5);
         assert_eq!(START_FALL_FLYING, 6);
         assert_eq!(START_SPRINTING, 1);
         assert_eq!(STOP_SPRINTING, 2);

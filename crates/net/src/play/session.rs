@@ -286,6 +286,9 @@ impl PlayPlan {
             state.inv.selected as i32,
         ))
         .await?;
+        if let Some(model) = self.own_model(uuid) {
+            conn.send(&model).await?;
+        }
         self.send_health(conn, &state.vitals).await?;
         self.send_xp(conn, &state.xp).await?;
         let mut motion = 0u8;

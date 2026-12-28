@@ -45,6 +45,22 @@ impl PlayPlan {
         }
     }
 
+    /// Рука и части скина самому игроку: у новой сущности клиента они нулевые,
+    /// и без пакета не видно ни второго слоя, ни плаща. В ванили значения
+    /// грязные после входа и возрождения (`ServerEntity.sendDirtyEntityData`).
+    pub(super) fn own_model(&self, uuid: Uuid) -> Option<Vec<u8>> {
+        let (entity_id, [hand, skin]) = {
+            let players = self.hub.players.lock().unwrap();
+            let p = players.get(&uuid)?;
+            (p.entity_id, p.model)
+        };
+        let d = ClientInfo::DEFAULT;
+        let hand = (hand != d.main_hand).then_some(hand);
+        let skin = (skin != d.skin_parts).then_some(skin);
+        (hand.is_some() || skin.is_some())
+            .then(|| inv::set_player_model(self.ids.set_entity_data, entity_id, hand, skin))
+    }
+
     /// Обзор и симуляция мира: заданные плагином (`World.setViewDistance`,
     /// `setSimulationDistance`) или из настроек сервера.
     pub(super) fn world_distances(&self, dim: Dimension) -> [i32; 2] {

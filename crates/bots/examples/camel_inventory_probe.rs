@@ -59,9 +59,7 @@ impl Probe {
         for (id, body) in std::mem::take(&mut self.c.captured_by) {
             if id == self.cb_mount {
                 let mut r = Reader::new(&body);
-                if let (Ok(window), Ok(columns), Ok(entity)) =
-                    (r.var_int(), r.var_int(), r.var_int())
-                {
+                if let (Ok(window), Ok(columns), Ok(entity)) = (r.var_int(), r.var_int(), r.i32()) {
                     self.mounts.push((window, columns, entity));
                 }
             } else if id == self.cb_chat {

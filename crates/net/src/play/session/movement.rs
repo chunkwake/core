@@ -795,6 +795,9 @@ impl PlayPlan {
                     self.horse_jump(uuid, power);
                 }
             }
+            play::OPEN_INVENTORY => {
+                self.open_vehicle_inventory(conn, uuid, state, sess).await?;
+            }
             play::START_SPRINTING | play::STOP_SPRINTING => {
                 // Paper: `PlayerToggleSprintEvent` при смене; отмена — без смены.
                 let on = action == play::START_SPRINTING;

@@ -192,7 +192,7 @@ impl PlayPlan {
 
     /// `ServerEntity.sendPairingData` снаряда: `add_entity` и данные ракеты.
     pub(super) fn arrow_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
-        let (pos, motion, name, item, tipped, on_fire) = {
+        let (pos, motion, name, item, tipped, on_fire, attached) = {
             let arrows = self.sim().arrows.lock().unwrap();
             let a = arrows.get(&id).filter(|a| !a.held)?;
             (
@@ -212,8 +212,13 @@ impl PlayPlan {
                                 | crate::arrows::ThrownKind::LargeFireball
                         )
                     ),
+                a.attached,
             )
         };
+        let attached = attached.and_then(|uuid| {
+            let players = self.hub.players.lock().unwrap();
+            players.get(&uuid).map(|p| p.entity_id)
+        });
         // У зельевой стрелы нет своего вида сущности: это `arrow` с цветом зелья.
         let ty = *self.survival.entity_types.get(name)?;
         let (vel, (yaw, pitch)) = motion;
@@ -228,6 +233,14 @@ impl PlayPlan {
             pitch,
             0,
         )];
+        // `DATA_ATTACHED_TO_TARGET`: по нему клиент разгоняет игрока на элитрах.
+        if let Some(entity_id) = attached {
+            packets.push(chunkwake_protocol::inventory::set_firework_attached(
+                self.ids.set_entity_data,
+                id,
+                entity_id,
+            ));
+        }
         if let Some(extra) = tipped {
             packets.push(chunkwake_protocol::inventory::set_arrow_effect_color(
                 self.ids.set_entity_data,

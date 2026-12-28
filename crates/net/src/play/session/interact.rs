@@ -346,7 +346,6 @@ impl PlayPlan {
         it: &play::Interact,
     ) -> Handled {
         let uuid = me.entry.uuid;
-        let ids = &self.ids;
         // `Cushion.interact`: сесть, если не присел и место свободно.
         let free = !it.sneaking
             && !sess.in_boat
@@ -402,61 +401,9 @@ impl PlayPlan {
                 return Ok(Flow::Done);
             }
             let opened = match self.boat_use(it.entity) {
-                boats::BoatUse::Open(size, title) if it.sneaking || self.boat_full(it.entity) => {
-                    if let Some(w) = sess.window.as_ref() {
-                        conn.send(&chunkwake_protocol::inventory::container_close(
-                            ids.container_close,
-                            w.id,
-                        ))
-                        .await?;
-                    }
-                    self.close_with_event(
-                        &mut state.inv,
-                        &mut state.ender,
-                        &mut sess.window,
-                        uuid,
-                        "OPEN_NEW",
-                    )
-                    .await;
-                    sess.next_window = sess.next_window % 100 + 1;
-                    let pos = boat_pos(it.entity);
-                    let mut w = Window {
-                        id: sess.next_window,
-                        kind: Kind::Chest(size),
-                        pos,
-                        second: None,
-                        slots: Vec::new(),
-                        data: [0; 4],
-                        enchant: [i32::MIN; 10],
-                        offer: None,
-                        stone_selection: None,
-                        loom_selection: None,
-                        anvil_name: None,
-                        anvil_cost: 0,
-                        anvil_materials: 0,
-                        anvil_only_renaming: false,
-                        crafter: [i32::MIN; 10],
-                        merchant: None,
-                        revision: 0,
-                        forced: false,
-                    };
-                    w.slots = self.window_slots(&w);
-                    let mut title = title;
-                    if !self.inventory_open_allowed(uuid, &mut w, &mut title).await {
-                        return Ok(Flow::Done);
-                    }
-                    conn.send(&chunkwake_protocol::inventory::open_screen(
-                        ids.open_screen,
-                        w.id,
-                        self.survival.menu_chest,
-                        &title,
-                    ))
-                    .await?;
-                    self.send_window(conn, &mut state.inv, Some(&w), w.id)
-                        .await?;
-                    sess.window = Some(w);
-                    self.container_viewers(uuid, &[pos], true);
-                    true
+                boats::BoatUse::Open(..) if it.sneaking || self.boat_full(it.entity) => {
+                    self.open_chest_boat(conn, uuid, state, sess, it.entity)
+                        .await?
                 }
                 _ => false,
             };
@@ -485,7 +432,6 @@ impl PlayPlan {
         it: &play::Interact,
     ) -> Handled {
         let uuid = me.entry.uuid;
-        let ids = &self.ids;
         if !state.vitals.dead {
             let creative = sess.login.spawn.game_mode == 1;
             let held = Self::hand_index(&state.inv, it.hand)
@@ -504,61 +450,7 @@ impl PlayPlan {
             {
                 match action {
                     mobs::MobUse::Mount => {
-                        if let Some(w) = sess.window.as_ref() {
-                            conn.send(&chunkwake_protocol::inventory::container_close(
-                                ids.container_close,
-                                w.id,
-                            ))
-                            .await?;
-                        }
-                        self.close_with_event(
-                            &mut state.inv,
-                            &mut state.ender,
-                            &mut sess.window,
-                            uuid,
-                            "OPEN_NEW",
-                        )
-                        .await;
-                        sess.next_window = sess.next_window % 100 + 1;
-                        let columns = self.mob_mount_columns(it.entity);
-                        let pos = mount_pos(it.entity);
-                        let title = self.mob_mount_title(it.entity);
-                        let mut w = Window {
-                            id: sess.next_window,
-                            kind: Kind::Mount(columns),
-                            pos,
-                            second: None,
-                            slots: Vec::new(),
-                            data: [0; 4],
-                            enchant: [i32::MIN; 10],
-                            offer: None,
-                            stone_selection: None,
-                            loom_selection: None,
-                            anvil_name: None,
-                            anvil_cost: 0,
-                            anvil_materials: 0,
-                            anvil_only_renaming: false,
-                            crafter: [i32::MIN; 10],
-                            merchant: None,
-                            revision: 0,
-                            forced: false,
-                        };
-                        w.slots = self.window_slots(&w);
-                        let mut title = title;
-                        if !self.inventory_open_allowed(uuid, &mut w, &mut title).await {
-                            return Ok(Flow::Done);
-                        }
-                        self.set_mob_mount_slots(it.entity, &w.slots[2..]);
-                        conn.send(&chunkwake_protocol::inventory::mount_screen_open(
-                            ids.mount_screen_open,
-                            w.id,
-                            columns as i32,
-                            it.entity,
-                        ))
-                        .await?;
-                        self.send_window(conn, &mut state.inv, Some(&w), w.id)
-                            .await?;
-                        sess.window = Some(w);
+                        self.open_mount(conn, uuid, state, sess, it.entity).await?;
                         self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
                     }
                     mobs::MobUse::Ride => {
@@ -599,5 +491,166 @@ impl PlayPlan {
             }
         }
         Ok(Flow::Done)
+    }
+
+    /// `AbstractHorse.openCustomInventoryScreen`: окно скакуна. `false` — плагин
+    /// не дал открыть.
+    async fn open_mount(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        state: &mut PlayerState,
+        sess: &mut Session,
+        entity: i32,
+    ) -> Result<bool, NetError> {
+        let ids = &self.ids;
+        if let Some(w) = sess.window.as_ref() {
+            conn.send(&chunkwake_protocol::inventory::container_close(
+                ids.container_close,
+                w.id,
+            ))
+            .await?;
+        }
+        self.close_with_event(
+            &mut state.inv,
+            &mut state.ender,
+            &mut sess.window,
+            uuid,
+            "OPEN_NEW",
+        )
+        .await;
+        sess.next_window = sess.next_window % 100 + 1;
+        let columns = self.mob_mount_columns(entity);
+        let pos = mount_pos(entity);
+        let title = self.mob_mount_title(entity);
+        let mut w = Window {
+            id: sess.next_window,
+            kind: Kind::Mount(columns),
+            pos,
+            second: None,
+            slots: Vec::new(),
+            data: [0; 4],
+            enchant: [i32::MIN; 10],
+            offer: None,
+            stone_selection: None,
+            loom_selection: None,
+            anvil_name: None,
+            anvil_cost: 0,
+            anvil_materials: 0,
+            anvil_only_renaming: false,
+            crafter: [i32::MIN; 10],
+            merchant: None,
+            revision: 0,
+            forced: false,
+        };
+        w.slots = self.window_slots(&w);
+        let mut title = title;
+        if !self.inventory_open_allowed(uuid, &mut w, &mut title).await {
+            return Ok(false);
+        }
+        self.set_mob_mount_slots(entity, &w.slots[2..]);
+        conn.send(&chunkwake_protocol::inventory::mount_screen_open(
+            ids.mount_screen_open,
+            w.id,
+            columns as i32,
+            entity,
+        ))
+        .await?;
+        self.send_window(conn, &mut state.inv, Some(&w), w.id)
+            .await?;
+        sess.window = Some(w);
+        Ok(true)
+    }
+
+    /// `AbstractChestBoat.openCustomInventoryScreen`. `false` — в лодке нет
+    /// сундука или плагин не дал открыть.
+    async fn open_chest_boat(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        state: &mut PlayerState,
+        sess: &mut Session,
+        entity: i32,
+    ) -> Result<bool, NetError> {
+        let ids = &self.ids;
+        let boats::BoatUse::Open(size, title) = self.boat_use(entity) else {
+            return Ok(false);
+        };
+        if let Some(w) = sess.window.as_ref() {
+            conn.send(&chunkwake_protocol::inventory::container_close(
+                ids.container_close,
+                w.id,
+            ))
+            .await?;
+        }
+        self.close_with_event(
+            &mut state.inv,
+            &mut state.ender,
+            &mut sess.window,
+            uuid,
+            "OPEN_NEW",
+        )
+        .await;
+        sess.next_window = sess.next_window % 100 + 1;
+        let pos = boat_pos(entity);
+        let mut w = Window {
+            id: sess.next_window,
+            kind: Kind::Chest(size),
+            pos,
+            second: None,
+            slots: Vec::new(),
+            data: [0; 4],
+            enchant: [i32::MIN; 10],
+            offer: None,
+            stone_selection: None,
+            loom_selection: None,
+            anvil_name: None,
+            anvil_cost: 0,
+            anvil_materials: 0,
+            anvil_only_renaming: false,
+            crafter: [i32::MIN; 10],
+            merchant: None,
+            revision: 0,
+            forced: false,
+        };
+        w.slots = self.window_slots(&w);
+        let mut title = title;
+        if !self.inventory_open_allowed(uuid, &mut w, &mut title).await {
+            return Ok(false);
+        }
+        conn.send(&chunkwake_protocol::inventory::open_screen(
+            ids.open_screen,
+            w.id,
+            self.survival.menu_chest,
+            &title,
+        ))
+        .await?;
+        self.send_window(conn, &mut state.inv, Some(&w), w.id)
+            .await?;
+        sess.window = Some(w);
+        self.container_viewers(uuid, &[pos], true);
+        Ok(true)
+    }
+
+    /// `OPEN_INVENTORY`: клавиша инвентаря у седока открывает окно транспорта
+    /// (`HasCustomInventoryScreen`): скакуна или лодки с сундуком.
+    pub(super) async fn open_vehicle_inventory(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        state: &mut PlayerState,
+        sess: &mut Session,
+    ) -> Result<(), NetError> {
+        if state.vitals.dead {
+            return Ok(());
+        }
+        if let Some(mount) = sess.in_horse {
+            if self.mount_opens(mount) {
+                self.open_mount(conn, uuid, state, sess, mount).await?;
+            }
+        } else if let Some((_, boat, _)) = self.boat_of_rider(uuid) {
+            self.open_chest_boat(conn, uuid, state, sess, boat).await?;
+        }
+        Ok(())
     }
 }

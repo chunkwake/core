@@ -27,7 +27,7 @@ else
 fi
 mkdir -p "$dir/plugins"
 LIVE_DIR=$(cygpath -m "$dir"); export LIVE_DIR
-cp $plugins "$dir/plugins/"
+[ -z "${plugins// /}" ] || cp $plugins "$dir/plugins/"
 if [ -n "${EXTRA:-}" ]; then mkdir -p "$dir/extra"; cp $EXTRA "$dir/extra/"; fi
 # Работающий exe Windows не даёт перезаписать: запускаем копию, чтобы сборка
 # во время прогона не падала.
@@ -66,8 +66,11 @@ log=$dir/server.log
 mkfifo "$dir/stdin" 2>/dev/null
 ( sleep 0.1; exec "$server" --dir "$(cygpath -w "$dir")" ) < <(tail -f -n +1 "$dir/console" 2>/dev/null & while [ ! -e "$dir/stop" ]; do sleep 0.3; [ -s "$dir/cmd" ] && { cat "$dir/cmd"; : > "$dir/cmd"; }; done) > "$log" 2>&1 &
 pid=$!
+# Без плагинов (PLUGINS=" ") строки о них не будет: готовность — конец загрузки мира.
+ready='plugin(s) in\|of [0-9]* enabled\|Done ('
+[ -n "$(ls "$dir/plugins")" ] || ready='chunks: view distance'
 for _ in $(seq 1 240); do
-  grep -q 'plugin(s) in\|of [0-9]* enabled\|Done (' "$log" && break
+  grep -q "$ready" "$log" && break
   kill -0 $pid 2>/dev/null || break
   sleep 0.25
 done

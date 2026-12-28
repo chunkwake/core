@@ -110,24 +110,13 @@ impl PlayPlan {
     /// рамку работает при любой.
     pub(crate) fn try_light_portal(&self, pos: [i32; 3], _age: u8) -> bool {
         let pl = &self.survival.placement;
-        let frame = |p: [i32; 3]| {
-            self.block(p).is_some_and(|s| {
-                matches!(
-                    self.state_name(s),
-                    "minecraft:obsidian" | "minecraft:crying_obsidian"
-                )
-            })
-        };
-        let empty = |p: [i32; 3]| {
-            self.block(p).is_some_and(|s| {
-                let n = self.state_name(s);
-                n.ends_with(":air")
-                    || n == "minecraft:fire"
-                    || n == "minecraft:soul_fire"
-                    || n == "minecraft:nether_portal"
-            })
-        };
-        let Some(rect) = crate::redstone::find_portal(pos, self.min_y(), true, frame, empty) else {
+        // `findEmptyPortalShape`: внутри рамки ещё ни одного блока портала.
+        let empty = |at: &[i32; 3]| self.block(*at).is_some_and(|s| !pl.support.is_portal(s));
+        let Some(rect) = [true, false]
+            .into_iter()
+            .filter_map(|along_x| self.portal_shape(pos, along_x))
+            .find(|rect| rect.blocks().iter().all(empty))
+        else {
             return false;
         };
         let Some(portal) = pl.default_state("minecraft:nether_portal") else {
@@ -144,8 +133,36 @@ impl PlayPlan {
         for at in rect.blocks() {
             self.set_block(at, portal);
         }
-        self.block_sound(None, "minecraft:block.portal.trigger", pos, 0.5, 1.0);
         true
+    }
+
+    /// `PortalShape.findAnyShape` вдоль X или Z.
+    fn portal_shape(&self, pos: [i32; 3], along_x: bool) -> Option<crate::redstone::PortalRect> {
+        // Тег `nether_portal_frame`: плачущий обсидиан рамкой не служит.
+        let frame = |p: [i32; 3]| {
+            self.block(p)
+                .is_some_and(|s| self.state_name(s) == "minecraft:obsidian")
+        };
+        let empty = |p: [i32; 3]| {
+            self.block(p).is_some_and(|s| {
+                let n = self.state_name(s);
+                n.ends_with("air")
+                    || n == "minecraft:fire"
+                    || n == "minecraft:soul_fire"
+                    || n == "minecraft:nether_portal"
+            })
+        };
+        crate::redstone::portal_shape(pos, self.min_y(), along_x, frame, empty)
+    }
+
+    /// `PortalShape.isComplete` для клетки портала `pos`.
+    pub(super) fn portal_complete(&self, pos: [i32; 3], along_x: bool) -> bool {
+        let pl = &self.survival.placement;
+        self.portal_shape(pos, along_x).is_some_and(|rect| {
+            rect.blocks()
+                .into_iter()
+                .all(|at| self.block(at).is_some_and(|s| pl.support.is_portal(s)))
+        })
     }
 
     /// `NetherPortalBlock.entityInside`: игрок, стоящий в портале, переходит.

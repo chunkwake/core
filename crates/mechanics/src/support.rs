@@ -166,6 +166,8 @@ pub enum Habit {
     Fire,
     /// Рельс: развилку переключает сигнал.
     Rail,
+    /// Портал в Ад без цельной рамки гаснет.
+    Portal,
 }
 
 fn habit_of(path: &str) -> Habit {
@@ -179,6 +181,7 @@ fn habit_of(path: &str) -> Habit {
         "grass_block" | "podzol" | "mycelium" => Habit::Snowy,
         "fire" => Habit::Fire,
         "rail" => Habit::Rail,
+        "nether_portal" => Habit::Portal,
         "chest" | "trapped_chest" => Habit::Chest,
         _ if path.ends_with("copper_chest") => Habit::Chest,
         _ if path.ends_with("_stairs") => Habit::Stairs,
@@ -551,6 +554,10 @@ impl Support {
     /// Рельс любого вида.
     pub fn is_rail(&self, s: u32) -> bool {
         self.habit(s) == Habit::Rail
+    }
+
+    pub fn is_portal(&self, s: u32) -> bool {
+        self.habit(s) == Habit::Portal
     }
 
     pub fn is_speleothem(&self, s: u32) -> bool {

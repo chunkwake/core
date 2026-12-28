@@ -581,6 +581,55 @@ wait 300
 recipe take @s *
 clear @s
 wait 300
+# --- портал: гаснет без блока и без рамки
+gamemode creative
+fill 4 -60 5 7 -55 7 air
+fill 4 -60 6 7 -56 6 obsidian
+fill 5 -59 6 6 -57 6 air
+setblock 5 -59 6 fire
+wait 200
+execute if block 5 -59 6 nether_portal
+execute if block 5 -57 6 nether_portal
+execute if block 6 -59 6 nether_portal
+execute if block 6 -57 6 nether_portal
+setblock 5 -58 7 stone
+wait 200
+execute if block 5 -59 6 nether_portal
+execute if block 5 -57 6 nether_portal
+execute if block 6 -59 6 nether_portal
+execute if block 6 -57 6 nether_portal
+setblock 6 -58 6 air
+wait 200
+execute if block 5 -59 6 nether_portal
+execute if block 5 -57 6 nether_portal
+execute if block 6 -59 6 nether_portal
+execute if block 6 -57 6 nether_portal
+fill 4 -60 6 7 -56 6 obsidian
+fill 5 -59 6 6 -57 6 air
+setblock 5 -59 6 fire
+wait 200
+setblock 7 -58 6 air
+wait 200
+execute if block 5 -59 6 nether_portal
+execute if block 5 -57 6 nether_portal
+execute if block 6 -59 6 nether_portal
+execute if block 6 -57 6 nether_portal
+fill 4 -60 6 7 -56 6 crying_obsidian
+fill 5 -59 6 6 -57 6 air
+setblock 5 -59 6 fire
+wait 200
+execute if block 5 -59 6 nether_portal
+execute if block 5 -57 6 nether_portal
+execute if block 6 -59 6 nether_portal
+execute if block 6 -57 6 nether_portal
+setblock 5 -59 6 nether_portal
+wait 200
+execute if block 5 -59 6 nether_portal
+execute if block 5 -57 6 nether_portal
+execute if block 6 -59 6 nether_portal
+execute if block 6 -57 6 nether_portal
+fill 4 -60 5 7 -55 7 air
+wait 200
 # --- смерть последней: дальше бот мёртв
 gamemode survival
 damage @s 1000 lava

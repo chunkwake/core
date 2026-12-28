@@ -1362,101 +1362,96 @@ impl PortalRect {
     }
 }
 
-/// Находит рамку портала, в которую попала клетка `hit` (обычно огонь).
+/// Рамка портала вдоль X (`along_x`) или Z, в которую попала клетка `hit`.
 ///
-/// Повторяет `PortalShape.findPortalShape`: опускаемся до уровня пола рамки,
+/// Повторяет `PortalShape.findAnyShape`: опускаемся до уровня пола рамки,
 /// идём влево до обсидиана, считаем ширину и высоту и проверяем верхнюю
-/// рамку. Проверяются обе оси: сначала предпочтительная, потом другая.
+/// рамку.
 ///
 /// `frame` отвечает, обсидиан ли блок, `empty` — пусто ли (воздух, огонь или
 /// уже портал).
-pub fn find_portal(
+pub fn portal_shape(
     hit: [i32; 3],
     min_y: i32,
-    prefer_x: bool,
+    along_x: bool,
     frame: impl Fn([i32; 3]) -> bool,
     empty: impl Fn([i32; 3]) -> bool,
 ) -> Option<PortalRect> {
-    for along_x in [prefer_x, !prefer_x] {
-        // `calculateBottomLeft`: вниз, пока пусто.
-        let mut bottom = hit;
-        let lowest = min_y.max(hit[1] - PORTAL_MAX_HEIGHT);
-        while bottom[1] > lowest && empty([bottom[0], bottom[1] - 1, bottom[2]]) {
-            bottom[1] -= 1;
+    // `calculateBottomLeft`: вниз, пока пусто.
+    let mut bottom = hit;
+    let lowest = min_y.max(hit[1] - PORTAL_MAX_HEIGHT);
+    while bottom[1] > lowest && empty([bottom[0], bottom[1] - 1, bottom[2]]) {
+        bottom[1] -= 1;
+    }
+    let step = |w: i32, d: i32, from: [i32; 3]| {
+        if along_x {
+            [from[0] + w, from[1] + d, from[2]]
+        } else {
+            [from[0], from[1] + d, from[2] + w]
         }
-        let step = |w: i32, d: i32, from: [i32; 3]| {
-            if along_x {
-                [from[0] + w, from[1] + d, from[2]]
-            } else {
-                [from[0], from[1] + d, from[2] + w]
+    };
+    // `getDistanceUntilEdgeAboveFrame`: влево до рамки.
+    let mut left = None;
+    for w in 0..=PORTAL_MAX_WIDTH {
+        let at = step(-w, 0, bottom);
+        if !empty(at) {
+            if frame(at) {
+                left = Some(w);
             }
-        };
-        // `getDistanceUntilEdgeAboveFrame`: влево до рамки.
-        let mut left = None;
-        for w in 0..=PORTAL_MAX_WIDTH {
-            let at = step(-w, 0, bottom);
-            if !empty(at) {
-                if frame(at) {
-                    left = Some(w);
-                }
-                break;
-            }
-            // Под пустой клеткой должна быть рамка.
-            if !frame(step(-w, -1, bottom)) {
-                break;
-            }
+            break;
         }
-        let Some(left) = left else { continue };
-        let bottom = step(-(left - 1), 0, bottom);
-        // `calculateWidth`: вправо до рамки.
-        let mut width = 0;
-        for w in 0..=PORTAL_MAX_WIDTH {
-            let at = step(w, 0, bottom);
-            if !empty(at) {
-                if frame(at) {
-                    width = w;
-                }
-                break;
-            }
-            if !frame(step(w, -1, bottom)) {
-                width = 0;
-                break;
-            }
-        }
-        if !(PORTAL_MIN_WIDTH..=PORTAL_MAX_WIDTH).contains(&width) {
-            continue;
-        }
-        // `getDistanceUntilTop`: пока по бокам рамка и внутри пусто.
-        let mut height = 0;
-        'outer: for d in 0..PORTAL_MAX_HEIGHT {
-            if !frame(step(-1, d, bottom)) || !frame(step(width, d, bottom)) {
-                break;
-            }
-            for w in 0..width {
-                if !empty(step(w, d, bottom)) {
-                    break 'outer;
-                }
-            }
-            height = d + 1;
-        }
-        if !(PORTAL_MIN_HEIGHT..=PORTAL_MAX_HEIGHT).contains(&height) {
-            continue;
-        }
-        // `hasTopFrame`: верхняя рамка целиком.
-        if !(0..width).all(|w| frame(step(w, height, bottom))) {
-            continue;
-        }
-        let rect = PortalRect {
-            bottom_left: bottom,
-            width,
-            height,
-            along_x,
-        };
-        if rect.is_valid() {
-            return Some(rect);
+        // Под пустой клеткой должна быть рамка.
+        if !frame(step(-w, -1, bottom)) {
+            break;
         }
     }
-    None
+    let left = left?;
+    let bottom = step(-(left - 1), 0, bottom);
+    // `calculateWidth`: вправо до рамки.
+    let mut width = 0;
+    for w in 0..=PORTAL_MAX_WIDTH {
+        let at = step(w, 0, bottom);
+        if !empty(at) {
+            if frame(at) {
+                width = w;
+            }
+            break;
+        }
+        if !frame(step(w, -1, bottom)) {
+            width = 0;
+            break;
+        }
+    }
+    if !(PORTAL_MIN_WIDTH..=PORTAL_MAX_WIDTH).contains(&width) {
+        return None;
+    }
+    // `getDistanceUntilTop`: пока по бокам рамка и внутри пусто.
+    let mut height = 0;
+    'outer: for d in 0..PORTAL_MAX_HEIGHT {
+        if !frame(step(-1, d, bottom)) || !frame(step(width, d, bottom)) {
+            break;
+        }
+        for w in 0..width {
+            if !empty(step(w, d, bottom)) {
+                break 'outer;
+            }
+        }
+        height = d + 1;
+    }
+    if !(PORTAL_MIN_HEIGHT..=PORTAL_MAX_HEIGHT).contains(&height) {
+        return None;
+    }
+    // `hasTopFrame`: верхняя рамка целиком.
+    if !(0..width).all(|w| frame(step(w, height, bottom))) {
+        return None;
+    }
+    let rect = PortalRect {
+        bottom_left: bottom,
+        width,
+        height,
+        along_x,
+    };
+    rect.is_valid().then_some(rect)
 }
 
 /// Нотный блок — тот самый, что звучит по сигналу.
@@ -2776,7 +2771,7 @@ mod tests {
         let is_frame = |p: [i32; 3]| frame.contains(&p);
         let is_empty = |p: [i32; 3]| !is_frame(p);
 
-        let rect = find_portal([0, 1, 0], -64, true, is_frame, is_empty).expect("рамка найдена");
+        let rect = portal_shape([0, 1, 0], -64, true, is_frame, is_empty).expect("рамка найдена");
         assert_eq!(rect.width, 2);
         assert_eq!(rect.height, 3);
         assert!(rect.along_x);
@@ -2796,7 +2791,7 @@ mod tests {
         tiny.insert([0, 3, 0]);
         let is_frame = |p: [i32; 3]| tiny.contains(&p);
         let is_empty = |p: [i32; 3]| !is_frame(p);
-        assert!(find_portal([0, 1, 0], -64, true, is_frame, is_empty).is_none());
+        assert!(portal_shape([0, 1, 0], -64, true, is_frame, is_empty).is_none());
     }
 
     /// Пересчёт координат при переходе: /8 в Ад, *8 обратно, Y не меняется.

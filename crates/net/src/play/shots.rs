@@ -7,45 +7,15 @@ impl PlayPlan {
     /// `FireworkRocketItem.use` в полёте на элитрах: ракета цепляется к
     /// игроку (`DATA_ATTACHED_TO_TARGET`), и разгон считает его клиент.
     /// Звук запуска — первый тик ракеты (`life == 0`), всем вокруг.
-    pub(super) fn boost_rocket(&self, uuid: Uuid, entity_id: i32, stack: Stack) -> Option<i32> {
+    pub(super) fn boost_rocket(&self, uuid: Uuid, stack: Stack) -> Option<i32> {
         let (feet, _, _) = self.player_at(uuid)?;
         let mut rocket = self.new_rocket(stack, feet);
         rocket.vel = [0.0; 3];
         rocket.owner = Some(uuid);
         rocket.attached = Some(uuid);
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        self.sim().arrows.lock().unwrap().insert(id, rocket);
-        self.mark_work();
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.survival.firework_entity_type,
-                feet,
-                [0.0; 3],
-                0.0,
-                0.0,
-                0,
-            ),
-        );
-        self.hub.send(
-            None,
-            chunkwake_protocol::inventory::set_firework_attached(
-                self.ids.set_entity_data,
-                id,
-                entity_id,
-            ),
-        );
-        self.hub.send(
-            None,
-            chunkwake_protocol::inventory::set_entity_item(
-                self.ids.set_entity_data,
-                id,
-                Some(stack),
-            ),
-        );
+        // Общий путь снарядов: ракета попадает в список видимых, иначе её не
+        // убрать у клиента, а повторный показ терял привязку к игроку.
+        let id = self.add_shot(rocket);
         self.play_sound(
             None,
             "minecraft:entity.firework_rocket.launch",

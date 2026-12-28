@@ -490,7 +490,7 @@ impl PlayPlan {
             }
             // `FireworkRocketItem.use`: только в полёте на элитрах.
             if item == "minecraft:firework_rocket" && sess.gliding {
-                let rocket = self.boost_rocket(uuid, me.entity_id, stack);
+                let rocket = self.boost_rocket(uuid, stack);
                 let mut consume = true;
                 if let Some(rocket) = rocket
                     && self.event_listens(Event::PlayerElytraBoost)

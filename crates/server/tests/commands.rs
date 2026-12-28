@@ -7531,3 +7531,44 @@ fn a_sleeping_villager_tells_where_its_bed_is() {
     assert!(near.contains(&want), "видящим рядом место сна не ушло");
     assert!(later.contains(&want), "пришедшим позже место сна не ушло");
 }
+
+/// `NetherPortalBlock.updateShape`: без одного блока или куска рамки портал
+/// гаснет целиком, а сосед сбоку от плоскости его не трогает.
+#[test]
+fn a_broken_portal_goes_out_whole() {
+    let plan = world!();
+    let light = |frame: &str| {
+        run(&plan, "fill 4 100 8 9 106 9 air");
+        run(&plan, &format!("fill 5 100 8 8 104 8 {frame}"));
+        run(&plan, "fill 6 101 8 7 103 8 air");
+        run(&plan, "setblock 6 101 8 fire");
+        plan.tick_once();
+    };
+    let count = || {
+        let cells = (6..=7).flat_map(|x| (101..=103).map(move |y| (x, y)));
+        cells
+            .filter(|(x, y)| {
+                let line = format!("execute if block {x} {y} 8 nether_portal");
+                run(&plan, &line).contains("conditional.pass")
+            })
+            .count()
+    };
+
+    light("crying_obsidian");
+    assert_eq!(count(), 0, "плачущий обсидиан рамкой не служит");
+
+    light("obsidian");
+    assert_eq!(count(), 6);
+    run(&plan, "setblock 6 102 9 stone");
+    plan.tick_once();
+    assert_eq!(count(), 6, "блок перед порталом его не гасит");
+    run(&plan, "setblock 7 102 8 air");
+    plan.tick_once();
+    assert_eq!(count(), 0, "выбитый блок гасит портал");
+
+    light("obsidian");
+    assert_eq!(count(), 6);
+    run(&plan, "setblock 8 102 8 air");
+    plan.tick_once();
+    assert_eq!(count(), 0, "дыра в рамке гасит портал");
+}

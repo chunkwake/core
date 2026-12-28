@@ -108,6 +108,19 @@ cargo build -p chunkwake-bots --example boat_chunks_probe
 OPS="boater mate" bash scripts/live_probe.sh 25701 60 target/debug/examples/boat_chunks_probe.exe {addr} {packets}
 ```
 
+## Новичок без плагинов
+
+`fresh_player_probe` смотрит глазами самого игрока: части скина после входа и
+возрождения, достижение за предмет, до которого не было ни одной команды,
+ускорение ракетой на элитрах (ракета приходит один раз, привязана к игроку и
+вовремя исчезает), окно лошади и лодки с сундуком по клавише инвентаря верхом.
+Плагинов здесь нет намеренно (`PLUGINS=" "`): без них сервер идёт другим путём.
+
+```bash
+cargo build -p chunkwake-bots --example fresh_player_probe
+PLUGINS=" " PROPS="gamemode=creative" bash scripts/live_probe.sh 25702 20 target/debug/examples/fresh_player_probe.exe {addr} {packets} target/vanilla-cache/26.4.1/reports/registries.json
+```
+
 ## Настоящий клиент
 
 Бот не заметит, что F3 роняет игру или что лодка не держит седока: он сам решает,

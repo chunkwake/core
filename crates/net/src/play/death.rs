@@ -301,6 +301,9 @@ impl PlayPlan {
         } else if spawn_chunk != stream.center() {
             self.stream_move(conn, stream, spawn_chunk).await?;
         }
+        if let Some(model) = self.own_model(uuid) {
+            conn.send(&model).await?;
+        }
         self.send_health(conn, v).await?;
         self.send_inventory(conn, inv).await?;
         // Клиент сам не сбрасывает прыжок и гравитацию вместе с эффектом.

@@ -1062,7 +1062,7 @@ impl PlayPlan {
     }
 
     /// Снаряд из файла: уже в полёте, поэтому без события выстрела.
-    fn add_shot(&self, a: crate::arrows::Arrow) -> i32 {
+    pub(super) fn add_shot(&self, a: crate::arrows::Arrow) -> i32 {
         let (ty, pos) = (a.entity_name(), a.pos);
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.sim().arrows.lock().unwrap().insert(id, a);

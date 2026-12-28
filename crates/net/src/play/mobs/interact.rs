@@ -67,8 +67,34 @@ pub(in crate::play) enum MobUse {
     Ride,
 }
 
+/// `openCustomInventoryScreen`: приручённый скакун (верблюд — всегда).
+fn has_mount_screen(m: &crate::mobs::Mob) -> bool {
+    m.alive()
+        && matches!(
+            m.species,
+            Species::Horse
+                | Species::SkeletonHorse
+                | Species::ZombieHorse
+                | Species::Donkey
+                | Species::Mule
+                | Species::Llama
+                | Species::TraderLlama
+                | Species::Camel
+                | Species::CamelHusk
+                | Species::Nautilus
+                | Species::ZombieNautilus
+        )
+        && (m.tamed || m.species.is_camel())
+}
+
 #[own_unit]
 impl PlayPlan {
+    /// Откроет ли скакун окно своему седоку.
+    pub(in crate::play) fn mount_opens(&self, id: i32) -> bool {
+        let mobs = self.sim().mobs.lock().unwrap();
+        mobs.get(&id).is_some_and(|e| has_mount_screen(&e.mob))
+    }
+
     /// Правый клик по мобу (`Mob.interact` → `Animal.mobInteract`): еда, ножницы, ведро.
     /// Возвращает слоты, которые надо переслать; `None` — клик ни на что не повлиял.
     /// `Cat.isFood`: тег `minecraft:cat_food` (сырая/готовая рыба).
@@ -212,25 +238,7 @@ impl PlayPlan {
         {
             let mobs = self.sim().mobs.lock().unwrap();
             let m = &mobs.get(&target)?.mob;
-            if m.alive()
-                && matches!(
-                    m.species,
-                    Species::Horse
-                        | Species::SkeletonHorse
-                        | Species::ZombieHorse
-                        | Species::Donkey
-                        | Species::Mule
-                        | Species::Llama
-                        | Species::TraderLlama
-                        | Species::Camel
-                        | Species::CamelHusk
-                        | Species::Nautilus
-                        | Species::ZombieNautilus
-                )
-                && (m.tamed || m.species.is_camel())
-                && !m.is_baby()
-                && sneaking
-            {
+            if has_mount_screen(m) && !m.is_baby() && sneaking {
                 return Some(MobUse::Mount);
             }
         }

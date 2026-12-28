@@ -37,6 +37,13 @@ impl Wave {
         }
     }
 
+    /// Волна пошла от самой этой клетки.
+    fn changed(&self, p: [i32; 3]) -> bool {
+        self.seen
+            .get(&p)
+            .is_some_and(|&i| self.list[i].1 & OWN != 0)
+    }
+
     /// Правка с флагом 1: сам блок и шесть соседей.
     fn full(&mut self, p: [i32; 3]) {
         for (i, q) in crate::redstone::near(p).into_iter().enumerate() {
@@ -1305,7 +1312,12 @@ impl PlayPlan {
                     && pl.support.reacts(s)
                     && (2..6).all(|d| get(rs::step(p, d)).is_some())
                 {
-                    match self.neighbour_reaction(p, s, why & (OWN | NEAR) == OWN, &at) {
+                    let reaction = if pl.support.is_portal(s) {
+                        self.portal_reaction(p, s, &|q| pending.changed(q))
+                    } else {
+                        self.neighbour_reaction(p, s, why & (OWN | NEAR) == OWN, &at)
+                    };
+                    match reaction {
                         block_updates::Reaction::Keep => {}
                         block_updates::Reaction::Put(n) => {
                             put(p, n);

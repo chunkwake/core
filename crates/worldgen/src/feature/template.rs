@@ -1530,6 +1530,7 @@ pub(crate) fn place_anchored(
     // забора считаются заново. В шаблоне лестница — заглушка `outer_right`.
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
+    settle_doors(pal, level, &placed);
     place_template_entities(level, template, rot, Mirror::None, origin, pivot, window);
     markers
 }
@@ -1763,6 +1764,7 @@ pub(crate) fn place_ruin(
     );
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
+    settle_doors(pal, level, &placed);
     settle_walls(pal, level, &placed);
     out
 }
@@ -1828,6 +1830,7 @@ pub(crate) fn place_with(
     }
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
+    settle_doors(pal, level, &placed);
     settle_walls(pal, level, &placed);
     place_template_entities(level, template, rot, mirror, origin, pivot, window);
     // `TemplateStructurePiece.postProcess`: блок-загадка держит соседей при
@@ -1932,6 +1935,7 @@ pub(crate) fn place_mirrored(
     }
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
+    settle_doors(pal, level, &placed);
     settle_walls(pal, level, &placed);
     out
 }
@@ -2046,6 +2050,37 @@ fn apply_wall(pal: &Palette, level: &mut dyn Level, pos: [i32; 3]) {
     };
     if let Some(state) = next {
         level.set(pos[0], pos[1], pos[2], state);
+    }
+}
+
+/// `DoorBlock.updateShape`: половина двери берёт поворот, петлю и створку у
+/// второй. В шаблонах кораблекрушений они записаны вразнобой, и нижняя
+/// половина идёт первой. Без опоры или без пары дверь исчезает.
+fn settle_doors(pal: &Palette, level: &mut dyn Level, placed: &[[i32; 3]]) {
+    let doors: HashSet<u32> = pal
+        .blocks
+        .iter()
+        .filter(|(name, _)| name.ends_with("_door"))
+        .map(|(_, (id, _))| *id)
+        .collect();
+    let is_door = |s: u32| pal.block_index(s).is_some_and(|id| doors.contains(&id));
+    for &[x, y, z] in placed {
+        let state = level.get(x, y, z);
+        if !is_door(state) {
+            continue;
+        }
+        let half = pal.prop(state, "half").unwrap_or("lower").to_owned();
+        let lower = half == "lower";
+        let other = level.get(x, if lower { y + 1 } else { y - 1 }, z);
+        let paired = is_door(other) && pal.prop(other, "half") != Some(half.as_str());
+        let stands = !lower || pal.sturdy(level.get(x, y - 1, z), 1);
+        let next = (paired && stands)
+            .then(|| pal.with_prop(other, "half", &half))
+            .flatten()
+            .unwrap_or(0);
+        if next != state {
+            level.set(x, y, z, next);
+        }
     }
 }
 
@@ -3620,6 +3655,64 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// В шаблонах кораблекрушений половины двери смотрят в разные стороны.
+    /// Обе берут состояние верхней (`updateFromNeighbourShapes` идёт снизу).
+    #[test]
+    fn shipwreck_doors_come_out_whole() {
+        let Some((data, pal)) = palette() else {
+            return;
+        };
+        let air = pal.state(&Value::String("minecraft:air".into())).unwrap();
+        let door = |s: u32| {
+            let id = pal.block_index(s)?;
+            let (name, _) = pal.blocks.iter().find(|(_, (block, _))| *block == id)?;
+            name.ends_with("_door").then_some(())
+        };
+        let mut seen = 0;
+        for name in [
+            "with_mast",
+            "rightsideup_full",
+            "rightsideup_backhalf_degraded",
+        ] {
+            let template =
+                load_template(&data, &pal, &format!("minecraft:shipwreck/{name}")).expect(name);
+            let size = template.size;
+            for rot in ROTS {
+                let origin = [-40, 0, -40];
+                let mut grid = Grid::new(origin, [80, 40, 80], air, air);
+                let window = Bounds {
+                    min: [-40, 0, -40],
+                    max: [39, 39, 39],
+                };
+                place_anchored(
+                    &pal,
+                    &mut grid,
+                    &template,
+                    rot,
+                    [4, 0, 15],
+                    [0, 2, 0],
+                    true,
+                    true,
+                    &mut Worldgen::new(seen),
+                    window,
+                );
+                for y in 0..size[1] + 2 {
+                    for (x, z) in (-39..39).flat_map(|x| (-39..39).map(move |z| (x, z))) {
+                        let lower = grid.get(x, y, z);
+                        if door(lower).is_none() || pal.prop(lower, "half") != Some("lower") {
+                            continue;
+                        }
+                        let upper = pal.with_prop(lower, "half", "upper");
+                        assert_eq!(Some(grid.get(x, y + 1, z)), upper, "{name} {rot:?}");
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(seen % 4, 0, "двери одинаковы во всех поворотах");
+        assert!(seen >= 12, "двери: {seen}");
     }
 
     /// Готовые `Items` контейнеров из шаблона не теряются при постановке

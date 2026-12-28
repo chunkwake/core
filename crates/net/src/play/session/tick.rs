@@ -687,9 +687,9 @@ impl PlayPlan {
                 }
             }
         }
-        if self.hooks().is_some() {
-            self.publish_live(uuid, state, sess.login.spawn.game_mode);
-        }
+        // Снимок читают не только плагины: по нему идут достижения за предметы,
+        // мобы и жители. Без плагинов он раньше ждал команды или окна.
+        self.publish_live(uuid, state, sess.login.spawn.game_mode);
         Ok(())
     }
 

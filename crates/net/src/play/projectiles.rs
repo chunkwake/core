@@ -312,7 +312,11 @@ impl PlayPlan {
                     if a.held || id >= newborn {
                         continue;
                     }
-                    if !simulated.is_empty() && !simulated.contains(&chunk_of(a.pos)) {
+                    // Ракета за игроком на элитрах идёт с ним куда угодно.
+                    if a.attached.is_none()
+                        && !simulated.is_empty()
+                        && !simulated.contains(&chunk_of(a.pos))
+                    {
                         continue;
                     }
                     // `EvokerFangs.tick`: клык ждёт `Warmup`, на −1 показывается,
