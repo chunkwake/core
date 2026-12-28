@@ -92,6 +92,29 @@ CI собирает готовый релиз и выкладывает его �
 
 Тег ищется в сообщениях всех коммитов PR и в последнем коммите ветки, регистр и `skip-tests`/`skip test` допустимы.
 
+## Тестовый сервер
+
+Workflow [`.github/workflows/deploy-test.yml`](../.github/workflows/deploy-test.yml) после успешного прогона CI на push в `ver/**` (и после ручного запуска CI) скачивает артефакт `chunkwake-26.4.1-linux-x86_64` и выкладывает его на тестовую машину. Коммиты с `[skip release]` или `[skip both]` релиз не собирают — деплой пропускается.
+
+Секреты репозитория (Settings → Secrets and variables → Actions):
+
+| Секрет | Значение |
+|---|---|
+| `TEST_SERVER_HOST` | адрес тестовой машины |
+| `TEST_SERVER_PORT` | порт SSH (обычно `22`) |
+| `TEST_SERVER_USER` | `deploy` |
+| `TEST_SERVER_SSH_KEY` | приватный ключ ed25519 пользователя `deploy` |
+| `TEST_SERVER_KNOWN_HOSTS` | строка `known_hosts` для этой машины |
+
+Как устроена машина:
+
+- служба `chunkwake.service` из [`contrib/systemd/chunkwake.service`](../contrib/systemd/chunkwake.service) работает от пользователя `chunkwake`; мир, конфиг и логи лежат в `/srv/chunkwake`, распакованные данные и API плагинов — в `/var/lib/chunkwake`;
+- бинарник лежит в `/usr/local/bin/chunkwake`, его заменяет `/usr/local/sbin/chunkwake-deploy` (исходник — [`contrib/deploy/chunkwake-deploy.sh`](../contrib/deploy/chunkwake-deploy.sh)), который `deploy` запускает через `sudo` без пароля;
+- скрипт проверяет новый бинарник (`--version`), перезапускает службу, ждёт порт `25565` и при неудаче возвращает предыдущий бинарник;
+- Java 25 (`openjdk-25-jre-headless`) нужна только для плагинов.
+
+Первичная настройка чистой Ubuntu 26.04: создать пользователей `chunkwake` и `deploy`, положить публичный ключ `deploy` в `/home/deploy/.ssh/authorized_keys`, разрешить `deploy` через sudo только `/usr/local/sbin/chunkwake-deploy`, установить бинарник в `/usr/local/bin/chunkwake`, юнит — в `/etc/systemd/system/chunkwake.service`, выполнить `chunkwake setup --yes --dir /srv/chunkwake` и `chunkwake config set server-ip 0.0.0.0 --dir /srv/chunkwake`, затем включить службу. В фаерволе открыть `25565/tcp` (и `25565/udp`, если включён Query); дашборд метрик по умолчанию слушает только `127.0.0.1:25585`.
+
 Сборка без встроенных данных: `CHUNKWAKE_BUNDLE=none cargo build --release -p chunkwake-server`. Такой бинарник **не самодостаточен**: на старте ему нужен `generated/<версия>` или `server.jar` с Java, иначе `doctor` и запуск падают с ошибкой про `vanilla-jar`. Годится для разработки и для сборок, где данные кладут рядом, но не для релиза «из коробки».
 
 Сборка без встроенного API плагинов: `CHUNKWAKE_API_BUNDLE=none`. Бинарь тогда ищет `api/chunkwake-api.jar` рядом с собой (или `CHUNKWAKE_PLUGIN_API`), а без них работает без плагинов. Так собирает job `rust`: `cargo test` и clippy не должны тащить встраивание 48 jar'ов и требовать Gradle.

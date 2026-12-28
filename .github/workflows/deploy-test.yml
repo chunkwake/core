@@ -1,0 +1,119 @@
+name: Deploy test server
+
+# Выкладывает Linux-бинарник из успешного прогона CI на тестовый сервер.
+# Запускается после завершения CI на push в ver/** (и ручного запуска CI):
+# сборка и тесты идут на раннере GitHub, на машину едет только готовый
+# статический бинарник.
+#
+# Секреты репозитория:
+#   TEST_SERVER_HOST        адрес машины
+#   TEST_SERVER_PORT        порт SSH (обычно 22)
+#   TEST_SERVER_USER        deploy
+#   TEST_SERVER_SSH_KEY     приватный ключ ed25519 пользователя deploy
+#   TEST_SERVER_KNOWN_HOSTS строка known_hosts для этой машины
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: ["ver/**"]
+
+# Новый push отменяет ещё не начавшийся деплой предыдущего коммита, но не
+# прерывает уже идущую выкладку. В итоге на сервере окажется последний коммит.
+concurrency:
+  group: deploy-test
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  MC_VERSION: "26.4.1"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Только успешный CI от push или ручного запуска. PR и упавшие тесты
+    # на тестовый сервер ничего не выкладывают.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'push' ||
+       github.event.workflow_run.event == 'workflow_dispatch')
+    steps:
+      # Артефакт берём из того же прогона CI, без пересборки.
+      - name: Download release artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: chunkwake-${{ env.MC_VERSION }}-linux-x86_64
+          path: deploy-artifact
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Find binary
+        id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=$(find deploy-artifact -type f -name chunkwake 2>/dev/null | head -n 1 || true)
+          if [ -z "$bin" ]; then
+            # Например, коммит помечен [skip release]: CI прошёл, но релиз не
+            # собирался. Это не ошибка — просто нечего выкладывать.
+            echo "Артефакт не найден (вероятно, релиз пропущен тегом) — деплой пропущен."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          chmod +x "$bin"
+          ls -l "$bin"
+          echo "binary=$bin" >> "$GITHUB_OUTPUT"
+          echo "present=true" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to test server
+        if: steps.find.outputs.present == 'true'
+        shell: bash
+        env:
+          BIN: ${{ steps.find.outputs.binary }}
+          SSH_HOST: ${{ secrets.TEST_SERVER_HOST }}
+          SSH_PORT: ${{ secrets.TEST_SERVER_PORT }}
+          SSH_USER: ${{ secrets.TEST_SERVER_USER }}
+          SSH_KEY: ${{ secrets.TEST_SERVER_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.TEST_SERVER_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [ -n "$SSH_HOST" ] || { echo "::error::Не задан секрет TEST_SERVER_HOST" >&2; exit 1; }
+          [ -n "$SSH_PORT" ] || { echo "::error::Не задан секрет TEST_SERVER_PORT" >&2; exit 1; }
+          [ -n "$SSH_USER" ] || { echo "::error::Не задан секрет TEST_SERVER_USER" >&2; exit 1; }
+          [ -n "$SSH_KEY" ] || { echo "::error::Не задан секрет TEST_SERVER_SSH_KEY" >&2; exit 1; }
+          [ -n "$SSH_KNOWN_HOSTS" ] || { echo "::error::Не задан секрет TEST_SERVER_KNOWN_HOSTS" >&2; exit 1; }
+
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "${SSH_KEY%$'\n'}" | tr -d '\r' > "$HOME/.ssh/test_server_key"
+          printf '%s\n' "${SSH_KNOWN_HOSTS%$'\n'}" | tr -d '\r' > "$HOME/.ssh/test_server_known_hosts"
+          chmod 600 "$HOME/.ssh/test_server_key" "$HOME/.ssh/test_server_known_hosts"
+
+          opts=(
+            -i "$HOME/.ssh/test_server_key"
+            -p "$SSH_PORT"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$HOME/.ssh/test_server_known_hosts"
+            -o ConnectTimeout=20
+          )
+
+          # Бинарник уходит по stdin в /tmp на машине, затем его ставит
+          # root-скрипт chunkwake-deploy: атомарная замена, перезапуск службы,
+          # проверка порта и откат на предыдущий бинарник при неудаче.
+          remote_tmp="/tmp/chunkwake-deploy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ssh "${opts[@]}" "$SSH_USER@$SSH_HOST" \
+            "set -euo pipefail; trap 'rm -f ${remote_tmp}' EXIT; cat > ${remote_tmp}; chmod 600 ${remote_tmp}; sudo -n /usr/local/sbin/chunkwake-deploy ${remote_tmp}" \
+            < "$BIN"
+
+          {
+            echo "### Тестовый сервер обновлён"
+            echo ""
+            echo "- ветка: \`${{ github.event.workflow_run.head_branch }}\`"
+            echo "- коммит: \`${{ github.event.workflow_run.head_sha }}\`"
+            echo "- CI: [${{ github.event.workflow_run.id }}](${{ github.event.workflow_run.html_url }})"
+          } >> "$GITHUB_STEP_SUMMARY"
