@@ -110,7 +110,7 @@ Linux-бинарник из job `release` в [`.github/workflows/ci.yml`](../.gi
 
 - служба `chunkwake.service` из [`contrib/systemd/chunkwake.service`](../contrib/systemd/chunkwake.service) работает от пользователя `chunkwake`; мир, конфиг и логи лежат в `/srv/chunkwake`, распакованные данные и API плагинов — в `/var/lib/chunkwake`;
 - бинарник лежит в `/usr/local/bin/chunkwake`, его заменяет `/usr/local/sbin/chunkwake-deploy` (исходник — [`contrib/deploy/chunkwake-deploy.sh`](../contrib/deploy/chunkwake-deploy.sh)), который `deploy` запускает через `sudo` без пароля;
-- скрипт проверяет новый бинарник (`--version`), перезапускает службу, ждёт порт `25565` и при неудаче возвращает предыдущий бинарник;
+- скрипт проверяет новый бинарник (`--version`), дописывает в конец `motd` в `server.properties` короткий (7 символов) хеш коммита (прошлый хеш снимается, базовый текст MOTD сохраняется), перезапускает службу, ждёт порт `25565` и при неудаче возвращает предыдущий бинарник и `server.properties`;
 - Java 25 (`openjdk-25-jre-headless`) нужна только для плагинов.
 
 Первичная настройка чистой Ubuntu 26.04: создать пользователей `chunkwake` и `deploy`, положить публичный ключ `deploy` в `/home/deploy/.ssh/authorized_keys`, разрешить `deploy` через sudo только `/usr/local/sbin/chunkwake-deploy`, установить бинарник в `/usr/local/bin/chunkwake`, юнит — в `/etc/systemd/system/chunkwake.service`, выполнить `chunkwake setup --yes --dir /srv/chunkwake` и `chunkwake config set server-ip 0.0.0.0 --dir /srv/chunkwake`, затем включить службу. В фаерволе открыть `25565/tcp` (и `25565/udp`, если включён Query); дашборд метрик по умолчанию слушает только `127.0.0.1:25585`.

@@ -439,11 +439,13 @@ jobs:
           )
 
           # Бинарник уходит по stdin в /tmp на машине, затем его ставит
-          # root-скрипт chunkwake-deploy: атомарная замена, перезапуск службы,
-          # проверка порта и откат на предыдущий бинарник при неудаче.
+          # root-скрипт chunkwake-deploy: атомарная замена, дописывание
+          # короткого хеша коммита в MOTD, перезапуск службы, проверка порта
+          # и откат на предыдущий бинарник при неудаче.
+          short_sha=${GITHUB_SHA:0:7}
           remote_tmp="/tmp/chunkwake-deploy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           ssh "${opts[@]}" "$SSH_USER@$SSH_HOST" \
-            "set -euo pipefail; trap 'rm -f ${remote_tmp}' EXIT; cat > ${remote_tmp}; chmod 600 ${remote_tmp}; sudo -n /usr/local/sbin/chunkwake-deploy ${remote_tmp}" \
+            "set -euo pipefail; trap 'rm -f ${remote_tmp}' EXIT; cat > ${remote_tmp}; chmod 600 ${remote_tmp}; sudo -n /usr/local/sbin/chunkwake-deploy ${remote_tmp} '${short_sha}'" \
             < "$BIN"
 
           {
