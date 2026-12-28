@@ -80,53 +80,15 @@ impl PlayPlan {
     }
 
     /// Ставит сущность в точку. Игроку уходит телепорт, мобу — `teleport_entity`.
-    /// Не-живые сущности: стрела, лодка, вагонетка (`TeleportCommand`).
+    /// Остальные сущности, от стрелы до картины (`TeleportCommand`).
     fn place_non_mob(&self, target: &Target, pos: [f64; 3], yaw: f32, rotation: bool) -> bool {
         let id = target.entity_id;
         if self.place_prop(id, pos, yaw, target.pitch) || self.place_knot(id, pos) {
             return true;
         }
-        let (pos, yaw, pitch) = {
-            if let Some(a) = self.sim().arrows.lock().unwrap().get_mut(&id) {
-                a.pos = pos;
-                // `TeleportCommand.performTeleport`: вертикальная скорость
-                // сбрасывается, горизонтальная сохраняется.
-                a.vel[1] = 0.0;
-                let (y, p) = a.facing();
-                (a.pos, y, p)
-            } else if let Some(b) = self.sim().boats.lock().unwrap().get_mut(&id) {
-                b.pos = pos;
-                if rotation {
-                    b.yaw = yaw;
-                }
-                (b.pos, b.yaw, 0.0)
-            } else if let Some(e) = self.sim().minecarts.lock().unwrap().get_mut(&id) {
-                e.cart.pos = pos;
-                if rotation {
-                    e.cart.yaw = yaw;
-                }
-                (e.cart.pos, e.cart.yaw, 0.0)
-            } else if let Some(t) = self.sim().tnt.lock().unwrap().get_mut(&id) {
-                t.pos = pos;
-                t.vel[1] = 0.0;
-                (t.pos, 0.0, 0.0)
-            } else if let Some(o) = self.sim().orbs.lock().unwrap().get_mut(&id) {
-                o.pos = pos;
-                // `TeleportCommand.performTeleport`: `setDeltaMovement(x, 0, z)`
-                // и `setOnGround(true)` для всех, кто не в полёте.
-                o.vel[1] = 0.0;
-                o.on_ground = true;
-                (o.pos, 0.0, 0.0)
-            } else if let Some(c) = self.sim().clouds.lock().unwrap().get_mut(&id) {
-                c.pos = pos;
-                (c.pos, 0.0, 0.0)
-            } else if let Some(e) = self.sim().eyes.lock().unwrap().get_mut(&id) {
-                e.pos = pos;
-                e.vel[1] = 0.0;
-                (e.pos, 0.0, 0.0)
-            } else if let Some(v) = self.sim().villagers.lock().unwrap().get_mut(&id) {
-                // `/tp` должен двигать и жителей (`TeleportCommand`):
-                // иначе сценарные телепорты в пробах молча не срабатывают.
+        let villager = {
+            let mut villagers = self.sim().villagers.lock().unwrap();
+            villagers.get_mut(&id).map(|v| {
                 v.pos = pos;
                 if rotation {
                     v.yaw = yaw;
@@ -138,12 +100,15 @@ impl PlayPlan {
                 v.body.settle();
                 v.sent_pos = chunkwake_protocol::play::quantize(pos);
                 (v.pos, v.yaw, 0.0)
-            } else {
-                return false;
-            }
+            })
         };
-        self.hub.send(
-            None,
+        let look = rotation.then_some((yaw, target.pitch));
+        let Some((pos, yaw, pitch)) = villager.or_else(|| self.write_place(id, pos, look, true))
+        else {
+            return false;
+        };
+        self.hub.send_about(
+            id,
             chunkwake_protocol::play::entity_position_sync(
                 self.ids.entity_position_sync,
                 id,
@@ -264,6 +229,8 @@ impl PlayPlan {
             };
             return self.shift_player(target, shift);
         }
+        // `Entity.teleport`: переносимый сходит с транспорта.
+        self.stop_riding(target);
         // `/execute in … run tp`: сущность из другого мира уходит в этот.
         if let Some(from) = self.entity_dim(target.entity_id)
             && from != self.active_dim()
@@ -317,8 +284,12 @@ impl PlayPlan {
             );
             return true;
         }
+        let target = Target {
+            pitch,
+            ..target.clone()
+        };
         self.place_prop(target.entity_id, pos, yaw, pitch)
-            || self.place_non_mob(target, pos, yaw, true)
+            || self.place_non_mob(&target, pos, yaw, true)
     }
 }
 
@@ -775,10 +746,9 @@ pub(super) fn stopwatch(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                     Err(_) => return usage("/stopwatch query <id> [scale]"),
                 },
             };
-            let Some(watch) = ctx.plan.stopwatches.lock().unwrap().get(&id).copied() else {
+            let Some(seconds) = elapsed_seconds(ctx.plan, &id) else {
                 return missing_watch(&id);
             };
-            let seconds = (now_ms() - watch.started_ms).max(0) as f64 / 1000.0;
             let scaled = seconds * scale;
             let result = scaled.floor().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
             Outcome::Feedback(translate(
@@ -1399,13 +1369,8 @@ fn unit(seed: &mut u64) -> f64 {
 fn column_xz(x: &str, z: &str, call: &Call<'_>, ctx: &Context<'_>) -> Option<(f64, f64)> {
     let coords = [args::centered(x)?, args::centered(z)?];
     let base = call.position(ctx);
-    let (yaw, pitch) = call
-        .source
-        .uuid
-        .and_then(|uuid| ctx.pose(uuid))
-        .map(|(_, yaw, pitch)| (yaw, pitch))
-        .unwrap_or((0.0, 0.0));
-    let world = args::Basis::from_rotation(yaw, pitch)
+    let world = ctx
+        .basis(call.source)
         .resolve([coords[0], args::Coord::Abs(base[1]), coords[1]], base);
     Some((world[0], world[2]))
 }
@@ -1520,6 +1485,33 @@ fn bar_uuid(id: &str) -> Uuid {
     Uuid::from_u128(hash)
 }
 
+/// Сколько секунд идёт секундомер; `None` — такого нет.
+pub(super) fn elapsed_seconds(plan: &PlayPlan, id: &str) -> Option<f64> {
+    let watch = plan.stopwatches.lock().unwrap().get(id).copied()?;
+    Some((now_ms() - watch.started_ms).max(0) as f64 / 1000.0)
+}
+
+/// `execute store … bossbar`: число как есть, без проверок `/bossbar set`.
+pub(super) fn store_bar(plan: &PlayPlan, id: &str, max: bool, value: i32) {
+    let mut bars = plan.boss_bars.lock().unwrap();
+    let Some(bar) = bars.get_mut(id) else {
+        return;
+    };
+    if max {
+        bar.max = value;
+    } else {
+        bar.value = value;
+    }
+    let event = plan.ids.boss_event;
+    let packet = chunkwake_protocol::play::boss_event_progress(event, bar.uuid, bar_progress(bar));
+    let players = bar.players.clone();
+    let visible = bar.visible;
+    drop(bars);
+    if visible {
+        plan.send_players(&players, packet);
+    }
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1527,11 +1519,11 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn unknown_bar(id: &str) -> Outcome {
+pub(super) fn unknown_bar(id: &str) -> Outcome {
     fail("commands.bossbar.unknown", vec![json!({"text": id})])
 }
 
-fn missing_watch(id: &str) -> Outcome {
+pub(super) fn missing_watch(id: &str) -> Outcome {
     fail(
         "commands.stopwatch.does_not_exist",
         vec![json!({"text": id})],

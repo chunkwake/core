@@ -99,20 +99,7 @@ impl Scene<'static> {
 impl<'a> Scene<'a> {
     /// Контекст вложенной команды: точка — `execute`, иначе игрок или спавн.
     pub(super) fn command(ctx: &'a Context<'a>, source: &Source) -> Self {
-        let pos = ctx
-            .origin
-            .map(|origin| origin.0)
-            .or_else(|| {
-                source
-                    .uuid
-                    .and_then(|uuid| ctx.pose(uuid).map(|pose| pose.0))
-            })
-            .unwrap_or_else(|| ctx.spawn());
-        Self::at(ctx, source, pos)
-    }
-
-    /// Точка цепочки `/execute`, ещё не записанная в `Context`.
-    pub(super) fn at(ctx: &'a Context<'a>, source: &Source, pos: [f64; 3]) -> Self {
+        let pos = ctx.position(source);
         let player = source.uuid.filter(|uuid| {
             ctx.plan
                 .command_target(*uuid)
@@ -276,38 +263,14 @@ pub(super) fn item_ok(
     stack: Stack,
     predicate: &Value,
 ) -> Result<bool, EvalError> {
-    let map = predicate.as_object().ok_or(EvalError::Syntax)?;
-    for key in map.keys() {
-        if !matches!(key.as_str(), "items" | "count" | "predicates") {
-            return Err(EvalError::Message(format!(
-                "unsupported item predicate {key}"
-            )));
-        }
+    inspect_item(predicate)?;
+    // Пустой предикат подходит любому предмету.
+    if predicate.as_object().is_some_and(serde_json::Map::is_empty) {
+        return Ok(true);
     }
-    if let Some(items) = map.get("items")
-        && !item_listed(scene, items, &item_name(scene, stack.item))?
-    {
-        return Ok(false);
-    }
-    if let Some(count) = map.get("count")
-        && !range_holds(f64::from(stack.count), count)?
-    {
-        return Ok(false);
-    }
-    if let Some(predicates) = map.get("predicates") {
-        let predicates = predicates.as_object().ok_or(EvalError::Syntax)?;
-        for (key, value) in predicates {
-            if bare(key) != "enchantments" {
-                return Err(EvalError::Message(format!(
-                    "unsupported item predicate {key}"
-                )));
-            }
-            if !enchantments_ok(scene, stack, value)? {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
+    Ok(scene
+        .plan
+        .is_some_and(|plan| super::item_predicate::matches_json(plan, stack, predicate)))
 }
 
 fn eval(
@@ -810,7 +773,10 @@ fn entity_param(value: &Value) -> Result<(), EvalError> {
 fn inspect_item(predicate: &Value) -> Result<(), EvalError> {
     let map = predicate.as_object().ok_or(EvalError::Syntax)?;
     for key in map.keys() {
-        if !matches!(key.as_str(), "items" | "count" | "predicates") {
+        if !matches!(
+            key.as_str(),
+            "items" | "count" | "components" | "predicates"
+        ) {
             return Err(EvalError::Message(format!(
                 "unsupported item predicate {key}"
             )));
@@ -825,12 +791,9 @@ fn inspect_item(predicate: &Value) -> Result<(), EvalError> {
     if let Some(predicates) = map.get("predicates") {
         let predicates = predicates.as_object().ok_or(EvalError::Syntax)?;
         for (key, value) in predicates {
-            if bare(key) != "enchantments" {
-                return Err(EvalError::Message(format!(
-                    "unsupported item predicate {key}"
-                )));
+            if bare(key) == "enchantments" {
+                enchantment_shape(value)?;
             }
-            enchantment_shape(value)?;
         }
     }
     Ok(())
@@ -854,107 +817,6 @@ fn enchantment_shape(value: &Value) -> Result<(), EvalError> {
         }
     }
     Ok(())
-}
-
-fn enchantments_ok(scene: &Scene<'_>, stack: Stack, value: &Value) -> Result<bool, EvalError> {
-    let entries = match value {
-        Value::Array(entries) => entries.as_slice(),
-        Value::Object(_) => std::slice::from_ref(value),
-        _ => return Err(EvalError::Syntax),
-    };
-    let have = enchant_list(scene, stack);
-    for entry in entries {
-        let entry = entry.as_object().ok_or(EvalError::Syntax)?;
-        let listed = entry
-            .get("enchantments")
-            .or_else(|| entry.get("enchantment"))
-            .ok_or(EvalError::Syntax)?;
-        let levels = entry.get("levels");
-        let mut matched = false;
-        for (id, level) in &have {
-            if !enchantment_listed(listed, *id)? {
-                continue;
-            }
-            if let Some(levels) = levels
-                && !range_holds(f64::from(*level), levels)?
-            {
-                continue;
-            }
-            matched = true;
-            break;
-        }
-        if !matched {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn enchant_list(scene: &Scene<'_>, stack: Stack) -> Vec<(i32, i32)> {
-    let extra = components::get(stack.extra);
-    let name = scene
-        .plan
-        .map(|plan| plan.item_name_of(stack.item))
-        .unwrap_or("");
-    if name == "minecraft:book" || name == "minecraft:enchanted_book" {
-        extra.stored.clone()
-    } else {
-        extra.enchantments.clone()
-    }
-}
-
-fn enchantment_listed(value: &Value, id: i32) -> Result<bool, EvalError> {
-    match value {
-        Value::String(token) if token.starts_with('#') => {
-            Err(EvalError::Message("unsupported enchantment tag".into()))
-        }
-        Value::String(token) => {
-            let name = args::resource_name(token);
-            Ok(components::enchantment_id(&name) == Some(id))
-        }
-        Value::Array(items) => {
-            for item in items {
-                if enchantment_listed(item, id)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        _ => Err(EvalError::Syntax),
-    }
-}
-
-fn item_listed(scene: &Scene<'_>, value: &Value, name: &str) -> Result<bool, EvalError> {
-    match value {
-        Value::String(token) if token.starts_with('#') => {
-            let tag = args::resource_name(token.trim_start_matches('#'));
-            let Some(plan) = scene.plan else {
-                return Ok(false);
-            };
-            Ok(plan
-                .survival
-                .item_tags
-                .get(&tag)
-                .is_some_and(|set| set.contains(name)))
-        }
-        Value::String(token) => Ok(args::resource_name(token) == name),
-        Value::Array(items) => {
-            for item in items {
-                if item_listed(scene, item, name)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        _ => Err(EvalError::Syntax),
-    }
-}
-
-fn item_name(scene: &Scene<'_>, id: i32) -> String {
-    scene
-        .plan
-        .map(|plan| plan.item_name_of(id).to_owned())
-        .unwrap_or_default()
 }
 
 fn block_listed(plan: &PlayPlan, value: &Value, name: &str) -> Result<bool, EvalError> {

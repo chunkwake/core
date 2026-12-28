@@ -1997,31 +1997,15 @@ impl PlayPlan {
                 )
             }
             // `/ride <id> mount <v>`: связь и пакет пассажиров.
+            // `Entity.startRiding`/`stopRiding`: тем же путём, что `/ride`.
             "ride" => {
-                let vehicle = other()?;
-                let (me, them) = (plugin_uuid(id), plugin_uuid(vehicle));
-                if id == vehicle
-                    || self.vehicle_of(me).is_some()
-                    || self.command_target(me).is_none()
-                    || self.command_target(them).is_none()
-                    || self.vehicle_of(them) == Some(me)
-                {
-                    "0".into()
-                } else {
-                    self.link_rider(me, them);
-                    self.send_links(vehicle);
-                    "1".into()
-                }
+                let (me, them) = (plugin_uuid(id), plugin_uuid(other()?));
+                u8::from(self.api_mount(me, them)).to_string()
             }
-            "unride" => match self.unlink_rider(plugin_uuid(id)) {
-                Some(vehicle) => {
-                    if let Some(v) = self.command_target(vehicle) {
-                        self.send_links(v.entity_id);
-                    }
-                    "1".into()
-                }
-                None => "0".into(),
-            },
+            "unride" => {
+                let rider = self.command_target(plugin_uuid(id));
+                u8::from(rider.is_some_and(|rider| self.stop_riding(&rider))).to_string()
+            }
             // `ClientboundAnimatePacket`, `entity_event`, `hurt_animation`.
             "swing" => {
                 let action = other()? as u8;
@@ -2072,15 +2056,6 @@ impl PlayPlan {
             }
             _ => return None,
         })
-    }
-
-    fn send_links(&self, vehicle: i32) {
-        let ids: Vec<i32> = self
-            .passengers_of(plugin_uuid(vehicle))
-            .into_iter()
-            .filter_map(|u| self.command_target(u).map(|t| t.entity_id))
-            .collect();
-        self.send_passengers(vehicle, &ids);
     }
 }
 

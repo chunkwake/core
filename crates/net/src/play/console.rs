@@ -171,15 +171,21 @@ impl PlayPlan {
     /// Встроенная команда с правами консоли; `None` — такой у ядра нет.
     fn console_builtin(&self, line: &str) -> Option<String> {
         use crate::play::commands::dispatch::{Outcome, Source};
-        let outcome = crate::play::commands::execute(self, &Source::console(), line)?;
-        Some(match outcome {
-            Outcome::Feedback(msg) => self.command_text(&msg),
-            Outcome::Broadcast(msg) => {
-                self.broadcast_json(&msg.to_string());
-                self.command_text(&msg)
-            }
-            Outcome::Silent => String::new(),
-        })
+        let last = crate::play::commands::execute(self, &Source::console(), line)?;
+        let mut replies = crate::play::commands::replies::take();
+        replies.push(last);
+        let lines: Vec<String> = replies
+            .into_iter()
+            .filter_map(|outcome| match outcome {
+                Outcome::Feedback(msg) => Some(self.command_text(&msg)),
+                Outcome::Broadcast(msg) => {
+                    self.broadcast_json(&msg.to_string());
+                    Some(self.command_text(&msg))
+                }
+                Outcome::Silent => None,
+            })
+            .collect();
+        Some(lines.join("\n"))
     }
 
     /// `DedicatedServer.runCommand`: команда из RCON и всё, что она ответила.
@@ -253,11 +259,7 @@ impl PlayPlan {
         yaw: f32,
         pitch: f32,
     ) -> Option<crate::play::commands::dispatch::Outcome> {
-        self.with_source_dim(source, || {
-            self.command_outcome(source, || {
-                crate::play::commands::execute_with(self, source, line, Some((pos, yaw, pitch)))
-            })
-        })
+        crate::play::commands::Context::at(self, pos, yaw, pitch).run(source, line)
     }
 
     /// `CommandSourceStack`: команда видит мир своего источника (игрока или

@@ -5,7 +5,7 @@
 //! Сборка чанка генератором не вызывается: у структуры и jigsaw свои входы.
 
 use super::Context;
-use super::args::{self, Basis};
+use super::args;
 use super::dispatch::{Call, Outcome, translate};
 use super::entity::usage;
 use super::world::failed;
@@ -302,30 +302,20 @@ fn read_pos(
     let Some(coords) = args::coords3(x, y, z) else {
         return bad(&[x, y, z]);
     };
-    let (_, yaw, pitch) = pose(ctx, call);
-    let basis = Basis::from_rotation(yaw, pitch);
-    Ok(args::block_pos(coords, call.position(ctx), basis))
+    Ok(args::block_pos(
+        coords,
+        call.position(ctx),
+        ctx.basis(call.source),
+    ))
 }
 
 fn feet(ctx: &Context<'_>, call: &Call<'_>) -> [i32; 3] {
-    let (pos, _, _) = pose(ctx, call);
+    let pos = call.position(ctx);
     [
         pos[0].floor() as i32,
         pos[1].floor() as i32,
         pos[2].floor() as i32,
     ]
-}
-
-fn pose(ctx: &Context<'_>, call: &Call<'_>) -> ([f64; 3], f32, f32) {
-    if let Some(origin) = ctx.execution_origin() {
-        return origin;
-    }
-    if let Some(uuid) = call.source.uuid
-        && let Some(pose) = ctx.pose(uuid)
-    {
-        return pose;
-    }
-    (ctx.spawn(), 0.0, 0.0)
 }
 
 fn palette(ctx: &Context<'_>) -> templates::Palette {

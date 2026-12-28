@@ -1,21 +1,16 @@
 //! `/return`: выход из текущей функции.
 //!
-//! Вне `.mcfunction` команда отвечает ошибкой. Внутри останавливает только
-//! свой кадр: `<value>` — успех с этим числом, `fail` — провал, `run` забирает
-//! результат и успех хвоста.
+//! Останавливает только свой кадр: `<value>` — успех с этим числом, `fail` —
+//! провал, `run` забирает результат и успех хвоста. Вне `.mcfunction`
+//! останавливать нечего: число пропадает молча, `run` просто выполняет хвост.
 
 use super::dispatch::{Call, Outcome};
-use super::execute::{command_failed, command_result};
-use super::function::{in_function, request_return};
+use super::execute::finished;
+use super::function::request_return;
 use serde_json::json;
-
-const OUTSIDE: &str = "return only works inside a function, and this server does not run functions";
 
 /// `/return <value>`, `/return fail`, `/return run …`.
 pub(super) fn ret(ctx: &super::Context<'_>, call: &Call<'_>) -> Outcome {
-    if !in_function() {
-        return Outcome::Feedback(json!({"text": OUTSIDE, "color": "red"}));
-    }
     let mut input = call.t();
     match call.path.first().map(String::as_str) {
         Some("fail") => {
@@ -27,16 +22,21 @@ pub(super) fn ret(ctx: &super::Context<'_>, call: &Call<'_>) -> Outcome {
             if line.is_empty() {
                 return Outcome::Feedback(json!({"text": "Expected command", "color": "red"}));
             }
-            let outcome = match ctx.plan.run_command(call.source, line) {
+            let ctx = super::Context {
+                returning: true,
+                ..*ctx
+            };
+            let outcome = match ctx.run(call.source, line) {
                 Some(outcome) => outcome,
                 None => {
                     super::dispatch::syntax_error(line, 0, "command.unknown.command", Vec::new())
                 }
             };
             // Вложенный `/return` уже записал этот кадр: повтор не затирает его.
-            let value = command_result(&outcome);
-            request_return(value, command_failed(&outcome));
-            Outcome::Silent
+            // Функция без своего `/return` результата не даёт — это провал.
+            let (success, value) = finished(&outcome).unwrap_or((false, 0));
+            request_return(value, !success);
+            outcome
         }
         _ => {
             let Some(token) = input.word() else {

@@ -27,7 +27,7 @@ const OFFHAND: usize = 5;
 
 /// `EntityType.Builder.sized(0.5, 1.975)`.
 const WIDTH: f64 = 0.5;
-const HEIGHT: f64 = 1.975;
+const HEIGHT: f64 = 1.975_f32 as f64;
 /// `Attributes.GRAVITY` по умолчанию.
 const GRAVITY: f64 = 0.08;
 /// `BABY_DIMENSIONS = ARMOR_STAND.getDimensions().scale(0.5)`.
@@ -107,7 +107,7 @@ impl ArmorStand {
         self.marker || self.no_gravity || self.on_ground && self.vel[0] == 0.0 && self.vel[2] == 0.0
     }
 
-    fn height(&self) -> f64 {
+    pub(super) fn height(&self) -> f64 {
         if self.marker {
             0.0
         } else if self.small {
@@ -689,7 +689,7 @@ impl PlayPlan {
     }
 
     /// `brokenByPlayer` + `brokenByAnything`: звук, предмет стойки и снаряжение.
-    fn break_armor_stand(&self, id: i32, creative: bool) {
+    pub(super) fn break_armor_stand(&self, id: i32, creative: bool) {
         let Some(st) = self.sim().armor_stands.lock().unwrap().remove(&id) else {
             return;
         };
@@ -722,6 +722,16 @@ impl PlayPlan {
         }
         for s in st.items.iter().flatten() {
             pop([st.pos[0], st.pos[1] + 1.0, st.pos[2]], *s);
+        }
+    }
+
+    /// Стойки для снарядов: рамка и невидима ли. Маркер снаряды не ловит
+    /// (`ArmorStand.isPickable`).
+    pub(super) fn stand_boxes(&self, add: &mut dyn FnMut(i32, [[f64; 3]; 2], bool)) {
+        for (&id, st) in self.sim().armor_stands.lock().unwrap().iter() {
+            if !st.marker {
+                add(id, st.boxed(), st.invisible);
+            }
         }
     }
 

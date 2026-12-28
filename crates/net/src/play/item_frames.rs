@@ -150,7 +150,7 @@ impl ItemFrame {
     }
 
     /// `getYRot`/`getXRot` из `setDirection`.
-    fn angles(&self) -> (f32, f32) {
+    pub(super) fn angles(&self) -> (f32, f32) {
         match self.facing {
             0 => (0.0, 90.0),
             1 => (0.0, -90.0),
@@ -614,32 +614,23 @@ impl PlayPlan {
         Some(())
     }
 
-    /// Коробки рамок для попаданий снарядов (`createBoundingBox`).
-    pub(super) fn frame_hitboxes(&self) -> Vec<(i32, [[f64; 3]; 2])> {
-        self.sim()
-            .item_frames
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(&id, f)| {
-                (
-                    id,
-                    frame_box(f.pos, f.facing, self.map_id_of_slot(f.item).is_some()),
-                )
-            })
-            .collect()
+    /// Коробки рамок для снарядов (`createBoundingBox`) и закреплена ли рамка.
+    pub(super) fn frame_fixtures(&self, add: &mut dyn FnMut(i32, [[f64; 3]; 2], bool)) {
+        for (&id, f) in self.sim().item_frames.lock().unwrap().iter() {
+            let map = self.map_id_of_slot(f.item).is_some();
+            add(id, frame_box(f.pos, f.facing, map), f.fixed);
+        }
     }
 
-    /// Снаряд по рамке (`ItemFrame.hurtServer`): закреплённую не трогает,
-    /// предмет снимается и падает с шансом `ItemDropChance`. Пустая рамка
-    /// остаётся, стрела просто гаснет.
-    pub(super) fn projectile_item_frame(&self, target: i32) -> bool {
+    /// Снаряд по рамке (`ItemFrame.hurtServer`): предмет снимается и падает с
+    /// шансом `ItemDropChance`. `false` — рамка пуста, и удар её ломает.
+    pub(super) fn projectile_item_frame(&self, target: i32, creative: bool) -> bool {
         let (loot, packet, center, sound, pos) = {
             let mut frames = self.sim().item_frames.lock().unwrap();
             let Some(f) = frames.get_mut(&target) else {
                 return false;
             };
-            if f.fixed || f.item.is_none() {
+            if f.item.is_none() {
                 return false;
             }
             let Some(loot) = f.take_loot() else {
@@ -653,7 +644,7 @@ impl PlayPlan {
                 f.pos,
             )
         };
-        self.frame_drop(target, loot, false, false);
+        self.frame_drop(target, loot, false, creative);
         self.play_sound(None, &sound, crate::sounds::NEUTRAL, center, 1.0, 1.0);
         self.hub.send_about(target, packet);
         self.contents_changed(pos);
@@ -663,7 +654,7 @@ impl PlayPlan {
 
     /// `kill` + `dropItem(attacker)`: рамка исчезает, звук поломки, затем
     /// рамка и предмет на землю.
-    fn break_item_frame(&self, id: i32, creative: bool) {
+    pub(super) fn break_item_frame(&self, id: i32, creative: bool) {
         let Some(mut f) = self.sim().item_frames.lock().unwrap().remove(&id) else {
             return;
         };

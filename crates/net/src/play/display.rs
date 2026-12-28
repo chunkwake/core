@@ -99,6 +99,13 @@ impl DisplayEntity {
         }
     }
 
+    /// Размер `minecraft:interaction`; у остальных дисплеев тела нет.
+    pub(super) fn interaction_size(&self) -> Option<(f64, f64)> {
+        let size = (self.interaction_width, self.interaction_height);
+        self.is_interaction()
+            .then(|| (f64::from(size.0), f64::from(size.1)))
+    }
+
     fn is_interaction(&self) -> bool {
         self.kind == "minecraft:interaction"
     }

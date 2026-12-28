@@ -50,30 +50,35 @@ impl PlayPlan {
         // актуальные слоты и здоровье перед командой, иначе
         // подобранный предмет виден только со следующего тика.
         self.publish_live(uuid, state, sess.login.spawn.game_mode);
-        if let Some(outcome) = self.run_command(&source, &line) {
-            match outcome {
-                crate::play::commands::dispatch::Outcome::Feedback(msg) => {
-                    // Игроку без прав ванила отвечает «неизвестная команда».
-                    if !msg.is_null() {
-                        if command_error(&msg) {
-                            tracing::warn!(
-                                "{}: {}",
-                                me.entry.name,
-                                log_line(&self.command_text(&msg))
-                            );
+        if let Some(last) = self.run_command(&source, &line) {
+            // `/execute as @a run …` отвечает за каждого.
+            let mut replies = crate::play::commands::replies::take();
+            replies.push(last);
+            for outcome in replies {
+                match outcome {
+                    crate::play::commands::dispatch::Outcome::Feedback(msg) => {
+                        // Игроку без прав ванила отвечает «неизвестная команда».
+                        if !msg.is_null() {
+                            if command_error(&msg) {
+                                tracing::warn!(
+                                    "{}: {}",
+                                    me.entry.name,
+                                    log_line(&self.command_text(&msg))
+                                );
+                            }
+                            conn.send(&text::system_chat_json(
+                                ids.system_chat,
+                                &msg.to_string(),
+                                false,
+                            ))
+                            .await?;
                         }
-                        conn.send(&text::system_chat_json(
-                            ids.system_chat,
-                            &msg.to_string(),
-                            false,
-                        ))
-                        .await?;
                     }
+                    crate::play::commands::dispatch::Outcome::Broadcast(msg) => {
+                        self.broadcast_json(&msg.to_string());
+                    }
+                    crate::play::commands::dispatch::Outcome::Silent => {}
                 }
-                crate::play::commands::dispatch::Outcome::Broadcast(msg) => {
-                    self.broadcast_json(&msg.to_string());
-                }
-                crate::play::commands::dispatch::Outcome::Silent => {}
             }
             // Команда могла изменить инвентарь/здоровье/позицию:
             // публикуем `Live` до следующего тика.

@@ -471,12 +471,11 @@ fn join(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) 
             team.members.insert(member.name.clone());
         }
     }
-    let (many, who) = text::who(&members);
-    success(
-        &format!("commands.team.join.success.{many}"),
-        vec![who, shown],
-        members.len() as i32,
-    )
+    drop(board);
+    let count = members.len() as i32;
+    let (many, who) = ctx.who_now(members);
+    let key = format!("commands.team.join.success.{many}");
+    success(&key, vec![who, shown], count)
 }
 
 fn leave(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) -> Outcome {
@@ -493,10 +492,12 @@ fn leave(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>)
             team.members.remove(&member.name);
         }
     }
+    drop(board);
     // `TeamCommand.leaveTeam`: успех и для тех, кто не был ни в какой команде.
-    let (many, who) = text::who(&members);
+    let count = members.len() as i32;
+    let (many, who) = ctx.who_now(members);
     let key = format!("commands.team.leave.success.{many}");
-    success(&key, vec![who], members.len() as i32)
+    success(&key, vec![who], count)
 }
 
 fn list(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {

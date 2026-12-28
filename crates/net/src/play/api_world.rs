@@ -157,13 +157,10 @@ impl PlayPlan {
                 let vehicle = self.core_uuid(vehicle);
                 u8::from(self.api_mount(uuid, vehicle)).to_string()
             }
-            "dismount" => match self.unlink_rider(uuid) {
-                Some(vehicle) => {
-                    self.api_send_passengers(vehicle);
-                    "1".into()
-                }
-                None => "0".into(),
-            },
+            "dismount" => {
+                let rider = self.command_target(uuid);
+                u8::from(rider.is_some_and(|rider| self.stop_riding(&rider))).to_string()
+            }
             // `cd <группа>`: сколько тиков ещё идёт перезарядка.
             "cd" => {
                 let now = self.game_time.load(Ordering::Relaxed);
@@ -414,36 +411,15 @@ impl PlayPlan {
     }
 
     /// `Entity.addPassenger`: без петель и двойной посадки.
-    fn api_mount(&self, rider: Uuid, vehicle: Uuid) -> bool {
-        if self.command_target(rider).is_none()
-            || self.command_target(vehicle).is_none()
-            || self.vehicle_of(rider).is_some()
-        {
+    pub(super) fn api_mount(&self, rider: Uuid, vehicle: Uuid) -> bool {
+        let (Some(rider), Some(vehicle)) =
+            (self.command_target(rider), self.command_target(vehicle))
+        else {
             return false;
-        }
-        let mut cursor = Some(vehicle);
-        for _ in 0..32 {
-            match cursor {
-                Some(c) if c == rider => return false,
-                Some(c) => cursor = self.vehicle_of(c),
-                None => break,
-            }
-        }
-        self.link_rider(rider, vehicle);
-        self.api_send_passengers(vehicle);
-        true
-    }
-
-    fn api_send_passengers(&self, vehicle: Uuid) {
-        let Some(target) = self.command_target(vehicle) else {
-            return;
         };
-        let ids: Vec<i32> = self
-            .passengers_of(vehicle)
-            .into_iter()
-            .filter_map(|p| self.command_target(p).map(|t| t.entity_id))
-            .collect();
-        self.send_passengers(target.entity_id, &ids);
+        self.vehicle_target(&rider).is_none()
+            && !self.carries(rider.uuid, vehicle.uuid)
+            && self.start_riding(&rider, &vehicle)
     }
 }
 

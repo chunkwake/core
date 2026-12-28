@@ -425,7 +425,7 @@ impl PlayPlan {
             self.emit_vibration_from(pos, "minecraft:entity_action", player);
             self.play_sound(
                 None,
-                "minecraft:entity.lead.tied",
+                "minecraft:item.lead.tied",
                 crate::sounds::NEUTRAL,
                 pos,
                 1.0,

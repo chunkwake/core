@@ -434,8 +434,21 @@ pub enum Hit {
     Player(usize, f32, [f64; 3]),
     /// Попала в моба `i`.
     Mob(usize, f32, [f64; 3]),
-    /// Задела рамку `i` (`ItemFrame.hurtServer`).
-    Frame(usize),
+    /// Задела неживую мишень `i`: урон и скорость удара.
+    Fixture(usize, f32, [f64; 3]),
+}
+
+/// Неживая мишень: рамка, картина, стойка, лодка (`Entity.isPickable`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fixture {
+    pub id: i32,
+    pub bounds: [[f64; 3]; 2],
+    /// Кто на ней сидит: свой транспорт снаряд не задевает, пока не вылетит.
+    pub riders: Vec<uuid::Uuid>,
+    /// `hurtServer` ответит отказом: стрела отскочит.
+    pub refuses: bool,
+    /// То же, если стрелял моб (`mob_griefing` выключен).
+    pub refuses_mobs: bool,
 }
 
 /// `BowItem.getPowerForTime`: ниже 0.1 выстрела нет.
@@ -540,7 +553,7 @@ pub fn rotation(v: [f64; 3]) -> (f32, f32) {
 enum Body {
     Player(usize),
     Mob(usize),
-    Frame(usize),
+    Fixture(usize),
 }
 
 fn body_box(feet: [f64; 3], (width, height): (f64, f64)) -> ([f64; 3], [f64; 3]) {
@@ -659,17 +672,16 @@ pub fn step(
     water: impl Fn([i32; 3]) -> bool,
     border: impl Fn([f64; 3], [f64; 3]) -> [f64; 3],
 ) -> Vec<Hit> {
-    step_frames(a, players, mobs, &[], can_harm, solid, water, border)
+    step_fixtures(a, players, mobs, &[], can_harm, solid, water, border)
 }
 
-/// [`step`] с рамками (`ItemFrame`): ID и коробка каждой. Снаряд задевает
-/// рамку раньше блока и снимает с неё предмет (`ItemFrame.hurtServer`).
+/// [`step`] с неживыми мишенями: рамки, картины, стойки, лодки, вагонетки.
 #[allow(clippy::too_many_arguments)]
-pub fn step_frames(
+pub fn step_fixtures(
     a: &mut Arrow,
     players: &[(uuid::Uuid, [f64; 3])],
     mobs: &[(u128, [f64; 3], (f64, f64))],
-    frames: &[(i32, [[f64; 3]; 2])],
+    fixtures: &[Fixture],
     can_harm: impl Fn(uuid::Uuid, uuid::Uuid) -> bool,
     solid: impl Fn([i32; 3]) -> bool,
     water: impl Fn([i32; 3]) -> bool,
@@ -789,8 +801,14 @@ pub fn step_frames(
             let (lo, hi) = body_box(*f, *size);
             add(Body::Mob(k), lo, hi);
         }
-        for (k, (_, [lo, hi])) in frames.iter().enumerate() {
-            add(Body::Frame(k), *lo, *hi);
+        for (k, f) in fixtures.iter().enumerate() {
+            let [lo, hi] = f.bounds;
+            // `leftOwner`: из-под своего транспорта снаряд ещё не вылетел.
+            let own = a.owner.is_some_and(|owner| f.riders.contains(&owner));
+            if own && (0..3).all(|i| a.pos[i] > lo[i] - 1.0 && a.pos[i] < hi[i] + 1.0) {
+                continue;
+            }
+            add(Body::Fixture(k), lo, hi);
         }
         meets.sort_by(|x, y| x.0.total_cmp(&y.0));
     }
@@ -828,14 +846,7 @@ pub fn step_frames(
             let id = match body {
                 Body::Player(k) => players[k].0,
                 Body::Mob(k) => uuid::Uuid::from_u128(mobs[k].0),
-                // Рамки: снаряд задевает коробку раньше блока; пустую рамку
-                // `hurtServer` не трогает, но стрела всё равно останавливается.
-                Body::Frame(k) => {
-                    a.pos = std::array::from_fn(|i| start[i] + a.vel[i] * at);
-                    a.stopped = true;
-                    hits.push(Hit::Frame(k));
-                    return hits;
-                }
+                Body::Fixture(k) => uuid::Uuid::from_u128(u128::from(fixtures[k].id as u32)),
             };
             if own(id) || remembers(a, id) {
                 continue;
@@ -850,6 +861,21 @@ pub fn step_frames(
                 hits.push(Hit::Pop);
                 return hits;
             }
+            if let Body::Fixture(k) = body {
+                let by_mob = || {
+                    let owner = a.owner.map(|owner| owner.as_u128());
+                    owner.is_some_and(|owner| mobs.iter().any(|m| m.0 == owner))
+                };
+                let refused = fixtures[k].refuses || fixtures[k].refuses_mobs && by_mob();
+                if refused && !a.thrown && !a.special() {
+                    // `onHitEntity`, урон не прошёл: `ProjectileDeflection.REVERSE`
+                    // (−0.5) и пятая часть скорости.
+                    a.pos = std::array::from_fn(|i| start[i] + a.vel[i] * at);
+                    a.vel = a.vel.map(|v| v * -0.1);
+                    hits.push(Hit::Border);
+                    return hits;
+                }
+            }
             let roll = a.crit.then(rand::random::<u32>);
             let dmg = if a.trident {
                 a.base_damage as f32
@@ -863,7 +889,8 @@ pub fn step_frames(
             a.pos = std::array::from_fn(|i| start[i] + a.vel[i] * at);
             hits.push(match body {
                 Body::Player(k) => Hit::Player(k, dmg, a.vel),
-                Body::Mob(k) | Body::Frame(k) => Hit::Mob(k, dmg, a.vel),
+                Body::Mob(k) => Hit::Mob(k, dmg, a.vel),
+                Body::Fixture(k) => Hit::Fixture(k, dmg, a.vel),
             });
             if a.trident {
                 // `onHitEntity` → `deflect(REVERSE, power 0.02/0.2/0.02)`.
@@ -1119,20 +1146,54 @@ mod tests {
     #[test]
     fn frame_hit_stops_the_arrow() {
         // Рамка на блоке [2, 64, 0], лицом на запад (box 0.0625 × 0.75).
-        let frame = [[1.46875, 64.125, 0.125], [1.53125, 64.875, 0.875]];
+        let frame = Fixture {
+            id: 7,
+            bounds: [[1.46875, 64.125, 0.125], [1.53125, 64.875, 0.875]],
+            riders: Vec::new(),
+            refuses: false,
+            refuses_mobs: false,
+        };
+        let shoot = |a: &mut Arrow, target: &Fixture| {
+            step_fixtures(
+                a,
+                &[],
+                &[],
+                std::slice::from_ref(target),
+                |_, _| true,
+                |_| false,
+                |_| false,
+                |_, to| to,
+            )
+        };
         let mut a = Arrow::flight([0.5, 64.5, 0.5], [1.1, 0.0, 0.0], false);
-        let hits = step_frames(
-            &mut a,
-            &[],
-            &[],
-            &[(7, frame)],
-            |_, _| true,
-            |_| false,
-            |_| false,
-            |_, to| to,
+        let hits = shoot(&mut a, &frame);
+        assert!(
+            matches!(hits[..], [Hit::Fixture(0, d, _)] if d > 0.0),
+            "{hits:?}"
         );
-        assert_eq!(hits, vec![Hit::Frame(0)]);
         assert!(a.stopped);
+
+        // Закреплённую рамку `hurtServer` не ломает: стрела отскакивает.
+        let fixed = Fixture {
+            refuses: true,
+            ..frame.clone()
+        };
+        let mut a = Arrow::flight([0.5, 64.5, 0.5], [1.1, 0.0, 0.0], false);
+        assert_eq!(shoot(&mut a, &fixed), vec![Hit::Border]);
+        assert!(!a.stopped && a.vel[0] < 0.0, "{:?}", a.vel);
+
+        // Своя лодка стрелку не мешает, чужая — мешает.
+        let owner = uuid::Uuid::from_u128(5);
+        let boat = Fixture {
+            riders: vec![owner],
+            ..frame
+        };
+        let mut a = Arrow::flight([0.5, 64.5, 0.5], [1.1, 0.0, 0.0], false);
+        a.owner = Some(owner);
+        assert_eq!(shoot(&mut a, &boat), vec![]);
+        a = Arrow::flight([0.5, 64.5, 0.5], [1.1, 0.0, 0.0], false);
+        a.owner = Some(uuid::Uuid::from_u128(6));
+        assert_eq!(shoot(&mut a, &boat).len(), 1);
     }
 
     #[test]

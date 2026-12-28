@@ -119,21 +119,6 @@ pub(super) fn command_storage_set(plan: &PlayPlan, id: &str, root: Compound) -> 
     true
 }
 
-/// Слить `patch` в корень (`/data merge storage`); `false` — без изменений.
-pub(super) fn command_storage_merge(plan: &PlayPlan, id: &str, patch: &Compound) -> bool {
-    {
-        let mut map = plan.command_storage.lock().unwrap();
-        let root = map.entry(id.to_owned()).or_default();
-        let before = root.clone();
-        crate::play::commands::snbt::merge_compounds(root, patch);
-        if *root == before {
-            return false;
-        }
-    }
-    persist(plan, id);
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -240,36 +240,6 @@ fn parse_nbt_predicate(v: &serde_json::Value) -> Option<Tag> {
     matches!(tag, Tag::Compound(_)).then_some(tag)
 }
 
-/// `NbtUtils.compareNbt(expected, actual, true)`: компаунды сравниваются по
-/// подмножеству, списки — по вхождению элементов, остальное — точно.
-fn nbt_matches(expected: &Tag, actual: &Tag) -> bool {
-    match (expected, actual) {
-        (Tag::Compound(a), Tag::Compound(b)) => {
-            a.len() <= b.len()
-                && a.iter()
-                    .all(|(k, v)| b.get(k).is_some_and(|bv| nbt_matches(v, bv)))
-        }
-        (Tag::List(a), Tag::List(b)) => {
-            if a.is_empty() {
-                return b.is_empty();
-            }
-            a.len() <= b.len() && a.iter().all(|v| b.iter().any(|bv| nbt_matches(v, bv)))
-        }
-        _ => expected == actual,
-    }
-}
-
-/// То же для компаунда из команды.
-pub(crate) fn compare_nbt(expected: &Compound, actual: &Tag) -> bool {
-    let Tag::Compound(held) = actual else {
-        return false;
-    };
-    expected.len() <= held.len()
-        && expected
-            .iter()
-            .all(|(k, v)| held.get(k).is_some_and(|h| nbt_matches(v, h)))
-}
-
 /// `StatePropertiesPredicate`: свойство -> список значений. Числовые
 /// диапазоны (`min`/`max`) не поддержаны (`None`).
 fn parse_block_states(v: &serde_json::Value) -> Option<Vec<(String, Vec<String>)>> {
@@ -2013,7 +1983,7 @@ impl PlayPlan {
             return true;
         };
         self.block_nbt(pos)
-            .is_some_and(|nbt| nbt_matches(want, &Tag::Compound(nbt)))
+            .is_some_and(|nbt| crate::snbt::compare(want, &Tag::Compound(nbt)))
     }
 
     /// `BlockPredicate.state`: совпадение свойств блока.
@@ -3364,23 +3334,23 @@ mod tests {
         let have =
             crate::play::commands::snbt::parse_value("{Lock:\"Probe\",id:\"minecraft:chest\",x:1}")
                 .unwrap();
-        assert!(nbt_matches(&want, &have));
+        assert!(crate::snbt::compare(&want, &have));
         // Значение отличается.
         let other = crate::play::commands::snbt::parse_value("{Lock:\"Other\"}").unwrap();
-        assert!(!nbt_matches(&want, &other));
+        assert!(!crate::snbt::compare(&want, &other));
         // Другой тип тега (Int вместо Byte).
         let int = crate::play::commands::snbt::parse_value("{a:1}").unwrap();
         let byte = crate::play::commands::snbt::parse_value("{a:1b}").unwrap();
-        assert!(!nbt_matches(&int, &byte));
+        assert!(!crate::snbt::compare(&int, &byte));
         // Списки: элементы входят в фактический список.
         let list = parse_nbt_predicate(&serde_json::json!("{Items:[{Slot:0b}]}")).unwrap();
         let have = crate::play::commands::snbt::parse_value(
             "{Items:[{Slot:3b,count:1},{Slot:0b,count:2}]}",
         )
         .unwrap();
-        assert!(nbt_matches(&list, &have));
+        assert!(crate::snbt::compare(&list, &have));
         let have = crate::play::commands::snbt::parse_value("{Items:[{Slot:3b}]}").unwrap();
-        assert!(!nbt_matches(&list, &have));
+        assert!(!crate::snbt::compare(&list, &have));
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub(super) fn parse(raw: &str) -> Option<Value> {
 }
 
 /// Строка — `{"text": …}`, список — первый элемент с остальными в `extra`.
-fn normal(value: Value) -> Option<Value> {
+pub(crate) fn normal(value: Value) -> Option<Value> {
     match value {
         Value::String(text) => Some(json!({ "text": text })),
         Value::Array(items) => {
@@ -48,10 +48,24 @@ fn normal(value: Value) -> Option<Value> {
         }
         Value::Object(map) => {
             let known = CONTENTS.iter().any(|key| map.contains_key(*key));
-            known.then_some(Value::Object(map))
+            (known && whole(&map)).then_some(Value::Object(map))
         }
         _ => None,
     }
+}
+
+/// Читаются ли вложенные части: пакет с одной неверной клиент не разберёт.
+fn whole(map: &Map<String, Value>) -> bool {
+    let part = |value: &Value| normal(value.clone()).is_some();
+    let list = |key: &str, fits: &dyn Fn(&Value) -> bool| match map.get(key) {
+        None => true,
+        Some(Value::Array(items)) => items.iter().all(fits),
+        Some(_) => false,
+    };
+    list("extra", &part)
+        && map.get("extra") != Some(&json!([]))
+        && list("with", &|v| v.is_number() || v.is_boolean() || part(v))
+        && map.get("color").is_none_or(Value::is_string)
 }
 
 fn append(value: &mut Value, more: Vec<Value>) {
@@ -162,6 +176,8 @@ pub(super) fn boss_bar(id: &str, name: &Value, color: i32) -> Value {
 pub(super) struct Holder {
     pub name: String,
     pub shown: Value,
+    /// Сущность за именем: её вид меняется вместе с командой.
+    entity: Option<uuid::Uuid>,
 }
 
 /// `CommandResponseTracker`: один — его имя, несколько — их число.
@@ -210,6 +226,18 @@ impl Context<'_> {
     }
 
     /// `ScoreHolderArgument.getNames`: селектор, `*`, игрок в сети или имя.
+    /// `CommandResponseTracker` спрашивает имя уже после правки: у
+    /// вступившего в команду оно с её цветом и приставкой.
+    pub(super) fn who_now(&self, mut holders: Vec<Holder>) -> (&'static str, Value) {
+        if let [one] = holders.as_mut_slice()
+            && let Some(target) = one.entity.and_then(|id| self.plan.command_target(id))
+        {
+            let shown = self.plan.target_component(&target);
+            *one = entity_holder(std::mem::take(&mut one.name), &shown, target.uuid);
+        }
+        who(&holders)
+    }
+
     pub(super) fn holders(&self, source: &Source, token: &str) -> Result<Vec<Holder>, ArgError> {
         if token == "*" {
             let all: Vec<Holder> = self
@@ -234,7 +262,7 @@ impl Context<'_> {
                 .map(|target| {
                     let name = self.plan.holder_of(target);
                     let shown = self.plan.target_component(target);
-                    entity_holder(name, &shown)
+                    entity_holder(name, &shown, target.uuid)
                 })
                 .collect());
         }
@@ -250,21 +278,30 @@ impl Context<'_> {
         Ok(vec![match online {
             Some((uuid, name)) => {
                 let shown = self.plan.player_component(uuid, &name);
-                entity_holder(name, &shown)
+                entity_holder(name, &shown, uuid)
             }
             None => plain_holder(token.to_owned()),
         }])
     }
 }
 
-fn entity_holder(name: String, shown: &Value) -> Holder {
+fn entity_holder(name: String, shown: &Value, entity: uuid::Uuid) -> Holder {
     let shown = styled(shown, json!({"hover_event": show_text(&name)}));
-    Holder { name, shown }
+    let entity = Some(entity);
+    Holder {
+        name,
+        shown,
+        entity,
+    }
 }
 
 fn plain_holder(name: String) -> Holder {
     let shown = json!({"text": name});
-    Holder { name, shown }
+    Holder {
+        name,
+        shown,
+        entity: None,
+    }
 }
 
 #[cfg(test)]

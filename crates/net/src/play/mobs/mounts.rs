@@ -203,29 +203,81 @@ impl PlayPlan {
         true
     }
 
+    /// `/ride`: игрок садится на любого моба (`startRiding` с `force`).
+    pub(in crate::play) fn mount_mob(&self, uuid: Uuid, entity_id: i32, mount: i32) -> bool {
+        if !self.mount_allowed(uuid, mount) {
+            return false;
+        }
+        let (pos, mount_uuid, passengers) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get_mut(&mount) else {
+                return false;
+            };
+            let baby = e.mob.is_baby();
+            e.seat_player((uuid, entity_id));
+            // Обычный моб под седоком живёт своей жизнью, правят только скакуном.
+            e.mob.ridden |= match e.mob.species {
+                Species::HappyGhast => !baby && e.mob.body_armor.is_some(),
+                species => {
+                    crate::mobs::horse_can_mount(species, e.mob.tamed, e.mob.horse_saddle, baby)
+                }
+            };
+            (e.mob.pos, e.mob.uuid, reseat(&mut mobs, mount))
+        };
+        self.link_rider(uuid, Uuid::from_u128(mount_uuid));
+        self.send_passengers(mount, &passengers);
+        self.emit_vibration_from(pos, "minecraft:entity_mount", uuid);
+        true
+    }
+
+    /// То же для моба или жителя: `rider` ещё ни на ком не сидит.
+    pub(in crate::play) fn seat_on_mob(&self, rider: i32, mount: i32) -> bool {
+        let passengers = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get_mut(&rider) else {
+                return false;
+            };
+            e.set_vehicle(Some(mount));
+            // Садится последним.
+            e.vehicle_seat = u8::MAX;
+            e.mob.nav.stop();
+            reseat(&mut mobs, mount)
+        };
+        self.send_passengers(mount, &passengers);
+        true
+    }
+
+    /// Кто остался на мобе после высадки, спереди назад.
+    pub(in crate::play) fn reseated(&self, mount: i32) -> Vec<i32> {
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        if mobs.contains_key(&mount) {
+            reseat(&mut mobs, mount)
+        } else {
+            Vec::new()
+        }
+    }
+
     /// `Entity.stopRiding`: снять игрока и вернуть точку высадки.
     /// У верблюда задний пассажир после схода переднего становится управляющим.
     pub(in crate::play) fn leave_horse(&self, uuid: Uuid) -> Option<[f64; 3]> {
-        let (id, (pos, size, turn), top, passengers) = {
+        let (id, mount, pos, passengers) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let (&id, e) = mobs
                 .iter_mut()
                 .find(|(_, e)| e.players().any(|r| r.0 == uuid))?;
             e.unseat_player(uuid);
             e.mob.ridden = e.rider.is_some();
-            // `HappyGhast.getDismountLocationForPassenger`: на спину.
-            let top = (e.mob.species == Species::HappyGhast)
-                .then(|| [e.mob.pos[0], e.mob.pos[1] + e.mob.size().1, e.mob.pos[2]]);
             if e.mob.species.is_nautilus() {
                 nautilus::clear_input(&mut e.mob);
             }
-            let spot = (e.mob.pos, e.mob.size(), e.mob.yaw);
-            (id, spot, top, reseat(&mut mobs, id))
+            let (mount, pos) = (dismount::Mount::of(&e.mob), e.mob.pos);
+            (id, mount, pos, reseat(&mut mobs, id))
         };
         self.unlink_rider(uuid);
         self.send_passengers(id, &passengers);
         self.emit_vibration_from(pos, "minecraft:entity_dismount", uuid);
-        Some(top.unwrap_or_else(|| self.horse_dismount_spot(pos, size, turn, dismount::PLAYER)))
+        let yaw = self.player_at(uuid).map_or(0.0, |at| at.1);
+        Some(self.mob_dismount(&mount, yaw, dismount::PLAYER))
     }
 
     /// `ServerGamePacketListenerImpl.handleMoveVehicle` для лошади.

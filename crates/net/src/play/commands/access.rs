@@ -387,16 +387,12 @@ impl PlayPlan {
             } else {
                 "minecraft:item_frame"
             };
-            add(id, f.pos.map(|v| f64::from(v) + 0.5), 0.0, 0.0, name);
+            let (yaw, pitch) = f.angles();
+            add(id, f.center(), yaw, pitch, name);
         }
         for (&id, p) in sim.paintings.lock().unwrap().iter() {
-            add(
-                id,
-                p.pos.map(|v| f64::from(v) + 0.5),
-                0.0,
-                0.0,
-                "minecraft:painting",
-            );
+            let (yaw, pitch) = p.angles();
+            add(id, p.center(), yaw, pitch, "minecraft:painting");
         }
         for (&id, b) in sim.falling_blocks.lock().unwrap().iter() {
             add(id, b.pos, 0.0, 0.0, "minecraft:falling_block");
@@ -564,34 +560,40 @@ impl PlayPlan {
 
     /// `/clear` одному игроку, как `Inventory.clearOrCountMatchingItems`:
     /// считает по зеркалу подходящие предметы (сетка крафта 2×2 тоже, слот
-    /// результата — нет) и, если `test` ложно, снимает до `max` штук.
-    /// `items == None` — любой предмет, `max < 0` — без предела.
+    /// результата — нет) и снимает до `max` штук. `wanted` — предикат и его
+    /// запись, `None` — любой предмет; `max < 0` — без предела, 0 — только счёт.
     pub(crate) fn clear_matching(
         &self,
         uuid: Uuid,
-        items: Option<&[i32]>,
-        extra: u32,
-        damage: Option<i32>,
+        wanted: Option<(&super::item_predicate::ItemTest, &str)>,
         max: i32,
-        test: bool,
     ) -> i32 {
-        // `test` (предел 0) считает всё, как `clearOrCountMatchingItems`.
-        let limit = if max < 0 || test { i32::MAX } else { max };
-        let found = self.live.lock().unwrap().get(&uuid).map_or(0, |l| {
-            crate::survival::query_count(&l.slots[1..], items, extra, damage, limit)
-        });
-        if test || found == 0 {
+        // Предел 0 только считает, как `clearOrCountMatchingItems`.
+        let limit = if max <= 0 { i32::MAX } else { max };
+        let slots: Vec<chunkwake_protocol::inventory::Stack> = self
+            .live
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .map_or_else(Vec::new, |live| {
+                live.slots[1..].iter().flatten().copied().collect()
+            });
+        let stacks: Vec<chunkwake_protocol::inventory::Stack> = slots
+            .into_iter()
+            .filter(|stack| wanted.is_none_or(|(test, _)| test.matches(self, stack)))
+            .collect();
+        let total: i64 = stacks.iter().map(|stack| i64::from(stack.count)).sum();
+        let found = total.min(i64::from(limit)) as i32;
+        if max == 0 || found == 0 {
             return found;
         }
-        let control = if items.is_none() && extra == 0 && damage.is_none() && max < 0 {
-            Control::Clear
-        } else {
-            Control::ClearItem {
-                items: items.map(<[i32]>::to_vec),
-                extra,
-                damage,
+        let control = match wanted {
+            None if max < 0 => Control::Clear,
+            _ => Control::ClearItem {
+                wanted: wanted.map(|(_, text)| text.into()),
+                stacks,
                 max: limit,
-            }
+            },
         };
         self.push_control(uuid, control);
         found
@@ -1291,7 +1293,39 @@ impl PlayPlan {
         let key = (x >> 4, z >> 4);
         self.dim_state().edited.read().unwrap().contains_key(&key)
             || self.sim().forced.lock().unwrap().contains(&key)
-            || self.simulated.lock().unwrap().contains(&key)
+            || self.dim_state().simulated.lock().unwrap().contains(&key)
+            || self
+                .dim_state()
+                .block_ticking
+                .lock()
+                .unwrap()
+                .contains(&key)
+    }
+
+    /// Тикают ли в чанке сущности (`FullChunkStatus.ENTITY_TICKING`).
+    pub(crate) fn chunk_ticking(&self, x: i32, z: i32) -> bool {
+        let key = (x >> 4, z >> 4);
+        self.sim().forced.lock().unwrap().contains(&key)
+            || self.dim_state().simulated.lock().unwrap().contains(&key)
+    }
+
+    /// `Entity.getEyeHeight` для `anchored eyes` и `facing entity … eyes`.
+    pub(crate) fn eye_height(&self, target: &Target) -> f64 {
+        let _there = self.enter(target);
+        let id = target.entity_id;
+        if target.game_mode.is_some() {
+            let players = self.hub.players.lock().unwrap();
+            let pose = players.get(&target.uuid).map_or(0, |player| player.pose);
+            // Высота глаз — `float`: 1.62f.
+            return f64::from(crate::play::poses::pose_size(pose).2 as f32);
+        }
+        if let Some(entry) = self.sim().mobs.lock().unwrap().get(&id) {
+            return entry.mob.eye_height();
+        }
+        if let Some(villager) = self.sim().villagers.lock().unwrap().get(&id) {
+            return villager.eye_height();
+        }
+        super::selector_facts::kind_eyes(&target.name)
     }
 
     /// Мировая Y карты высот на X/Z.
@@ -1707,6 +1741,9 @@ impl PlayPlan {
         nbt.insert("y".into(), Tag::Int(pos[1]));
         nbt.insert("z".into(), Tag::Int(pos[2]));
         drop_versions(&mut nbt);
+        // `saveWithFullMetadata` пишет компоненты всегда, даже пустые.
+        nbt.entry("components".into())
+            .or_insert_with(|| Tag::Compound(Compound::new()));
         Some(nbt)
     }
 
@@ -1760,6 +1797,10 @@ impl PlayPlan {
         for key in ["id", "x", "y", "z"] {
             nbt.remove(key);
         }
+        // Пустые компоненты есть только в выводе `/data`, клиенту они не идут.
+        if matches!(nbt.get("components"), Some(Tag::Compound(c)) if c.is_empty()) {
+            nbt.remove("components");
+        }
         // Ваниль разбирает стопки при загрузке: имена становятся полными.
         if let Some(Tag::List(items)) = nbt.get_mut("Items") {
             for item in items {
@@ -1806,6 +1847,15 @@ impl PlayPlan {
         }
         self.contents_changed(pos);
         true
+    }
+
+    /// `Level.sendBlockUpdated`: клиенты получают блок заново.
+    pub(super) fn resend_block(&self, pos: [i32; 3]) {
+        if let Some(state) = self.block(pos) {
+            let packet =
+                chunkwake_protocol::play::block_update(self.ids.block_update, pos, state as i32);
+            self.hub.send_dim_except(self.active_dim(), None, packet);
+        }
     }
 
     /// Блок-сущность, с которой блок появляется в ванили; `None` — её нет.
@@ -2057,6 +2107,7 @@ impl PlayPlan {
             && let Some(native) = self
                 .boat_native_uuid(id)
                 .or_else(|| self.cart_native_uuid(id))
+                .or_else(|| self.mob_uuid(id).map(Uuid::from_u128))
             && native != uuid
         {
             keys.push(native);
@@ -2076,6 +2127,23 @@ impl PlayPlan {
                 out.extend(link.vehicle);
             } else {
                 out.extend(link.passengers.iter().copied());
+            }
+        }
+        drop(links);
+        // Наездники-мобы хранят скакуна у себя, без записи в связях.
+        if let Some(id) = self.entity_id_of(uuid) {
+            let mobs = self.sim().mobs.lock().unwrap();
+            if vehicle {
+                let mount = mobs.get(&id).and_then(|e| e.vehicle);
+                out.extend(mount.map(entity_uuid));
+            } else {
+                let mut riders: Vec<(u8, i32)> = mobs
+                    .iter()
+                    .filter(|(_, e)| e.vehicle == Some(id))
+                    .map(|(&rider, e)| (e.vehicle_seat, rider))
+                    .collect();
+                riders.sort_unstable();
+                out.extend(riders.into_iter().map(|(_, rider)| entity_uuid(rider)));
             }
         }
         out
@@ -2270,6 +2338,11 @@ impl PlayPlan {
         }
         self.boat_id_by_native(uuid)
             .or_else(|| self.cart_id_by_native(uuid))
+            .or_else(|| {
+                // Стойки, рамки, дисплеи: UUID выведен из номера.
+                let id = uuid.as_u128().rotate_right(32) as u32 as i32;
+                (entity_uuid(id) == uuid && self.plugin_entity(id).is_some()).then_some(id)
+            })
     }
 
     /// Селекторный UUID, который потом находит `command_target`.
@@ -2294,7 +2367,8 @@ impl PlayPlan {
         let known = self.boat_native_uuid(id).is_some()
             || self.cart_native_uuid(id).is_some()
             || self.sim().arrows.lock().unwrap().contains_key(&id)
-            || self.sim().fish.lock().unwrap().contains_key(&id);
+            || self.sim().fish.lock().unwrap().contains_key(&id)
+            || self.plugin_entity(id).is_some();
         known.then(|| entity_uuid(id))
     }
 
@@ -2370,30 +2444,10 @@ impl PlayPlan {
     fn entity_base(&self, target: &Target) -> Compound {
         let mut root = Compound::new();
         if target.game_mode.is_some() {
-            // Место — из списка игроков: зеркало `live` обновляется не на
-            // каждом шаге, и ответ отставал бы от ходящего игрока.
-            let (pos, yaw, pitch) =
-                self.player_at(target.uuid)
-                    .unwrap_or((target.pos, target.yaw, target.pitch));
-            let state = self.live.lock().unwrap().get(&target.uuid).map(|live| {
-                (
-                    live.health,
-                    Some((live.slots, live.selected, live.game_mode)),
-                )
-            });
-            let (health, slots) = state.unwrap_or((20.0, None));
-            insert_pose(&mut root, pos, yaw, pitch, health);
-            if let Some((slots, selected, mode)) = slots {
-                root.insert(
-                    "SelectedItemSlot".into(),
-                    Tag::Int(i32::try_from(selected).unwrap_or(0)),
-                );
-                root.insert("playerGameType".into(), Tag::Int(i32::from(mode)));
-                root.insert(
-                    "Inventory".into(),
-                    Tag::List(inventory_list(&slots, |id| self.item_name(id).to_owned())),
-                );
+            if let Some(nbt) = self.player_nbt(target.uuid) {
+                return nbt;
             }
+            insert_pose(&mut root, target.pos, target.yaw, target.pitch, 20.0);
             return root;
         }
         {
@@ -4053,27 +4107,12 @@ fn list2(tag: Option<&Tag>) -> Option<(f32, f32)> {
     (nums.len() >= 2).then(|| (nums[0] as f32, nums[1] as f32))
 }
 
-fn inventory_list(
-    slots: &[chunkwake_protocol::inventory::Slot],
-    name: impl Fn(i32) -> String,
-) -> Vec<Tag> {
-    let mut out = Vec::new();
-    for (window, stack) in slots.iter().enumerate() {
-        let Some(stack) = *stack else { continue };
-        let Some(slot) = window_to_player_slot(window) else {
-            continue;
-        };
-        let item = name(stack.item);
-        let Some(mut map) = crate::stack_nbt::named_nbt(stack, &item, &|id| {
-            let n = name(id);
-            (n != "minecraft:air").then_some(n)
-        }) else {
-            continue;
-        };
-        map.insert("Slot".into(), Tag::Byte(slot));
-        out.push(Tag::Compound(map));
-    }
-    out
+/// Имя карты высот, которую знает `positioned over`.
+pub(super) fn known_heightmap(name: &str) -> bool {
+    matches!(
+        name,
+        "world_surface" | "motion_blocking" | "motion_blocking_no_leaves" | "ocean_floor"
+    )
 }
 
 /// Высота столбца для `positioned over`.
@@ -4122,19 +4161,6 @@ fn column_top(
         }
     }
     0
-}
-
-fn window_to_player_slot(window: usize) -> Option<i8> {
-    match window {
-        36..=44 => Some((window - 36) as i8),
-        9..=35 => Some(window as i8),
-        5 => Some(100),
-        6 => Some(101),
-        7 => Some(102),
-        8 => Some(103),
-        45 => Some(-106),
-        _ => None,
-    }
 }
 
 fn player_slot_to_window(slot: i32) -> Option<usize> {

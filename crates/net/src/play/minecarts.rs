@@ -228,6 +228,15 @@ pub(crate) struct MinecartEntry {
 
 #[chunkwake_units::own_unit]
 impl MinecartEntry {
+    pub(super) fn rider_uuids(&self) -> Vec<Uuid> {
+        self.rider.iter().map(|r| r.0).collect()
+    }
+
+    /// Моб сошёл с вагонетки.
+    pub(super) fn drop_mob_rider(&mut self) {
+        (self.mob_rider, self.mob_rider_uuid) = (None, None);
+    }
+
     /// Поля вагонетки, которые правит API плагинов (`Fuel`, `Enabled`, `fuse`, `cw.damage`).
     pub(super) fn apply_plugin_fields(&mut self, patch: &chunkwake_world::nbt::Compound) {
         let num = |k: &str| patch.get(k).and_then(super::entities::tag_num);
@@ -309,7 +318,7 @@ impl MinecartEntry {
         }
     }
 
-    fn damage_at(&self, now: i64) -> f32 {
+    pub(super) fn damage_at(&self, now: i64) -> f32 {
         (self.damage - (now - self.hit_at).max(0) as f32).max(0.0)
     }
 
@@ -879,7 +888,14 @@ impl PlayPlan {
             .map(|(&id, _)| id)
     }
 
-    pub(super) fn mount_minecart(&self, uuid: Uuid, entity_id: i32, cart: i32) -> bool {
+    /// `force` — `/ride`: годится и вагонетка с грузом.
+    pub(super) fn mount_minecart(
+        &self,
+        uuid: Uuid,
+        entity_id: i32,
+        cart: i32,
+        force: bool,
+    ) -> bool {
         if !self.mount_allowed(uuid, cart) {
             return false;
         }
@@ -900,7 +916,8 @@ impl PlayPlan {
             let Some(e) = carts.get_mut(&cart) else {
                 return false;
             };
-            if e.rider.is_some() || e.mob_rider.is_some() || e.variant != Variant::Plain {
+            let laden = !force && e.variant != Variant::Plain;
+            if e.rider.is_some() || e.mob_rider.is_some() || laden {
                 return false;
             }
             e.rider = Some((uuid, entity_id));
@@ -927,7 +944,7 @@ impl PlayPlan {
         }
     }
 
-    /// Снять с вагонетки; место высадки (`AbstractMinecart.getDismountLocationForPassenger`).
+    /// Снять с вагонетки; место высадки.
     pub(super) fn leave_minecart(&self, uuid: Uuid) -> Option<[f64; 3]> {
         let (id, cart) = {
             let mut carts = self.sim().minecarts.lock().unwrap();
@@ -941,55 +958,34 @@ impl PlayPlan {
         self.unlink_rider(uuid);
         self.send_passengers(id, &[]);
         self.emit_vibration(cart.pos, "minecraft:entity_dismount");
-        Some(self.minecart_dismount(&cart))
+        Some(self.minecart_dismount(&cart, dismount::PLAYER))
     }
 
-    /// `DismountHelper.offsetsForDirection` по направлению движения: сначала
-    /// по бокам, затем наискосок, назад и вперёд; высоты 0, +1, −1. Нет места —
-    /// на вагонетку сверху.
-    fn minecart_dismount(&self, c: &Cart) -> [f64; 3] {
-        let base = [
-            c.pos[0].floor() as i32,
-            c.pos[1].floor() as i32,
-            c.pos[2].floor() as i32,
-        ];
-        // Направление: по скорости, а у стоящей — по рельсу.
-        let dir: [i32; 2] = if c.vel[0].abs() > 1e-4 || c.vel[2].abs() > 1e-4 {
-            if c.vel[0].abs() > c.vel[2].abs() {
-                [c.vel[0].signum() as i32, 0]
-            } else {
-                [0, c.vel[2].signum() as i32]
-            }
-        } else {
-            match PlanTrack(self)
-                .rail(c.rail_pos(&PlanTrack(self)))
-                .map(|r| r.shape)
-            {
-                Some(Shape::EastWest | Shape::AscendingEast | Shape::AscendingWest) => [1, 0],
-                _ => [0, 1],
-            }
+    /// `AbstractMinecart.getDismountLocationForPassenger`: сбоку, наискосок,
+    /// сзади и спереди, на своей высоте, выше и ниже. Нет места — сверху.
+    pub(super) fn minecart_dismount(&self, c: &Cart, (width, poses): (f64, &[f64])) -> [f64; 3] {
+        // `OldMinecartBehavior.getMotionDirection`: модель развёрнута на 90°.
+        let side = ((f64::from(c.yaw) / 90.0 + 0.5).floor() as i32).rem_euclid(4);
+        let forward = match (c.improved, c.flipped) {
+            (true, _) => side,
+            (false, true) => side + 3,
+            (false, false) => side + 1,
         };
-        let cw = [-dir[1], dir[0]];
-        let ccw = [-cw[0], -cw[1]];
-        let back = [-dir[0], -dir[1]];
-        let offsets = [
-            cw,
-            ccw,
-            [back[0] + cw[0], back[1] + cw[1]],
-            [back[0] + ccw[0], back[1] + ccw[1]],
-            [dir[0] + cw[0], dir[1] + cw[1]],
-            [dir[0] + ccw[0], dir[1] + ccw[1]],
-            back,
-            dir,
-        ];
-        let solid = |p: [i32; 3]| self.block(p).is_some_and(|s| self.blocks_boat(s));
-        for dy in [0, 1, -1] {
-            for o in offsets {
-                let m = [base[0] + o[0], base[1] + dy, base[2] + o[1]];
-                let below = [m[0], m[1] - 1, m[2]];
-                let head = [m[0], m[1] + 1, m[2]];
-                if !solid(m) && solid(below) && !solid(head) {
-                    return [m[0] as f64 + 0.5, m[1] as f64, m[2] as f64 + 0.5];
+        let base = c.pos.map(|v| v.floor() as i32);
+        let width = width.min(1.0);
+        for &height in poses {
+            // `POSE_DISMOUNT_HEIGHTS`: лёжа вниз не ищут.
+            let levels: &[i32] = if height < 1.0 && poses.len() > 1 {
+                &[0, 1]
+            } else {
+                &[0, 1, -1]
+            };
+            for dy in levels {
+                for [dx, dz] in dismount::offsets(forward) {
+                    let cell = [base[0] + dx, base[1] + dy, base[2] + dz];
+                    if let Some(spot) = self.stand_in(cell, width, height, true) {
+                        return spot;
+                    }
                 }
             }
         }
@@ -1033,7 +1029,7 @@ impl PlayPlan {
 
     /// `VehicleEntity.hurtServer`: урон ×10 копится; больше 40 — `destroy`.
     /// Творческий игрок убирает без добычи. `explosion` поджигает ТНТ.
-    fn hurt_minecart(&self, target: i32, amount: f32, creative: bool, explosion: bool) {
+    pub(super) fn hurt_minecart(&self, target: i32, amount: f32, creative: bool, explosion: bool) {
         // `Entity.isInvulnerable`: ломает только творческий игрок.
         if !creative && self.is_immune(target) {
             return;
@@ -1936,6 +1932,21 @@ impl PlayPlan {
         if moved {
             self.cont_put(&me);
         }
+    }
+
+    /// `MinecartTNT.hurtServer`: горящая стрела взрывает вагонетку сразу.
+    /// `false` — это не ТНТ.
+    pub(super) fn blow_minecart(&self, id: i32, speed_sq: f64) -> bool {
+        let tnt = {
+            let carts = self.sim().minecarts.lock().unwrap();
+            let cart = carts.get(&id).filter(|e| e.variant == Variant::Tnt);
+            cart.map(|e| (e.cart.pos, e.fuse >= 0))
+        };
+        let Some((pos, lit)) = tnt else {
+            return false;
+        };
+        self.explode_minecart(id, pos, speed_sq, lit);
+        true
     }
 
     /// `MinecartTNT.explode`: сила растёт со скоростью; без `tnt_explodes`

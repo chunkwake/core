@@ -189,7 +189,7 @@ impl Villager {
         }
     }
 
-    pub(super) fn eye_height(&self) -> f64 {
+    pub(crate) fn eye_height(&self) -> f64 {
         if self.sleeping.is_some() {
             f64::from(0.2f32)
         } else if self.age < 0 {

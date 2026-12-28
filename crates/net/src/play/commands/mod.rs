@@ -17,6 +17,7 @@ pub mod attribute;
 pub(crate) mod block_predicate;
 pub mod chat;
 pub mod compute;
+mod conditions;
 pub mod data;
 pub mod datapack;
 pub mod dialog;
@@ -29,6 +30,7 @@ pub mod function;
 pub mod item;
 pub mod item_cmd;
 pub mod item_modifier;
+pub(crate) mod item_predicate;
 pub mod living;
 pub mod loot_cmd;
 pub mod loot_eval;
@@ -39,16 +41,19 @@ pub mod perf;
 pub mod place_cmd;
 pub mod recipe;
 pub mod registry;
+pub(crate) mod replies;
 pub mod ret;
 pub mod schedule;
 pub mod scoreboard;
 pub mod selector;
 mod selector_facts;
-pub use crate::snbt;
+pub(in crate::play) use selector_facts::kind_height;
+pub(crate) mod nbt_text;
+pub use crate::{nbt_path, snbt};
 pub mod state;
 pub mod team;
 pub mod test_cmd;
-mod text;
+pub(crate) mod text;
 mod time_cmd;
 pub mod waypoint;
 pub mod world;
@@ -65,11 +70,21 @@ pub struct Context<'a> {
     /// Позиция выполнения: `/execute positioned … run` меняет её для вложенной
     /// команды, поэтому `~ ~ ~` считается от неё, а не от игрока.
     pub origin: Option<([f64; 3], f32, f32)>,
+    /// `anchored eyes`: высота глаз над точкой выполнения.
+    pub anchor: f64,
+    /// Команда стоит после `/return run`: её результат — результат функции
+    /// (`ChainModifiers.isReturn`).
+    pub(crate) returning: bool,
 }
 
 impl<'a> Context<'a> {
     pub fn new(plan: &'a PlayPlan) -> Self {
-        Self { plan, origin: None }
+        Self {
+            plan,
+            origin: None,
+            anchor: 0.0,
+            returning: false,
+        }
     }
 
     /// Тот же мир, но с точкой выполнения цепочки `/execute`.
@@ -77,7 +92,21 @@ impl<'a> Context<'a> {
         Self {
             plan,
             origin: Some((pos, yaw, pitch)),
+            anchor: 0.0,
+            returning: false,
         }
+    }
+
+    pub fn anchored(self, anchor: f64) -> Self {
+        Self { anchor, ..self }
+    }
+
+    /// Вложенная команда из этой же точки (`/execute … run`, строка функции).
+    pub(crate) fn run(&self, source: &Source, line: &str) -> Option<Outcome> {
+        let plan = self.plan;
+        plan.with_source_dim(source, || {
+            plan.command_outcome(source, || execute_with(self, source, line))
+        })
     }
 }
 
@@ -118,6 +147,24 @@ impl<'a> Context<'a> {
     /// Точка выполнения: цепочка `/execute` важнее позиции игрока.
     pub fn execution_origin(&self) -> Option<([f64; 3], f32, f32)> {
         self.origin
+    }
+
+    /// Точка и поворот, от которых считаются `~` и `^`: цепочка `/execute`,
+    /// иначе сам источник, а у консоли — точка появления мира.
+    pub fn look(&self, source: &Source) -> ([f64; 3], f32, f32) {
+        self.origin
+            .or_else(|| source.uuid.and_then(|uuid| self.pose(uuid)))
+            .unwrap_or_else(|| (self.spawn(), 0.0, 0.0))
+    }
+
+    pub fn position(&self, source: &Source) -> [f64; 3] {
+        self.look(source).0
+    }
+
+    /// Оси `^` источника.
+    pub fn basis(&self, source: &Source) -> args::Basis {
+        let (_, yaw, pitch) = self.look(source);
+        args::Basis::from_rotation(yaw, pitch).anchored(self.anchor)
     }
 
     /// Все цели мира для селекторов: игроки, мобы, выпавшие предметы.
@@ -340,7 +387,7 @@ impl<'a> Context<'a> {
 /// строку плагинам.
 pub fn execute(plan: &PlayPlan, source: &Source, line: &str) -> Option<Outcome> {
     let line = vanilla_line(line, &plan.plugin_commands())?;
-    execute_with(plan, source, line, None)
+    execute_with(&Context::new(plan), source, line)
 }
 
 /// Строка для ванильного диспетчера или `None` — она для плагинов.
@@ -437,12 +484,9 @@ fn vanilla_roots(level: i32, plugins: &[PluginCommand]) -> Vec<chunkwake_protoco
 }
 
 /// То же, но с точкой выполнения цепочки `/execute`.
-pub fn execute_with(
-    plan: &PlayPlan,
-    source: &Source,
-    line: &str,
-    origin: Option<([f64; 3], f32, f32)>,
-) -> Option<Outcome> {
+pub fn execute_with(ctx: &Context<'_>, source: &Source, line: &str) -> Option<Outcome> {
+    let plan = ctx.plan;
+    let line = line.strip_prefix("minecraft:").unwrap_or(line);
     let tree = registry::tree();
     let resolved = tree.parse(line)?;
     if source.level < resolved.level {
@@ -461,21 +505,22 @@ pub fn execute_with(
     // Бюджет читается один раз. `/execute` платит за каждую стадию, `/function`
     // — за вызов внутри `run`, остальные команды — здесь.
     let _limits = execute::LimitsGuard::open(plan);
+    if _limits.is_some() {
+        // Ответы прошлой строки никто не забрал (командный блок, табличка).
+        replies::take();
+    }
     // `path` — литералы после имени, самого имени там нет.
     let head = line.split_whitespace().next();
     if head != Some("execute") && head != Some("function") && !execute::spend_sequence() {
         return Some(Outcome::Silent);
     }
-    let ctx = match origin {
-        Some((pos, yaw, pitch)) => Context::at(plan, pos, yaw, pitch),
-        None => Context::new(plan),
-    };
     let call = Call {
         source,
+        name: head.unwrap_or_default(),
         path: &resolved.path,
         rest: &resolved.args,
     };
-    Some(match handler(&ctx, &call) {
+    Some(match handler(ctx, &call) {
         // Обработчик не разобрал аргументы: Brigadier отвечает ошибкой с
         // указателем на конец строки, а не подсказкой.
         Outcome::Feedback(value) if is_usage(&value) => dispatch::syntax_error(

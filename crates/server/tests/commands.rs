@@ -213,7 +213,7 @@ fn execute_if_block_checks_state_properties() {
             &plan,
             &format!("execute if block 4 {y} 4 minecraft:chest[facing=south] run seed")
         )
-        .contains("commands.execute.conditional.fail")
+        .is_empty()
     );
     assert!(
         run(
@@ -239,7 +239,7 @@ fn execute_if_block_checks_state_properties() {
             &plan,
             &format!("execute if block 4 {y} 4 minecraft:chest[facing=north] run seed")
         )
-        .contains("commands.execute.conditional.fail")
+        .is_empty()
     );
     assert!(
         run(
@@ -312,7 +312,7 @@ fn summon_applies_can_break_doors() {
         &plan,
         "data get entity @e[type=minecraft:zombie,limit=1] CanBreakDoors",
     );
-    assert!(flag.contains("1.0"), "{flag}");
+    assert!(flag.contains("1b"), "{flag}");
     let has = run(
         &plan,
         "execute if entity @e[type=minecraft:zombie] run say zombie",
@@ -353,10 +353,7 @@ fn execute_if_entity_is_terminal_and_reports_count() {
         "execute if entity @e[type=minecraft:zombie] run say zombie",
     );
     assert!(!blocked.contains("zombie"), "{blocked}");
-    assert!(
-        blocked.contains("commands.execute.conditional.fail"),
-        "{blocked}"
-    );
+    assert!(blocked.is_empty(), "{blocked}");
 }
 
 #[test]
@@ -378,7 +375,7 @@ fn tp_moves_a_mob_and_keeps_rotation() {
         &plan,
         "data get entity @e[type=minecraft:cow,limit=1] Rotation",
     );
-    assert!(rot.contains("[90f,20f]"), "{rot}");
+    assert!(rot.contains("[90.0f, 20.0f]"), "{rot}");
     // Без углов поворот остаётся прежним.
     let out = run(
         &plan,
@@ -389,7 +386,7 @@ fn tp_moves_a_mob_and_keeps_rotation() {
         &plan,
         "data get entity @e[type=minecraft:cow,limit=1] Rotation",
     );
-    assert!(rot.contains("[90f,20f]"), "{rot}");
+    assert!(rot.contains("[90.0f, 20.0f]"), "{rot}");
 }
 
 #[test]
@@ -988,11 +985,11 @@ fn data_and_forceload_read_their_subcommand() {
     let plan = world!();
     let y = plan.spawn_point()[1].floor() as i32;
     // Нет блок-сущности — ванильная ошибка, но не «использование».
+    let far = run(&plan, &format!("data get block 90000 {y} 0"));
+    assert!(far.contains("argument.pos.unloaded"), "{far}");
+    run(&plan, &format!("setblock 0 {y} 0 minecraft:stone"));
     let text = run(&plan, &format!("data get block 0 {y} 0"));
-    assert!(
-        text.contains("commands.data.block.invalid") || text.contains("block data"),
-        "{text}"
-    );
+    assert!(text.contains("commands.data.block.invalid"), "{text}");
     assert!(run(&plan, "forceload query").contains("commands.forceload"));
     let added = run(&plan, "forceload add 10000 10000 10144 10000");
     assert!(
@@ -1257,18 +1254,23 @@ fn data_merge_modify_and_execute_store_round_trip() {
     );
     let count = run(&plan, &format!("data get block 6 {y} 6 Count"));
     assert!(count.contains('4'), "{count}");
-    // Шаблон `commands.data.block.get` ждёт 6 аргументов: путь, три
-    // координаты отдельно, масштаб и значение. Склейка координат в одну
-    // строку сдвигала аргументы и теряла значение.
+    // Без масштаба ответ — сам тег (`commands.data.block.query`).
     let text = raw(&plan, &format!("data get block 6 {y} 6 Count"));
+    let got: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(got["translate"], "commands.data.block.query", "{got}");
+    assert_eq!(got["with"].as_array().map(Vec::len), Some(4), "{got}");
+    // Шаблон `commands.data.block.get` ждёт 6 аргументов: путь, три
+    // координаты отдельно, масштаб и значение.
+    let text = raw(&plan, &format!("data get block 6 {y} 6 Count 2"));
     let got: Value = serde_json::from_str(&text).unwrap();
     let args = got["with"].as_array().expect("with");
     assert_eq!(args.len(), 6, "{got}");
     assert_eq!(args[1].as_i64(), Some(6), "{got}");
     assert_eq!(args[2].as_i64(), Some(y as i64), "{got}");
     assert_eq!(args[3].as_i64(), Some(6), "{got}");
-    assert_eq!(args[4]["text"], "1.0", "{got}");
-    assert_eq!(args[5]["text"], "4.0", "{got}");
+    // `String.format("%.2f")` и число команды.
+    assert_eq!(plain(&args[4]), "2.00", "{got}");
+    assert_eq!(plain(&args[5]), "8", "{got}");
     let whole = raw(&plan, &format!("data get block 6 {y} 6"));
     let got: Value = serde_json::from_str(&whole).unwrap();
     let args = got["with"].as_array().expect("with");
@@ -1285,8 +1287,9 @@ fn data_merge_modify_and_execute_store_round_trip() {
     assert!(stored.contains("1000"), "{stored}");
     let count = run(&plan, &format!("data get block 6 {y} 6 Count"));
     assert!(count.contains("1000"), "{count}");
+    // `on` без сущности никого не даёт: команда просто не выполняется.
     let missing = run(&plan, "execute on vehicle run say hi");
-    assert!(missing.contains("argument.entity.notfound"), "{missing}");
+    assert!(missing.is_empty(), "{missing}");
 }
 
 #[test]
@@ -1346,10 +1349,7 @@ fn execute_slots_and_summon() {
         &plan,
         &format!("execute if slots block 30 {y} 30 container.0 run say yes"),
     );
-    assert!(
-        absent.contains("commands.execute.conditional.fail"),
-        "{absent}"
-    );
+    assert!(absent.is_empty(), "{absent}");
     assert!(
         run(&plan, &format!("setblock 30 {y} 30 minecraft:chest"))
             .contains("commands.setblock.success")
@@ -1364,10 +1364,7 @@ fn execute_slots_and_summon() {
         &plan,
         &format!("execute if items block 30 {y} 30 container.0 minecraft:cobblestone run say yes"),
     );
-    assert!(
-        empty.contains("commands.execute.conditional.fail"),
-        "{empty}"
-    );
+    assert!(empty.is_empty(), "{empty}");
     let placed = run(
         &plan,
         &format!("loot replace block 30 {y} 30 container.0 loot minecraft:blocks/stone"),
@@ -1386,10 +1383,7 @@ fn execute_slots_and_summon() {
         &plan,
         &format!("execute if items block 30 {y} 30 container.0 minecraft:dirt run say yes"),
     );
-    assert!(
-        wrong.contains("commands.execute.conditional.fail"),
-        "{wrong}"
-    );
+    assert!(wrong.is_empty(), "{wrong}");
 
     // `execute summon`: моб появляется, хвост идёт от его имени.
     let summon = run(&plan, "execute summon minecraft:cow run say moo");
@@ -1404,6 +1398,11 @@ fn execute_slots_and_summon() {
 fn execute_conditions_height_and_numberformat() {
     let plan = world!();
     let y = plan.spawn_point()[1].floor() as i32;
+    // `BlockPosArgument.getLoadedBlockPos`: в незагруженном чанке условие не
+    // проходит, а ошибка ветви молчит.
+    let line = format!("execute if biome 8 {y} 8 minecraft:plains run say yes");
+    assert!(run(&plan, &line).is_empty());
+    run(&plan, &format!("setblock 8 {} 8 minecraft:stone", y - 1));
     let biome = run(
         &plan,
         &format!("execute if biome 8 {y} 8 minecraft:plains run say yes"),
@@ -1411,11 +1410,9 @@ fn execute_conditions_height_and_numberformat() {
     assert!(biome.contains("yes"), "{biome}");
 
     let cold = run(&plan, &format!("execute if loaded 80 {y} 80 run say yes"));
-    assert!(cold.contains("commands.execute.conditional.fail"), "{cold}");
-    assert!(
-        run(&plan, &format!("setblock 80 {y} 80 minecraft:stone"))
-            .contains("commands.setblock.success")
-    );
+    assert!(cold.is_empty(), "{cold}");
+    // `ExecuteCommand.isChunkLoaded`: в чанке должны тикать сущности.
+    run(&plan, "forceload add 80 80");
     let warm = run(&plan, &format!("execute if loaded 80 {y} 80 run say yes"));
     assert!(warm.contains("yes"), "{warm}");
 
@@ -1440,10 +1437,7 @@ fn execute_conditions_height_and_numberformat() {
         &plan,
         &format!("execute if blocks 10 {y} 10 11 {y} 10 20 {y} 10 all run say yes"),
     );
-    assert!(
-        diverged.contains("commands.execute.conditional.fail"),
-        "{diverged}"
-    );
+    assert!(diverged.is_empty(), "{diverged}");
     let masked = run(
         &plan,
         &format!("execute if blocks 10 {y} 10 11 {y} 10 20 {y} 10 masked run say yes"),
@@ -1470,10 +1464,7 @@ fn execute_conditions_height_and_numberformat() {
         &plan,
         "execute if data storage minecraft:foo Foo run say yes",
     );
-    assert!(
-        stored.contains("commands.execute.conditional.fail"),
-        "{stored}"
-    );
+    assert!(stored.is_empty(), "{stored}");
 
     let uuid = chunkwake_net::Uuid::from_u128(21);
     plan.present_player(uuid, "Ada");
@@ -1487,25 +1478,19 @@ fn execute_conditions_height_and_numberformat() {
         &plan,
         "execute if items entity Ada weapon.offhand minecraft:stone run say yes",
     );
-    assert!(off.contains("commands.execute.conditional.fail"), "{off}");
+    assert!(off.is_empty(), "{off}");
 
     assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
     assert!(run(&plan, "scoreboard players set Ada obj 3").contains("success"));
     let matched = run(&plan, "execute if score Ada obj matches 1..5 run say yes");
     assert!(matched.contains("yes"), "{matched}");
     let outside = run(&plan, "execute if score Ada obj matches 10.. run say yes");
-    assert!(
-        outside.contains("commands.execute.conditional.fail"),
-        "{outside}"
-    );
+    assert!(outside.is_empty(), "{outside}");
     let missing = run(
         &plan,
         "execute if score Nobody obj matches 1..5 run say yes",
     );
-    assert!(
-        missing.contains("commands.execute.conditional.fail"),
-        "{missing}"
-    );
+    assert!(missing.is_empty(), "{missing}");
 
     let raised = run(
         &plan,
@@ -2415,15 +2400,13 @@ fn read_vibration(body: &[u8]) -> (i32, i32, f32, i32) {
 }
 
 #[test]
-fn return_outside_a_function_says_why() {
+fn return_outside_a_function_only_runs_the_tail() {
     let plan = world!();
-    for line in ["return 1", "return fail", "return run say hi"] {
-        let reply = run(&plan, line);
-        assert!(
-            reply.contains("only works inside a function"),
-            "{line}: {reply}"
-        );
+    for line in ["return 1", "return fail"] {
+        assert_eq!(run(&plan, line), "", "{line}");
     }
+    let reply = run(&plan, "return run time query daytime");
+    assert_eq!(reply, run(&plan, "time query daytime"));
 }
 
 fn write_function(dir: &std::path::Path, name: &str, body: &str) {
@@ -2498,11 +2481,8 @@ fn return_stops_the_current_function_and_stores_the_value() {
     assert_eq!(plan.score("S0", "obj"), Some(1));
 
     let failed = feedback(&plan, "function minecraft:cw_fail");
-    assert_eq!(
-        failed.get("color").and_then(|color| color.as_str()),
-        Some("red"),
-        "{failed}"
-    );
+    // `return fail` — провал для `store`, но не ошибка: ответ обычный.
+    assert_eq!(failed.get("color"), None, "{failed}");
     assert!(
         plain(&failed).contains("commands.function.result"),
         "{failed}"
@@ -2550,13 +2530,10 @@ fn execute_if_function_reads_the_return_value() {
     assert!(yes.contains("yes"), "{yes}");
     let zero = run(&plan, "execute if function minecraft:cw_if0 run say yes");
     assert!(!zero.contains("yes"), "{zero}");
-    assert!(zero.contains("commands.execute.conditional.fail"), "{zero}");
+    assert!(zero.is_empty(), "{zero}");
     let failed = run(&plan, "execute if function minecraft:cw_iffail run say yes");
     assert!(!failed.contains("yes"), "{failed}");
-    assert!(
-        failed.contains("commands.execute.conditional.fail"),
-        "{failed}"
-    );
+    assert!(failed.is_empty(), "{failed}");
 
     let unless_zero = run(
         &plan,
@@ -2578,52 +2555,15 @@ fn execute_if_function_reads_the_return_value() {
     assert!(!side.contains("yes"), "{side}");
     assert_eq!(plan.score("Side", "obj"), Some(4));
 
-    let passed = run(&plan, "execute if function minecraft:cw_if7");
-    assert!(
-        passed.contains("commands.execute.conditional.pass_count"),
-        "{passed}"
-    );
-    assert!(passed.contains('7'), "{passed}");
-
-    run(
-        &plan,
-        "execute store result score R7 obj run execute if function minecraft:cw_if7",
-    );
-    run(
-        &plan,
-        "execute store success score S7 obj run execute if function minecraft:cw_if7",
-    );
-    assert_eq!(plan.score("R7", "obj"), Some(7));
-    assert_eq!(plan.score("S7", "obj"), Some(1));
-
-    run(
-        &plan,
-        "execute store result score R0 obj run execute if function minecraft:cw_if0",
-    );
-    run(
-        &plan,
-        "execute store success score S0 obj run execute if function minecraft:cw_if0",
-    );
-    assert_eq!(plan.score("R0", "obj"), Some(0));
-    assert_eq!(plan.score("S0", "obj"), Some(0));
-
-    run(
-        &plan,
-        "execute store result score U0 obj run execute unless function minecraft:cw_if0",
-    );
-    run(
-        &plan,
-        "execute store success score US obj run execute unless function minecraft:cw_if0",
-    );
-    assert_eq!(plan.score("U0", "obj"), Some(0));
-    assert_eq!(plan.score("US", "obj"), Some(1));
+    // Закончить строку этим условием нельзя: у `name` нет своей команды.
+    let bare = run(&plan, "execute if function minecraft:cw_if7");
+    assert!(bare.contains("command.unknown.command"), "{bare}");
 
     let missing = run(
         &plan,
         "execute if function minecraft:cw_missing run say yes",
     );
-    assert!(!missing.contains("yes"), "{missing}");
-    assert!(missing.contains("cw_missing"), "{missing}");
+    assert!(missing.is_empty(), "{missing}");
 }
 
 #[test]
@@ -2891,7 +2831,7 @@ fn item_replace_from_copies_slots_in_order() {
             &plan,
             "execute if items entity Ada hotbar.3 minecraft:stone run say yes"
         )
-        .contains("commands.execute.conditional.fail"),
+        .is_empty(),
         "{cleared}"
     );
 
@@ -3102,7 +3042,7 @@ fn item_fill_cycles_and_override_clears_the_tail() {
             &plan,
             "execute if items entity Ada hotbar.1 minecraft:torch run say yes"
         )
-        .contains("commands.execute.conditional.fail"),
+        .is_empty(),
         "override очищает слоты после источника"
     );
 
@@ -3150,7 +3090,7 @@ fn item_fill_cycles_and_override_clears_the_tail() {
             &plan,
             "execute if items entity Ada inventory.1 minecraft:stick run say yes"
         )
-        .contains("commands.execute.conditional.fail")
+        .is_empty()
     );
 
     let y = plan.spawn_point()[1].floor() as i32;
@@ -3193,7 +3133,7 @@ fn item_fill_cycles_and_override_clears_the_tail() {
             &plan,
             &format!("execute if items block 4 {y} 4 container.1 minecraft:stone run say yes")
         )
-        .contains("commands.execute.conditional.fail")
+        .is_empty()
     );
 
     let modifier = run(
@@ -3254,7 +3194,7 @@ fn item_from_applies_a_modifier_to_copies() {
             &plan,
             "execute if items entity Ada hotbar.1 minecraft:stone run say yes"
         )
-        .contains("commands.execute.conditional.fail"),
+        .is_empty(),
         "нулевое количество очищает цель"
     );
     let state = plan.player_state(uuid).expect("зеркало");
@@ -3811,20 +3751,14 @@ fn loot_command_context_gates_commands_and_item_functions() {
         &plan,
         r#"execute if predicate {type:"minecraft:time_check",value:{min:0,max:2000}} run say day"#,
     );
-    assert!(
-        night.contains("commands.execute.conditional.fail"),
-        "{night}"
-    );
+    assert!(night.is_empty(), "{night}");
     assert!(!night.contains("day"), "{night}");
 
     let blocked = run(
         &plan,
         r#"execute if predicate {type:"minecraft:random_chance",chance:0} run say nope"#,
     );
-    assert!(
-        blocked.contains("commands.execute.conditional.fail"),
-        "{blocked}"
-    );
+    assert!(blocked.is_empty(), "{blocked}");
     assert!(!blocked.contains("nope"), "{blocked}");
 
     let path = dir.join(".chunkwake-datapack-data/data/minecraft/predicate/cw/raining.json");
@@ -3839,7 +3773,7 @@ fn loot_command_context_gates_commands_and_item_functions() {
         &plan,
         "execute if predicate minecraft:cw/raining run say wet",
     );
-    assert!(dry.contains("commands.execute.conditional.fail"), "{dry}");
+    assert!(dry.is_empty(), "{dry}");
     run(&plan, "weather rain");
     let wet = run(
         &plan,
@@ -4372,7 +4306,7 @@ fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
             &plan,
             "execute if items entity Ada hotbar.1 minecraft:torch run say yes"
         )
-        .contains("commands.execute.conditional.fail"),
+        .is_empty(),
         "count очищает слоты, которым не хватило стопок"
     );
 
@@ -4414,7 +4348,7 @@ fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
             &plan,
             "execute if items entity Ada hotbar.7 minecraft:diamond run say yes"
         )
-        .contains("commands.execute.conditional.fail"),
+        .is_empty(),
         "лишние слоты ваниль пропускает, занятые переписывает"
     );
 
@@ -5255,10 +5189,7 @@ fn execute_on_owner_leash_and_driver() {
         &plan,
         "execute as @e[type=minecraft:wolf,limit=1] on target run say nope",
     );
-    assert!(
-        no_target.contains("argument.entity.notfound"),
-        "{no_target}"
-    );
+    assert!(no_target.is_empty(), "{no_target}");
 
     let cow = run(
         &plan,
@@ -5403,8 +5334,10 @@ fn command_limits_follow_the_gamerules() {
         &plan,
         "execute as @e[type=minecraft:cow,limit=1] run say hi",
     );
+    // После `as` цепочка ветвистая, и отказ ваниль не показывает.
+    assert!(blocked.is_empty(), "{blocked}");
+    let blocked = run(&plan, "execute positioned 0 0 0 run say hi");
     assert!(blocked.contains("command.forkLimit"), "{blocked}");
-    assert!(!blocked.contains("hi"), "{blocked}");
 
     assert!(run(&plan, "gamerule max_command_forks 2").contains("commands.gamerule.set"));
     let said = run(
@@ -6761,7 +6694,7 @@ fn data_merge_edits_plain_entities_like_vanilla() {
     assert!(get("cushion", "color").contains("red"));
     // `/summon` переставляет сущность, и блок считается заново.
     let block = get("cushion", "block_pos");
-    assert!(block.contains("[I;8,70,8]"), "{block}");
+    assert!(block.contains("[I; 8, 70, 8]"), "{block}");
     merge("cushion", "{color:\"blue\"}");
     assert!(get("cushion", "color").contains("blue"));
     // Неизвестный цвет ваниль читает как белый.
@@ -7089,4 +7022,288 @@ fn cushion_and_knot_break_from_a_dry_explosion_only() {
     assert!(!left("tnt") && !left("cushion") && !left("leash_knot"));
     // Предмет подушки взрыв не уничтожает: он появляется после него.
     assert!(left("item"));
+}
+
+/// Три числа списка `Pos`, `Rotation` или `Motion` сущности.
+fn doubles(plan: &PlayPlan, who: &str, path: &str) -> Vec<f64> {
+    let text = run(plan, &format!("data get entity {who} {path}"));
+    let list = text
+        .split_once('[')
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .unwrap_or_else(|| panic!("нет списка {path}: {text}"))
+        .0
+        .to_owned();
+    list.split(',')
+        .map(|v| v.trim().trim_end_matches(['d', 'f']).parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn teleport_moves_every_kind_of_entity() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 20;
+    for (kind, nbt) in [
+        ("armor_stand", "{NoGravity:1b}"),
+        ("item_display", "{}"),
+        ("interaction", "{}"),
+        ("falling_block", "{NoGravity:1b,Time:1}"),
+        ("marker", "{}"),
+    ] {
+        assert!(
+            run(&plan, &format!("summon {kind} 4.5 {y} 4.5 {nbt}"))
+                .contains("commands.summon.success"),
+            "{kind}"
+        );
+        let who = format!("@e[type={kind},limit=1]");
+        let moved = run(
+            &plan,
+            &format!("tp {who} 9.25 {} 6.75 90 20", f64::from(y) + 0.5),
+        );
+        assert!(
+            moved.contains("commands.teleport.success.location.single"),
+            "{kind}: {moved}"
+        );
+        assert_eq!(
+            doubles(&plan, &who, "Pos"),
+            [9.25, f64::from(y) + 0.5, 6.75],
+            "{kind}"
+        );
+        if !matches!(kind, "falling_block" | "marker") {
+            assert_eq!(doubles(&plan, &who, "Rotation")[0], 90.0, "{kind}");
+        }
+    }
+    // `BlockAttachedEntity.setPos`: рамка и картина встают на блок под точкой.
+    for kind in ["item_frame", "painting"] {
+        let nbt = if kind == "painting" {
+            "{facing:0b,variant:\"minecraft:kebab\"}"
+        } else {
+            "{Facing:3b}"
+        };
+        run(&plan, &format!("summon {kind} 4 {y} 4 {nbt}"));
+        let who = format!("@e[type={kind},limit=1]");
+        let moved = run(&plan, &format!("tp {who} 9.9 {} 6.2", f64::from(y) + 0.9));
+        assert!(
+            moved.contains("commands.teleport.success"),
+            "{kind}: {moved}"
+        );
+        let at = doubles(&plan, &who, "Pos");
+        assert_eq!((at[0], at[1]), (9.5, f64::from(y) + 0.5), "{kind}");
+        assert!((at[2] - 6.03125).abs() < 1e-9, "{kind}: {at:?}");
+    }
+
+    let far = run(&plan, "tp @e[type=marker,limit=1] 30000001 80 0");
+    assert!(far.contains("commands.teleport.invalidPosition"), "{far}");
+    let nobody = run(&plan, "tp 1 2 3");
+    assert!(nobody.contains("permissions.requires.entity"), "{nobody}");
+}
+
+#[test]
+fn ride_accepts_any_vehicle() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 20;
+    let ada = chunkwake_net::Uuid::from_u128(0xADA7);
+    plan.present_player(ada, "Ada");
+    run(&plan, &format!("fill 0 {0} 0 14 {0} 14 stone", y - 1));
+    for (kind, tag) in [
+        ("cow", "Cow"),
+        ("pig", "Pig"),
+        ("armor_stand", "Stand"),
+        ("item_display", "Show"),
+        ("oak_boat", "Boat"),
+        ("minecart", "Cart"),
+    ] {
+        let nbt = if matches!(kind, "cow" | "pig") {
+            format!("{{Tags:[{tag}],NoAI:1b}}")
+        } else {
+            format!("{{Tags:[{tag}]}}")
+        };
+        assert!(
+            run(&plan, &format!("summon {kind} 5.5 {y} 5.5 {nbt}"))
+                .contains("commands.summon.success"),
+            "{kind}"
+        );
+    }
+    let who = |tag: &str| format!("@e[tag={tag},limit=1]");
+    let ride =
+        |rider: &str, vehicle: &str| run(&plan, &format!("ride {rider} mount {}", who(vehicle)));
+    let on = |rider: &str, vehicle: &str| {
+        let line = format!("execute as {rider} on vehicle if entity @s[tag={vehicle}]");
+        run(&plan, &line).contains("conditional.pass")
+    };
+    let leave = |rider: &str| run(&plan, &format!("ride {rider} dismount"));
+
+    // Моб — в лодку, вагонетку и на другого моба.
+    for vehicle in ["Pig", "Cart", "Boat"] {
+        let out = ride(&who("Cow"), vehicle);
+        assert!(
+            out.contains("commands.ride.mount.success"),
+            "{vehicle}: {out}"
+        );
+        assert!(on(&who("Cow"), vehicle), "{vehicle}");
+        let again = ride(&who("Cow"), "Stand");
+        assert!(again.contains("commands.ride.already_riding"), "{again}");
+        let ring = ride(&who(vehicle), "Cow");
+        assert!(
+            ring.contains("commands.ride.mount.failure.loop"),
+            "{vehicle}: {ring}"
+        );
+        plan.tick_once();
+        assert!(on(&who("Cow"), vehicle), "{vehicle}: после тика");
+        let left = leave(&who("Cow"));
+        assert!(left.contains("commands.ride.dismount.success"), "{left}");
+        assert!(leave(&who("Cow")).contains("commands.ride.not_riding"));
+    }
+
+    // Лодка сама подбирает мобов рядом: ставим корову подальше.
+    run(&plan, &format!("tp {} 1.5 {y} 12.5", who("Cow")));
+    run(&plan, &format!("tp {} 12.5 {y} 12.5", who("Pig")));
+
+    // Транспорт без мест: седок едет за ним.
+    for (rider, vehicle) in [("Show", "Cow"), ("Stand", "Pig")] {
+        let out = ride(&who(rider), vehicle);
+        assert!(
+            out.contains("commands.ride.mount.success"),
+            "{rider}: {out}"
+        );
+        run(&plan, &format!("tp {} 9.5 {y} 3.5", who(vehicle)));
+        plan.tick_once();
+        let at = doubles(&plan, &who(rider), "Pos");
+        assert_eq!((at[0], at[2]), (9.5, 3.5), "{rider}: {at:?}");
+        assert!(at[1] > f64::from(y) + 0.5, "{rider}: {at:?}");
+        assert!(leave(&who(rider)).contains("commands.ride.dismount.success"));
+    }
+
+    // Игрок садится на всё, даже на стойку.
+    for vehicle in ["Cow", "Boat", "Cart", "Stand"] {
+        let out = ride("Ada", vehicle);
+        assert!(
+            out.contains("commands.ride.mount.success"),
+            "{vehicle}: {out}"
+        );
+        assert!(on("Ada", vehicle), "{vehicle}");
+        plan.tick_once();
+        assert!(on("Ada", vehicle), "{vehicle}: после тика");
+        assert!(leave("Ada").contains("commands.ride.dismount.success"));
+        assert!(!on("Ada", vehicle), "{vehicle}: после высадки");
+    }
+    let itself = ride(&who("Cow"), "Cow");
+    assert!(
+        itself.contains("commands.ride.mount.failure.loop"),
+        "{itself}"
+    );
+}
+
+#[test]
+fn arrows_break_paintings_frames_and_stands() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 20;
+    let left = |kind: &str| {
+        let line = format!("execute if entity @e[type=minecraft:{kind}]");
+        run(&plan, &line).contains("commands.execute.conditional.pass")
+    };
+    let shoot = |kind: &str| {
+        let out = run(
+            &plan,
+            &format!(
+                "summon {kind} 4.5 {} 9.5 {{Motion:[0.0d,0.0d,-2.5d]}}",
+                f64::from(y) + 0.5
+            ),
+        );
+        assert!(out.contains("commands.summon.success"), "{out}");
+        for _ in 0..4 {
+            plan.tick_once();
+        }
+        run(&plan, &format!("kill @e[type={kind}]"));
+    };
+    run(&plan, &format!("fill 0 {} 3 9 {} 3 stone", y - 1, y + 3));
+
+    run(
+        &plan,
+        &format!("summon painting 4 {y} 4 {{facing:0b,variant:\"minecraft:kebab\"}}"),
+    );
+    assert!(left("painting"));
+    shoot("arrow");
+    assert!(
+        !left("painting") && left("item"),
+        "картина падает предметом"
+    );
+    run(&plan, "kill @e[type=item]");
+
+    // Рамка сперва отдаёт предмет, пустая ломается, закреплённая стоит.
+    let frame = |extra: &str| {
+        run(
+            &plan,
+            &format!("summon item_frame 4 {y} 4 {{Facing:3b{extra}}}"),
+        )
+    };
+    frame(",Item:{id:\"minecraft:diamond\",count:1}");
+    shoot("arrow");
+    assert!(left("item_frame") && left("item"));
+    shoot("arrow");
+    assert!(!left("item_frame"));
+    frame(",Fixed:1b");
+    shoot("arrow");
+    assert!(left("item_frame"), "закреплённую рамку стрела не ломает");
+    run(&plan, "kill @e[type=item_frame]");
+
+    // `#always_kills_armor_stands`: снежок стойке ничего не делает.
+    run(
+        &plan,
+        &format!("summon armor_stand 4.5 {y} 4.5 {{NoGravity:1b}}"),
+    );
+    shoot("snowball");
+    assert!(left("armor_stand"));
+    shoot("arrow");
+    assert!(!left("armor_stand"));
+
+    // Лодка копит урон: стрела за стрелой.
+    run(
+        &plan,
+        &format!(
+            "summon oak_boat 4.5 {} 4.5 {{NoGravity:1b}}",
+            f64::from(y) + 0.2
+        ),
+    );
+    shoot("snowball");
+    assert!(left("oak_boat"));
+    for _ in 0..3 {
+        shoot("arrow");
+    }
+    assert!(!left("oak_boat"), "лодка разбита стрелами");
+}
+
+#[test]
+fn names_in_answers_follow_the_entity() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 20;
+    plan.present_player(chunkwake_net::Uuid::from_u128(12), "Ada");
+    // `CommandResponseTracker`: имя спрашивают уже после смены команды.
+    run(&plan, "team add named");
+    run(&plan, "team modify named prefix \"[N]\"");
+    assert!(run(&plan, "team join named Ada").contains("[N]"));
+    let left = run(&plan, "team leave Ada");
+    assert!(left.contains("commands.team.leave.success"), "{left}");
+    assert!(!left.contains("[N]"), "{left}");
+
+    // `Villager.getTypeName`: житель зовётся по профессии.
+    let farmer =
+        "{VillagerData:{type:\"minecraft:desert\",profession:\"minecraft:farmer\",level:3}}";
+    for (nbt, key) in [("{}", "none"), (farmer, "farmer")] {
+        let out = run(&plan, &format!("summon villager 4.5 {y} 4.5 {nbt}"));
+        assert!(
+            out.contains(&format!("entity.minecraft.villager.{key}")),
+            "{out}"
+        );
+    }
+
+    // `saveWithFullMetadata`: пустые `components` видны в `/data`.
+    let sign = format!("setblock 3 {y} 3 oak_sign{{is_waxed:1b}}");
+    assert!(run(&plan, &sign).contains("commands.setblock.success"));
+    let nbt = run(&plan, &format!("data get block 3 {y} 3"));
+    assert!(nbt.contains("components"), "{nbt}");
+    let head = run(
+        &plan,
+        "item replace entity Ada hotbar.0 with player_head[profile=\"Notch\"]",
+    );
+    assert!(head.contains("player_head.named"), "{head}");
 }

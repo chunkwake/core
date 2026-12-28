@@ -1,23 +1,23 @@
-//! `/execute`: цепочка контекстов и запуск вложенной команды.
+//! `/execute`: цепочка стадий и запуск вложенной команды.
 //!
-//! Ванила строит контекст (`as`, `at`, `positioned`, `rotated`, `facing`, `in`)
-//! и проверяет условия (`if`, `unless`), а затем выполняет хвост через `run`.
-//! Здесь тот же порядок: контекст — это источник плюс позиция и поворот,
-//! поэтому `/execute as @a at @s run say hi` говорит от каждого игрока из его
-//! точки.
-//!
-//! Строка разбирается во владеемой форме: `as`/`at` раскрывают несколько
-//! целей, и каждая ветвь должна получить свой хвост без заимствований.
+//! Порядок ванильный (`BuildContexts`): сначала разбирается вся строка, потом
+//! список источников целиком проходит стадию за стадией, и только затем каждый
+//! оставшийся источник выполняет команду после `run` или последнее условие.
+//! Стадия, которая может размножить источники (`as`, `at`, `if`, …), делает
+//! цепочку ветвистой: с этого места отказы отдельных источников молчат.
+
+use std::rc::Rc;
 
 use super::Context;
-use super::args;
-use super::block_predicate::BlockPredicate;
-use super::dispatch::{Call, Outcome, Source, error_component, translate};
-use super::selector::Target;
+use super::args::{self, Coord, Input};
+use super::conditions::{Answer, Test};
+use super::data::{self, Access, Place};
+use super::dispatch::{Call, Outcome, Source, failed};
+use super::nbt_path::NbtPath;
+use super::selector::{Selector, Target};
 use super::snbt;
-use crate::play::Dimension;
-use chunkwake_world::nbt::Tag;
-use serde_json::json;
+use crate::play::{Dimension, PlayPlan};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// Связи `execute on`. Пустые поля — связи нет, команда отвечает «сущность не найдена».
@@ -33,66 +33,128 @@ pub struct Links {
     pub target: Option<Uuid>,
 }
 
-/// Контекст выполнения: от чьего имени, где и куда смотрим.
-#[derive(Clone, Debug)]
-pub struct Exec {
-    pub source: Source,
-    pub pos: [f64; 3],
-    pub yaw: f32,
-    pub pitch: f32,
-    /// `CommandSourceStack.getLevel`: `as` измерение не меняет, `at` — берёт
-    /// измерение цели, `in` — задаёт явно.
-    pub dim: Dimension,
-    /// `anchored eyes`: точка исполнения на 1.62 выше ног.
-    pub eyes: bool,
+/// Источник команды (`CommandSourceStack`): от чьего имени, где и куда смотрим.
+#[derive(Clone)]
+pub(super) struct Exec {
+    pub(super) source: Source,
+    pub(super) pos: [f64; 3],
+    pub(super) yaw: f32,
+    pub(super) pitch: f32,
+    pub(super) dim: Dimension,
+    /// `anchored eyes`: `^` и `facing` считаются от глаз сущности.
+    eyes: bool,
+    /// Куда писать результат (`CommandResultCallback.chain`).
+    stores: Vec<Rc<Store>>,
 }
 
 #[chunkwake_units::own_unit]
 impl Exec {
-    fn of(call: &Call<'_>, ctx: &Context<'_>) -> Self {
-        let (pos, yaw, pitch) = call.source.uuid.and_then(|uuid| ctx.pose(uuid)).unwrap_or((
-            call.position(ctx),
-            0.0,
-            0.0,
-        ));
-        let dim = call
-            .source
-            .uuid
-            .map_or(Dimension::Overworld, |uuid| ctx.plan.player_dim(uuid));
+    fn of(ctx: &Context<'_>, source: &Source) -> Self {
+        let (pos, yaw, pitch) = ctx.look(source);
         Self {
-            source: call.source.clone(),
+            source: source.clone(),
             pos,
             yaw,
             pitch,
-            dim,
-            eyes: false,
+            dim: ctx.plan.active_dimension(),
+            eyes: ctx.anchor != 0.0,
+            stores: Vec::new(),
         }
     }
 
-    /// Точка, из которой считаются `~`, `^` и вложенная команда.
-    fn view_pos(&self) -> [f64; 3] {
-        if self.eyes {
-            [self.pos[0], self.pos[1] + 1.62, self.pos[2]]
-        } else {
-            self.pos
+    /// Высота точки привязки над источником (`EntityAnchorArgument.Anchor`).
+    fn anchor(&self, plan: &PlayPlan) -> f64 {
+        match self.source.uuid {
+            Some(uuid) if self.eyes => plan
+                .command_target(uuid)
+                .map_or(0.0, |target| plan.eye_height(&target)),
+            _ => 0.0,
+        }
+    }
+
+    /// Мир глазами этого источника. Активное измерение ставит вызывающий.
+    pub(super) fn context<'a>(&self, plan: &'a PlayPlan) -> Context<'a> {
+        Context::at(plan, self.pos, self.yaw, self.pitch).anchored(self.anchor(plan))
+    }
+
+    /// `withEntity`: место, поворот и мир остаются прежними.
+    fn with_entity(&self, ctx: &Context<'_>, target: &Target) -> Self {
+        let mut next = self.clone();
+        next.source.uuid = Some(target.uuid);
+        next.source.name = ctx.plain_name(target);
+        next
+    }
+
+    /// `facing`: поворот из точки привязки на `point`.
+    fn facing(&self, plan: &PlayPlan, point: [f64; 3]) -> Self {
+        let from = [self.pos[0], self.pos[1] + self.anchor(plan), self.pos[2]];
+        let (yaw, pitch) = look_at(from, point);
+        Self {
+            yaw,
+            pitch,
+            ..self.clone()
+        }
+    }
+
+    /// `storeResult`/`storeSuccess`: команда закончилась.
+    fn finish(&self, plan: &PlayPlan, success: bool, result: i32) {
+        for store in &self.stores {
+            store.write(plan, success, result);
         }
     }
 }
 
-/// Предел вложенности `/execute run execute run …`. Без него цепочка
-/// в 32 КБ команды рекурсивно вызывает диспетчер тысячи раз и переполняет
-/// стек процесса (`panic = "abort"`). Число команд и веток задают правила
-/// `max_command_sequence_length` и `max_command_forks`, не эта глубина.
-const MAX_EXECUTE_DEPTH: usize = 32;
+/// `store <result|success> …` с уже найденной целью.
+struct Store {
+    /// `result` пишет число команды, `success` — 0 или 1.
+    result: bool,
+    dim: Dimension,
+    sink: Sink,
+}
+
+enum Sink {
+    Score(Vec<String>, String),
+    Bar { id: String, max: bool },
+    Data(Access, NbtPath, &'static str, f64),
+}
+
+#[chunkwake_units::own_unit]
+impl Store {
+    fn write(&self, plan: &PlayPlan, success: bool, result: i32) {
+        let value = if self.result {
+            result
+        } else {
+            i32::from(success)
+        };
+        let _there = crate::play::enter_dim(self.dim);
+        match &self.sink {
+            Sink::Score(names, objective) => {
+                for name in names {
+                    plan.set_score(name, objective, Some(value));
+                }
+            }
+            Sink::Bar { id, max } => super::extra::store_bar(plan, id, *max, value),
+            // Цель успела исчезнуть или путь не ложится — ваниль молчит.
+            Sink::Data(access, path, kind, scale) => {
+                let Some(tag) = snbt::numeric_tag(kind, f64::from(value) * scale) else {
+                    return;
+                };
+                if let Ok(mut root) = access.nbt(plan)
+                    && path.set(&mut root, &tag).is_ok()
+                {
+                    let _ = access.set(plan, root);
+                }
+            }
+        }
+    }
+}
 
 /// Бюджет одной внешней команды (`ExecutionContext`): правила читаются один
-/// раз, вложенные `/function` и `/execute` тратят тот же остаток.
+/// раз, вложенные `/function` тратят тот же остаток.
 struct CommandLimits {
     quota: i32,
     sequence_limit: i32,
     fork_limit: usize,
-    /// Сколько контекстов вошло в текущую стадию. Снаружи это 1.
-    wave: usize,
     logged: bool,
     /// Вход в команду не состоялся: бюджет кончился до обработчика.
     refused: bool,
@@ -126,7 +188,6 @@ impl LimitsGuard {
                 quota: sequence,
                 sequence_limit: sequence,
                 fork_limit: forks,
-                wave: 1,
                 logged: false,
                 refused: false,
             });
@@ -182,1129 +243,834 @@ pub(super) fn take_refused() -> bool {
     })
 }
 
-fn wave() -> usize {
-    LIMITS.with(|cell| cell.borrow().as_ref().map(|l| l.wave).unwrap_or(1))
-}
-
-fn set_wave(wave: usize) {
-    LIMITS.with(|cell| {
-        if let Some(limits) = cell.borrow_mut().as_mut() {
-            limits.wave = wave;
-        }
-    });
-}
-
-/// Восстанавливает размер волны, даже если стадия вышла ошибкой.
-struct WaveGuard(usize);
-
-#[chunkwake_units::own_unit]
-impl WaveGuard {
-    fn set(next: usize) -> Self {
-        let old = wave();
-        set_wave(next);
-        Self(old)
-    }
-}
-
-impl Drop for WaveGuard {
-    fn drop(&mut self) {
-        set_wave(self.0);
-    }
-}
-
-/// `BuildContexts`: стадия, которая породила бы не меньше `forkLimit`
-/// контекстов, не запускает ни один из них.
-fn begin_fork(count: usize) -> Result<WaveGuard, Outcome> {
-    let limit = LIMITS.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|l| l.fork_limit)
-            .unwrap_or(65_536)
-    });
-    let total = wave().saturating_mul(count);
-    if total >= limit {
-        return Err(fork_limit_error(limit));
-    }
-    Ok(WaveGuard::set(total))
-}
-
-fn fork_limit_error(limit: usize) -> Outcome {
-    let shown = i32::try_from(limit).unwrap_or(i32::MAX);
-    super::world::failed("command.forkLimit", vec![json!(shown)])
-}
-
-fn is_fork_limit(outcome: &Outcome) -> bool {
-    let Outcome::Feedback(value) = outcome else {
-        return false;
-    };
-    value.get("translate").and_then(|k| k.as_str()) == Some("command.forkLimit")
-}
-
-thread_local! {
-    static EXECUTE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-struct ExecuteDepth;
-
-#[chunkwake_units::own_unit]
-impl ExecuteDepth {
-    fn enter() -> Option<Self> {
-        EXECUTE_DEPTH.with(|depth| {
-            let current = depth.get();
-            (current < MAX_EXECUTE_DEPTH).then(|| {
-                depth.set(current + 1);
-                Self
-            })
-        })
-    }
-}
-
-impl Drop for ExecuteDepth {
-    fn drop(&mut self) {
-        EXECUTE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
-    }
-}
-
 /// Узлы дерева `/execute`.
 ///
-/// Ванильное дерево разбирает `execute` по подкомандам, и каждая ветка
-/// возвращает разбор в корень `execute` (`redirect`). Обработчик при этом
+/// Каждая ветка возвращает разбор в корень `execute` (`redirect`). Обработчик
 /// получает строку целиком и разбирает цепочку сам — дерево нужно клиенту,
 /// чтобы подсвечивать `as`/`at`/`run` и подсказывать аргументы.
 pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     use super::dispatch::Spec;
-    use super::registry::{GAMEMASTERS, anchor, block_predicate, ent, rotation, vec3};
-    const EXECUTE: &str = "execute";
+    use super::registry as types;
+    use super::registry::GAMEMASTERS;
+    use chunkwake_protocol::text::Parser;
 
-    // `run` — литерал без детей: дальше идёт произвольная команда.
-    // В ванильном дереве он не `executable` (клиент не считает команду
-    // законченной после `run`).
-    let run = Spec::group("run", GAMEMASTERS, Vec::new()).with_handler(execute);
-    let entities = || ent(false, false);
-    let branch = |name: &str, parser, children: Vec<Spec>| {
-        Spec::arg_redirect(name, GAMEMASTERS, parser, EXECUTE, children)
+    const EXECUTE: &str = "execute";
+    let word = |name: &str, children: Vec<Spec>| Spec::group(name, GAMEMASTERS, children);
+    let arg = |name: &str, parser: Parser, children: Vec<Spec>| {
+        Spec::arg(name, GAMEMASTERS, parser, children)
     };
-    // Условие `if`/`unless` исполняется и возвращает разбор в `execute`.
-    let condition_leaf = |name: &str, parser, children: Vec<Spec>| {
-        let mut node = Spec::arg_redirect(name, GAMEMASTERS, parser, EXECUTE, children);
+    // Последний аргумент стадии.
+    let last = |name: &str, parser: Parser| {
+        Spec::arg_redirect(name, GAMEMASTERS, parser, EXECUTE, Vec::new())
+    };
+    // Условием строка может закончиться.
+    let test = |name: &str, parser: Parser| {
+        let mut node = last(name, parser);
         node.exec = true;
         node
     };
-    let literal_branch = |name: &str, children: Vec<Spec>| Spec::group(name, GAMEMASTERS, children);
-    let nbt_store = |name: &str, parser| {
-        let types = ["byte", "short", "int", "long", "float", "double"]
-            .into_iter()
-            .map(|kind| {
-                Spec::group(
-                    kind,
-                    GAMEMASTERS,
-                    vec![Spec::arg_redirect(
-                        "scale",
-                        GAMEMASTERS,
-                        super::registry::double(f64::MIN, f64::MAX),
-                        EXECUTE,
-                        Vec::new(),
-                    )],
-                )
+    let back = |name: &str| word(name, Vec::new()).redirect_to(EXECUTE);
+    let entities = || types::ent(false, false);
+    let entity = || types::ent(false, true);
+    let id = types::resource_location;
+    // `block`, `entity` и, где он есть, `storage`.
+    let places = |name: &str, many: bool, storage: bool, children: &dyn Fn() -> Vec<Spec>| {
+        let holder = if many { entities() } else { entity() };
+        let mut out = vec![
+            word("block", vec![arg(name, types::block_pos(), children())]),
+            word("entity", vec![arg(name, holder, children())]),
+        ];
+        if storage {
+            out.push(word("storage", vec![arg(name, id(), children())]));
+        }
+        out
+    };
+    let stores = || {
+        let scaled = || {
+            let kinds = NUMBERS
+                .map(|kind| word(kind, vec![last("scale", types::double(f64::MIN, f64::MAX))]));
+            vec![arg("path", types::nbt_path(), kinds.into())]
+        };
+        let mut out = places("target", false, true, &scaled);
+        let objective = last("objective", types::objective());
+        out.push(word(
+            "score",
+            vec![arg("targets", types::score_holder(true), vec![objective])],
+        ));
+        out.push(word(
+            "bossbar",
+            vec![arg("id", id(), vec![back("value"), back("max")])],
+        ));
+        out
+    };
+    let conditions = || {
+        let region = |name: &str| Spec::leaf(name, GAMEMASTERS, execute).redirect_to(EXECUTE);
+        let pos = types::block_pos;
+        let mut score: Vec<Spec> = ["<", "<=", "=", ">=", ">"]
+            .map(|sign| {
+                let objective = test("sourceObjective", types::objective());
+                let source = arg("source", types::score_holder(false), vec![objective]);
+                word(sign, vec![source])
             })
-            .collect();
-        literal_branch(
-            name,
-            vec![Spec::arg(
-                "target",
-                GAMEMASTERS,
-                parser,
-                vec![Spec::arg(
-                    "path",
-                    GAMEMASTERS,
-                    super::registry::nbt_path(),
-                    types,
-                )],
-            )],
-        )
-    };
-    let store_targets = || {
+            .into();
+        score.push(word("matches", vec![test("range", types::int_range())]));
+        let destination = arg("destination", pos(), vec![region("all"), region("masked")]);
+        let slots = types::slot_source;
         vec![
-            literal_branch(
-                "score",
-                vec![Spec::arg(
-                    "targets",
-                    GAMEMASTERS,
-                    super::registry::score_holder(true),
-                    vec![branch(
-                        "objective",
-                        super::registry::objective(),
-                        Vec::new(),
-                    )],
-                )],
-            ),
-            nbt_store("block", super::registry::block_pos()),
-            nbt_store("entity", ent(false, true)),
-        ]
-    };
-    let on_relations = [
-        "attacker",
-        "controller",
-        "leasher",
-        "origin",
-        "owner",
-        "passengers",
-        "target",
-        "vehicle",
-    ]
-    .into_iter()
-    .map(|name| Spec::group(name, GAMEMASTERS, Vec::new()).redirect_to(EXECUTE))
-    .collect();
-    let condition = || {
-        vec![
-            literal_branch(
-                "entity",
-                vec![condition_leaf("entities", entities(), Vec::new())],
-            ),
-            literal_branch(
+            word("entity", vec![test("entities", entities())]),
+            word(
                 "block",
-                vec![Spec::arg_redirect(
+                vec![arg(
                     "pos",
-                    GAMEMASTERS,
-                    super::registry::block_pos(),
-                    EXECUTE,
-                    vec![condition_leaf("block", block_predicate(), Vec::new())],
+                    pos(),
+                    vec![test("block", types::block_predicate())],
                 )],
             ),
-            literal_branch(
-                "score",
-                vec![Spec::arg_redirect(
-                    "target",
-                    GAMEMASTERS,
-                    super::registry::score_holder(false),
-                    EXECUTE,
-                    vec![Spec::arg_redirect(
-                        "targetObjective",
-                        GAMEMASTERS,
-                        super::registry::objective(),
-                        EXECUTE,
-                        ["<", "<=", "=", ">=", ">"]
-                            .into_iter()
-                            .map(|op| {
-                                Spec::group(
-                                    op,
-                                    GAMEMASTERS,
-                                    vec![Spec::arg_redirect(
-                                        "source",
-                                        GAMEMASTERS,
-                                        super::registry::score_holder(false),
-                                        EXECUTE,
-                                        vec![condition_leaf(
-                                            "sourceObjective",
-                                            super::registry::objective(),
-                                            Vec::new(),
-                                        )],
-                                    )],
-                                )
-                            })
-                            .chain(std::iter::once(Spec::group(
-                                "matches",
-                                GAMEMASTERS,
-                                vec![condition_leaf(
-                                    "range",
-                                    super::registry::int_range(),
-                                    Vec::new(),
-                                )],
-                            )))
-                            .collect(),
-                    )],
-                )],
-            ),
-            literal_branch(
+            word(
                 "biome",
-                vec![Spec::arg_redirect(
+                vec![arg(
                     "pos",
-                    GAMEMASTERS,
-                    super::registry::block_pos(),
-                    EXECUTE,
-                    vec![condition_leaf(
+                    pos(),
+                    vec![test(
                         "biome",
-                        chunkwake_protocol::text::Parser::ResourceOrTag("minecraft:worldgen/biome"),
-                        Vec::new(),
+                        Parser::ResourceOrTag("minecraft:worldgen/biome"),
                     )],
                 )],
             ),
-            literal_branch(
+            word(
+                "score",
+                vec![arg(
+                    "target",
+                    types::score_holder(false),
+                    vec![arg("targetObjective", types::objective(), score)],
+                )],
+            ),
+            word(
                 "blocks",
-                vec![Spec::arg(
+                vec![arg(
                     "start",
-                    GAMEMASTERS,
-                    super::registry::block_pos(),
-                    vec![Spec::arg(
-                        "end",
-                        GAMEMASTERS,
-                        super::registry::block_pos(),
-                        vec![Spec::arg(
-                            "destination",
-                            GAMEMASTERS,
-                            super::registry::block_pos(),
-                            vec![
-                                Spec::leaf("all", GAMEMASTERS, execute).redirect_to(EXECUTE),
-                                Spec::leaf("masked", GAMEMASTERS, execute).redirect_to(EXECUTE),
-                            ],
-                        )],
-                    )],
+                    pos(),
+                    vec![arg("end", pos(), vec![destination])],
                 )],
             ),
-            literal_branch(
+            word(
                 "data",
-                vec![
-                    literal_branch(
-                        "block",
-                        vec![Spec::arg(
-                            "source",
-                            GAMEMASTERS,
-                            super::registry::block_pos(),
-                            vec![condition_leaf(
-                                "path",
-                                super::registry::nbt_path(),
-                                Vec::new(),
-                            )],
-                        )],
-                    ),
-                    literal_branch(
-                        "entity",
-                        vec![Spec::arg(
-                            "source",
-                            GAMEMASTERS,
-                            ent(false, true),
-                            vec![condition_leaf(
-                                "path",
-                                super::registry::nbt_path(),
-                                Vec::new(),
-                            )],
-                        )],
-                    ),
-                    literal_branch(
-                        "storage",
-                        vec![Spec::arg(
-                            "source",
-                            GAMEMASTERS,
-                            super::registry::resource_location(),
-                            vec![condition_leaf(
-                                "path",
-                                super::registry::nbt_path(),
-                                Vec::new(),
-                            )],
-                        )],
-                    ),
-                ],
+                places("source", false, true, &|| {
+                    vec![test("path", types::nbt_path())]
+                }),
             ),
-            literal_branch(
-                "loaded",
-                vec![condition_leaf(
-                    "pos",
-                    super::registry::block_pos(),
-                    Vec::new(),
-                )],
-            ),
-            literal_branch(
+            word("dimension", vec![test("dimension", types::dimension())]),
+            word("loaded", vec![test("pos", pos())]),
+            word(
                 "items",
-                vec![
-                    literal_branch(
-                        "block",
-                        vec![Spec::arg(
-                            "source",
-                            GAMEMASTERS,
-                            super::registry::block_pos(),
-                            vec![Spec::arg(
-                                "slots",
-                                GAMEMASTERS,
-                                crate::play::commands::registry::slot_source(),
-                                vec![condition_leaf(
-                                    "item_predicate",
-                                    super::registry::item_predicate(),
-                                    Vec::new(),
-                                )],
-                            )],
-                        )],
-                    ),
-                    literal_branch(
-                        "entity",
-                        vec![Spec::arg(
-                            "source",
-                            GAMEMASTERS,
-                            entities(),
-                            vec![Spec::arg(
-                                "slots",
-                                GAMEMASTERS,
-                                crate::play::commands::registry::slot_source(),
-                                vec![condition_leaf(
-                                    "item_predicate",
-                                    super::registry::item_predicate(),
-                                    Vec::new(),
-                                )],
-                            )],
-                        )],
-                    ),
-                ],
+                places("source", true, false, &|| {
+                    let item = test("item_predicate", types::item_predicate());
+                    vec![arg("slots", slots(), vec![item])]
+                }),
             ),
-            // Результат `.mcfunction`: ненулевое число — истина, ноль и `/return fail` — ложь.
-            literal_branch(
-                "function",
-                vec![branch(
-                    "name",
-                    chunkwake_protocol::text::Parser::Function,
-                    Vec::new(),
-                )],
-            ),
-            // Ванильный узел исполняемый и возвращает разбор в `execute`.
-            {
-                let mut node = Spec::arg_redirect(
-                    "predicate",
-                    GAMEMASTERS,
-                    crate::play::commands::registry::loot_predicate(),
-                    EXECUTE,
-                    Vec::new(),
-                );
-                node.exec = true;
-                literal_branch("predicate", vec![node])
-            },
-            // `slots` в 26.3 считает слоты выбранного источника и не берёт
-            // предмет-предикат (он остался у `items`).
-            literal_branch(
+            word(
                 "slots",
-                vec![
-                    literal_branch(
-                        "block",
-                        vec![Spec::arg(
-                            "source",
-                            GAMEMASTERS,
-                            super::registry::block_pos(),
-                            vec![condition_leaf(
-                                "slots",
-                                crate::play::commands::registry::slot_source(),
-                                Vec::new(),
-                            )],
-                        )],
-                    ),
-                    literal_branch(
-                        "entity",
-                        vec![Spec::arg(
-                            "source",
-                            GAMEMASTERS,
-                            entities(),
-                            vec![condition_leaf(
-                                "slots",
-                                crate::play::commands::registry::slot_source(),
-                                Vec::new(),
-                            )],
-                        )],
-                    ),
-                ],
+                places("source", true, false, &|| vec![test("slots", slots())]),
+            ),
+            word("function", vec![last("name", Parser::Function)]),
+            word(
+                "predicate",
+                vec![test("predicate", types::loot_predicate())],
+            ),
+            word(
+                "stopwatch",
+                vec![arg("id", id(), vec![test("range", types::float_range())])],
             ),
         ]
     };
+    let targets = || last("targets", entities());
     let children = vec![
-        literal_branch("as", vec![branch("targets", entities(), Vec::new())]),
-        literal_branch("at", vec![branch("targets", entities(), Vec::new())]),
-        literal_branch(
+        word("as", vec![targets()]),
+        word("at", vec![targets()]),
+        word(
             "facing",
             vec![
-                literal_branch(
+                word(
                     "entity",
-                    vec![Spec::arg_redirect(
+                    vec![arg(
                         "targets",
-                        GAMEMASTERS,
                         entities(),
-                        EXECUTE,
-                        vec![branch("anchor", anchor(), Vec::new())],
+                        vec![last("anchor", types::anchor())],
                     )],
                 ),
-                branch("pos", vec3(), Vec::new()),
+                last("pos", types::vec3()),
             ],
         ),
-        literal_branch("if", condition()),
-        literal_branch("unless", condition()),
-        literal_branch(
-            "in",
-            vec![branch(
-                "dimension",
-                super::registry::dimension(),
-                Vec::new(),
-            )],
-        ),
-        literal_branch(
+        word("if", conditions()),
+        word("unless", conditions()),
+        word("in", vec![last("dimension", types::dimension())]),
+        word(
             "positioned",
             vec![
-                literal_branch("as", vec![branch("targets", entities(), Vec::new())]),
-                literal_branch(
-                    "over",
-                    vec![branch(
-                        "heightmap",
-                        super::registry::heightmap(),
-                        Vec::new(),
-                    )],
-                ),
-                branch("pos", vec3(), Vec::new()),
+                word("as", vec![targets()]),
+                word("over", vec![last("heightmap", types::heightmap())]),
+                last("pos", types::vec3()),
             ],
         ),
-        literal_branch(
+        word(
             "rotated",
-            vec![
-                literal_branch("as", vec![branch("targets", entities(), Vec::new())]),
-                branch("rot", rotation(), Vec::new()),
-            ],
+            vec![word("as", vec![targets()]), last("rot", types::rotation())],
         ),
-        literal_branch(
-            "align",
-            vec![branch("axes", super::registry::swizzle(), Vec::new())],
-        ),
-        literal_branch("anchored", vec![branch("anchor", anchor(), Vec::new())]),
-        literal_branch("on", on_relations),
-        literal_branch(
+        word("align", vec![last("axes", types::swizzle())]),
+        word("anchored", vec![last("anchor", types::anchor())]),
+        word("on", RELATIONS.map(back).into()),
+        word(
             "store",
-            vec![
-                literal_branch("result", store_targets()),
-                literal_branch("success", store_targets()),
-            ],
+            vec![word("result", stores()), word("success", stores())],
         ),
-        literal_branch(
+        word(
             "summon",
-            vec![Spec::arg_redirect(
-                "entity",
-                GAMEMASTERS,
-                chunkwake_protocol::text::Parser::Resource("minecraft:entity_type"),
-                EXECUTE,
-                Vec::new(),
-            )],
+            vec![last("entity", Parser::Resource("minecraft:entity_type"))],
         ),
-        run,
+        // `run` — литерал без детей: дальше идёт произвольная команда.
+        word("run", Vec::new()).with_handler(execute),
     ];
-    vec![Spec::group("execute", GAMEMASTERS, children).with_handler(execute)]
+    vec![word("execute", children).with_handler(execute)]
 }
 
-/// `/execute … run <command>`.
+/// `/execute …`.
 ///
 /// Дерево разбирает цепочку по литералам, но `rest` уже содержит строку
-/// после имени команды целиком (литералы пути входят и в `path`, и в
-/// `rest`), поэтому цепочка берётся только из `rest` — иначе `positioned`
-/// попал бы в строку дважды.
+/// после имени команды целиком, поэтому стадии читаются только из неё.
 pub(super) fn execute(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
-    let Some(_depth) = ExecuteDepth::enter() else {
-        return Outcome::Feedback(error_component("/execute: maximum nesting depth exceeded"));
+    let (stages, end) = match parse(ctx, call) {
+        Ok(chain) => chain,
+        Err(outcome) => return outcome,
     };
-    let exec = Exec::of(call, ctx);
-    // `execute in <измерение>` переключает активное измерение; после цепочки
-    // его надо вернуть, иначе следующие команды уйдут не туда.
+    // Стадии переключают активное измерение; после цепочки его надо вернуть,
+    // иначе следующие команды уйдут не туда.
     let before = ctx.plan.dimension_override();
-    if before.is_none() {
-        // Источник команды живёт в своём измерении (`CommandSourceStack`):
-        // консоль — оверворлд, игрок — его мир.
-        ctx.plan.set_active_dimension(exec.dim);
-    }
-    let outcome = run_chain(ctx, &exec, call.rest.trim());
+    let outcomes = run_chain(ctx, call, &stages, &end);
     ctx.plan.restore_dimension_override(before);
-    outcome
+    super::replies::keep_last(outcomes)
 }
 
-/// Выполняет цепочку подкоманд до `run`.
-fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
-    let mut exec = exec.clone();
-    let mut rest = rest.trim().to_owned();
-    // Последнее успешно проверенное условие: Some(count) для условий с
-    // количеством (entity/items/blocks), Some(None) для boolean-условий.
-    // Терминальный `/execute if ...` возвращает "Test passed [count: N]".
-    let mut condition: Option<Option<i64>> = None;
-    loop {
-        if rest.is_empty() {
-            if let Some(count) = condition {
-                return conditional_outcome(true, count);
-            }
-            return Outcome::Feedback(super::dispatch::error_component(
-                "/execute <as|at|positioned|rotated|facing|in|if|unless|run> …",
-            ));
-        }
-        let (word, tail) = split(&rest);
-        // Стадия `execute` (кроме `run`) — одна операция квоты, сколько бы
-        // контекстов она ни породила. `run` платит сама вложенная команда.
-        if word != "run" && !spend_sequence() {
-            return Outcome::Silent;
-        }
-        match word {
-            "run" => {
-                let line = tail.trim();
-                if line.is_empty() {
-                    return Outcome::Feedback(error_component("/execute … run <command>"));
-                }
-                // Вложенная команда видит позицию и поворот контекста: для
-                // `~ ~ ~` нужна точка цепочки, а не место исполнителя.
-                return match ctx.plan.run_command_at(
-                    &exec.source,
-                    line,
-                    exec.view_pos(),
-                    exec.yaw,
-                    exec.pitch,
-                ) {
-                    Some(outcome) => outcome,
-                    None => super::dispatch::syntax_error(
-                        line,
-                        0,
-                        "command.unknown.command",
-                        Vec::new(),
-                    ),
-                };
-            }
-            "as" | "at" => {
-                let (token, next) = split(tail);
-                if token.is_empty() {
-                    return Outcome::Feedback(error_component("/execute as|at <targets> …"));
-                }
-                let targets = match ctx.select_from(exec.pos, &exec.source, token, true) {
-                    Ok(list) => list,
-                    Err(e) => return Outcome::Feedback(e.component()),
-                };
-                if targets.is_empty() {
-                    return Outcome::Silent;
-                }
-                let _wave = match begin_fork(targets.len()) {
-                    Ok(guard) => guard,
-                    Err(error) => return error,
-                };
-                let mut outcomes = Vec::new();
-                for target in targets {
-                    let _back = crate::play::enter_dim(ctx.plan.active_dim());
-                    let mut branch = exec.clone();
-                    if word == "as" {
-                        branch.source =
-                            Source::player(target.uuid, ctx.plain_name(&target), exec.source.level);
-                        (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
-                    } else {
-                        // `execute at`: позиция, поворот и измерение цели.
-                        branch.dim = ctx.plan.target_dim(&target);
-                        ctx.plan.set_active_dimension(branch.dim);
-                    }
-                    branch.pos = target.pos;
-                    let outcome = run_chain(ctx, &branch, next);
-                    if is_fork_limit(&outcome) {
-                        return outcome;
-                    }
-                    outcomes.push(outcome);
-                }
-                return combine(outcomes);
-            }
-            "positioned" => {
-                let (head, tail2) = split(tail);
-                if head == "over" {
-                    let (map, next) = split(tail2);
-                    match ctx.plan.height_over(exec.pos[0], exec.pos[2], map) {
-                        super::access::ColumnHeight::Y(y) => {
-                            exec.pos[1] = y;
-                            exec.eyes = false;
-                            rest = next.to_owned();
-                            continue;
-                        }
-                        super::access::ColumnHeight::Unknown => {
-                            return Outcome::Feedback(error_component(
-                                "/execute positioned over <heightmap> …",
-                            ));
-                        }
-                        super::access::ColumnHeight::Missing => {
-                            return Outcome::Feedback(translate(
-                                "argument.pos.unloaded",
-                                Vec::new(),
-                            ));
-                        }
-                    }
-                }
-                if head == "as" {
-                    let (token, next) = split(tail2);
-                    let Some(target) = ctx
-                        .select_from(exec.pos, &exec.source, token, true)
-                        .ok()
-                        .and_then(|list| list.first().cloned())
-                    else {
-                        return Outcome::Feedback(translate(
-                            "argument.entity.notfound.entity",
-                            Vec::new(),
-                        ));
-                    };
-                    exec.pos = target.pos;
-                    rest = next.to_owned();
-                    continue;
-                }
-                let (y, tail3) = split(tail2);
-                let (z, next) = split(tail3);
-                let Some(c) = args::vec3(head, y, z) else {
-                    return Outcome::Feedback(error_component("/execute positioned <x> <y> <z> …"));
-                };
-                exec.pos =
-                    args::Basis::from_rotation(exec.yaw, exec.pitch).resolve(c, exec.view_pos());
-                exec.eyes = false;
-                rest = next.to_owned();
-                continue;
-            }
-            "align" => {
-                let (token, next) = split(tail);
-                let Some(axes) = swizzle_axes(token) else {
-                    return Outcome::Feedback(error_component("/execute align <axes> …"));
-                };
-                if axes[0] {
-                    exec.pos[0] = exec.pos[0].floor();
-                }
-                if axes[1] {
-                    exec.pos[1] = exec.pos[1].floor();
-                }
-                if axes[2] {
-                    exec.pos[2] = exec.pos[2].floor();
-                }
-                rest = next.to_owned();
-                continue;
-            }
-            "anchored" => {
-                let (anchor, next) = split(tail);
-                match anchor {
-                    "eyes" => exec.eyes = true,
-                    "feet" => exec.eyes = false,
-                    _ => {
-                        return Outcome::Feedback(error_component(
-                            "/execute anchored <eyes|feet> …",
-                        ));
-                    }
-                }
-                rest = next.to_owned();
-                continue;
-            }
-            "on" => {
-                let (relation, next) = split(tail);
-                return follow_relation(ctx, &exec, relation, next);
-            }
-            "store" => {
-                return store_value(ctx, &exec, tail);
-            }
-            "summon" => return summon_then(ctx, &exec, tail),
-            "rotated" => {
-                let (yaw, tail2) = split(tail);
-                let (pitch, next) = split(tail2);
-                let Some((yaw, pitch)) = args::rotation(yaw, pitch, (exec.yaw, exec.pitch)) else {
-                    return Outcome::Feedback(error_component("/execute rotated <yaw> <pitch> …"));
-                };
-                (exec.yaw, exec.pitch) = (yaw, pitch);
-                rest = next.to_owned();
-                continue;
-            }
-            "facing" => {
-                let (head, tail2) = split(tail);
-                let (point, next) = if head == "entity" {
-                    let (token, rest2) = split(tail2);
-                    let Some(target) = ctx
-                        .select_from(exec.pos, &exec.source, token, true)
-                        .ok()
-                        .and_then(|list| list.first().cloned())
-                    else {
-                        return Outcome::Feedback(translate(
-                            "argument.entity.notfound.entity",
-                            Vec::new(),
-                        ));
-                    };
-                    // `facing entity <targets> <feet|eyes>`
-                    let (_, rest3) = split(rest2);
-                    (target.pos, rest3)
-                } else {
-                    let (y, tail3) = split(tail2);
-                    let (z, rest3) = split(tail3);
-                    let Some(c) = args::vec3(head, y, z) else {
-                        return Outcome::Feedback(error_component("/execute facing <x> <y> <z> …"));
-                    };
-                    (
-                        args::Basis::from_rotation(exec.yaw, exec.pitch).resolve(c, exec.pos),
-                        rest3,
-                    )
-                };
-                let (yaw, pitch) = look_at(exec.view_pos(), point);
-                (exec.yaw, exec.pitch) = (yaw, pitch);
-                rest = next.to_owned();
-                continue;
-            }
-            "in" => {
-                // `execute in <измерение>`: дальше всё считается в нём. У нас
-                // измерений несколько, поэтому переключаем активное.
-                let (dim, next) = split(tail);
-                if let Some(dimension) = crate::play::Dimension::from_key(dim) {
-                    ctx.plan.set_active_dimension(dimension);
-                }
-                rest = next.to_owned();
-                continue;
-            }
-            "if" | "unless" => {
-                let want = word == "if";
-                let (kind, tail2) = split(tail);
-                let checked = match kind {
-                    "entity" => {
-                        let (token, next) = split(tail2);
-                        if token.is_empty() {
-                            return Outcome::Feedback(error_component(
-                                "/execute if|unless entity <targets> …",
-                            ));
-                        }
-                        let count = match Context::at(ctx.plan, exec.pos, exec.yaw, exec.pitch)
-                            .select_any(&exec.source, token, true)
-                        {
-                            Ok(list) => list.len(),
-                            Err(error) => return Outcome::Feedback(error.component()),
-                        };
-                        Ok((count > 0, Some(count as i64), next))
-                    }
-                    "block" => {
-                        let (x, tail3) = split(tail2);
-                        let (y, tail4) = split(tail3);
-                        let (z, tail5) = split(tail4);
-                        let mut spec = args::Input::new(tail5);
-                        let block = spec.balanced().unwrap_or("");
-                        let next = spec.rest();
-                        let predicate = match BlockPredicate::parse(ctx.plan, block) {
-                            Ok(predicate) => predicate,
-                            Err(outcome) => return outcome,
-                        };
-                        let ok = args::coords3(x, y, z).is_some_and(|c| {
-                            let pos = args::Basis::from_rotation(exec.yaw, exec.pitch)
-                                .resolve(c, exec.pos);
-                            let pos = [
-                                pos[0].floor() as i32,
-                                pos[1].floor() as i32,
-                                pos[2].floor() as i32,
-                            ];
-                            ctx.plan
-                                .block(pos)
-                                .is_some_and(|state| predicate.matches(pos, state))
-                        });
-                        Ok((ok, None, next))
-                    }
-                    "score" => {
-                        let (ok, next) = score_compare(ctx, tail2);
-                        Ok((ok, None, next))
-                    }
-                    "biome" => biome_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
-                    "blocks" => blocks_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
-                    "data" => data_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
-                    "loaded" => loaded_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
-                    "items" => items_test(ctx, &exec, tail2),
-                    "slots" => slots_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
-                    "function" => function_test(ctx, &exec, tail2),
-                    "predicate" => predicate_test(ctx, &exec, tail2),
-                    _ => {
-                        return Outcome::Feedback(error_component(
-                            "/execute if|unless <entity|block|score|biome|blocks|data|loaded|items|slots|function|predicate> …",
-                        ));
-                    }
-                };
-                let (ok, count, next) = match checked {
-                    Ok(pair) => pair,
-                    Err(outcome) => return outcome,
-                };
-                // Условие не выполнено — хвост не запускаем, но сообщаем
-                // "Test failed", как ваниль/Paper.
-                if ok != want {
-                    return conditional_outcome(false, count);
-                }
-                condition = Some(count);
-                rest = next.to_owned();
-                continue;
-            }
-            other => {
-                return Outcome::Feedback(error_component(&format!(
-                    "/execute: unknown subcommand {other}"
-                )));
-            }
-        }
-    }
+enum Stage<'a> {
+    As(&'a str),
+    At(&'a str),
+    Positioned([Coord; 3]),
+    PositionedAs(&'a str),
+    Over(&'a str),
+    Rotated(&'a str, &'a str),
+    RotatedAs(&'a str),
+    Facing([Coord; 3]),
+    FacingEntity(&'a str, bool),
+    Align([bool; 3]),
+    Anchored(bool),
+    In(&'a str),
+    Summon(String),
+    On(&'a str),
+    Store(bool, StoreTo<'a>),
+    Test(bool, Test<'a>),
 }
 
-/// Результат терминального `/execute if|unless`: Paper печатает
-/// "Test passed [count: N]" или "Test failed [count: N]".
-fn conditional_outcome(pass: bool, count: Option<i64>) -> Outcome {
-    let key = match (pass, count.is_some()) {
-        (true, true) => "commands.execute.conditional.pass_count",
-        (true, false) => "commands.execute.conditional.pass",
-        (false, true) => "commands.execute.conditional.fail_count",
-        (false, false) => "commands.execute.conditional.fail",
-    };
-    let with = count.map(|n| vec![json!(n)]).unwrap_or_default();
-    Outcome::Feedback(translate(key, with))
+enum StoreTo<'a> {
+    Score(&'a str, &'a str),
+    Bar(String, bool),
+    Data(Place<'a>, NbtPath, &'static str, f64),
 }
 
-/// `if|unless predicate <id|{snbt}>`: предикат лута на контексте команды.
-///
-/// Истина пишет 1, ложь — 0, поэтому `store result` получает это число.
-/// Нет файла и неизвестное условие — ошибка, а не «тест не прошёл».
-fn predicate_test<'a>(
+/// Чем заканчивается цепочка.
+enum End<'a> {
+    /// `run <команда>`.
+    Run(&'a str),
+    /// Команда плагина: в Paper она лежит в том же дереве.
+    Plugin(&'a str),
+    /// Последнее условие само отвечает «Test passed».
+    Test(bool, Test<'a>),
+}
+
+/// Строка кончилась раньше команды.
+pub(super) fn incomplete(call: &Call<'_>) -> Outcome {
+    call.syntax("execute", "", false, "command.unknown.command", Vec::new())
+}
+
+/// Слово, которого на этом месте нет.
+pub(super) fn unexpected(call: &Call<'_>, word: &str) -> Outcome {
+    call.syntax(
+        "execute",
+        word,
+        false,
+        "command.unknown.argument",
+        Vec::new(),
+    )
+}
+
+pub(super) fn word<'a>(call: &Call<'_>, input: &mut Input<'a>) -> Result<&'a str, Outcome> {
+    input.word().ok_or_else(|| incomplete(call))
+}
+
+/// Селектор сущностей: форма проверяется сразу, цели ищутся на своей стадии.
+pub(super) fn entities<'a>(
     ctx: &Context<'_>,
-    exec: &Exec,
-    text: &'a str,
-) -> Result<(bool, Option<i64>, &'a str), Outcome> {
-    let mut input = args::Input::new(text);
-    let Some(token) = input.balanced() else {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if|unless predicate <predicate> …",
-        )));
-    };
-    let next = input.rest();
-    let roots = super::item_modifier::roots(ctx.plan);
-    let value = match super::loot_eval::load(token, &roots) {
-        Ok(value) => value,
-        Err(error) => return Err(predicate_error(error)),
-    };
-    let mut scene = super::loot_eval::Scene::at(ctx, &exec.source, exec.view_pos());
-    match super::loot_eval::test(&mut scene, &value, &roots) {
-        Ok(pass) => Ok((pass, Some(i64::from(pass)), next)),
-        Err(error) => Err(predicate_error(error)),
-    }
+    call: &Call<'_>,
+    input: &mut Input<'a>,
+) -> Result<&'a str, Outcome> {
+    let token = input.balanced().ok_or_else(|| incomplete(call))?;
+    let known = |kind: &str| ctx.plan.survival.entity_types.contains_key(kind);
+    Selector::parse(token)
+        .and_then(|selector| selector.check_types(known))
+        .map_err(|error| Outcome::Feedback(error.component()))?;
+    Ok(token)
 }
 
-fn predicate_error(error: super::loot_eval::EvalError) -> Outcome {
-    use super::loot_eval::EvalError;
-    match error {
-        EvalError::Unknown(id) => {
-            Outcome::Feedback(translate("predicate.unknown", vec![json!({"text": id})]))
-        }
-        EvalError::Syntax => {
-            Outcome::Feedback(translate("argument.nbt.expected.value", Vec::new()))
-        }
-        EvalError::Message(text) => Outcome::Feedback(error_component(&text)),
-    }
+/// Три координаты; `block` — целые клетки, иначе `Vec3Argument`.
+pub(super) fn coordinates(
+    call: &Call<'_>,
+    input: &mut Input<'_>,
+    block: bool,
+) -> Result<[Coord; 3], Outcome> {
+    let whole = input.rest();
+    let tokens = [
+        word(call, input)?,
+        input.word().unwrap_or(""),
+        input.word().unwrap_or(""),
+    ];
+    let [x, y, z] = tokens;
+    let found = match block {
+        true => args::coords3(x, y, z),
+        false => args::vec3(x, y, z),
+    };
+    found.ok_or_else(|| {
+        let error = args::pos_error(&tokens, 3, block);
+        call.syntax("execute", whole, false, error.key, error.with)
+    })
 }
 
-/// `if|unless function <name>`: функция выполняется, условие смотрит на её число.
-///
-/// Ненулевой успешный результат — истина. `/return 0` и `/return fail` — ложь.
-/// Нет файла — ошибка команды, а не «тест не прошёл».
-fn function_test<'a>(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    text: &'a str,
-) -> Result<(bool, Option<i64>, &'a str), Outcome> {
-    let (name, next) = split(text);
-    if name.is_empty() {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if|unless function <name> …",
-        )));
-    }
-    match super::function::run(ctx.plan, &exec.source, name) {
-        Ok(ran) => {
-            let pass = !ran.failed && ran.value != 0;
-            Ok((pass, Some(i64::from(ran.value)), next))
-        }
-        Err(error) => Err(Outcome::Feedback(json!({"text": error, "color": "red"}))),
-    }
-}
-
-/// `execute summon <entity> …`: ставит сущность и выполняет хвост от её имени.
-fn summon_then(ctx: &Context<'_>, exec: &Exec, tail: &str) -> Outcome {
-    let (token, next) = split(tail);
-    let name = super::args::resource_name(token);
-    let species = crate::mobs::Species::from_name(&name);
-    if species.is_none() && !ctx.plan.survival.entity_types.contains_key(&name) {
-        return Outcome::Feedback(translate(
-            "argument.resource.not_found",
-            vec![serde_json::json!(name), "minecraft:entity_type".into()],
-        ));
-    }
-    let _wave = match begin_fork(1) {
-        Ok(guard) => guard,
-        Err(error) => return error,
-    };
-    // Не-мобы (маркеры, витрины, стойки, лодки) ставит общий путь `/summon`.
-    let made = match species {
-        Some(species) => ctx.plan.summon_mob(species, exec.pos),
-        None => ctx.plan.summon_object(&name, exec.pos, 0.0, None),
-    };
-    let Some(entity_id) = made else {
-        return Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
-    };
-    // Сущность уже в снимке: её UUID выводится из `entity_id`.
-    let Some(target) = ctx.plan.command_target(entity_uuid(entity_id)) else {
-        return Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
-    };
-    let mut branch = exec.clone();
-    branch.source = Source::player(target.uuid, ctx.plain_name(&target), exec.source.level);
-    branch.pos = target.pos;
-    (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
-    branch.eyes = false;
-    run_chain(ctx, &branch, next)
-}
-
-/// UUID моба выводится из `entity_id` (та же схема, что у целей селектора).
-fn entity_uuid(entity_id: i32) -> Uuid {
-    Uuid::from_u128(u128::from(entity_id as u32).rotate_left(32))
-}
-
-/// `execute on <relation>`: живая связь сущности, иначе «сущность не найдена».
-fn follow_relation(ctx: &Context<'_>, exec: &Exec, relation: &str, next: &str) -> Outcome {
-    let Some(uuid) = exec.source.uuid else {
-        return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
-    };
-    let ids = ctx.plan.relations(uuid, relation);
-    let found: Vec<Target> = ids
-        .iter()
-        .filter_map(|id| ctx.plan.command_target(*id))
-        .collect();
-    if found.is_empty() {
-        return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
-    }
-    let _wave = match begin_fork(found.len()) {
-        Ok(guard) => guard,
-        Err(error) => return error,
-    };
-    let mut outcomes = Vec::new();
-    for target in &found {
-        let mut branch = exec.clone();
-        branch.source = Source::player(target.uuid, ctx.plain_name(target), exec.source.level);
-        branch.pos = target.pos;
-        (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
-        let outcome = run_chain(ctx, &branch, next);
-        if is_fork_limit(&outcome) {
-            return outcome;
-        }
-        outcomes.push(outcome);
-    }
-    combine(outcomes)
-}
-
-/// `store result|success` в счёт или в NBT блока и сущности.
-fn store_value(ctx: &Context<'_>, exec: &Exec, tail: &str) -> Outcome {
-    let (mode, tail) = split(tail);
-    let (kind, tail) = split(tail);
-    if !matches!(mode, "result" | "success") {
-        return Outcome::Feedback(error_component(
-            "/execute store <result|success> <score|block|entity> …",
-        ));
-    }
-    match kind {
-        "score" => store_score(ctx, exec, mode, tail),
-        "block" => store_block(ctx, exec, mode, tail),
-        "entity" => store_entity(ctx, exec, mode, tail),
-        _ => Outcome::Feedback(error_component(
-            "/execute store <result|success> <score|block|entity> …",
+/// `feet` или `eyes`.
+fn anchor(call: &Call<'_>, input: &mut Input<'_>) -> Result<bool, Outcome> {
+    let token = word(call, input)?;
+    match token {
+        "eyes" => Ok(true),
+        "feet" => Ok(false),
+        _ => Err(call.syntax(
+            "execute",
+            token,
+            false,
+            "argument.anchor.invalid",
+            vec![token.into()],
         )),
     }
 }
 
-/// `store result|success score <name> <objective>` — только в уже существующую цель.
-fn store_score(ctx: &Context<'_>, exec: &Exec, mode: &str, tail: &str) -> Outcome {
-    let (holder, tail) = split(tail);
-    let (objective, next) = split(tail);
-    if holder.is_empty() || objective.is_empty() {
-        return Outcome::Feedback(error_component(
-            "/execute store <result|success> score <targets> <objective> …",
-        ));
-    }
-    if !ctx.plan.has_objective(objective) {
-        return Outcome::Feedback(translate(
-            "arguments.objective.notFound",
-            vec![json!({"text": objective})],
-        ));
-    }
-    let holders = match ctx.holders(&exec.source, holder) {
-        Ok(holders) => holders,
-        Err(error) => return Outcome::Feedback(error.component()),
-    };
-    let outcome = run_chain(ctx, exec, next);
-    let stored = stored_amount(&outcome, mode);
-    for target in &holders {
-        ctx.plan.set_score(&target.name, objective, Some(stored));
-    }
-    outcome
-}
-
-fn store_block(ctx: &Context<'_>, exec: &Exec, mode: &str, tail: &str) -> Outcome {
-    let (x, tail) = split(tail);
-    let (y, tail) = split(tail);
-    let (z, tail) = split(tail);
-    let (path, tail) = split(tail);
-    let (kind, tail) = split(tail);
-    let (scale, next) = split(tail);
-    let Some(coords) = args::coords3(x, y, z) else {
-        return Outcome::Feedback(error_component(
-            "/execute store <result|success> block <pos> <path> <type> <scale> …",
-        ));
-    };
-    let pos = args::Basis::from_rotation(exec.yaw, exec.pitch).resolve(coords, exec.view_pos());
-    let pos = [
-        pos[0].floor() as i32,
-        pos[1].floor() as i32,
-        pos[2].floor() as i32,
-    ];
-    if ctx.plan.block_nbt(pos).is_none() {
-        return Outcome::Feedback(translate(
-            "commands.data.block.invalid",
-            vec![json!(pos[0]), json!(pos[1]), json!(pos[2])],
-        ));
-    }
-    let outcome = run_chain(ctx, exec, next);
-    let _ = write_stored(ctx, mode, path, kind, scale, &outcome, |tag| {
-        let mut root = Tag::Compound(ctx.plan.block_nbt(pos)?);
-        let steps = snbt::parse_path(path)?;
-        snbt::set_path(&mut root, &steps, tag).ok()?;
-        let Tag::Compound(map) = root else {
-            return None;
-        };
-        ctx.plan.store_block_nbt(pos, map).then_some(())
-    });
-    outcome
-}
-
-fn store_entity(ctx: &Context<'_>, exec: &Exec, mode: &str, tail: &str) -> Outcome {
-    let (token, tail) = split(tail);
-    let (path, tail) = split(tail);
-    let (kind, tail) = split(tail);
-    let (scale, next) = split(tail);
-    let Ok(targets) = ctx.select_from(exec.pos, &exec.source, token, true) else {
-        return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
-    };
-    if targets.is_empty() {
-        return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
-    }
-    let outcome = run_chain(ctx, exec, next);
-    for target in &targets {
-        let _ = write_stored(ctx, mode, path, kind, scale, &outcome, |tag| {
-            let mut root = Tag::Compound(ctx.plan.entity_nbt(target));
-            let steps = snbt::parse_path(path)?;
-            snbt::set_path(&mut root, &steps, tag).ok()?;
-            let Tag::Compound(map) = root else {
-                return None;
+fn parse<'a>(ctx: &Context<'a>, call: &Call<'a>) -> Result<(Vec<Stage<'a>>, End<'a>), Outcome> {
+    let mut input = Input::new(call.rest.trim_end());
+    let mut stages = Vec::new();
+    loop {
+        if input.is_empty() {
+            // Строка может закончиться условием: оно тогда и есть команда.
+            return match stages.pop() {
+                Some(Stage::Test(want, test)) if test.answers() => {
+                    Ok((stages, End::Test(want, test)))
+                }
+                _ => Err(incomplete(call)),
             };
-            ctx.plan.store_entity_nbt(target, map).then_some(())
-        });
-    }
-    outcome
-}
-
-fn write_stored(
-    ctx: &Context<'_>,
-    mode: &str,
-    path: &str,
-    kind: &str,
-    scale: &str,
-    outcome: &Outcome,
-    write: impl FnOnce(Tag) -> Option<()>,
-) -> Option<()> {
-    let _ = (ctx, path);
-    let number = stored_amount(outcome, mode) as f64;
-    let scale = scale.parse::<f64>().unwrap_or(1.0);
-    let tag = snbt::numeric_tag(kind, number * scale)?;
-    write(tag)
-}
-
-/// Число для `store result`, или 0/1 для `store success`.
-///
-/// Успех не выводится из числа: `/return 0` и прошедший `unless` с нулём пишут 1.
-fn stored_amount(outcome: &Outcome, mode: &str) -> i32 {
-    let returned = command_result(outcome);
-    if mode == "success" {
-        if succeeded_with_zero(outcome) {
-            1
-        } else {
-            i32::from(returned != 0)
         }
-    } else {
-        returned
+        let name = word(call, &mut input)?;
+        let stage = match name {
+            "run" => {
+                let line = input.rest();
+                if line.is_empty() {
+                    return Err(incomplete(call));
+                }
+                // `run execute …` продолжает эту же цепочку.
+                let bare = line.strip_prefix("minecraft:").unwrap_or(line);
+                if let Some(next) = bare.strip_prefix("execute ") {
+                    input = Input::new(next);
+                    continue;
+                }
+                return Ok((stages, end(ctx, call, line)?));
+            }
+            "as" => Stage::As(entities(ctx, call, &mut input)?),
+            "at" => Stage::At(entities(ctx, call, &mut input)?),
+            "positioned" => match input.peek_word() {
+                Some("as") => {
+                    input.word();
+                    Stage::PositionedAs(entities(ctx, call, &mut input)?)
+                }
+                Some("over") => {
+                    input.word();
+                    let map = word(call, &mut input)?;
+                    if !super::access::known_heightmap(map) {
+                        let with = vec![map.into()];
+                        let key = "argument.enum.invalid";
+                        return Err(call.syntax("execute", map, true, key, with));
+                    }
+                    Stage::Over(map)
+                }
+                _ => Stage::Positioned(coordinates(call, &mut input, false)?),
+            },
+            "rotated" => {
+                let first = word(call, &mut input)?;
+                if first == "as" {
+                    Stage::RotatedAs(entities(ctx, call, &mut input)?)
+                } else {
+                    let second = input.word().unwrap_or("");
+                    if args::rotation(first, second, (0.0, 0.0)).is_none() {
+                        let key = "argument.rotation.incomplete";
+                        return Err(call.syntax("execute", first, false, key, Vec::new()));
+                    }
+                    Stage::Rotated(first, second)
+                }
+            }
+            "facing" => {
+                if input.peek_word() == Some("entity") {
+                    input.word();
+                    let token = entities(ctx, call, &mut input)?;
+                    Stage::FacingEntity(token, anchor(call, &mut input)?)
+                } else {
+                    Stage::Facing(coordinates(call, &mut input, false)?)
+                }
+            }
+            "align" => {
+                let token = word(call, &mut input)?;
+                let axes = swizzle_axes(token).ok_or_else(|| {
+                    let key = "arguments.swizzle.invalid";
+                    call.syntax("execute", token, true, key, Vec::new())
+                })?;
+                Stage::Align(axes)
+            }
+            "anchored" => Stage::Anchored(anchor(call, &mut input)?),
+            "in" => Stage::In(word(call, &mut input)?),
+            "summon" => {
+                let token = word(call, &mut input)?;
+                let kind = args::resource_name(token);
+                if !ctx.plan.survival.entity_types.contains_key(&kind) {
+                    let with = vec![kind.into(), "minecraft:entity_type".into()];
+                    let key = "argument.resource.not_found";
+                    return Err(call.syntax("execute", token, true, key, with));
+                }
+                Stage::Summon(kind)
+            }
+            "on" => {
+                let relation = word(call, &mut input)?;
+                if !RELATIONS.contains(&relation) {
+                    return Err(unexpected(call, relation));
+                }
+                Stage::On(relation)
+            }
+            "store" => {
+                let mode = word(call, &mut input)?;
+                if !matches!(mode, "result" | "success") {
+                    return Err(unexpected(call, mode));
+                }
+                Stage::Store(mode == "result", store_target(call, &mut input)?)
+            }
+            "if" | "unless" => Stage::Test(name == "if", Test::parse(ctx, call, &mut input)?),
+            _ => return Err(unexpected(call, name)),
+        };
+        stages.push(stage);
     }
 }
+
+/// Команда после `run`: есть ли она и можно ли её этому источнику.
+fn end<'a>(ctx: &Context<'_>, call: &Call<'_>, line: &'a str) -> Result<End<'a>, Outcome> {
+    let plugins = ctx.plan.plugin_commands();
+    let Some(line) = super::vanilla_line(line, &plugins) else {
+        return Ok(End::Plugin(line));
+    };
+    match super::registry::tree().parse(line) {
+        Some(found) if found.level <= call.source.level => Ok(End::Run(line)),
+        _ => Err(unexpected(call, line)),
+    }
+}
+
+fn store_target<'a>(call: &Call<'_>, input: &mut Input<'a>) -> Result<StoreTo<'a>, Outcome> {
+    let kind = word(call, input)?;
+    match kind {
+        "score" => {
+            let holders = input.balanced().ok_or_else(|| incomplete(call))?;
+            Ok(StoreTo::Score(holders, word(call, input)?))
+        }
+        "bossbar" => {
+            let id = args::resource_name(word(call, input)?);
+            let field = word(call, input)?;
+            match field {
+                "value" => Ok(StoreTo::Bar(id, false)),
+                "max" => Ok(StoreTo::Bar(id, true)),
+                _ => Err(unexpected(call, field)),
+            }
+        }
+        "block" | "entity" | "storage" => {
+            let place = Place::parse(call, "execute", kind, input)?;
+            let path = data::read_path(call, "execute", input)?;
+            let token = word(call, input)?;
+            let Some(kind) = NUMBERS.into_iter().find(|kind| *kind == token) else {
+                return Err(unexpected(call, token));
+            };
+            let token = word(call, input)?;
+            let scale = token.parse::<f64>().map_err(|_| {
+                let key = "parsing.double.invalid";
+                call.syntax("execute", token, false, key, vec![token.into()])
+            })?;
+            Ok(StoreTo::Data(place, path, kind, scale))
+        }
+        _ => Err(unexpected(call, kind)),
+    }
+}
+
+/// `BuildContexts.execute`: все источники проходят стадию, потом следующую.
+fn run_chain(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    stages: &[Stage<'_>],
+    end: &End<'_>,
+) -> Vec<Outcome> {
+    let mut sources = vec![Exec::of(ctx, call.source)];
+    let mut forked = false;
+    for stage in stages {
+        forked |= matches!(
+            stage,
+            Stage::As(_)
+                | Stage::At(_)
+                | Stage::PositionedAs(_)
+                | Stage::RotatedAs(_)
+                | Stage::FacingEntity(..)
+                | Stage::On(_)
+                | Stage::Test(..)
+        );
+        // Стадия — одна операция квоты, сколько бы источников в ней ни было.
+        if !spend_sequence() {
+            return Vec::new();
+        }
+        if let Stage::Test(want, Test::Function(name)) = stage {
+            // Свой путь ванили: нет ни предела ветвей, ни отдельных отказов.
+            match run_condition(ctx, &sources, *want, name) {
+                Ok(next) => sources = next,
+                Err(outcome) if !forked => return vec![outcome],
+                Err(_) => return Vec::new(),
+            }
+            continue;
+        }
+        let mut next = Vec::new();
+        for exec in &sources {
+            ctx.plan.set_active_dimension(exec.dim);
+            match step(&exec.context(ctx.plan), exec, stage) {
+                Ok(found) => {
+                    if next.len() + found.len() >= fork_limit() {
+                        return if forked {
+                            Vec::new()
+                        } else {
+                            vec![fork_limit_error()]
+                        };
+                    }
+                    next.extend(found);
+                }
+                Err(_) if forked => {}
+                Err(outcome) => return vec![outcome],
+            }
+        }
+        sources = next;
+    }
+    let mut outcomes = Vec::new();
+    for exec in &sources {
+        ctx.plan.set_active_dimension(exec.dim);
+        let outcome = match end {
+            End::Run(line) => match (Context {
+                returning: ctx.returning,
+                ..exec.context(ctx.plan)
+            })
+            .run(&exec.source, line)
+            {
+                Some(outcome) => outcome,
+                None => return vec![unexpected(call, line)],
+            },
+            End::Plugin(line) => run_plugin(ctx.plan, call.source, line),
+            End::Test(want, test) => {
+                if !spend_sequence() {
+                    break;
+                }
+                match test.check(&exec.context(ctx.plan), exec) {
+                    Ok(answer) => verdict(*want, answer),
+                    Err(outcome) => outcome,
+                }
+            }
+        };
+        if take_refused() {
+            break;
+        }
+        if is_syntax(&outcome) {
+            // Ваниль разбирает строку до запуска: ошибка одна на всех.
+            return vec![outcome];
+        }
+        if let Some((success, result)) = finished(&outcome) {
+            exec.finish(ctx.plan, success, result);
+            if ctx.returning {
+                // `/return run`: ответ даёт первый же источник.
+                super::function::request_return(result, !success);
+                outcomes.push(outcome);
+                break;
+            }
+        }
+        if !(forked && command_failed(&outcome)) {
+            outcomes.push(outcome);
+        }
+    }
+    if ctx.returning {
+        // `FallthroughTask`: никто не дал результата — провал. Уже отданный
+        // результат повтор не затирает.
+        super::function::request_return(0, true);
+    }
+    outcomes
+}
+
+/// Одна стадия для одного источника: сколько источников из неё вышло.
+fn step(ctx: &Context<'_>, exec: &Exec, stage: &Stage<'_>) -> Result<Vec<Exec>, Outcome> {
+    let plan = ctx.plan;
+    let select = |token: &str| {
+        ctx.select_any(&exec.source, token, true)
+            .map_err(|error| Outcome::Feedback(error.component()))
+    };
+    let point = |coords: [Coord; 3]| ctx.basis(&exec.source).resolve(coords, exec.pos);
+    let one = |next: Exec| Ok(vec![next]);
+    let mut next = exec.clone();
+    match stage {
+        Stage::As(token) => Ok(select(token)?
+            .iter()
+            .map(|target| exec.with_entity(ctx, target))
+            .collect()),
+        Stage::At(token) => Ok(select(token)?
+            .iter()
+            .map(|target| Exec {
+                pos: target.pos,
+                yaw: target.yaw,
+                pitch: target.pitch,
+                dim: plan.target_dim(target),
+                ..exec.clone()
+            })
+            .collect()),
+        Stage::PositionedAs(token) => Ok(select(token)?
+            .iter()
+            .map(|target| Exec {
+                pos: target.pos,
+                ..exec.clone()
+            })
+            .collect()),
+        Stage::RotatedAs(token) => Ok(select(token)?
+            .iter()
+            .map(|target| Exec {
+                yaw: target.yaw,
+                pitch: target.pitch,
+                ..exec.clone()
+            })
+            .collect()),
+        Stage::FacingEntity(token, eyes) => Ok(select(token)?
+            .iter()
+            .map(|target| {
+                let mut at = target.pos;
+                if *eyes {
+                    at[1] += plan.eye_height(target);
+                }
+                exec.facing(plan, at)
+            })
+            .collect()),
+        Stage::Facing(coords) => one(exec.facing(plan, point(*coords))),
+        Stage::Positioned(coords) => {
+            next.pos = point(*coords);
+            next.eyes = false;
+            one(next)
+        }
+        Stage::Over(map) => match plan.height_over(exec.pos[0], exec.pos[2], map) {
+            super::access::ColumnHeight::Y(y) => {
+                next.pos[1] = y;
+                one(next)
+            }
+            _ => Err(failed("argument.pos.unloaded", Vec::new())),
+        },
+        Stage::Rotated(yaw, pitch) => {
+            if let Some(look) = args::rotation(yaw, pitch, (exec.yaw, exec.pitch)) {
+                (next.yaw, next.pitch) = look;
+            }
+            one(next)
+        }
+        Stage::Align(axes) => {
+            for (value, aligned) in next.pos.iter_mut().zip(axes) {
+                if *aligned {
+                    *value = value.floor();
+                }
+            }
+            one(next)
+        }
+        Stage::Anchored(eyes) => {
+            next.eyes = *eyes;
+            one(next)
+        }
+        Stage::In(name) => {
+            let to = super::conditions::dimension(plan, name)?;
+            let scale = exec.dim.coordinate_scale(to);
+            next.pos = [exec.pos[0] * scale, exec.pos[1], exec.pos[2] * scale];
+            next.dim = to;
+            one(next)
+        }
+        Stage::Summon(kind) => {
+            let id = super::world::create(ctx, kind, exec.pos, None)?;
+            let target = plan
+                .command_target(crate::play::entity_uuid(id))
+                .ok_or_else(|| failed("commands.summon.failed", Vec::new()))?;
+            one(exec.with_entity(ctx, &target))
+        }
+        Stage::On(relation) => {
+            let Some(uuid) = exec.source.uuid else {
+                return Ok(Vec::new());
+            };
+            Ok(plan
+                .relations(uuid, relation)
+                .into_iter()
+                .filter_map(|id| plan.command_target(id))
+                .map(|target| exec.with_entity(ctx, &target))
+                .collect())
+        }
+        Stage::Store(result, to) => {
+            let sink = open_store(ctx, exec, to)?;
+            next.stores.push(Rc::new(Store {
+                result: *result,
+                dim: exec.dim,
+                sink,
+            }));
+            one(next)
+        }
+        Stage::Test(want, test) => {
+            let passed = test.check(ctx, exec)?.passed() == *want;
+            Ok(if passed { vec![next] } else { Vec::new() })
+        }
+    }
+}
+
+fn open_store(ctx: &Context<'_>, exec: &Exec, to: &StoreTo<'_>) -> Result<Sink, Outcome> {
+    match to {
+        StoreTo::Score(holders, objective) => {
+            let holders = ctx
+                .holders(&exec.source, holders)
+                .map_err(|error| Outcome::Feedback(error.component()))?;
+            super::conditions::known_objective(ctx.plan, objective)?;
+            let names = holders.into_iter().map(|holder| holder.name).collect();
+            Ok(Sink::Score(names, (*objective).to_owned()))
+        }
+        StoreTo::Bar(id, max) => {
+            if !ctx.plan.boss_bars.lock().unwrap().contains_key(id) {
+                return Err(super::extra::unknown_bar(id));
+            }
+            let (id, max) = (id.clone(), *max);
+            Ok(Sink::Bar { id, max })
+        }
+        StoreTo::Data(place, path, kind, scale) => {
+            let access = place.open(ctx, &exec.source)?;
+            Ok(Sink::Data(access, path.clone(), kind, *scale))
+        }
+    }
+}
+
+/// `ExecuteIfFunctionCustomModifier`: функция выполняется от каждого источника,
+/// дальше идут те, у кого её `/return` дал нужное.
+fn run_condition(
+    ctx: &Context<'_>,
+    sources: &[Exec],
+    want: bool,
+    name: &str,
+) -> Result<Vec<Exec>, Outcome> {
+    let mut next = Vec::new();
+    for exec in sources {
+        ctx.plan.set_active_dimension(exec.dim);
+        let ran = super::function::first_return(&exec.context(ctx.plan), &exec.source, name)
+            .map_err(|error| Outcome::Feedback(super::dispatch::error_component(&error)))?;
+        if (ran != 0) == want {
+            next.push(exec.clone());
+        }
+    }
+    Ok(next)
+}
+
+/// Команда плагина от имени того, кто ввёл строку (`getBukkitSender`).
+fn run_plugin(plan: &PlayPlan, source: &Source, line: &str) -> Outcome {
+    if let Some(hooks) = plan.hooks() {
+        drop(hooks.command(source.uuid.unwrap_or(Uuid::nil()), line));
+    }
+    Outcome::Silent
+}
+
+/// Ответ последнего условия.
+fn verdict(want: bool, answer: Answer) -> Outcome {
+    let pass = || super::dispatch::report("commands.execute.conditional.pass", Vec::new(), 1);
+    let fail = || failed("commands.execute.conditional.fail", Vec::new());
+    let counted = match answer {
+        Answer::Flag(passed) => return if passed == want { pass() } else { fail() },
+        Answer::Count(count) => (count != 0).then_some(count),
+        Answer::Region(count) => count,
+    };
+    match (want, counted) {
+        (true, Some(count)) => super::dispatch::report(
+            "commands.execute.conditional.pass_count",
+            vec![json!(count)],
+            count,
+        ),
+        (true, None) => fail(),
+        (false, None) => pass(),
+        (false, Some(count)) => failed(
+            "commands.execute.conditional.fail_count",
+            vec![json!(count)],
+        ),
+    }
+}
+
+fn fork_limit() -> usize {
+    LIMITS.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or(65_536, |limits| limits.fork_limit)
+    })
+}
+
+fn fork_limit_error() -> Outcome {
+    let shown = i32::try_from(fork_limit()).unwrap_or(i32::MAX);
+    failed("command.forkLimit", vec![json!(shown)])
+}
+
+/// Ошибка разбора строки: в ответе есть место `<--[HERE]`.
+fn is_syntax(outcome: &Outcome) -> bool {
+    let Outcome::Feedback(value) = outcome else {
+        return false;
+    };
+    value
+        .pointer("/extra/1/extra")
+        .and_then(Value::as_array)
+        .and_then(|parts| parts.last())
+        .and_then(|part| part.get("translate"))
+        .is_some_and(|key| key == "command.context.here")
+}
+
+/// Успех и число команды. `None` — команда не назвала результата: функция без
+/// `/return` колбэк не зовёт, и `store` ничего не пишет.
+pub(super) fn finished(outcome: &Outcome) -> Option<(bool, i32)> {
+    if let Outcome::Feedback(value) = outcome
+        && value
+            .get("translate")
+            .and_then(Value::as_str)
+            .is_some_and(|key| key.starts_with("commands.function.scheduled."))
+    {
+        return None;
+    }
+    let result = command_result(outcome);
+    let success = !command_failed(outcome) && (result != 0 || succeeded_with_zero(outcome));
+    Some((success, result))
+}
+
+const RELATIONS: [&str; 8] = [
+    "attacker",
+    "controller",
+    "leasher",
+    "origin",
+    "owner",
+    "passengers",
+    "target",
+    "vehicle",
+];
+
+const NUMBERS: [&str; 6] = ["byte", "short", "int", "long", "float", "double"];
 
 /// Команда успешна, даже если её число — 0.
 ///
@@ -1476,6 +1242,9 @@ pub(super) fn command_result(outcome: &Outcome) -> i32 {
 }
 
 fn is_failure(value: &serde_json::Value) -> bool {
+    if super::dispatch::reply_is_unsuccessful(value) {
+        return true;
+    }
     if value.get("color").and_then(|c| c.as_str()) == Some("red") {
         return true;
     }
@@ -1525,544 +1294,24 @@ fn swizzle_axes(token: &str) -> Option<[bool; 3]> {
     Some(axes)
 }
 
-/// `if score <target> <objective> <op> <source> <objective>` и `matches <range>`.
-///
-/// Нет значения у держателя — условие ложно, ноль не подставляется.
-fn score_compare<'a>(ctx: &Context<'_>, text: &'a str) -> (bool, &'a str) {
-    let (left, rest) = split(text);
-    let (left_obj, rest) = split(rest);
-    let (op, rest) = split(rest);
-    if left.is_empty() || op.is_empty() {
-        return (false, rest);
-    }
-    let Some(left_score) = ctx.plan.score(left, left_obj) else {
-        let rest = match op {
-            "matches" => split(rest).1,
-            "<" | "<=" | "=" | "==" | ">=" | ">" => split(split(rest).1).1,
-            _ => rest,
-        };
-        return (false, rest);
-    };
-    match op {
-        "matches" => {
-            let (range, rest) = split(rest);
-            (int_range_holds(range, left_score), rest)
-        }
-        "<" | "<=" | "=" | "==" | ">=" | ">" => {
-            let (right, rest) = split(rest);
-            let (right_obj, rest) = split(rest);
-            let Some(right_score) = ctx.plan.score(right, right_obj) else {
-                return (false, rest);
-            };
-            let ok = match op {
-                "<" => left_score < right_score,
-                "<=" => left_score <= right_score,
-                "=" | "==" => left_score == right_score,
-                ">=" => left_score >= right_score,
-                _ => left_score > right_score,
-            };
-            (ok, rest)
-        }
-        _ => (false, rest),
-    }
-}
-
-/// `1`, `1..5`, `..5`, `1..`.
-fn int_range_holds(token: &str, value: i32) -> bool {
-    let Some((lo, hi)) = token.split_once("..") else {
-        return token.parse::<i32>().is_ok_and(|n| n == value);
-    };
-    let lo = if lo.is_empty() {
-        None
-    } else {
-        let Ok(n) = lo.parse::<i32>() else {
-            return false;
-        };
-        Some(n)
-    };
-    let hi = if hi.is_empty() {
-        None
-    } else {
-        let Ok(n) = hi.parse::<i32>() else {
-            return false;
-        };
-        Some(n)
-    };
-    lo.is_none_or(|n| value >= n) && hi.is_none_or(|n| value <= n)
-}
-
-fn take_block<'a>(exec: &Exec, text: &'a str) -> Option<([i32; 3], &'a str)> {
-    let (x, text) = split(text);
-    let (y, text) = split(text);
-    let (z, text) = split(text);
-    let coords = args::coords3(x, y, z)?;
-    let pos = args::Basis::from_rotation(exec.yaw, exec.pitch).resolve(coords, exec.pos);
-    Some((
-        [
-            pos[0].floor() as i32,
-            pos[1].floor() as i32,
-            pos[2].floor() as i32,
-        ],
-        text,
-    ))
-}
-
-fn biome_test<'a>(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    text: &'a str,
-) -> Result<(bool, &'a str), Outcome> {
-    let Some((pos, text)) = take_block(exec, text) else {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if biome <pos> <biome> …",
-        )));
-    };
-    let (name, text) = split(text);
-    if name.is_empty() {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if biome <pos> <biome> …",
-        )));
-    }
-    let Some(found) = ctx.plan.biome_name_at(pos) else {
-        return Ok((false, text));
-    };
-    let ok = if let Some(tag) = name.strip_prefix('#') {
-        let tag = args::resource_name(tag);
-        ctx.plan
-            .survival
-            .biome_tags
-            .get(&tag)
-            .is_some_and(|set| set.contains(found.as_str()))
-    } else {
-        found == args::resource_name(name)
-    };
-    Ok((ok, text))
-}
-
-fn blocks_test<'a>(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    text: &'a str,
-) -> Result<(bool, &'a str), Outcome> {
-    let Some((start, text)) = take_block(exec, text) else {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if blocks <start> <end> <destination> <all|masked> …",
-        )));
-    };
-    let Some((end, text)) = take_block(exec, text) else {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if blocks <start> <end> <destination> <all|masked> …",
-        )));
-    };
-    let Some((dest, text)) = take_block(exec, text) else {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if blocks <start> <end> <destination> <all|masked> …",
-        )));
-    };
-    let (mode, text) = split(text);
-    if !matches!(mode, "all" | "masked") {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if blocks <start> <end> <destination> <all|masked> …",
-        )));
-    }
-    let volume = (end[0] - start[0]).unsigned_abs() as u64 + 1;
-    let volume = volume.saturating_mul((end[1] - start[1]).unsigned_abs() as u64 + 1);
-    let volume = volume.saturating_mul((end[2] - start[2]).unsigned_abs() as u64 + 1);
-    if volume > 32_768 {
-        return Err(Outcome::Feedback(translate(
-            "commands.clone.toobig",
-            vec![json!(32768), json!(volume)],
-        )));
-    }
-    let (x1, x2) = (start[0].min(end[0]), start[0].max(end[0]));
-    let (y1, y2) = (start[1].min(end[1]), start[1].max(end[1]));
-    let (z1, z2) = (start[2].min(end[2]), start[2].max(end[2]));
-    let masked = mode == "masked";
-    for y in y1..=y2 {
-        for z in z1..=z2 {
-            for x in x1..=x2 {
-                let from = [x, y, z];
-                let source = ctx.plan.block_state_at(from);
-                if masked && source.is_none_or(|state| is_air(ctx, state)) {
-                    continue;
-                }
-                let at = [
-                    dest[0] + (x - start[0]),
-                    dest[1] + (y - start[1]),
-                    dest[2] + (z - start[2]),
-                ];
-                if source != ctx.plan.block_state_at(at) {
-                    return Ok((false, text));
-                }
-            }
-        }
-    }
-    Ok((true, text))
-}
-
-fn is_air(ctx: &Context<'_>, state: u32) -> bool {
-    let name = ctx.plan.state_name(state);
-    let bare = name.rsplit(':').next().unwrap_or(name);
-    matches!(bare, "air" | "cave_air" | "void_air")
-}
-
-fn data_test<'a>(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    text: &'a str,
-) -> Result<(bool, &'a str), Outcome> {
-    let (kind, text) = split(text);
-    match kind {
-        "block" => {
-            let Some((pos, text)) = take_block(exec, text) else {
-                return Err(Outcome::Feedback(error_component(
-                    "/execute if data block <pos> <path> …",
-                )));
-            };
-            let (path, text) = split(text);
-            let ok = snbt::parse_path(path).is_some_and(|steps| {
-                ctx.plan
-                    .block_nbt(pos)
-                    .is_some_and(|root| snbt::get_path(&Tag::Compound(root), &steps).is_some())
-            });
-            Ok((ok, text))
-        }
-        "entity" => {
-            let (token, text) = split(text);
-            let (path, text) = split(text);
-            let Ok(list) = ctx.select_from(exec.pos, &exec.source, token, true) else {
-                return Ok((false, text));
-            };
-            if list.len() != 1 {
-                return Ok((false, text));
-            }
-            let ok = snbt::parse_path(path).is_some_and(|steps| {
-                let root = ctx.plan.entity_nbt(&list[0]);
-                snbt::get_path(&Tag::Compound(root), &steps).is_some()
-            });
-            Ok((ok, text))
-        }
-        // `CommandStorage.get`: отсутствующее хранилище — пустой compound.
-        "storage" => {
-            let (token, text) = split(text);
-            let (path, text) = split(text);
-            let Some(id) = crate::play::command_storage::storage_id(token) else {
-                return Ok((false, text));
-            };
-            let root = crate::play::command_storage::command_storage_get(ctx.plan, &id);
-            let ok = snbt::parse_path(path)
-                .is_some_and(|steps| snbt::get_path(&Tag::Compound(root), &steps).is_some());
-            Ok((ok, text))
-        }
-        _ => Err(Outcome::Feedback(error_component(
-            "/execute if data <block|entity|storage> …",
-        ))),
-    }
-}
-
-fn loaded_test<'a>(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    text: &'a str,
-) -> Result<(bool, &'a str), Outcome> {
-    let Some((pos, text)) = take_block(exec, text) else {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if loaded <pos> …",
-        )));
-    };
-    Ok((ctx.plan.chunk_resident(pos[0], pos[2]), text))
-}
-
-fn items_test<'a>(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    text: &'a str,
-) -> Result<(bool, Option<i64>, &'a str), Outcome> {
-    let (kind, text) = split(text);
-    let (groups, text) = match kind {
-        "block" => {
-            let Some((pos, text)) = take_block(exec, text) else {
-                return Err(Outcome::Feedback(error_component(
-                    "/execute if items block <pos> <slot> <item> …",
-                )));
-            };
-            let (slot, text) = split(text);
-            let Some(which) = container_slots(slot) else {
-                return Err(Outcome::Feedback(error_component(
-                    "/execute if items block <pos> <slot> <item> …",
-                )));
-            };
-            let all = ctx.plan.container_items(pos);
-            let stacks = match which {
-                None => all,
-                Some(index) => all.get(index).copied().into_iter().collect(),
-            };
-            (vec![stacks], text)
-        }
-        "entity" => {
-            let (token, text) = split(text);
-            let (slot, text) = split(text);
-            let list = Context::at(ctx.plan, exec.pos, exec.yaw, exec.pitch)
-                .select_any(&exec.source, token, true)
-                .unwrap_or_default();
-            let Some(groups) = list
-                .iter()
-                .map(|target| entity_stacks(ctx, target, slot))
-                .collect::<Option<Vec<_>>>()
-            else {
-                return Err(Outcome::Feedback(error_component(
-                    "/execute if items entity <targets> <slot> <item> …",
-                )));
-            };
-            (groups, text)
-        }
-        _ => {
-            return Err(Outcome::Feedback(error_component(
-                "/execute if items <block|entity> …",
-            )));
-        }
-    };
-    let (item, text) = split(text);
-    if item.is_empty() {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if items <block|entity> <target> <slot> <item> …",
-        )));
-    }
-    // `ExecuteCommand.countItems`: сумма по всем целям.
-    let count: i64 = groups
-        .iter()
-        .flatten()
-        .flatten()
-        .filter(|stack| item_matches(ctx, stack, item))
-        .map(|stack| i64::from(stack.count))
-        .sum();
-    Ok((count > 0, Some(count), text))
-}
-
-/// `execute if slots <block|entity> <target> <slot_source>` в 26.3: без
-/// предмет-предиката, истина при непустом наборе слотов источника.
-fn slots_test<'a>(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    text: &'a str,
-) -> Result<(bool, &'a str), Outcome> {
-    let (kind, text) = split(text);
-    match kind {
-        "block" => {
-            let Some((pos, text)) = take_block(exec, text) else {
-                return Err(Outcome::Feedback(error_component(
-                    "/execute if slots block <pos> <slot_source>",
-                )));
-            };
-            let (slots, text) = split(text);
-            if slots.is_empty() {
-                return Err(Outcome::Feedback(error_component(
-                    "/execute if slots block <pos> <slot_source>",
-                )));
-            }
-            let Some(which) = container_slots(slots) else {
-                return Err(Outcome::Feedback(error_component(
-                    "/execute if slots block <pos> <slot_source>",
-                )));
-            };
-            let Some(all) = ctx.plan.container_slots(pos) else {
-                return Ok((false, text));
-            };
-            let count = match which {
-                None => all.len(),
-                Some(index) => usize::from(index < all.len()),
-            };
-            Ok((count > 0, text))
-        }
-        "entity" => {
-            let (token, text) = split(text);
-            let (slots, text) = split(text);
-            if token.is_empty() || slots.is_empty() {
-                return Err(Outcome::Feedback(error_component(
-                    "/execute if slots entity <targets> <slot_source>",
-                )));
-            }
-            let list = ctx
-                .select_from(exec.pos, &exec.source, token, false)
-                .unwrap_or_default();
-            if list.is_empty() {
-                return Ok((false, text));
-            }
-            let Some(windows) = entity_windows(ctx, &list, slots) else {
-                return Err(Outcome::Feedback(error_component(
-                    "/execute if slots entity <targets> <slot_source>",
-                )));
-            };
-            let ok = !windows.is_empty() && windows.iter().all(|(_, w)| !w.is_empty());
-            Ok((ok, text))
-        }
-        _ => Err(Outcome::Feedback(error_component(
-            "/execute if slots <block|entity> …",
-        ))),
-    }
-}
-
-/// `None` — все слоты контейнера, `Some` — один `container.N`.
-fn container_slots(token: &str) -> Option<Option<usize>> {
-    let (group, index) = token.split_once('.').unwrap_or((token, ""));
-    match group.strip_prefix("minecraft:").unwrap_or(group) {
-        "contents" => Some(None),
-        "container" if index == "*" => Some(None),
-        "container" => index.parse::<usize>().ok().map(Some),
-        _ => None,
-    }
-}
-
-/// Стопки цели в слотах `slot_source`: у игрока — инвентарь, у моба — снаряжение.
-fn entity_stacks(
-    ctx: &Context<'_>,
-    target: &Target,
-    token: &str,
-) -> Option<Vec<chunkwake_protocol::inventory::Slot>> {
-    let _there = ctx.plan.enter(target);
-    if target.game_mode.is_some() {
-        let windows = player_windows(ctx, target.uuid, token)?;
-        return Some(ctx.plan.player_windows(target.uuid, &windows));
-    }
-    let slots = super::item_cmd::mob_slots(token)?;
-    Some(
-        ctx.plan
-            .mob_worn(target.entity_id, &slots)
-            .unwrap_or_default(),
-    )
-}
-
-/// Окна инвентаря каждой цели. `None` — слот не разобран.
-fn entity_windows(
-    ctx: &Context<'_>,
-    targets: &[Target],
-    token: &str,
-) -> Option<Vec<(Uuid, Vec<usize>)>> {
-    let mut out = Vec::new();
-    for target in targets {
-        target.game_mode?;
-        let windows = player_windows(ctx, target.uuid, token)?;
-        out.push((target.uuid, windows));
-    }
-    Some(out)
-}
-
-fn player_windows(ctx: &Context<'_>, uuid: Uuid, token: &str) -> Option<Vec<usize>> {
-    let (group, index) = token.split_once('.').unwrap_or((token, ""));
-    let group = group.strip_prefix("minecraft:").unwrap_or(group);
-    let one = |base: usize, count: usize| -> Option<Vec<usize>> {
-        if index == "*" {
-            return Some((0..count).map(|i| base + i).collect());
-        }
-        let n = index.parse::<usize>().ok()?;
-        (n < count).then(|| vec![base + n])
-    };
-    match group {
-        "contents" => Some(
-            (9..36)
-                .chain(36..45)
-                .chain(5..9)
-                .chain(std::iter::once(45))
-                .collect(),
-        ),
-        // `Player.getSlot`: у игрока `container.36` и дальше нет.
-        "container" if index == "*" => Some((36..45).chain(9..36).collect()),
-        "container" => match index.parse::<usize>().ok()? {
-            n @ 0..=8 => Some(vec![36 + n]),
-            n @ 9..=35 => Some(vec![n]),
-            n => (n < 54).then(Vec::new),
-        },
-        "hotbar" => one(36, 9),
-        "inventory" => one(9, 27),
-        "armor" => match index {
-            "*" => Some((5..9).collect()),
-            "head" => Some(vec![5]),
-            "chest" => Some(vec![6]),
-            "legs" => Some(vec![7]),
-            "feet" => Some(vec![8]),
-            _ => None,
-        },
-        "weapon" => match index {
-            "*" => Some(vec![ctx.plan.held_window(uuid).unwrap_or(36), 45]),
-            "mainhand" => Some(vec![ctx.plan.held_window(uuid).unwrap_or(36)]),
-            "offhand" => Some(vec![45]),
-            "" => Some(vec![ctx.plan.held_window(uuid).unwrap_or(36)]),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn item_matches(
-    ctx: &Context<'_>,
-    stack: &chunkwake_protocol::inventory::Stack,
-    token: &str,
-) -> bool {
-    use super::item::{parse_item, tag_ids};
-    if let Some(tag) = token.strip_prefix('#') {
-        let tag = format!("#{tag}");
-        return tag_ids(
-            &ctx.plan.survival.item_tags,
-            &ctx.plan.survival.item_ids,
-            &tag,
-        )
-        .is_some_and(|ids| ids.contains(&stack.item));
-    }
-    let Some(parsed) = parse_item(token, &ctx.plan.survival.item_ids) else {
-        return false;
-    };
-    stack.item == parsed.id
-        && parsed.damage.is_none_or(|value| value == stack.damage)
-        && crate::survival::components_satisfy(stack.extra, parsed.extra)
-}
-
-/// Склеивает результаты ветвей: первое сообщение, иначе тишина.
-fn combine(outcomes: Vec<Outcome>) -> Outcome {
-    let mut feedback = None;
-    for outcome in outcomes {
-        if let Outcome::Feedback(msg) = outcome
-            && feedback.is_none()
-        {
-            feedback = Some(msg);
-        }
-    }
-    match feedback {
-        Some(msg) => Outcome::Feedback(msg),
-        None => Outcome::Silent,
-    }
-}
-
-/// Делит строку на первое слово и остаток.
-fn split(text: &str) -> (&str, &str) {
-    let text = text.trim_start();
-    // Селектор с пробелами в скобках — одно слово.
-    if text.starts_with('@') {
-        let mut input = args::Input::new(text);
-        return (input.balanced().unwrap_or(""), input.rest());
-    }
-    match text.split_once(char::is_whitespace) {
-        Some((head, tail)) => (head, tail.trim_start()),
-        None => (text, ""),
-    }
-}
-
-/// Углы взгляда из точки на цель.
-fn look_at(from: [f64; 3], to: [f64; 3]) -> (f32, f32) {
+/// Углы взгляда из точки на цель (`CommandSourceStack.facing`).
+pub(super) fn look_at(from: [f64; 3], to: [f64; 3]) -> (f32, f32) {
+    use chunkwake_mechanics::mth::atan2;
     let (dx, dy, dz) = (to[0] - from[0], to[1] - from[1], to[2] - from[2]);
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    let yaw = (-dx).atan2(dz).to_degrees() as f32;
-    let pitch = (-dy).atan2(horizontal).to_degrees() as f32;
-    (yaw, pitch)
-}
-
-/// Имена целей одной строкой (для сообщений).
-#[allow(dead_code)]
-fn names(targets: &[Target]) -> String {
-    targets
-        .iter()
-        .map(|t| t.name.clone())
-        .collect::<Vec<_>>()
-        .join(", ")
+    let flat = (dx * dx + dz * dz).sqrt();
+    let degrees = |rad: f64| (rad * 180.0 / std::f64::consts::PI) as f32;
+    let wrap = |angle: f32| {
+        let angle = angle % 360.0;
+        match angle {
+            a if a >= 180.0 => a - 360.0,
+            a if a < -180.0 => a + 360.0,
+            a => a,
+        }
+    };
+    (
+        wrap(degrees(atan2(dz, dx)) - 90.0),
+        wrap(-degrees(atan2(dy, flat))),
+    )
 }
 
 #[cfg(test)]
@@ -2076,26 +1325,43 @@ mod tests {
         assert!(pitch.abs() < 1e-3, "на одном уровне — pitch 0: {pitch}");
         let (yaw, _) = look_at([0.0, 0.0, 0.0], [-10.0, 0.0, 0.0]);
         assert!((yaw - 90.0).abs() < 1e-3, "на запад — yaw 90: {yaw}");
+        let (yaw, _) = look_at([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        assert!((yaw + 90.0).abs() < 1e-3, "сам в себя — yaw -90: {yaw}");
     }
 
     #[test]
-    fn execute_depth_is_capped() {
-        let mut guards = Vec::new();
-        for _ in 0..MAX_EXECUTE_DEPTH {
-            guards.push(ExecuteDepth::enter().expect("depth below limit"));
-        }
-        assert!(ExecuteDepth::enter().is_none());
-        drop(guards);
-        assert!(
-            ExecuteDepth::enter().is_some(),
-            "после выхода место снова есть"
+    fn last_condition_answers_like_vanilla() {
+        let key = |outcome: Outcome| match outcome {
+            Outcome::Feedback(value) => {
+                let key = value["translate"].as_str().unwrap();
+                let key = key.trim_start_matches("commands.execute.conditional.");
+                (key.to_owned(), value["with"][0].as_i64())
+            }
+            _ => panic!("ответ есть всегда"),
+        };
+        let count = |want, n| key(verdict(want, Answer::Count(n)));
+        assert_eq!(count(true, 3), ("pass_count".into(), Some(3)));
+        assert_eq!(count(true, 0), ("fail".into(), None));
+        assert_eq!(count(false, 0), ("pass".into(), None));
+        assert_eq!(count(false, 3), ("fail_count".into(), Some(3)));
+        let region = |want, n| key(verdict(want, Answer::Region(n)));
+        assert_eq!(region(true, Some(0)), ("pass_count".into(), Some(0)));
+        assert_eq!(region(false, Some(8)), ("fail_count".into(), Some(8)));
+        assert_eq!(region(true, None), ("fail".into(), None));
+        assert_eq!(
+            key(verdict(true, Answer::Flag(false))),
+            ("fail".into(), None)
+        );
+        assert_eq!(
+            key(verdict(false, Answer::Flag(false))),
+            ("pass".into(), None)
         );
     }
 
     #[test]
-    fn split_words() {
-        assert_eq!(split("as @a run say hi"), ("as", "@a run say hi"));
-        assert_eq!(split("run"), ("run", ""));
-        assert_eq!(split("   spaced  "), ("spaced", ""));
+    fn syntax_errors_are_recognised() {
+        let error = super::super::dispatch::syntax_error("tp x", 3, "k", Vec::new());
+        assert!(is_syntax(&error));
+        assert!(!is_syntax(&failed("k", Vec::new())));
     }
 }

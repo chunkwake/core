@@ -193,25 +193,11 @@ impl Inventory {
     }
 
     /// Снимает стопки, прошедшие фильтр `/clear`, из слотов и курсора.
-    pub fn take_selected(
-        &mut self,
-        ids: Option<&[i32]>,
-        extra: u32,
-        damage: Option<i32>,
-        max: i32,
-    ) -> i32 {
-        let mut left = max.max(0);
+    pub fn take_selected(&mut self, wanted: &dyn Fn(&Stack) -> bool, max: i32) -> i32 {
         // Слот 0 — результат крафта 2×2: ваниль считает только сетку.
-        let from_slots = take_selected_slots(&mut self.slots[1..], ids, extra, damage, left);
-        left -= from_slots;
-        from_slots
-            + take_selected_slots(
-                std::slice::from_mut(&mut self.carried),
-                ids,
-                extra,
-                damage,
-                left,
-            )
+        let from_slots = take_selected_slots(&mut self.slots[1..], wanted, max);
+        let left = max.max(0) - from_slots;
+        from_slots + take_selected_slots(std::slice::from_mut(&mut self.carried), wanted, left)
     }
 
     /// Кладёт стопку как есть (с износом и компонентами): такая — только в пустой слот.
@@ -871,7 +857,7 @@ impl Effect {
 }
 
 /// Скорость движения игрока без модификаторов (`Player.createAttributes`).
-pub const BASE_MOVEMENT_SPEED: f64 = 0.1;
+pub const BASE_MOVEMENT_SPEED: f64 = 0.1_f32 as f64;
 
 /// Модификаторы `movement_speed`: бег и эффекты Скорость/Замедление
 /// (`MobEffects`: +20% и −15% от итога за уровень).
@@ -1336,6 +1322,11 @@ impl Vitals {
         ((self.attack_ticker as f32 + 0.5) / delay).clamp(0.0, 1.0)
     }
 
+    /// `FoodData.tickTimer`.
+    pub fn food_timer(&self) -> u32 {
+        self.food_timer
+    }
+
     /// `LivingEntity.invulnerableTime` и `lastHurt` для API плагинов.
     pub fn no_damage(&self) -> (u8, f32) {
         (self.invulnerable, self.last_damage)
@@ -1608,37 +1599,10 @@ pub fn take_slots(slots: &mut [Slot], item: Option<i32>, mut max: i32) -> i32 {
     removed
 }
 
-/// Сколько снимет фильтр `/clear`, не меняя слоты.
-pub fn query_count(
-    slots: &[Slot],
-    ids: Option<&[i32]>,
-    extra: u32,
-    damage: Option<i32>,
-    max: i32,
-) -> i32 {
-    let mut left = max.max(0);
-    let mut removed = 0;
-    for slot in slots {
-        if left == 0 {
-            break;
-        }
-        let Some(stack) = slot else { continue };
-        if !stack_selected(stack, ids, extra, damage) {
-            continue;
-        }
-        let n = stack.count.min(left);
-        left -= n;
-        removed += n;
-    }
-    removed
-}
-
-/// Снимает стопки фильтра. `ids == None` — любой предмет.
+/// Снимает до `max` штук из стопок, прошедших фильтр.
 pub fn take_selected_slots(
     slots: &mut [Slot],
-    ids: Option<&[i32]>,
-    extra: u32,
-    damage: Option<i32>,
+    wanted: &dyn Fn(&Stack) -> bool,
     mut max: i32,
 ) -> i32 {
     if max <= 0 {
@@ -1650,7 +1614,7 @@ pub fn take_selected_slots(
             break;
         }
         let Some(mut stack) = *slot else { continue };
-        if !stack_selected(&stack, ids, extra, damage) {
+        if !wanted(&stack) {
             continue;
         }
         let n = stack.count.min(max);
@@ -1701,16 +1665,6 @@ pub fn components_satisfy(have: u32, want: u32) -> bool {
         return false;
     }
     true
-}
-
-fn stack_selected(stack: &Stack, ids: Option<&[i32]>, extra: u32, damage: Option<i32>) -> bool {
-    if ids.is_some_and(|ids| !ids.contains(&stack.item)) {
-        return false;
-    }
-    if damage.is_some_and(|value| value != stack.damage) {
-        return false;
-    }
-    components_satisfy(stack.extra, extra)
 }
 
 /// Сколько снимет [`take_slots`], не меняя слоты.

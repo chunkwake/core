@@ -2,6 +2,18 @@
   "game_event ClientboundGameEventPacket\\(event=Type\\(id=[78]\\)": "Сила дождя и грозы меняется каждый тик, и ответ на команду попадает в другой тик",
   "bubble_column_up .*pop_chance": "Значение по умолчанию записано явно, частица та же",
   "campfire.*\\| \\S+ block_entity_data": "Paper хранит в костре StopCooking, а времена готовки шлёт вместе с предметами",
-  "color:\"red\",(extra:\\[\\{)?translate:\"argument\\.entity\\.notfound\\.entity\"": "Ваниль вкладывает текст ошибки в пустой красный компонент, на экране то же самое",
-  "^data merge entity @e\\[type=mannequin.*update_attributes .*movement_speed, base=0\\.7, modifiers=\\[\\]": "Ваниль после чтения NBT повторяет атрибут с тем же значением, что ушло при появлении"
+  "^data merge entity @e\\[type=mannequin.*update_attributes .*movement_speed, base=0\\.7, modifiers=\\[\\]": "Ваниль после чтения NBT повторяет атрибут с тем же значением, что ушло при появлении",
+  "^data get storage t:a l\\[ ": "Ваниль падает на незакрытой скобке (Index out of bounds), мы отвечаем ошибкой разбора",
+  "^gamemode .*update_attributes": "Два атрибута одним пакетом или двумя — для клиента одно и то же",
+  "^clear .*container_set_(slot|content)": "Весь инвентарь одним пакетом вместо изменённых слотов",
+  "^(tp|execute|ride) .*ваниль player_position .*relatives=\\[\\]": "Ваниль повторяет телепорт, пока клиент его не подтвердил",
+  "^ride @s mount .*ваниль player_position": "Место на транспорте клиент находит сам по `set_passengers`",
+  "^summon .*наше +set_entity_data (armor_stand|item_display|oak_boat|minecart) ": "Поля со значением по умолчанию, которые клиент и так знает",
+  "^summon armor_stand .*ваниль (set_entity_data armor_stand #9 float=20|update_attributes .*movement_speed, base=0\\.7,)": "Полное здоровье и скорость стойки: на экране их не видно",
+  "^data get entity @s warden_spawn_tracker ": "Предупреждения у нас копит крикун, а не игрок: счётчик игрока стоит на нуле",
+  "^item .*(recipe_book_add|update_advancements|chat\\.type\\.advancement)": "Рецепты за полученный предмет в книгу ещё не добавляются; `inventory_changed` проверяется раз в секунду",
+  "^kill .*porkchop": "Число отбивных случайно",
+  "^(scoreboard|team) .*(reset_score|set_display_objective|set_player_team)": "Табло рассылает разницу одним пакетом: клиент приходит к тому же виду",
+  "^data get entity @s attributes\\[0\\]": "Порядок атрибутов у ванили задаёт хэш-таблица, от запуска к запуску он разный",
+  "^data get .*(recipe_book_add|update_advancements)": "Достижение за предмет приходит раз в секунду и попадает в случайную команду"
 }

@@ -227,7 +227,7 @@ impl PlayPlan {
         if hatch < 2 {
             self.play_sound(
                 None,
-                "minecraft:block.turtle_egg.crack",
+                "minecraft:entity.turtle.egg_crack",
                 crate::sounds::BLOCKS,
                 sound_pos,
                 0.7,
@@ -248,7 +248,7 @@ impl PlayPlan {
         }
         self.play_sound(
             None,
-            "minecraft:block.turtle_egg.hatch",
+            "minecraft:entity.turtle.egg_hatch",
             crate::sounds::BLOCKS,
             sound_pos,
             0.7,

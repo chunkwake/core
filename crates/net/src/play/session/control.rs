@@ -810,15 +810,17 @@ impl PlayPlan {
                 )
                 .await?;
             }
-            Control::ClearItem {
-                items,
-                extra,
-                damage,
-                max,
-            } => {
-                let _ = state
-                    .inv
-                    .take_selected(items.as_deref(), extra, damage, max);
+            Control::ClearItem { wanted, max, .. } => {
+                let test = wanted
+                    .as_deref()
+                    .and_then(|text| crate::play::commands::item_predicate::read(self, text).ok());
+                state.inv.take_selected(
+                    &|stack| {
+                        test.as_ref()
+                            .is_none_or(|(test, _)| test.matches(self, stack))
+                    },
+                    max,
+                );
                 if let Some(w) = sess.window.as_ref() {
                     self.send_window(conn, &mut state.inv, Some(w), w.id)
                         .await?;
@@ -1117,6 +1119,12 @@ impl PlayPlan {
             Control::StepOff(vehicle) => {
                 self.send_step_off(conn, Some(vehicle)).await?;
                 (sess.in_boat, sess.in_cart, sess.in_horse) = (false, false, None);
+            }
+            Control::Aboard(vehicle) => {
+                sess.in_boat = self.boat_of_rider(uuid).is_some();
+                let mob = self.sim().mobs.lock().unwrap().contains_key(&vehicle);
+                sess.in_horse = mob.then_some(vehicle);
+                sess.in_cart = !sess.in_boat && !mob;
             }
             Control::Teleport(..) | Control::Shift(_) => {
                 let shift = match c {

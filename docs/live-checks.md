@@ -158,11 +158,14 @@ OPS=Ada bash scripts/live_probe.sh 25811 60 target/debug/examples/walk_probe.exe
 ```bash
 python scripts/vanilla_packets.py --accept-vanilla-eula --work E:/tmp/vp
 python scripts/vanilla_packets.py --accept-vanilla-eula --work E:/tmp/vp --only summon
+python scripts/vanilla_packets.py --accept-vanilla-eula --work E:/tmp/vp --section "ответы команд"
 python scripts/vanilla_packets.py --accept-vanilla-eula --work E:/tmp/vp --again
 ```
 
 Полный прогон — полторы минуты, `--only` оставляет команды с этой строкой,
-`--again` сравнивает прошлые записи заново. Случайное (UUID, разлёт дропа) и
+`--section` — раздел файла целиком, `--again` сравнивает прошлые записи заново.
+Сообщения чата сравниваются по тому, что видно на экране: куски текста с их
+цветом и наведением, без вложенности. Случайное (UUID, разлёт дропа) и
 поля со значением по умолчанию сравнение отбрасывает. Известные отличия с
 причиной лежат в `scripts/vanilla_packets/known.json`: ключ — выражение для
 команды и строки пакета.

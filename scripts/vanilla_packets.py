@@ -44,7 +44,7 @@ def snbt(v):
     return json.dumps(v, ensure_ascii=False)
 
 
-def commands(only):
+def commands(only, section=None):
     reports = GENERATED / VERSION / 'reports'
     best = {}
     for path in sorted((reports / 'minecraft/components/item').glob('*.json')):
@@ -60,10 +60,12 @@ def commands(only):
     for kind in sorted(registry['minecraft:entity_type']['entries']):
         if kind[10:] not in SKIP_ENTITY:
             entities += [f'summon {kind[10:]} 2.5 -60 2.5 {{NoAI:1b,NoGravity:1b,Silent:1b}}', f'kill @e[type={kind[10:]}]']
-    out = []
+    out, title = [], ''
     for line in (HERE / 'commands.txt').read_text('utf8').splitlines():
         line = line.strip()
-        if line and not line.startswith('#'):
+        if line.startswith('# ---'):
+            title = line
+        elif line and not line.startswith('#') and (not section or section in title or line == 'gamemode creative' and not out):
             out += {'{C}': components, '{E}': entities}.get(line, [line])
     # Без фильтра порядок важен: команды готовят почву следующим.
     if not only:
@@ -120,6 +122,7 @@ NOISE = [
     (r'entityIds=\[[^\]]*\]', 'entityIds'),
     (r'(ClientboundAddEntityPacket\(id=item,.*?), movement=.*', r'\1'),
     (r'(ClientboundSetEntityMotionPacket\(id=item,).*', r'\1'),
+    (r'(ClientboundPlayerPositionPacket\()id=\d+, ', r'\1'),
     # `LivingEntity.getVoicePitch`: высота голоса случайна.
     (r'(sound=minecraft:entity\.[\w.]+\.(hurt|death),.*, pitch=)[\d.]+', r'\1'),
     (r'(?<=[\d.])[dfLbs](?=[,\]} ])', ''),
@@ -130,14 +133,87 @@ DATA = re.compile(r'set_entity_data ClientboundSetEntityDataPacket\(id=(.*?), pa
 EMPTY = re.compile(r'^#\d+ (byte=0|int=0|long=0|float=0|boolean=false|optional_\w+=-|item_stack=.*air.*|particles=\[\])$')
 
 
+CHAT = re.compile(r'system_chat ClientboundSystemChatPacket\(content=(.*), overlay=(\w+)\)$')
+STYLE = ('color', 'shadow_color', 'bold', 'italic', 'underlined', 'strikethrough', 'obfuscated',
+         'click_event', 'hover_event', 'insertion', 'font')
+TOKEN = re.compile(r'''\s*([{}\[\],:]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s{}\[\],:"']+)''')
+
+
+def component(text):
+    """Компонент из записи SNBT, какой его печатает трассировка."""
+    tokens, at = TOKEN.findall(text), 0
+
+    def value():
+        nonlocal at
+        token = tokens[at]
+        at += 1
+        if token == '{':
+            out = {}
+            while tokens[at] != '}':
+                key = tokens[at].strip('"\'')
+                at += 1
+                if tokens[at] == ':':
+                    at += 1
+                    out[key] = value()
+                else:
+                    out[key] = None
+                at += tokens[at] == ','
+            at += 1
+            return out
+        if token == '[':
+            out = []
+            while tokens[at] != ']':
+                out.append(value())
+                at += tokens[at] == ','
+            at += 1
+            return out
+        return token[1:-1] if token[0] in '"\'' else token
+
+    return value()
+
+
+def flat(node, style):
+    """Что видно на экране: куски текста с итоговым стилем, без вложенности."""
+    if isinstance(node, list):
+        return flat(node[0], style) + [x for n in node[1:] for x in flat(n, style)] if node else []
+    if not isinstance(node, dict):
+        return [(str(node), style)] if node != '' else []
+    style = {**style, **{k: node[k] for k in STYLE if k in node}}
+    own = {k: v for k, v in node.items() if k not in STYLE and k != 'extra'}
+    if 'with' in own:
+        own['with'] = [flat(arg, {}) for arg in own['with']]
+    what = own['text'] if list(own) == ['text'] else json.dumps(own, ensure_ascii=False, sort_keys=True)
+    return ([(what, style)] if what != '' else []) + [x for n in node.get('extra', []) for x in flat(n, style)]
+
+
+def chat(content):
+    """Строки сообщения. Ваниль шлёт ошибку и её место двумя сообщениями, Paper
+    (`UnknownCommandEvent`) — одним через перевод строки: на экране то же."""
+    lines = [[]]
+    for what, style in flat(component(content), {}):
+        # Перевод строки трассировка пишет как `\\n`.
+        if what in ('\n', '\\n'):
+            lines.append([])
+        elif lines[-1] and lines[-1][-1][1] == style:
+            lines[-1][-1] = (lines[-1][-1][0] + what, style)
+        else:
+            lines[-1].append((what, style))
+    show = lambda style: json.dumps(style, ensure_ascii=False, sort_keys=True) if style else ''
+    return [' '.join(what + show(style) for what, style in line) for line in lines]
+
+
 def tidy(lines):
     """Строки команды без шума: одинаковые пакеты и поля сущности — один раз."""
     out, fields = set(), {}
     for line in lines:
-        if line.startswith('award_stats'):
+        # Голос моба звучит в случайный тик.
+        if line.startswith('award_stats') or re.match(r'sound .*sound=minecraft:entity\.\w+\.ambient', line):
             continue
         for pattern, to in NOISE:
             line = re.sub(pattern, to, line)
+        if m := CHAT.match(line):
+            out.update(f'system_chat {part} overlay={m[2]}' for part in chat(m[1]))
+            continue
         if m := DATA.match(line):
             for field in re.split(r', (?=#\d+ )', m[2]):
                 key = (m[1], field.split(' ')[0])
@@ -214,11 +290,12 @@ def main():
     p.add_argument('--probe', type=Path, default=ROOT / 'target/debug/examples/opcmd_probe.exe')
     p.add_argument('--java', default=java_25())
     p.add_argument('--only', action='append', help='часть команды; можно несколько раз')
+    p.add_argument('--section', help='только раздел `# ---` с этими словами в заголовке')
     p.add_argument('--gap', type=int, default=100, help='мс после команды')
     p.add_argument('--again', action='store_true', help='только сравнить записи, оставшиеся в --work')
     p.add_argument('--work', type=Path, help='каталог серверов; без него временный')
     a = p.parse_args()
-    script = commands(a.only)
+    script = commands(a.only, a.section)
     work = a.work or Path(tempfile.mkdtemp(prefix='cw-packets-'))
     started = time.monotonic()
     dumps = [work / name / 'packets.bin' for name in ('vanilla', 'ours')]

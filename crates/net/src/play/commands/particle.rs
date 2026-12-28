@@ -47,8 +47,8 @@ pub(super) fn particle(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Ok(body) => body,
         Err(outcome) => return outcome,
     };
-    let (origin, yaw, pitch) = look(ctx, call);
-    let basis = Basis::from_rotation(yaw, pitch);
+    let origin = ctx.position(call.source);
+    let basis = ctx.basis(call.source);
     let mut pos = origin;
     let mut delta = [0.0f32; 3];
     let mut speed = 0.0f32;
@@ -615,18 +615,6 @@ fn read_vec(
     let z = input.word()?;
     let coords = parse(x, y, z)?;
     Some(basis.resolve(coords, base))
-}
-
-fn look(ctx: &Context<'_>, call: &Call<'_>) -> ([f64; 3], f32, f32) {
-    if let Some(origin) = ctx.execution_origin() {
-        return origin;
-    }
-    if let Some(uuid) = call.source.uuid
-        && let Some(pose) = ctx.pose(uuid)
-    {
-        return pose;
-    }
-    (ctx.spawn(), 0.0, 0.0)
 }
 
 pub(crate) fn in_range(player: [f64; 3], at: [f64; 3], force: bool) -> bool {

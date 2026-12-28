@@ -124,6 +124,8 @@ pub(crate) struct DimSim {
     pub(super) minecarts: Mutex<FastMap<i32, minecarts::MinecartEntry>>,
     /// Пассажиры вагонеток из NBT: (id вагонетки, UUID), пока сущность не загружена.
     pub(super) pending_riders: Mutex<Vec<(i32, Uuid)>>,
+    /// Седоки транспорта без своих мест (`/ride` на дисплей или стойку).
+    pub(super) loose_rides: Mutex<Vec<mounting::LooseRide>>,
     /// Рамки для предметов по ID сущности.
     pub(super) item_frames: Mutex<FastMap<i32, item_frames::ItemFrame>>,
     /// Картины (`Painting`).

@@ -2213,6 +2213,35 @@ impl Mob {
         }
         // `Goat.getAmbientSound`/`getHurtSound`/`getDeathSound`/`getEatingSound`:
         // у крикуна своя ветка `entity.goat.screaming.*`.
+        // `getAmbientSound` видов, у которых нет простого `ambient`.
+        if kind == "ambient" {
+            let own = match self.species {
+                Species::Axolotl if self.in_water => "axolotl.idle_water",
+                Species::Axolotl => "axolotl.idle_air",
+                Species::Breeze if self.on_ground => "breeze.idle_ground",
+                Species::Breeze => "breeze.idle_air",
+                Species::Allay if self.equipment[0].is_some() => "allay.ambient_with_item",
+                Species::Allay => "allay.ambient_without_item",
+                Species::Sniffer => match self.sniffer_state {
+                    SNIFFER_DIGGING | SNIFFER_SEARCHING => return String::new(),
+                    _ => "sniffer.idle",
+                },
+                _ => "",
+            };
+            if !own.is_empty() {
+                return format!("minecraft:entity.{own}");
+            }
+        }
+        // `Creaking.getHurtSound`: без сердца — общий звук урона.
+        if self.species == Species::Creaking && kind == "hurt" {
+            return match self.creaking_home {
+                Some(_) => "minecraft:entity.creaking.sway".to_owned(),
+                None => "minecraft:entity.generic.hurt".to_owned(),
+            };
+        }
+        if self.species == Species::Horse && self.is_baby() {
+            return format!("minecraft:entity.baby_horse.{kind}");
+        }
         if self.species == Species::Goat && self.goat_screaming {
             return format!("minecraft:entity.goat.screaming.{kind}");
         }

@@ -8,6 +8,7 @@
 use super::Context;
 use super::args;
 use super::dispatch::{Call, Outcome, translate};
+use super::nbt_path::NbtPath;
 use super::registry::{GAMEMASTERS, block_pos, ent};
 use super::selector::Target;
 use super::snbt;
@@ -23,97 +24,125 @@ const USAGE: &str =
 
 /// `/compute default|block|entity integer|float`.
 pub(super) fn compute(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
-    let mut input = call.t();
-    let head = call.path.first().map(String::as_str);
-    let (block, target_name) = match head {
-        Some("default") => (None, None),
-        Some("block") => match block_at(ctx, call, &mut input) {
-            Ok(block) => (block, None),
-            Err(outcome) => return outcome,
-        },
-        Some("entity") => match one_target(ctx, call, &mut input) {
-            Ok(target) => (None, Some(holder_name(&target))),
-            Err(outcome) => return outcome,
-        },
-        _ => return Outcome::error(USAGE),
-    };
-    let float_mode = match mode(call, &mut input) {
-        Ok(mode) => mode,
-        Err(outcome) => return outcome,
-    };
-    let Some(token) = input.balanced() else {
-        return Outcome::error(USAGE);
-    };
-    let scale = if float_mode {
-        match input.word() {
-            None => 1.0,
-            Some(word) => match word.parse::<f32>() {
-                Ok(scale) if scale.is_finite() => scale,
-                _ => return Outcome::error("Expected float"),
-            },
-        }
-    } else {
-        1.0
-    };
-    if !input.is_empty() {
-        return Outcome::error(USAGE);
-    }
-
-    let roots = data_roots(ctx.plan);
-    let registry = if float_mode {
-        "context_float_provider"
-    } else {
-        "context_int_provider"
-    };
-    let (name, value) = match parse_provider(token, float_mode, &roots) {
-        Ok(parsed) => parsed,
-        Err(ParseFail::Syntax(text)) => return Outcome::error(text),
-        Err(ParseFail::NotFound { id }) => {
-            return failed(
-                "argument.resource.not_found",
-                vec![json!(id), json!(format!("minecraft:{registry}"))],
-            );
-        }
-        Err(ParseFail::Bad(text)) => return Outcome::error(text),
-    };
-    let eval = Eval {
-        plan: ctx.plan,
-        roots,
-        block,
-        origin: call.position(ctx),
-        this_name: call.source.uuid.as_ref().map(|_| call.source.name.clone()),
-        target_name,
-    };
-    if float_mode {
-        match eval_float(&eval, &value, 0) {
-            Ok(original) if original.is_finite() => {
-                // 26.3: `Mth.floor(original * scale)`, а «точное» сообщение —
-                // если это целое совпало с ещё не умноженным `original`.
-                let result = mth_floor(original * scale);
-                float_success(name.as_deref(), original, result)
-            }
-            Ok(original) => invalid(name.as_deref(), &float_token(original)),
-            Err(error) => invalid(name.as_deref(), &error),
-        }
-    } else {
-        match eval_int(&eval, &value, 0) {
-            Ok(result) => exact_success(name.as_deref(), result),
-            Err(error) => invalid(name.as_deref(), &error),
-        }
-    }
+    run(ctx, call).unwrap_or_else(|error| error)
 }
 
-fn mode(call: &Call<'_>, input: &mut args::Input<'_>) -> Result<bool, Outcome> {
-    if call.path.iter().any(|word| word == "float") {
-        return Ok(true);
+fn run(ctx: &Context<'_>, call: &Call<'_>) -> Result<Outcome, Outcome> {
+    let mut input = args::Input::new(call.rest);
+    let asked = Asked::read(ctx, call, &mut input)?;
+    let scale = match input.word() {
+        Some(word) if asked.float => match word.parse::<f32>() {
+            Ok(scale) if scale.is_finite() => scale,
+            _ => return Err(Outcome::error("Expected float")),
+        },
+        _ => 1.0,
+    };
+    if !input.is_empty() {
+        return Err(Outcome::error(USAGE));
     }
-    if call.path.iter().any(|word| word == "integer") {
-        return Ok(false);
+    let name = asked.name.as_deref();
+    Ok(match asked.value(ctx, call)? {
+        // 26.3: `Mth.floor(original * scale)`, а «точное» сообщение —
+        // если это целое совпало с ещё не умноженным `original`.
+        Num::Float(original) => float_success(name, original, mth_floor(original * scale)),
+        Num::Int(result) => exact_success(name, result),
+    })
+}
+
+/// `compute` как источник `/data modify … compute …`.
+pub(super) fn source(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    input: &mut args::Input<'_>,
+) -> Result<Tag, Outcome> {
+    let asked = Asked::read(ctx, call, input)?;
+    if !input.is_empty() {
+        let key = "command.unknown.argument";
+        return Err(call.syntax("data", input.rest(), false, key, Vec::new()));
     }
-    match input.word() {
-        Some("float") => Ok(true),
-        Some("integer") => Ok(false),
-        _ => Err(Outcome::error(USAGE)),
+    Ok(match asked.value(ctx, call)? {
+        Num::Float(value) => Tag::Float(value),
+        Num::Int(value) => Tag::Int(value),
+    })
+}
+
+/// Разобранный запрос: `default|block <pos>|entity <target>`, вид и провайдер.
+struct Asked {
+    block: Option<(String, u32)>,
+    target_name: Option<String>,
+    float: bool,
+    roots: Vec<PathBuf>,
+    name: Option<String>,
+    provider: Value,
+}
+
+#[chunkwake_units::own_unit]
+impl Asked {
+    fn read(
+        ctx: &Context<'_>,
+        call: &Call<'_>,
+        input: &mut args::Input<'_>,
+    ) -> Result<Self, Outcome> {
+        let (block, target_name) = match input.word() {
+            Some("default") => (None, None),
+            Some("block") => (block_at(ctx, call, input)?, None),
+            Some("entity") => (None, Some(holder_name(&one_target(ctx, call, input)?))),
+            _ => return Err(Outcome::error(USAGE)),
+        };
+        let float = match input.word() {
+            Some("float") => true,
+            Some("integer") => false,
+            _ => return Err(Outcome::error(USAGE)),
+        };
+        let token = input.balanced().ok_or_else(|| Outcome::error(USAGE))?;
+        let roots = data_roots(ctx.plan);
+        let registry = if float {
+            "context_float_provider"
+        } else {
+            "context_int_provider"
+        };
+        let (name, provider) = match parse_provider(token, float, &roots) {
+            Ok(parsed) => parsed,
+            Err(ParseFail::Syntax(text)) => return Err(Outcome::error(text)),
+            Err(ParseFail::NotFound { id }) => {
+                return Err(failed(
+                    "argument.resource.not_found",
+                    vec![json!(id), json!(format!("minecraft:{registry}"))],
+                ));
+            }
+            Err(ParseFail::Bad(text)) => return Err(Outcome::error(text)),
+        };
+        Ok(Self {
+            block,
+            target_name,
+            float,
+            roots,
+            name,
+            provider,
+        })
+    }
+
+    fn value(&self, ctx: &Context<'_>, call: &Call<'_>) -> Result<Num, Outcome> {
+        let eval = Eval {
+            plan: ctx.plan,
+            roots: self.roots.clone(),
+            block: self.block.clone(),
+            origin: call.position(ctx),
+            this_name: call.source.uuid.as_ref().map(|_| call.source.name.clone()),
+            target_name: self.target_name.clone(),
+        };
+        let found = if self.float {
+            eval_float(&eval, &self.provider, 0).and_then(|value| {
+                if value.is_finite() {
+                    Ok(Num::Float(value))
+                } else {
+                    Err(float_token(value))
+                }
+            })
+        } else {
+            eval_int(&eval, &self.provider, 0).map(Num::Int)
+        };
+        found.map_err(|error| invalid(self.name.as_deref(), &error))
     }
 }
 
@@ -129,11 +158,7 @@ fn block_at(
         let e = args::pos_error(&[x, y, z], 3, true);
         return Err(super::dispatch::failed(e.key, e.with));
     };
-    let pos = args::block_pos(
-        coords,
-        call.position(ctx),
-        args::Basis::from_rotation(0.0, 0.0),
-    );
+    let pos = args::block_pos(coords, call.position(ctx), ctx.basis(call.source));
     Ok(ctx
         .plan
         .block_state_at(pos)
@@ -1214,13 +1239,11 @@ fn storage(
         .get("path")
         .and_then(Value::as_str)
         .ok_or("missing path")?;
-    let Some(steps) = snbt::parse_path(path) else {
-        return Err("invalid nbt path".into());
-    };
+    let path = NbtPath::parse(path).map_err(|_| "invalid nbt path")?;
     let root = Tag::Compound(crate::play::command_storage::command_storage_get(
         eval.plan, &id,
     ));
-    let found = snbt::get_path(&root, &steps);
+    let found = path.first(&root);
     let number = match found {
         Some(tag)
             if !matches!(
@@ -1674,62 +1697,51 @@ fn failed(key: &str, with: Vec<Value>) -> Outcome {
 
 pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     use super::dispatch::Spec;
+    vec![Spec::group("compute", GAMEMASTERS, contexts(true, compute)).with_handler(compute)]
+}
+
+/// Те же узлы внутри `/data modify … compute`: без множителя.
+pub(super) fn source_specs(handler: super::dispatch::Handler) -> Vec<super::dispatch::Spec> {
+    contexts(false, handler)
+}
+
+/// `LootContextSources.addContextSources`.
+fn contexts(scaled: bool, handler: super::dispatch::Handler) -> Vec<super::dispatch::Spec> {
+    use super::dispatch::Spec;
+    let values = |context| value_nodes(context, scaled, handler);
+    let position = values("minecraft:command_compute_position");
+    let position = Spec::arg("computePos", GAMEMASTERS, block_pos(), position);
+    let target = values("minecraft:command_compute_entity");
+    let target = Spec::arg("computeTarget", GAMEMASTERS, ent(false, true), target);
     vec![
+        Spec::group("block", GAMEMASTERS, vec![position]),
         Spec::group(
-            "compute",
+            "default",
             GAMEMASTERS,
-            vec![
-                Spec::group(
-                    "block",
-                    GAMEMASTERS,
-                    vec![Spec::arg(
-                        "computePos",
-                        GAMEMASTERS,
-                        block_pos(),
-                        value_nodes("minecraft:command_compute_position"),
-                    )],
-                ),
-                Spec::group(
-                    "default",
-                    GAMEMASTERS,
-                    value_nodes("minecraft:command_compute_default"),
-                ),
-                Spec::group(
-                    "entity",
-                    GAMEMASTERS,
-                    vec![Spec::arg(
-                        "computeTarget",
-                        GAMEMASTERS,
-                        ent(false, true),
-                        value_nodes("minecraft:command_compute_entity"),
-                    )],
-                ),
-            ],
-        )
-        .with_handler(compute),
+            values("minecraft:command_compute_default"),
+        ),
+        Spec::group("entity", GAMEMASTERS, vec![target]),
     ]
 }
 
-fn value_nodes(context: &'static str) -> Vec<super::dispatch::Spec> {
+fn value_nodes(
+    context: &'static str,
+    scaled: bool,
+    handler: super::dispatch::Handler,
+) -> Vec<super::dispatch::Spec> {
     use super::dispatch::Spec;
-    let float_provider = Spec::arg_leaf(
-        "provider",
-        GAMEMASTERS,
-        Parser::Loot("minecraft:context_float_provider", context),
-        compute,
-    )
-    .with_children(vec![Spec::arg_leaf(
-        "scale",
-        GAMEMASTERS,
-        Parser::Float(f32::MIN, f32::MAX),
-        compute,
-    )]);
-    let int_provider = Spec::arg_leaf(
-        "provider",
-        GAMEMASTERS,
-        Parser::Loot("minecraft:context_int_provider", context),
-        compute,
-    );
+    let provider = |parser| Spec::arg_leaf("provider", GAMEMASTERS, parser, handler);
+    let mut float_provider = provider(Parser::Loot("minecraft:context_float_provider", context));
+    if scaled {
+        let scale = Parser::Float(f32::MIN, f32::MAX);
+        float_provider = float_provider.with_children(vec![Spec::arg_leaf(
+            "scale",
+            GAMEMASTERS,
+            scale,
+            handler,
+        )]);
+    }
+    let int_provider = provider(Parser::Loot("minecraft:context_int_provider", context));
     vec![
         Spec::group("float", GAMEMASTERS, vec![float_provider]),
         Spec::group("integer", GAMEMASTERS, vec![int_provider]),

@@ -675,6 +675,133 @@ impl PlayPlan {
             return;
         };
         let mut save = st.save(pos, yaw, pitch);
+        self.complete_save(uuid, &mut save);
+        save.stats = self.collect_stats(uuid);
+        save.advancements = self.collect_advancement_progress(uuid);
+        self.player_saves.lock().unwrap().insert(uuid, save);
+    }
+
+    /// Игрок в NBT, как его показывает `/data get entity`: собран из зеркала
+    /// `live`, поэтому сессия не нужна.
+    pub(super) fn player_nbt(&self, uuid: Uuid) -> Option<chunkwake_world::nbt::Compound> {
+        use chunkwake_world::nbt::{Compound, Tag};
+        let (pos, yaw, pitch) = self.player_at(uuid)?;
+        let live = self.live.lock().unwrap().get(&uuid)?.clone();
+        let mut st = PlayerState::default();
+        st.inv.slots = live.slots;
+        st.inv.selected = live.selected;
+        self.pull_ender(uuid, &mut st.ender);
+        st.vitals.health = live.health;
+        st.vitals.food = live.food;
+        st.vitals.saturation = live.saturation;
+        st.vitals.exhaustion = live.exhaustion;
+        st.vitals.effects.clone_from(&live.effects);
+        st.game_mode = Some(live.game_mode);
+        st.xp = live.xp;
+        let mut save = st.save(pos, yaw, pitch);
+        self.complete_save(uuid, &mut save);
+        let effect = |id| self.effect_name(id);
+        let mut root = crate::player_nbt::to_nbt(&save, &self.item_names, &effect);
+        let id = uuid.as_u128();
+        let words = [96, 64, 32, 0].map(|shift| (id >> shift) as u32 as i32);
+        let flag = |on: bool| Tag::Byte(i8::from(on));
+        let x = &live.extra;
+        let asleep = x.sleep_ticks >= 0;
+        // Стоящего держит земля: за тик тяготение успевает набрать это.
+        let fall = if x.on_ground {
+            -0.0784000015258789
+        } else {
+            0.0
+        };
+        let zero = |keys: &[&str]| {
+            let zeros = keys.iter().map(|&key| (key.into(), Tag::Int(0)));
+            Tag::Compound(zeros.collect())
+        };
+        let empty = root.get("equipment").and_then(Tag::as_compound);
+        if empty.is_some_and(|gear| gear.is_empty()) {
+            root.remove("equipment");
+        }
+        // `AttributeMap.save`: скорость ходьбы игрок создаёт сразу.
+        let mut attributes = self.saved_attributes(uuid);
+        let speed = "minecraft:movement_speed";
+        if !attributes.iter().any(|(name, _)| name == speed) {
+            let base = crate::attributes::AttrState {
+                base: Some(survival::BASE_MOVEMENT_SPEED),
+                ..Default::default()
+            };
+            attributes.insert(0, (speed.into(), base));
+        }
+        let attributes = attributes.iter().map(|(name, a)| (name.as_str(), 0.0, a));
+        for (key, tag) in [
+            ("UUID", Tag::IntArray(words.to_vec())),
+            ("OnGround", flag(x.on_ground)),
+            ("fall_distance", Tag::Double(x.fall.into())),
+            // Не горит — `-getFireImmuneTicks()`.
+            (
+                "Fire",
+                Tag::Short(if x.fire_ticks > 0 {
+                    x.fire_ticks as i16
+                } else {
+                    -20
+                }),
+            ),
+            (
+                "Motion",
+                Tag::List([0.0, fall, 0.0].map(Tag::Double).to_vec()),
+            ),
+            ("foodTickTimer", Tag::Int(x.food_timer as i32)),
+            ("Score", Tag::Int(live.xp.total)),
+            (
+                "Brain",
+                Tag::Compound(Compound::from([(
+                    "memories".into(),
+                    Tag::Compound(Compound::new()),
+                )])),
+            ),
+            (
+                "attributes",
+                Tag::List(crate::attributes::to_nbt(attributes)),
+            ),
+            (
+                "warden_spawn_tracker",
+                zero(&[
+                    "ticks_since_last_warning",
+                    "warning_level",
+                    "cooldown_ticks",
+                ]),
+            ),
+            ("spawn_extra_particles_on_fall", flag(false)),
+            ("current_impulse_context_reset_grace_time", Tag::Int(0)),
+            ("Air", Tag::Short(x.air as i16)),
+            ("Invulnerable", flag(x.flags & 1 != 0)),
+            ("PortalCooldown", Tag::Int(0)),
+            ("HurtTime", Tag::Short(0)),
+            ("DeathTime", Tag::Short(0)),
+            ("AbsorptionAmount", Tag::Float(x.absorption)),
+            ("FallFlying", flag(x.gliding)),
+            ("SleepTimer", Tag::Short(x.sleep_ticks.max(0) as i16)),
+        ] {
+            root.insert(key.into(), tag);
+        }
+        if x.frozen > 0 {
+            root.insert("TicksFrozen".into(), Tag::Int(x.frozen as i32));
+        }
+        if x.flags & 0x40 != 0 {
+            root.insert("Glowing".into(), flag(true));
+        }
+        if asleep {
+            root.insert("sleeping_pos".into(), Tag::IntArray(x.bed.to_vec()));
+        }
+        if let Some(stack) = st.inv.slots[crate::player_nbt::HOTBAR + live.selected.min(8)]
+            && let Some(item) = crate::player_nbt::stack_nbt(stack, &self.item_names)
+        {
+            root.insert("SelectedItem".into(), Tag::Compound(item));
+        }
+        Some(root)
+    }
+
+    /// То, чего нет в состоянии сессии: место смерти, измерение, умения.
+    fn complete_save(&self, uuid: Uuid, save: &mut PlayerSave) {
         save.last_death = self.last_deaths.lock().unwrap().get(&uuid).cloned();
         save.raid_omen_position = self.raid_omen_pos.lock().unwrap().get(&uuid).copied();
         save.seen_credits = self.seen_credits.lock().unwrap().contains(&uuid);
@@ -696,8 +823,6 @@ impl PlayPlan {
         save.root_vehicle = self.root_vehicles.lock().unwrap().get(&uuid).cloned();
         save.abilities = Some(self.abilities(uuid));
         save.attributes = self.saved_attributes(uuid);
-        save.stats = self.collect_stats(uuid);
-        save.advancements = self.collect_advancement_progress(uuid);
         let (recipes, highlight, settings) = self.collect_recipe_book(uuid);
         save.recipes = recipes;
         save.recipes_highlight = highlight;
@@ -721,7 +846,6 @@ impl PlayPlan {
                 }
             }
         }
-        self.player_saves.lock().unwrap().insert(uuid, save);
     }
 
     pub fn mark_saved(&self, chunks: impl IntoIterator<Item = ((i32, i32), u64)>) {

@@ -225,7 +225,6 @@ pub struct PlayPlan {
     /// это ~1.7 тыс. хэш-вставок × 10 каждые 50 мс. Теперь это одна атомарная
     /// прибавка на подсистему, а сам набор пересобирается только когда
     /// кто-то переехал в другой чанк.
-    pub(super) simulated: Mutex<Arc<FastSet<(i32, i32)>>>,
     /// Время суток (0..24000). Тик двигает его и шлёт клиенту, клиент сам не считает.
     pub(super) day_time: AtomicI64,
     /// Состояние часов; счёт верхних — в `day_time`.
@@ -810,7 +809,6 @@ impl PlayPlan {
             client_loading: Mutex::new(ClientLoading::default()),
             painting_variants,
             shutting_down: AtomicBool::new(false),
-            simulated: Mutex::new(Arc::new(FastSet::default())),
             day_time: AtomicI64::new(0),
             clocks: Mutex::new(Default::default()),
             game_time: AtomicI64::new(0),

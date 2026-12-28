@@ -135,7 +135,7 @@ impl PlayPlan {
         ];
         self.play_sound(
             None,
-            "minecraft:block.bell.hit",
+            "minecraft:block.bell.use",
             crate::sounds::BLOCKS,
             at,
             2.0,

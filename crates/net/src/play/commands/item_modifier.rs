@@ -9,6 +9,7 @@
 use super::args;
 use super::item::apply_component;
 use super::loot_eval::{self, Scene};
+use super::nbt_path::NbtPath;
 use super::snbt;
 use crate::play::PlayPlan;
 use crate::stack_nbt::{json_to_tag, tag_to_json};
@@ -1899,8 +1900,8 @@ enum CopyMode {
 }
 
 struct CopyOp {
-    source: Vec<snbt::Step>,
-    target: Vec<snbt::Step>,
+    source: NbtPath,
+    target: NbtPath,
     mode: CopyMode,
 }
 
@@ -1924,41 +1925,34 @@ fn apply_copy_custom_data(
     let source = Tag::Compound(source);
     let mut touched = false;
     for op in &ops {
-        let found = matching_tags(&source, &op.source);
-        if found.is_empty() {
+        let Ok(found) = op.source.get(&source) else {
             continue;
-        }
+        };
         touched = true;
-        match op.mode {
+        let found: Vec<Tag> = found.into_iter().map(|tag| tag.into_owned()).collect();
+        // `CopyOperation.apply`: что не записалось, молча остаётся как есть.
+        let _ = match op.mode {
             CopyMode::Replace => {
-                let last = found
-                    .last()
-                    .cloned()
-                    .unwrap_or(Tag::Compound(Default::default()));
-                snbt::set_path(&mut root, &op.target, last).map_err(copy_path_error)?;
+                let last = found.last().expect("path found something");
+                op.target.set(&mut root, last).map(drop)
             }
-            CopyMode::Append => {
-                edit_targets(&mut root, &op.target, &Tag::List(Vec::new()), &mut |node| {
-                    if let Tag::List(list) = node {
-                        list.extend(found.iter().cloned());
-                    }
-                })?
-            }
-            CopyMode::Merge => edit_targets(
-                &mut root,
-                &op.target,
-                &Tag::Compound(Default::default()),
-                &mut |node| {
-                    if let Tag::Compound(dst) = node {
-                        for tag in &found {
-                            if let Tag::Compound(src) = tag {
-                                merge_compound(dst, src);
-                            }
+            CopyMode::Append => op.target.edit(&mut root, &Tag::List(Vec::new()), |node| {
+                if let Tag::List(list) = node {
+                    list.extend(found.iter().cloned());
+                }
+            }),
+            CopyMode::Merge => {
+                let empty = Tag::Compound(Default::default());
+                op.target.edit(&mut root, &empty, |node| {
+                    let Tag::Compound(dst) = node else { return };
+                    for tag in &found {
+                        if let Tag::Compound(src) = tag {
+                            snbt::merge_compounds(dst, src);
                         }
                     }
-                },
-            )?,
-        }
+                })
+            }
+        };
     }
     if touched {
         let Tag::Compound(map) = root else {
@@ -2055,139 +2049,12 @@ fn copy_ops(value: &Value) -> Result<Vec<CopyOp>, ModifierError> {
             }
         };
         ops.push(CopyOp {
-            source: snbt::parse_path(source).ok_or(ModifierError::Syntax)?,
-            target: snbt::parse_path(target).ok_or(ModifierError::Syntax)?,
+            source: NbtPath::parse(source).map_err(|_| ModifierError::Syntax)?,
+            target: NbtPath::parse(target).map_err(|_| ModifierError::Syntax)?,
             mode,
         });
     }
     Ok(ops)
-}
-
-fn matching_tags(root: &Tag, path: &[snbt::Step]) -> Vec<Tag> {
-    let mut out = Vec::new();
-    walk_matches(root, path, &mut out);
-    out
-}
-
-fn walk_matches(cur: &Tag, path: &[snbt::Step], out: &mut Vec<Tag>) {
-    let Some((step, rest)) = path.split_first() else {
-        out.push(cur.clone());
-        return;
-    };
-    match step {
-        snbt::Step::Key(key) => {
-            let Some(next) = cur.as_compound().and_then(|map| map.get(key)) else {
-                return;
-            };
-            walk_matches(next, rest, out);
-        }
-        snbt::Step::Index(index) => {
-            let Some(list) = cur.as_list() else {
-                return;
-            };
-            let Some(at) = list_slot(list.len(), *index, false) else {
-                return;
-            };
-            let Some(next) = list.get(at) else {
-                return;
-            };
-            walk_matches(next, rest, out);
-        }
-        snbt::Step::All => {
-            let Some(list) = cur.as_list() else {
-                return;
-            };
-            for item in list {
-                walk_matches(item, rest, out);
-            }
-        }
-    }
-}
-
-fn edit_targets(
-    cur: &mut Tag,
-    path: &[snbt::Step],
-    create: &Tag,
-    edit: &mut dyn FnMut(&mut Tag),
-) -> Result<(), ModifierError> {
-    let Some((step, rest)) = path.split_first() else {
-        edit(cur);
-        return Ok(());
-    };
-    match step {
-        snbt::Step::Key(key) => {
-            let Tag::Compound(map) = cur else {
-                return Err(copy_path_error(snbt::EditError::Type));
-            };
-            if !map.contains_key(key) {
-                map.insert(key.clone(), path_shell(rest, create));
-            }
-            let child = map.get_mut(key).expect("key was just inserted");
-            if rest.is_empty() {
-                edit(child);
-                Ok(())
-            } else {
-                edit_targets(child, rest, create, edit)
-            }
-        }
-        snbt::Step::Index(index) => {
-            let Tag::List(list) = cur else {
-                return Err(copy_path_error(snbt::EditError::Type));
-            };
-            let at = list_slot(list.len(), *index, true)
-                .ok_or_else(|| copy_path_error(snbt::EditError::Missing))?;
-            if at == list.len() {
-                list.push(path_shell(rest, create));
-            }
-            let child = list.get_mut(at).expect("index is inside the list");
-            if rest.is_empty() {
-                edit(child);
-                Ok(())
-            } else {
-                edit_targets(child, rest, create, edit)
-            }
-        }
-        snbt::Step::All => {
-            let Tag::List(list) = cur else {
-                return Err(copy_path_error(snbt::EditError::Type));
-            };
-            if rest.is_empty() {
-                for item in list {
-                    edit(item);
-                }
-                return Ok(());
-            }
-            for item in list {
-                edit_targets(item, rest, create, edit)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-fn path_shell(rest: &[snbt::Step], create: &Tag) -> Tag {
-    match rest.first() {
-        None => create.clone(),
-        Some(snbt::Step::Key(_)) => Tag::Compound(Default::default()),
-        Some(snbt::Step::Index(_) | snbt::Step::All) => Tag::List(Vec::new()),
-    }
-}
-
-fn list_slot(len: usize, index: i32, allow_end: bool) -> Option<usize> {
-    let at = if index < 0 { len as i32 + index } else { index };
-    if at < 0 {
-        return None;
-    }
-    let at = at as usize;
-    if at < len || (allow_end && at == len) {
-        Some(at)
-    } else {
-        None
-    }
-}
-
-fn copy_path_error(_: snbt::EditError) -> ModifierError {
-    ModifierError::Message("custom data path cannot be written".into())
 }
 
 fn apply_set_contents(
@@ -2975,7 +2842,7 @@ fn apply_custom_data(stack: &mut Stack, modifier: &Value) -> Result<(), Modifier
         .as_deref()
         .and_then(crate::stack_nbt::net_to_compound)
         .unwrap_or_default();
-    merge_compound(&mut dst, &src);
+    snbt::merge_compounds(&mut dst, &src);
     extra.custom_data = if dst.is_empty() {
         None
     } else {
@@ -2983,19 +2850,6 @@ fn apply_custom_data(stack: &mut Stack, modifier: &Value) -> Result<(), Modifier
     };
     stack.extra = components::intern(extra);
     Ok(())
-}
-
-fn merge_compound(dst: &mut chunkwake_world::nbt::Compound, src: &chunkwake_world::nbt::Compound) {
-    for (key, value) in src {
-        if let (Some(Tag::Compound(_)), Tag::Compound(nested)) = (dst.get(key), value) {
-            let nested = nested.clone();
-            if let Some(Tag::Compound(old)) = dst.get_mut(key) {
-                merge_compound(old, &nested);
-            }
-        } else {
-            dst.insert(key.clone(), value.clone());
-        }
-    }
 }
 
 fn apply_loot_table(stack: &mut Stack, modifier: &Value) -> Result<(), ModifierError> {

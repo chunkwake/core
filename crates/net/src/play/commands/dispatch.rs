@@ -110,6 +110,9 @@ thread_local! {
     /// результат команды (`execute store result`) и флаг `sendSuccess(…, informAdmins)`.
     static REPLY: std::cell::RefCell<Option<(Value, i32, bool)>> =
         const { std::cell::RefCell::new(None) };
+    /// Ответ команды, которая не удалась, но ошибкой его не печатает.
+    static UNSUCCESSFUL: std::cell::RefCell<Option<Value>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn reply(key: &str, with: Vec<Value>, result: i32, inform: bool) -> Outcome {
@@ -121,6 +124,20 @@ fn reply(key: &str, with: Vec<Value>, result: i32, inform: bool) -> Outcome {
 /// `sendSuccess(…, true)` с результатом команды.
 pub fn success(key: &str, with: Vec<Value>, result: i32) -> Outcome {
     reply(key, with, result, true)
+}
+
+/// `sendSuccess(…, true)`, хотя команда вернула провал (`/return fail`).
+pub fn unsuccessful(key: &str, with: Vec<Value>) -> Outcome {
+    let outcome = reply(key, with, 0, true);
+    if let Outcome::Feedback(value) = &outcome {
+        UNSUCCESSFUL.with(|slot| *slot.borrow_mut() = Some(value.clone()));
+    }
+    outcome
+}
+
+/// Ответ отдан через [`unsuccessful`].
+pub(crate) fn reply_is_unsuccessful(value: &Value) -> bool {
+    UNSUCCESSFUL.with(|slot| slot.borrow().as_ref() == Some(value))
 }
 
 /// `sendSuccess(…, false)`: запрос, о нём админам не сообщают.
@@ -146,6 +163,7 @@ pub fn report_lines(key: &str, with: Vec<Value>, result: i32, lines: Vec<Value>)
 /// Забыть прошлый ответ: вызывается перед каждой командой.
 pub(crate) fn forget_reply() {
     REPLY.with(|slot| slot.borrow_mut().take());
+    UNSUCCESSFUL.with(|slot| slot.borrow_mut().take());
 }
 
 /// Результат, который команда назвала сама.
@@ -260,6 +278,8 @@ pub type Handler = fn(&super::Context<'_>, &Call<'_>) -> Outcome;
 /// Что пришло обработчику.
 pub struct Call<'a> {
     pub source: &'a Source,
+    /// Имя команды, как его ввели (`tp`).
+    pub name: &'a str,
     /// Совпавшие литералы после имени команды (`["set"]` для `/time set`).
     pub path: &'a [String],
     /// Аргументы после литералов, как их ввёл игрок.
@@ -308,16 +328,15 @@ impl Call<'_> {
         syntax_error(&line, cursor, key, with)
     }
 
+    /// Ошибка аргумента, который вернул курсор в начало строки: так селектор
+    /// отвечает на «ожидалась одна цель».
+    pub fn syntax_at_start(&self, name: &str, key: &str) -> Outcome {
+        syntax_error(&format!("{name} {}", self.rest), 0, key, Vec::new())
+    }
+
     /// Позиция источника или центра мира, если это консоль.
     pub fn position(&self, ctx: &super::Context<'_>) -> [f64; 3] {
-        if let Some((pos, _, _)) = ctx.execution_origin() {
-            return pos;
-        }
-        self.source
-            .uuid
-            .and_then(|uuid| ctx.pose(uuid))
-            .map(|(pos, _, _)| pos)
-            .unwrap_or(ctx.spawn())
+        ctx.position(self.source)
     }
 }
 

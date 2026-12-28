@@ -926,6 +926,11 @@ impl Selector {
         self.single
     }
 
+    /// `EntityArgument.entity()` такой селектор не примет.
+    pub fn many(&self) -> bool {
+        !self.expects_single() && self.kind != Kind::Self_
+    }
+
     /// Кому хватит одной цели.
     pub fn wants_one(&self) -> bool {
         self.single
@@ -1000,7 +1005,7 @@ fn passes(rule: &Rule, target: &Target, facts: &dyn Facts) -> bool {
         }
         Rule::Nbt(nbt, want) => {
             let held = Tag::Compound(facts.nbt(target));
-            crate::play::advancements::compare_nbt(nbt, &held) == *want
+            crate::snbt::compare_compound(nbt, &held) == *want
         }
         Rule::Scores(scores) => scores.iter().all(|(objective, (min, max))| {
             facts

@@ -223,7 +223,7 @@ impl PlayPlan {
                     if !it.sneaking
                         && !sess.in_boat
                         && !sess.in_cart
-                        && self.mount_minecart(uuid, me.entity_id, it.entity)
+                        && self.mount_minecart(uuid, me.entity_id, it.entity, false)
                     {
                         sess.in_cart = true;
                         state.vitals.clear_fall();
@@ -322,7 +322,7 @@ impl PlayPlan {
                     } else if !it.sneaking
                         && !sess.in_boat
                         && !sess.in_cart
-                        && self.mount_minecart(uuid, me.entity_id, it.entity)
+                        && self.mount_minecart(uuid, me.entity_id, it.entity, false)
                     {
                         sess.in_cart = true;
                         state.vitals.clear_fall();
@@ -464,7 +464,7 @@ impl PlayPlan {
                 self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
             } else if !it.sneaking
                 && !sess.in_boat
-                && self.mount_boat(uuid, me.entity_id, it.entity)
+                && self.mount_boat(uuid, me.entity_id, it.entity, false)
             {
                 sess.in_boat = true;
                 state.vitals.clear_fall();

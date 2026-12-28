@@ -257,6 +257,7 @@ impl PlayPlan {
             flags: u8::from(v.immune) | self.abilities(uuid).flight_bits(),
             cursor: st.inv.carried,
             soul_speed: v.soul_speed,
+            food_timer: v.food_timer(),
             ..Default::default()
         };
         let bed = self.sleepers.lock().unwrap().get(&uuid).copied();

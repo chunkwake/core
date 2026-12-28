@@ -266,14 +266,7 @@ pub(super) fn playsound(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Ok(list) => list,
         Err(e) => return Outcome::Feedback(e.component()),
     };
-    let (origin, yaw, pitch_look) = if let Some(pose) = ctx.execution_origin() {
-        pose
-    } else {
-        call.source
-            .uuid
-            .and_then(|uuid| ctx.pose(uuid))
-            .unwrap_or((call.position(ctx), 0.0, 0.0))
-    };
+    let origin = ctx.position(call.source);
     let at = if input
         .rest()
         .split_whitespace()
@@ -283,9 +276,7 @@ pub(super) fn playsound(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         let (x, y, z) = (input.word(), input.word(), input.word());
         match (x, y, z) {
             (Some(x), Some(y), Some(z)) => match args::vec3(x, y, z) {
-                Some(coords) => {
-                    Some(args::Basis::from_rotation(yaw, pitch_look).resolve(coords, origin))
-                }
+                Some(coords) => Some(ctx.basis(call.source).resolve(coords, origin)),
                 None => {
                     let e = args::pos_error(&[x, y, z], 3, false);
                     return failed(e.key, e.with);

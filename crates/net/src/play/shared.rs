@@ -319,6 +319,17 @@ impl PlayPlan {
     }
 
     /// Общие поля сущности; имя — то, что видит игрок сейчас.
+    /// Помеченные `Invulnerable` из списка немобовых сущностей.
+    pub(super) fn mark_invulnerable<'a>(
+        &self,
+        entities: impl Iterator<Item = (i32, &'a mut bool)>,
+    ) {
+        let reg = self.registry.lock().unwrap();
+        for (id, flag) in entities {
+            *flag |= reg.shared.get(&id).is_some_and(|s| s.invulnerable);
+        }
+    }
+
     pub(crate) fn shared_of(&self, id: i32) -> Shared {
         let held = {
             let mobs = self.sim().mobs.lock().unwrap();

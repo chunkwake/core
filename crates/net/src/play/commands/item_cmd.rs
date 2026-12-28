@@ -105,6 +105,93 @@ fn window_slots(selected: usize, slot: &str) -> Option<Vec<usize>> {
     )
 }
 
+/// Есть ли такое имя слота у ванили (голое или `{slots:…}`).
+pub(super) fn known_slots(token: &str) -> bool {
+    slot_name(token).is_ok_and(|name| slot_ids(&name).is_some())
+}
+
+/// Стопки блока в слотах `token` (`BlockItemAccessor.getSlots`).
+pub(super) fn block_stacks(
+    plan: &crate::play::PlayPlan,
+    pos: [i32; 3],
+    token: &str,
+) -> Result<Vec<Slot>, Outcome> {
+    let Some(all) = plan.container_slots(pos) else {
+        return Err(not_container("commands.item.source.not_a_container", pos));
+    };
+    let name = slot_name(token).unwrap_or_default();
+    if name.trim_start_matches("minecraft:") == "contents" {
+        return Ok(all);
+    }
+    let ids = slot_ids(&name).unwrap_or_default();
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| all.get(usize::try_from(id).ok()?).copied())
+        .collect())
+}
+
+/// Стопки сущности в слотах `token`. Слот, которого у неё нет, не считается.
+pub(super) fn entity_stacks(
+    ctx: &Context<'_>,
+    target: &super::selector::Target,
+    token: &str,
+) -> Vec<Slot> {
+    let _there = ctx.plan.enter(target);
+    let name = slot_name(token).unwrap_or_default();
+    let name = name.trim_start_matches("minecraft:");
+    if target.game_mode.is_some() && !name.starts_with("enderchest.") {
+        let windows = match name.strip_prefix("player.crafting.") {
+            Some("*") => Some(vec![1, 2, 3, 4]),
+            Some(index) => index.parse::<usize>().ok().map(|index| vec![index + 1]),
+            None => player_range(selected_slot(ctx, target.uuid), name),
+        };
+        return player_stacks(ctx, target.uuid, &windows.unwrap_or_default());
+    }
+    if let Some(slots) = mob_slots(name) {
+        return ctx
+            .plan
+            .mob_worn(target.entity_id, &slots)
+            .unwrap_or_default();
+    }
+    // Остальное хранится списками NBT: `Slot` — номер от начала группы.
+    let nbt = ctx.plan.entity_nbt(target);
+    let read = |item: &chunkwake_world::nbt::Tag| {
+        crate::stack_nbt::from_nbt(item.as_compound()?, |name| {
+            ctx.plan.survival.item_ids.get(name).copied()
+        })
+    };
+    let (group, index) = name.rsplit_once('.').unwrap_or((name, "0"));
+    let (key, size) = match group {
+        "contents" => return nbt.get("Item").map(read).into_iter().collect(),
+        "container" if target.name.ends_with("hopper_minecart") => ("Items", 5),
+        "container" => ("Items", 27),
+        "enderchest" => ("EnderItems", 27),
+        "horse" => ("Items", 15),
+        "mob.inventory" => ("Inventory", 8),
+        _ => return Vec::new(),
+    };
+    let Some(items) = nbt.get(key).and_then(chunkwake_world::nbt::Tag::as_list) else {
+        return Vec::new();
+    };
+    let wanted = match index.parse::<usize>() {
+        Ok(index) => index..index + 1,
+        Err(_) => 0..size,
+    };
+    wanted
+        .map(|slot| {
+            items
+                .iter()
+                .enumerate()
+                .find(|(order, item)| {
+                    let own = item.as_compound().and_then(|item| item.get("Slot"));
+                    let own = own.and_then(crate::snbt::number);
+                    own.map_or(*order, |own| own as usize) == slot
+                })
+                .and_then(|(_, item)| read(item))
+        })
+        .collect()
+}
+
 pub(super) fn unknown_slot(slot: &str) -> Outcome {
     failed("slot.unknown", vec![json!({"text": slot})])
 }
@@ -776,7 +863,7 @@ fn read_block_pos(
     Ok(super::args::block_pos(
         coords,
         call.position(ctx),
-        super::args::Basis::from_rotation(0.0, 0.0),
+        ctx.basis(call.source),
     ))
 }
 

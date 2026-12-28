@@ -810,7 +810,7 @@ impl PlayPlan {
             .as_ref()
             .map(|n| serde_json::json!({ "text": n }))
             .unwrap_or_else(|| {
-                let key = self.villager_named(v.trader, &v.kind, &v.profession);
+                let key = self.villager_named(v.trader, &v.profession);
                 serde_json::json!({"translate": key})
             })
     }

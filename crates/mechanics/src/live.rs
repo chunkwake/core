@@ -87,6 +87,8 @@ pub struct Extra {
     pub attack_from: i64,
     /// Тик, с которого снова подбирается опыт (`takeXpDelay`).
     pub xp_ready_at: i64,
+    /// `FoodData.tickTimer`.
+    pub food_timer: u32,
 }
 
 impl Default for Extra {
@@ -112,6 +114,7 @@ impl Default for Extra {
             pose: 0,
             attack_from: 0,
             xp_ready_at: 0,
+            food_timer: 0,
         }
     }
 }
@@ -380,6 +383,8 @@ pub enum Control {
     ViewDistance(Option<u8>),
     /// Транспорт с этим номером исчез из-под игрока.
     StepOff(i32),
+    /// Игрока посадили на этот транспорт (`/ride`, `addPassenger`).
+    Aboard(i32),
     /// Телепорт: позиция, поворот.
     Teleport([f64; 3], f32, f32),
     /// Переход в другое измерение: `respawn` клиенту и новый поток чанков.
@@ -388,13 +393,13 @@ pub enum Control {
     Credits,
     /// Очистить инвентарь игрока (`/clear`).
     Clear,
-    /// Снять до `max` штук предметов из списка (`/clear` с пределом или фильтром).
-    /// `extra == 0` и `damage == None` — любые компоненты.
+    /// Снять до `max` штук, подходящих под предикат (`/clear` с пределом или
+    /// фильтром).
     ClearItem {
-        /// `None` — любой предмет.
-        items: Option<Vec<i32>>,
-        extra: u32,
-        damage: Option<i32>,
+        /// Предикат предмета текстом: сессия проверит им и курсор. `None` — любой.
+        wanted: Option<std::sync::Arc<str>>,
+        /// Подходящие стопки зеркала на момент команды.
+        stacks: Vec<Stack>,
         max: i32,
     },
     /// Выдать предмет (`/give`): id, количество, компоненты и износ.
@@ -803,6 +808,7 @@ impl Control {
             | Control::Visibility { .. }
             | Control::BreakBlock(_)
             | Control::StepOff(_)
+            | Control::Aboard(_)
             | Control::ViewDistance(_) => {}
             Control::Teleport(p, yaw, pitch)
             | Control::Shift(Shift {
@@ -827,18 +833,10 @@ impl Control {
             }
             Control::Clear => live.slots = [None; SLOTS],
             Control::ClearItem {
-                ref items,
-                extra,
-                damage,
-                max,
+                ref stacks, max, ..
             } => {
-                let _ = crate::survival::take_selected_slots(
-                    &mut live.slots[1..],
-                    items.as_deref(),
-                    extra,
-                    damage,
-                    max,
-                );
+                let wanted = |stack: &Stack| stacks.contains(stack);
+                crate::survival::take_selected_slots(&mut live.slots[1..], &wanted, max);
             }
             Control::Give {
                 item,

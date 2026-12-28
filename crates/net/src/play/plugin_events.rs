@@ -183,6 +183,20 @@ impl PlayPlan {
             }
             _ => self.run_command(&source, line),
         };
+        // Плагину уходит последний ответ; прежние (`/execute as @a …`) видит
+        // тот, от чьего имени он выполнял команду.
+        for earlier in crate::play::commands::replies::take() {
+            match (earlier, source.uuid) {
+                (Outcome::Broadcast(msg), _) => self.broadcast_json(&msg.to_string()),
+                (Outcome::Feedback(msg), Some(uuid)) if !msg.is_null() => {
+                    let shown = msg.to_string();
+                    let packet = text::system_chat_json(self.ids.system_chat, &shown, false);
+                    self.send_to(uuid, packet);
+                }
+                (Outcome::Feedback(msg), None) => tracing::info!("{}", self.command_text(&msg)),
+                _ => {}
+            }
+        }
         match outcome {
             None => "U".into(),
             Some(Outcome::Silent) => "S".into(),

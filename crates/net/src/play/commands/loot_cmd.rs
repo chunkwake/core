@@ -388,7 +388,7 @@ fn read_source(
                 return Err(usage(usage_text));
             };
             let name = known_table(ctx, table)?;
-            let origin = pose(ctx, source).0.map(|v| v.floor() as i32);
+            let origin = ctx.position(source).map(|v| v.floor() as i32);
             roll(
                 ctx,
                 source,
@@ -798,24 +798,11 @@ pub(crate) fn combine_extra(base: u32, map: u32) -> u32 {
 }
 
 fn basis_of(ctx: &Context<'_>, source: &Source) -> Basis {
-    let (_, yaw, pitch) = pose(ctx, source);
-    Basis::from_rotation(yaw, pitch)
+    ctx.basis(source)
 }
 
 fn call_base(ctx: &Context<'_>, source: &Source) -> [f64; 3] {
-    pose(ctx, source).0
-}
-
-fn pose(ctx: &Context<'_>, source: &Source) -> ([f64; 3], f32, f32) {
-    if let Some(origin) = ctx.execution_origin() {
-        return origin;
-    }
-    if let Some(uuid) = source.uuid
-        && let Some(pose) = ctx.pose(uuid)
-    {
-        return pose;
-    }
-    (ctx.spawn(), 0.0, 0.0)
+    ctx.position(source)
 }
 
 fn tool_tail() -> Vec<super::dispatch::Spec> {

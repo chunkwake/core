@@ -154,12 +154,21 @@ impl PlayPlan {
                     let db = dist2(b.mob.pos, center);
                     da.total_cmp(&db)
                 })
-                .map(|e| e.mob.uuid)
+                .map(|e| (e.mob.uuid, e.mob.pos))
         };
-        let Some(uuid) = target else {
+        let Some((uuid, at)) = target else {
             return;
         };
-        let dead = {
+        // Звук раньше урона и на каждом ударе, у самой цели.
+        self.play_sound(
+            None,
+            "minecraft:block.conduit.attack.target",
+            crate::sounds::BLOCKS,
+            at,
+            1.0,
+            1.0,
+        );
+        {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let Some(entry) = mobs.values_mut().find(|e| e.mob.uuid == uuid) else {
                 return;
@@ -169,16 +178,6 @@ impl PlayPlan {
                 4.0,
                 crate::mobs::Source::at(center, None).kind("minecraft:magic"),
                 0.0,
-            )
-        };
-        if matches!(dead, Some(true)) {
-            self.play_sound(
-                None,
-                "minecraft:block.conduit.attack",
-                crate::sounds::BLOCKS,
-                center,
-                1.0,
-                1.0,
             );
         }
     }

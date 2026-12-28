@@ -358,7 +358,7 @@ impl PlayPlan {
             ShearBogged([f64; 3]),
             Milk([f64; 3], &'static str),
             Dye([f64; 3]),
-            Name([f64; 3]),
+            Name,
             Ignite([f64; 3], bool),
             Admire([f64; 3]),
             Tame(bool, Species),
@@ -698,7 +698,7 @@ impl PlayPlan {
                     m.vindicator_johnny = true;
                 }
                 m.persistent = named.as_ref().is_none_or(|n| n.0);
-                Act::Name(m.pos)
+                Act::Name
             } else if m.species == Species::SulfurCube && m.sulfur.primed() {
                 // `mobInteract`: взведённый куб не берёт предметы и не стрижётся.
                 return None;
@@ -1511,7 +1511,7 @@ impl PlayPlan {
                 self.play_sound(
                     None,
                     if effect.is_some() {
-                        "minecraft:entity.mooshroom.milk_suspiciously"
+                        "minecraft:entity.mooshroom.suspicious_milk"
                     } else {
                         "minecraft:entity.mooshroom.milk"
                     },
@@ -1684,16 +1684,8 @@ impl PlayPlan {
                 );
                 inv.consume_at(slot);
             }
-            Act::Name(pos) => {
+            Act::Name => {
                 self.refresh_mob(target);
-                self.play_sound(
-                    Some(uuid),
-                    "minecraft:item.name_tag.use",
-                    crate::sounds::PLAYERS,
-                    pos,
-                    1.0,
-                    1.0,
-                );
                 inv.consume_at(slot);
             }
         }

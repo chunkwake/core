@@ -390,6 +390,8 @@ pub mod relative {
     pub const Y_ROT: i32 = 1 << 3;
     pub const X_ROT: i32 = 1 << 4;
     pub const DELTA_X: i32 = 1 << 5;
+    /// Вся скорость и её поворот (`Relative.DELTA`).
+    pub const KEEP_DELTA: i32 = 0b1111 << 5;
 }
 
 /// `player_position` с набором `Relative` (`relatives`, см. [`relative`]).

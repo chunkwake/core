@@ -3,7 +3,8 @@
 
 use super::Context;
 use super::args;
-use super::dispatch::{Call, Outcome, text_component, translate};
+use super::dispatch::{Call, Outcome, failed, text_component, translate};
+use super::living::one_entity;
 use super::selector::Target;
 use crate::live::Control;
 use serde_json::{Value, json};
@@ -43,11 +44,21 @@ pub(super) fn teleport(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Ok(plan) => plan,
         Err(text) => return usage(text),
     };
-    let (base, look_yaw, look_pitch) = source_pose(ctx, call);
+    // Селектор на нескольких местом назначения не читается ещё при разборе.
+    if let Dest::Entity(token) = &plan.dest
+        && super::selector::Selector::parse(token).is_ok_and(|s| s.many())
+    {
+        let Some(token) = words.get(1) else {
+            return usage("/tp <targets> <location>");
+        };
+        let key = "command.unknown.argument";
+        return call.syntax(call.name, token, false, key, Vec::new());
+    }
+    let (base, look_yaw, look_pitch) = ctx.look(call.source);
     let targets = match &plan.who {
         None => {
             let Some(uuid) = call.source.uuid else {
-                return usage("/tp <location>|<destination>");
+                return failed("permissions.requires.entity", Vec::new());
             };
             vec![entity_of(ctx, uuid)]
         }
@@ -61,12 +72,9 @@ pub(super) fn teleport(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     }
     match plan.dest {
         Dest::Entity(token) => {
-            let Some(dest) = ctx
-                .select(call.source, &token, true)
-                .ok()
-                .and_then(|list| list.into_iter().next())
-            else {
-                return no_targets();
+            let dest = match one_entity(ctx, call, &token, true) {
+                Ok(dest) => dest,
+                Err(outcome) => return outcome,
             };
             let turn = Some((dest.yaw, dest.pitch));
             // `TeleportCommand.teleportToEntity`: в мир цели, а не того, кто
@@ -89,8 +97,13 @@ pub(super) fn teleport(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             facing,
             rotation,
         } => {
-            let basis = args::Basis::from_rotation(look_yaw, look_pitch);
+            let basis = ctx.basis(call.source);
             let pos = basis.resolve(coords, base);
+            // `Level.isInSpawnableBounds`.
+            let outside = |v: f64, limit: f64| !(-limit..limit).contains(&v.floor());
+            if outside(pos[0], 3.0e7) || outside(pos[2], 3.0e7) || outside(pos[1], 2.0e7) {
+                return failed("commands.teleport.invalidPosition", Vec::new());
+            }
             let relatives = relatives(&coords, rotation.as_ref());
             let mut look = None;
             let turn = match facing {
@@ -99,22 +112,19 @@ pub(super) fn teleport(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 Facing::Pos(at) => {
                     let point = basis.resolve(at, base);
                     look = Some((point, None));
-                    Some(look_at(pos, point))
+                    None
                 }
                 Facing::Entity { token, eyes } => {
-                    let Some(dest) = ctx
-                        .select(call.source, &token, true)
-                        .ok()
-                        .and_then(|list| list.into_iter().next())
-                    else {
-                        return no_targets();
+                    let dest = match one_entity(ctx, call, &token, true) {
+                        Ok(dest) => dest,
+                        Err(outcome) => return outcome,
                     };
                     let mut point = dest.pos;
                     if eyes {
-                        point[1] += 1.62;
+                        point[1] += ctx.plan.eye_height(&dest);
                     }
                     look = Some((point, Some((dest.entity_id, eyes))));
-                    Some(look_at(pos, point))
+                    None
                 }
             };
             let (moved, _) = move_all(ctx, &targets, pos, turn, relatives, look);
@@ -135,26 +145,6 @@ pub(super) fn teleport(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             )
         }
     }
-}
-
-/// Куда смотрит и откуда считается `~` и `^`: цепочка `/execute`, иначе игрок.
-fn source_pose(ctx: &Context<'_>, call: &Call<'_>) -> ([f64; 3], f32, f32) {
-    if let Some(origin) = ctx.execution_origin() {
-        return origin;
-    }
-    call.source
-        .uuid
-        .and_then(|uuid| ctx.pose(uuid))
-        .unwrap_or((ctx.spawn(), 0.0, 0.0))
-}
-
-/// Углы взгляда из точки на цель.
-fn look_at(from: [f64; 3], to: [f64; 3]) -> (f32, f32) {
-    let (dx, dy, dz) = (to[0] - from[0], to[1] - from[1], to[2] - from[2]);
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    let yaw = (-dx).atan2(dz).to_degrees() as f32;
-    let pitch = (-dy).atan2(horizontal).to_degrees() as f32;
-    (yaw, pitch)
 }
 
 /// Разобранный `/tp`.
@@ -318,7 +308,18 @@ fn move_all(
     let mut skipped = Vec::new();
     for target in targets {
         // Без `facing` и углов оставляем текущий поворот, а не смотрим на юг.
-        let (yaw, pitch) = turn.unwrap_or((target.yaw, target.pitch));
+        let (yaw, pitch) = match &look {
+            // `LookAt.perform`: `anchored eyes` смотрит из глаз самой цели.
+            Some((point, _)) => {
+                let eyes = if ctx.anchor == 0.0 {
+                    0.0
+                } else {
+                    ctx.plan.eye_height(target)
+                };
+                super::execute::look_at([pos[0], pos[1] + eyes, pos[2]], *point)
+            }
+            None => turn.unwrap_or((target.yaw, target.pitch)),
+        };
         let done = if target.game_mode.is_some() {
             let shift = crate::live::Shift {
                 pos,
@@ -465,27 +466,18 @@ pub(super) fn clear(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if targets.is_empty() {
         return no_targets();
     }
-    let item = match input.balanced() {
-        None => None,
-        Some(token) if token.starts_with('#') => {
-            match super::item::tag_ids(&ctx.survival().item_tags, &ctx.survival().item_ids, token) {
-                Some(ids) => Some((ids, 0, None)),
-                None => {
-                    return Outcome::Feedback(translate(
-                        "arguments.item.tag.unknown",
-                        vec![Value::String(token.to_owned())],
-                    ));
-                }
+    let text = input.rest();
+    let item = if text.is_empty() {
+        None
+    } else {
+        match super::item_predicate::read(ctx.plan, text) {
+            Ok((test, used)) => {
+                input.skip(used);
+                Some((test, &text[..used]))
             }
-        }
-        Some(token) => {
-            let Some(parsed) = super::item::parse_item(token, &ctx.survival().item_ids) else {
-                return Outcome::Feedback(translate(
-                    "argument.item.id.invalid",
-                    vec![Value::String(token.to_owned())],
-                ));
-            };
-            Some((vec![parsed.id], parsed.extra, parsed.damage))
+            Err(bad) => {
+                return call.syntax("clear", &text[bad.at..], false, bad.key, bad.with);
+            }
         }
     };
     // `maxCount` по умолчанию -1 (без предела), 0 — только посчитать.
@@ -497,17 +489,11 @@ pub(super) fn clear(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         },
     };
     let test = max == 0;
-    let (ids, extra, damage) = match &item {
-        Some((ids, extra, damage)) => (Some(ids.as_slice()), *extra, *damage),
-        None => (None, 0, None),
-    };
     // Предел — на каждого игрока, как в `ClearInventoryCommands`.
+    let wanted = item.as_ref().map(|(test, text)| (test, *text));
     let counts: Vec<i32> = targets
         .iter()
-        .map(|t| {
-            ctx.plan
-                .clear_matching(t.uuid, ids, extra, damage, max, test)
-        })
+        .map(|t| ctx.plan.clear_matching(t.uuid, wanted, max))
         .collect();
     clear_feedback(&targets, &counts, test)
 }
@@ -829,12 +815,7 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             let Some(coords) = super::args::vec3(x, y, z) else {
                 return usage("/damage <target> <amount> [type] [at <pos> | by <entity>]");
             };
-            let (base, yaw, pitch) = call.source.uuid.and_then(|u| ctx.pose(u)).unwrap_or((
-                call.position(ctx),
-                0.0,
-                0.0,
-            ));
-            Some(super::args::Basis::from_rotation(yaw, pitch).resolve(coords, base))
+            Some(ctx.basis(call.source).resolve(coords, call.position(ctx)))
         }
         Some("by") => {
             let Some(token) = input.word() else {

@@ -41,7 +41,7 @@ pub(super) fn setblock(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return bad_pos(&[x, y, z], 3, true);
     };
     let base = call.position(ctx);
-    let pos = args::block_pos(coords, base, args::Basis::from_rotation(0.0, 0.0));
+    let pos = args::block_pos(coords, base, ctx.basis(call.source));
     let Some((spec, tag)) = input.block() else {
         return usage("/setblock <x> <y> <z> <block> [destroy|keep|replace|strict]");
     };
@@ -125,7 +125,7 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return bad_pos(&bad, 3, true);
     };
     let base = call.position(ctx);
-    let basis = args::Basis::from_rotation(0.0, 0.0);
+    let basis = ctx.basis(call.source);
     let from = args::block_pos(from, base, basis);
     let to = args::block_pos(to, base, basis);
     let Some((spec, tag)) = input.block() else {
@@ -183,7 +183,7 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         ));
     }
     let filter = match filter
-        .map(|f| BlockPredicate::parse(ctx.plan, f))
+        .map(|f| BlockPredicate::read(ctx, call, f))
         .transpose()
     {
         Ok(filter) => filter,
@@ -226,7 +226,7 @@ pub(super) fn fillbiome(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return bad_pos(&bad, 3, true);
     };
     let base = call.position(ctx);
-    let basis = args::Basis::from_rotation(0.0, 0.0);
+    let basis = ctx.basis(call.source);
     let from = args::block_pos(from_c, base, basis);
     let to = args::block_pos(to_c, base, basis);
     let Some(biome_token) = input.word() else {
@@ -438,7 +438,7 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             let Some(c) = args::vec3(x, y, z) else {
                 return bad_pos(&[x, y, z], 3, false);
             };
-            args::Basis::from_rotation(0.0, 0.0).resolve(c, call.position(ctx))
+            ctx.basis(call.source).resolve(c, call.position(ctx))
         }
         (Some(_), _, _) => return usage("/summon <entity> [x] [y] [z]"),
         _ => call.position(ctx),
@@ -456,39 +456,49 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             _ => return failed("argument.nbt.expected.compound", Vec::new()),
         }
     };
+    match create(ctx, &name, coords, nbt.as_ref()) {
+        Ok(id) => summoned(ctx, id, &name),
+        Err(outcome) => outcome,
+    }
+}
+
+/// `SummonCommand.createEntity`: номер новой сущности.
+pub(super) fn create(
+    ctx: &Context<'_>,
+    name: &str,
+    coords: [f64; 3],
+    nbt: Option<&chunkwake_world::nbt::Compound>,
+) -> Result<i32, Outcome> {
+    let refused = || Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
     // `/summon` в ванили принимает и не-живых: стрелу, лодку, вагонетку.
-    let spawned = match name.as_str() {
-        "minecraft:wandering_trader" => ctx.plan.summon_wandering_trader(coords, nbt.as_ref()),
-        _ => ctx.plan.summon_object(&name, coords, 0.0, nbt.as_ref()),
+    let spawned = match name {
+        "minecraft:wandering_trader" => ctx.plan.summon_wandering_trader(coords, nbt),
+        _ => ctx.plan.summon_object(name, coords, 0.0, nbt),
     };
     // Остальной NBT (`Tags`, `CustomName`, …) хранится как после `/data merge`.
-    if let (Some(id), Some(nbt)) = (spawned, &nbt)
+    if let (Some(id), Some(nbt)) = (spawned, nbt)
         && let Some(target) = ctx.plan.command_target(crate::play::entity_uuid(id))
     {
         ctx.plan.keep_summoned_nbt(&target, nbt);
     }
     if let Some(id) = spawned {
-        return summoned(ctx, id, &name);
+        return Ok(id);
     }
-    let Some(species) = crate::mobs::Species::from_name(&name) else {
+    let Some(species) = crate::mobs::Species::from_name(name) else {
         // Тип известен, но здесь не ставится (рамка без опоры).
-        if ctx.plan.survival.entity_types.contains_key(&name) {
-            return Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
+        if ctx.plan.survival.entity_types.contains_key(name) {
+            return Err(refused());
         }
-        return Outcome::Feedback(translate(
+        return Err(Outcome::Feedback(translate(
             "argument.resource.not_found",
-            vec![Value::String(name), "minecraft:entity_type".into()],
-        ));
+            vec![name.into(), "minecraft:entity_type".into()],
+        )));
     };
-    // NBT уже разобран выше.
-    let spawned = match &nbt {
+    match nbt {
         Some(nbt) => ctx.plan.summon_mob_nbt(species, coords, nbt),
         None => ctx.plan.summon_mob(species, coords),
-    };
-    match spawned {
-        Some(id) => summoned(ctx, id, &name),
-        None => Outcome::Feedback(translate("commands.summon.failed", Vec::new())),
     }
+    .ok_or_else(refused)
 }
 
 /// `/weather <clear|rain|thunder> [duration]`.
@@ -681,7 +691,7 @@ pub(super) fn clone(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             let Some(name) = input.balanced() else {
                 return usage("/clone … filtered <filter> [force|move|normal]");
             };
-            filter = match BlockPredicate::parse(ctx.plan, name) {
+            filter = match BlockPredicate::read(ctx, call, name) {
                 Ok(filter) => Some(filter),
                 Err(outcome) => return outcome,
             };
@@ -729,16 +739,10 @@ pub(super) fn clone(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
 fn read_block(input: &mut args::Input<'_>, call: &Call<'_>, ctx: &Context<'_>) -> Option<[i32; 3]> {
     let (x, y, z) = (input.word()?, input.word()?, input.word()?);
     let coords = args::coords3(x, y, z)?;
-    let (yaw, pitch) = call
-        .source
-        .uuid
-        .and_then(|uuid| ctx.pose(uuid))
-        .map(|(_, yaw, pitch)| (yaw, pitch))
-        .unwrap_or((0.0, 0.0));
     Some(args::block_pos(
         coords,
         call.position(ctx),
-        args::Basis::from_rotation(yaw, pitch),
+        ctx.basis(call.source),
     ))
 }
 
@@ -969,13 +973,8 @@ fn seconds(ticks: i64) -> Value {
 fn column_xz(x: &str, z: &str, call: &Call<'_>, ctx: &Context<'_>) -> Option<(f64, f64)> {
     let coords = [args::Coord::parse(x)?, args::Coord::parse(z)?];
     let base = call.position(ctx);
-    let (yaw, pitch) = call
-        .source
-        .uuid
-        .and_then(|uuid| ctx.pose(uuid))
-        .map(|(_, yaw, pitch)| (yaw, pitch))
-        .unwrap_or((0.0, 0.0));
-    let world = args::Basis::from_rotation(yaw, pitch)
+    let world = ctx
+        .basis(call.source)
         .resolve([coords[0], args::Coord::Abs(base[1]), coords[1]], base);
     let centre = |token: &str, value: f64| {
         let whole = !token.starts_with(['~', '^']) && !token.contains('.');
@@ -1426,7 +1425,7 @@ fn setworldspawn(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             let Some(c) = args::coords3(x, y, z) else {
                 return usage("/setworldspawn [x] [y] [z]");
             };
-            args::Basis::from_rotation(0.0, 0.0).resolve(c, call.position(ctx))
+            ctx.basis(call.source).resolve(c, call.position(ctx))
         }
         _ => call.position(ctx),
     };

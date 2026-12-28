@@ -537,7 +537,7 @@ pub(in crate::play) struct MobEntry {
     /// Транспорт моба (лодка): позицию и поворот задаёт он (`rideTick`).
     pub(in crate::play) vehicle: Option<i32>,
     /// Порядок в `Passengers` не зависит от порядка обхода хеш-таблицы.
-    pub(super) vehicle_seat: u8,
+    pub(in crate::play) vehicle_seat: u8,
     /// Поза плавания, о которой знает клиент.
     pub(super) swims: bool,
     /// Игрок-наездник на этом мобе (`rideTick`); для верблюда это переднее место.

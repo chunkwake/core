@@ -54,20 +54,6 @@ fn literal(page: &str) -> String {
     serde_json::Value::String(page.to_owned()).to_string()
 }
 
-/// Простой текст компонента (для `separator`): строка, `text` или `extra`.
-fn plain_text(v: &serde_json::Value) -> String {
-    match v {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(items) => items.iter().map(plain_text).collect(),
-        serde_json::Value::Object(map) => map
-            .get("text")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_default(),
-        _ => String::new(),
-    }
-}
-
 /// Источник NBT для `NbtContents` (`{"nbt": "...", "entity": "..."}`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum NbtSource {
@@ -81,14 +67,16 @@ pub(super) enum NbtSource {
 }
 
 /// Запрос `NbtContents` к компоненту страницы.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct NbtQuery {
     pub path: String,
     pub source: NbtSource,
-    /// `interpret`: строка пути сама является JSON-компонентом.
+    /// `interpret`: найденный тег сам является компонентом.
     pub interpret: bool,
+    /// `plain`: NBT без цветов.
+    pub plain: bool,
     /// `separator` для нескольких значений (по умолчанию `", "`).
-    pub separator: Option<String>,
+    pub separator: Option<serde_json::Value>,
 }
 
 /// `Coordinates.getBlockPos`: `x y z`, где координата — число, `~` или
@@ -116,71 +104,40 @@ fn block_coords(text: &str, origin: [f64; 3]) -> Option<[i32; 3]> {
     Some(out)
 }
 
-/// `NbtContents.resolve`: значения одного пути (несколько совпадений — через
-/// `separator`, по умолчанию `", "`); `interpret` разбирает каждую строку
-/// как JSON-компонент и склеивает их в `extra`.
+/// `NbtContents.resolve`: каждый тег — компонент (`interpret`) или цветной
+/// SNBT, следующие дописываются к первому через `separator`.
 fn nbt_result(
     query: &NbtQuery,
     found: Vec<chunkwake_world::nbt::Tag>,
 ) -> Option<serde_json::Value> {
-    use chunkwake_world::nbt::Tag;
-    if found.is_empty() {
-        return None;
-    }
-    if query.interpret {
-        let parts: Vec<serde_json::Value> = found
-            .iter()
-            .filter_map(|tag| match tag {
-                Tag::String(text) => serde_json::from_str(text).ok(),
-                _ => None,
-            })
-            .collect();
-        if parts.is_empty() {
-            return None;
+    use crate::play::commands::nbt_text;
+    use serde_json::{Value, json};
+    let component = |tag: &chunkwake_world::nbt::Tag| -> Option<Value> {
+        if !query.interpret {
+            return Some(if query.plain {
+                nbt_text::plain(tag)
+            } else {
+                nbt_text::pretty(tag)
+            });
         }
-        if let [single] = parts.as_slice() {
-            return Some(single.clone());
-        }
-        let separator = query.separator.clone().unwrap_or_else(|| ", ".to_owned());
-        let mut extra = Vec::with_capacity(parts.len() * 2);
-        for (i, part) in parts.into_iter().enumerate() {
-            if i > 0 {
-                extra.push(serde_json::json!({ "text": separator }));
-            }
-            extra.push(part);
-        }
-        return Some(serde_json::json!({ "text": "", "extra": extra }));
-    }
-    let separator = query.separator.as_deref().unwrap_or(", ");
-    Some(serde_json::Value::String(
-        found
-            .iter()
-            .map(crate::play::commands::snbt::format_tag)
-            .collect::<Vec<_>>()
-            .join(separator),
-    ))
-}
-
-/// Совпадения пути NBT: `[]` даёт все элементы списка.
-fn nbt_matches(
-    root: &chunkwake_world::nbt::Tag,
-    steps: &[crate::play::commands::snbt::Step],
-) -> Vec<chunkwake_world::nbt::Tag> {
-    use chunkwake_world::nbt::Tag;
-    let Some(found) = crate::play::commands::snbt::get_path(root, steps) else {
-        return Vec::new();
+        // Что не читается как компонент, ваниль отбрасывает.
+        crate::play::commands::text::normal(crate::stack_nbt::tag_to_json(tag))
     };
-    if steps
-        .last()
-        .is_some_and(|step| *step == crate::play::commands::snbt::Step::All)
-    {
-        match found {
-            Tag::List(items) => items,
-            other => vec![other],
+    let separator = match &query.separator {
+        Some(Value::String(text)) => json!({ "text": text }),
+        Some(own) => own.clone(),
+        None => json!({"text": ", "}),
+    };
+    let mut parts = found.iter().filter_map(component);
+    let mut first = parts.next()?;
+    let mut rest: Vec<Value> = parts.flat_map(|part| [separator.clone(), part]).collect();
+    if !rest.is_empty() {
+        match first["extra"].as_array_mut() {
+            Some(extra) => extra.append(&mut rest),
+            None => first["extra"] = Value::Array(rest),
         }
-    } else {
-        vec![found]
     }
+    Some(first)
 }
 
 /// `ComponentUtils.resolve`: заменить `selector`, `score` и `nbt` на готовый
@@ -195,7 +152,7 @@ pub(super) fn resolve_page(
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(json) else {
         return json.to_owned();
     };
-    resolve_component(&mut value, selector, score, nbt);
+    resolve_component(&mut value, selector, score, nbt, 0);
     value.to_string()
 }
 
@@ -204,7 +161,13 @@ fn resolve_component(
     selector: &dyn Fn(&str, Option<&serde_json::Value>) -> serde_json::Value,
     score: &dyn Fn(&str, &str) -> Option<String>,
     nbt: &dyn Fn(&NbtQuery) -> Option<serde_json::Value>,
+    depth: u32,
 ) {
+    // `ResolutionContext`: глубже ста компонентов остаётся как есть. Хранилище
+    // с `interpret` может сослаться на само себя.
+    if depth > 100 {
+        return;
+    }
     match value {
         serde_json::Value::Object(map) => {
             if let Some(serde_json::Value::String(sel)) = map.get("selector") {
@@ -244,53 +207,46 @@ fn resolve_component(
                     _ => None,
                 };
                 if let Some(source) = source {
-                    let interpret = map
-                        .get("interpret")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false);
-                    let separator = map.get("separator").map(plain_text);
+                    let flag = |key: &str| map.get(key).and_then(|v| v.as_bool()) == Some(true);
+                    let (interpret, plain) = (flag("interpret"), flag("plain"));
+                    let mut separator = map.get("separator").cloned();
+                    if let Some(separator) = &mut separator {
+                        resolve_component(separator, selector, score, nbt, depth + 1);
+                    }
                     let query = NbtQuery {
                         path,
                         source,
                         interpret,
+                        plain,
                         separator,
                     };
-                    let resolved = nbt(&query);
+                    let mut resolved = nbt(&query);
+                    if interpret && let Some(found) = &mut resolved {
+                        resolve_component(found, selector, score, nbt, depth + 1);
+                    }
                     for key in [
                         "nbt",
                         "entity",
                         "block",
                         "storage",
                         "interpret",
+                        "plain",
                         "separator",
                     ] {
                         map.remove(key);
                     }
-                    match resolved {
-                        // `interpret`: содержимое — готовый компонент.
-                        Some(serde_json::Value::Object(contents)) => {
-                            for (key, value) in contents {
-                                map.insert(key, value);
-                            }
-                        }
-                        Some(other) => {
-                            map.insert("text".into(), other);
-                        }
-                        None => {
-                            map.insert("text".into(), serde_json::Value::String(String::new()));
-                        }
-                    }
+                    graft(map, resolved.unwrap_or_else(|| "".into()));
                 }
             }
             for key in ["extra", "with"] {
                 if let Some(child) = map.get_mut(key) {
-                    resolve_component(child, selector, score, nbt);
+                    resolve_component(child, selector, score, nbt, depth + 1);
                 }
             }
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                resolve_component(item, selector, score, nbt);
+                resolve_component(item, selector, score, nbt, depth + 1);
             }
         }
         _ => {}
@@ -373,14 +329,16 @@ pub(super) fn resolve_for(
                 )]
             }
         };
-        let steps = crate::play::commands::snbt::parse_path(&query.path)?;
+        let path = crate::nbt_path::NbtPath::parse(&query.path).ok()?;
         let found: Vec<Tag> = roots
             .iter()
-            .flat_map(|root| nbt_matches(root, &steps))
+            .filter_map(|root| path.get(root).ok())
+            .flatten()
+            .map(|tag| tag.into_owned())
             .collect();
         nbt_result(query, found)
     };
-    resolve_component(value, &selector, &score, &nbt);
+    resolve_component(value, &selector, &score, &nbt, 0);
 }
 
 #[own_unit]
@@ -685,58 +643,50 @@ mod tests {
         assert_eq!(block_coords("a b c", origin), None);
     }
 
+    fn joined(value: &serde_json::Value) -> String {
+        let mut out = value["text"].as_str().unwrap_or_default().to_owned();
+        for part in value["extra"].as_array().into_iter().flatten() {
+            out += &joined(part);
+        }
+        out
+    }
+
     #[test]
     fn nbt_multiple_values_join_with_separator() {
-        use chunkwake_world::nbt::{Compound, Tag};
-        let mut root = Compound::new();
-        root.insert(
-            "List".into(),
-            Tag::List(vec![Tag::Int(1), Tag::Int(2), Tag::Int(3)]),
-        );
-        let steps = crate::play::commands::snbt::parse_path("List[]").unwrap();
-        let found = nbt_matches(&Tag::Compound(root), &steps);
+        use chunkwake_world::nbt::Tag;
         let query = NbtQuery {
             path: "List[]".into(),
             source: NbtSource::Block("~ ~ ~".into()),
             interpret: false,
+            plain: false,
             separator: None,
         };
-        assert_eq!(
-            nbt_result(&query, found.clone()),
-            Some(serde_json::Value::String("1, 2, 3".into()))
-        );
+        let three = vec![Tag::Int(1), Tag::Int(2), Tag::Byte(3)];
+        let shown = nbt_result(&query, three.clone()).unwrap();
+        assert_eq!(joined(&shown), "1, 2, 3b");
+        assert_eq!(shown["extra"][0]["color"], "gold");
         let custom = NbtQuery {
-            separator: Some(" | ".into()),
-            path: query.path.clone(),
-            source: query.source.clone(),
-            interpret: query.interpret,
+            separator: Some(serde_json::json!({"text": " | ", "color": "red"})),
+            plain: true,
+            ..query.clone()
         };
-        assert_eq!(
-            nbt_result(&custom, found),
-            Some(serde_json::Value::String("1 | 2 | 3".into()))
-        );
-        // Одиночный путь — одно значение без склейки.
-        let steps = crate::play::commands::snbt::parse_path("List[0]").unwrap();
-        let mut root = Compound::new();
-        root.insert("List".into(), Tag::List(vec![Tag::Int(7)]));
-        assert_eq!(
-            nbt_result(&query, nbt_matches(&Tag::Compound(root), &steps)),
-            Some(serde_json::Value::String("7".into()))
-        );
-        // `interpret`: несколько компонентов склеиваются через `extra`.
+        let shown = nbt_result(&custom, three).unwrap();
+        assert_eq!(joined(&shown), "1 | 2 | 3b");
+        assert_eq!(shown["extra"][1]["color"], "red");
+        assert!(shown["extra"][0].get("color").is_none());
+        assert_eq!(nbt_result(&query, Vec::new()), None);
+        // `interpret`: тег — сам компонент, строка — просто текст.
         let interpreted = NbtQuery {
             interpret: true,
-            path: query.path.clone(),
-            source: query.source.clone(),
-            separator: None,
+            ..query
         };
         let found = vec![
-            Tag::String("{\"text\":\"a\"}".into()),
-            Tag::String("{\"text\":\"b\"}".into()),
+            crate::snbt::parse_value("{text:\"a\",bold:true}").unwrap(),
+            Tag::String("{b}".into()),
+            Tag::Int(5),
         ];
         let value = nbt_result(&interpreted, found).unwrap();
-        assert_eq!(value["extra"][0]["text"], "a");
-        assert_eq!(value["extra"][1]["text"], ", ");
-        assert_eq!(value["extra"][2]["text"], "b");
+        assert_eq!(value["bold"], true);
+        assert_eq!(joined(&value), "a, {b}");
     }
 }

@@ -210,8 +210,8 @@ impl PlayPlan {
             .iter()
             .map(|(uuid, pos, size, _)| (*uuid, *pos, *size))
             .collect();
-        // Рамки: снаряд снимает с них предмет (`ItemFrame.hurtServer`).
-        let frame_boxes = self.frame_hitboxes();
+        // Рамки, картины, стойки, лодки и вагонетки.
+        let fixtures = self.projectile_fixtures();
         // Подшаги стрел (~0.1 блока) много раз проверяют одни клетки: ответ — на тик.
         // Мир берётся один раз на фазу: `with_world` ниже держит один замок.
         let solid_seen: std::cell::RefCell<FastMap<[i32; 3], bool>> = Default::default();
@@ -286,8 +286,8 @@ impl PlayPlan {
         let mut burning_hits: Vec<i32> = Vec::new();
         // Стрелы, у которых сменился флаг горения: клиенту обновляют метаданные.
         let mut fire_flags: Vec<(i32, u8)> = Vec::new();
-        // Рамки, с которых сняли предмет (`ItemFrame.hurtServer`).
-        let mut frame_hits: Vec<i32> = Vec::new();
+        // Неживые мишени: `hurtServer` зовётся после замка стрел.
+        let mut fixture_hits: Vec<fixtures::FixtureHit> = Vec::new();
         let mut hurt = Vec::new();
         // `tipped_arrow` моба: эффект после прошедшего урона.
         let mut arrow_effects: Vec<(Uuid, (i32, i32, i32), i32)> = Vec::new();
@@ -412,11 +412,11 @@ impl PlayPlan {
                     let before = *a;
                     let was_on_fire = a.on_fire();
                     let mut undo_taken = false;
-                    for hit in ar::step_frames(
+                    for hit in ar::step_fixtures(
                         a,
                         &alive,
                         &mob_boxes,
-                        &frame_boxes,
+                        &fixtures,
                         |owner, target| {
                             // `Projectile.canHitEntity`: союзник без friendly
                             // fire пропускает стрелу насквозь.
@@ -751,9 +751,41 @@ impl PlayPlan {
                                     gone.push(id);
                                 }
                             }
-                            ar::Hit::Frame(k) => {
-                                frame_hits.push(frame_boxes[k].0);
-                                gone.push(id);
+                            ar::Hit::Fixture(k, d, push) => {
+                                let speed: f64 = push.iter().map(|v| v * v).sum();
+                                let arrow = !a.thrown && !a.special();
+                                fixture_hits.push(fixtures::FixtureHit {
+                                    target: fixtures[k].id,
+                                    owner: a.owner,
+                                    damage: match a.thrown_kind {
+                                        Some(kind) => fixtures::thrown_damage(kind, push),
+                                        None => d,
+                                    },
+                                    thrown: a.thrown_kind.filter(|_| !arrow),
+                                    flaming: (arrow && a.on_fire()).then_some(speed),
+                                });
+                                if a.special() {
+                                    let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
+                                    if a.dangerous {
+                                        blues.push(id);
+                                    }
+                                    if let Some(blast) = a.blast {
+                                        yields.insert(id, blast);
+                                    }
+                                    special_hits.push((kind, a.owner, a.pos, None, id));
+                                    gone.push(id);
+                                } else if a.thrown {
+                                    // `ThrowableItemProjectile.onHit`: зелье
+                                    // разбивается, жемчуг переносит.
+                                    broken.push((id, false, a.pos));
+                                    if let Some(kind) = a.thrown_kind {
+                                        let extra = a.potion_extra;
+                                        impacts.push((kind, a.owner, a.pos, extra, None, id));
+                                    }
+                                    gone.push(id);
+                                } else if a.stopped {
+                                    gone.push(id);
+                                }
                             }
                         }
                     }
@@ -1046,6 +1078,7 @@ impl PlayPlan {
                     }
                 }
                 ar::ThrownKind::Potion => {
+                    self.bottle_breaks(pos, Some(extra));
                     if self.is_water_potion(extra) {
                         let block = splash_cells.get(&id).copied();
                         self.water_splash(extra, pos, direct_hit, block, owner);
@@ -1054,6 +1087,7 @@ impl PlayPlan {
                     self.splash_potion(extra, pos, margin, direct_hit, owner);
                 }
                 ar::ThrownKind::Lingering => {
+                    self.bottle_breaks(pos, Some(extra));
                     // `affectEntitiesAround` общий и для оседающей бутылки воды.
                     if self.is_water_potion(extra) {
                         let block = splash_cells.get(&id).copied();
@@ -1062,16 +1096,9 @@ impl PlayPlan {
                     self.spawn_lingering(extra, pos, owner);
                 }
                 ar::ThrownKind::Experience => {
-                    // `ThrownExperienceBottle.onHit`: звук разбития и
+                    // `ThrownExperienceBottle.onHit`: осколки и
                     // `ExperienceOrb.award(3 + nextInt(5) + nextInt(5))`.
-                    self.play_sound(
-                        None,
-                        "minecraft:entity.experience_bottle.break",
-                        crate::sounds::NEUTRAL,
-                        pos,
-                        1.0,
-                        1.0,
-                    );
+                    self.bottle_breaks(pos, None);
                     let bonus =
                         (rand::random::<u8>() % 5) as i32 + (rand::random::<u8>() % 5) as i32;
                     let xp = self.exp_bottle_event(id, 3 + bonus);
@@ -1117,8 +1144,8 @@ impl PlayPlan {
         for hit in target_hits {
             self.target_hit(hit.arrow, hit.pos, hit.vel, hit.owner, &hit.direct);
         }
-        for id in frame_hits {
-            self.projectile_item_frame(id);
+        for hit in fixture_hits {
+            self.hurt_fixture(hit);
         }
         self.hub
             .send_many_about(trident_syncs.into_iter().flat_map(|(id, pos, vel)| {
@@ -1589,6 +1616,34 @@ impl PlayPlan {
             }
         }
         self.hub.remove_tracked(&gone);
+    }
+
+    /// Осколки и звон бутылки; `None` — бутылка опыта. Мгновенные зелья
+    /// (`Potion.hasInstantEffects`) сыплют другими частицами.
+    fn bottle_breaks(&self, pos: [f64; 3], potion: Option<u32>) {
+        const WATER: i32 = -13_083_194;
+        let base = potion.and_then(|extra| {
+            let patch = chunkwake_protocol::components::get(extra);
+            let id = crate::potions::contents(&patch, self.survival.potion_component)?.potion?;
+            self.survival.potions.get(id as usize)
+        });
+        let instant = base.is_some_and(|name| {
+            crate::potions::effects(name).iter().any(|e| {
+                matches!(
+                    e.effect,
+                    "minecraft:instant_health"
+                        | "minecraft:instant_damage"
+                        | "minecraft:saturation"
+                )
+            })
+        });
+        let color = potion.map_or(WATER, |extra| self.potion_color(extra));
+        let (shards, crash) = if instant { (2007, 1054) } else { (2002, 1053) };
+        let at = pos.map(|v| v.floor() as i32);
+        for (event, data) in [(shards, color), (crash, 0)] {
+            let packet = play::level_event(self.ids.level_event, event, at, data, false);
+            self.hub.send(None, packet);
+        }
     }
 
     /// Эффекты из `potion_contents` предмета-зелья (базовый зелья + свои).

@@ -307,6 +307,7 @@ impl PlayPlan {
         self.tick_item_frames();
         self.tick_paintings();
         self.tick_props();
+        self.carry_loose();
         self.drain_lifecycle();
         self.tick_beacons();
         self.tick_conduits();

@@ -130,8 +130,12 @@ impl Boat {
         free
     }
 
+    pub(super) fn rider_uuids(&self) -> Vec<Uuid> {
+        self.riders.iter().map(|r| r.0).collect()
+    }
+
     /// Урон сейчас: ваниль снимает по единице каждый тик (`AbstractBoat.tick`).
-    fn damage_at(&self, now: i64) -> f32 {
+    pub(super) fn damage_at(&self, now: i64) -> f32 {
         (self.damage - (now - self.hit_at).max(0) as f32).max(0.0)
     }
 }
@@ -216,11 +220,14 @@ const PLAYER_SEAT_LOW: f64 = 0.6;
 /// `Entity.getCollisionHorizontalEscapeVector`: шаг в сторону взгляда за
 /// край коробки транспорта.
 pub(super) fn escape_vector(vehicle_width: f64, passenger_width: f64, yaw: f32) -> [f64; 2] {
-    let d = (vehicle_width + passenger_width + 1.0e-5) / 2.0;
-    let r = (yaw as f64).to_radians();
-    let (f, g) = (-r.sin(), r.cos());
-    let h = f.abs().max(g.abs());
-    [f * d / h, g * d / h]
+    // Размеры сущностей и синусы у ванили во `float`.
+    let width = f64::from(vehicle_width as f32) + f64::from(passenger_width as f32);
+    let reach = (width + f64::from(1.0e-5_f32)) / 2.0;
+    let turn = f64::from(yaw * (std::f32::consts::PI / 180.0));
+    let x = -chunkwake_worldgen::carver::sin(turn);
+    let z = chunkwake_worldgen::carver::cos(turn);
+    let scale = f64::from(x.abs().max(z.abs()));
+    [x, z].map(|v| f64::from(v) * reach / scale)
 }
 
 /// `AbstractChestBoat.interact`: с сундуком ПКМ открывает контейнер.
@@ -651,7 +658,8 @@ impl PlayPlan {
         }
     }
 
-    pub(super) fn mount_boat(&self, uuid: Uuid, entity_id: i32, boat: i32) -> bool {
+    /// `force` — `/ride`: мест может и не быть.
+    pub(super) fn mount_boat(&self, uuid: Uuid, entity_id: i32, boat: i32, force: bool) -> bool {
         if !self.mount_allowed(uuid, boat) {
             return false;
         }
@@ -672,7 +680,7 @@ impl PlayPlan {
             let Some(b) = boats.get_mut(&boat) else {
                 return false;
             };
-            if b.riders.len() >= b.seats() || b.riders.iter().any(|r| r.0 == uuid) {
+            if !force && b.riders.len() >= b.seats() || b.riders.iter().any(|r| r.0 == uuid) {
                 return false;
             }
             b.riders.push((uuid, entity_id));
@@ -812,8 +820,28 @@ impl PlayPlan {
         let Some(amount) = self.vehicle_hit(uuid, target, amount, creative, Some(near?)) else {
             return Some(());
         };
+        self.hurt_boat(target, amount, creative);
+        Some(())
+    }
+
+    /// Накопленный урон лодки или вагонетки (`VehicleEntity.getDamage`).
+    pub(super) fn vehicle_damage(&self, id: i32) -> Option<f32> {
+        let now = self.game_time.load(Ordering::Relaxed);
+        if let Some(b) = self.sim().boats.lock().unwrap().get(&id) {
+            return Some(b.damage_at(now));
+        }
+        let carts = self.sim().minecarts.lock().unwrap();
+        carts.get(&id).map(|e| e.damage_at(now))
+    }
+
+    /// `VehicleEntity.hurtServer`: урон ×10 копится; больше 40 — лодка
+    /// ломается и падает предметом, творческий убирает её без добычи.
+    pub(super) fn hurt_boat(&self, target: i32, amount: f32, creative: bool) {
+        let now = self.game_time.load(Ordering::Relaxed);
         let mut boats = self.sim().boats.lock().unwrap();
-        let b = boats.get_mut(&target)?;
+        let Some(b) = boats.get_mut(&target) else {
+            return;
+        };
         b.hurt_dir = -b.hurt_dir;
         b.damage = b.damage_at(now) + amount * DAMAGE_SCALE;
         b.hit_at = now;
@@ -829,9 +857,11 @@ impl PlayPlan {
             );
             drop(boats);
             self.hub.send_about(target, packet);
-            return Some(());
+            return;
         }
-        let b = boats.remove(&target)?;
+        let Some(b) = boats.remove(&target) else {
+            return;
+        };
         drop(boats);
         self.remove_boat(target, &b);
         self.mark_entity_changed(b.pos);
@@ -847,7 +877,6 @@ impl PlayPlan {
             let vel = items::pop_velocity(rand::random(), rand::random());
             self.drop_item(b.pos, vel, *stack, items::BLOCK_DELAY);
         }
-        Some(())
     }
 
     /// Убрать пассажира из лодки (например, `/kill` моба) и вернуть

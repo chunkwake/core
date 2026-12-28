@@ -809,7 +809,7 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         follow_range: 16.0,
         ..base(
             "minecraft:pufferfish",
-            "minecraft:entity.pufferfish",
+            "minecraft:entity.puffer_fish",
             "minecraft:entities/pufferfish",
         )
     },
@@ -1545,7 +1545,7 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         volume: 0.8,
         ..base(
             "minecraft:trader_llama",
-            "minecraft:entity.trader_llama",
+            "minecraft:entity.llama",
             "minecraft:entities/trader_llama",
         )
     },

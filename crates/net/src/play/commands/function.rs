@@ -10,8 +10,8 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::dispatch::{Call, Outcome, Source, Spec, failed, success, syntax_error, translate};
-use super::execute::command_result;
+use super::data::{self, Place};
+use super::dispatch::{Call, Outcome, Source, Spec, failed, success, syntax_error, unsuccessful};
 use super::registry::GAMEMASTERS;
 use crate::play::PlayPlan;
 use chunkwake_world::nbt::{Compound, Tag};
@@ -30,18 +30,12 @@ struct Stop {
     failed: bool,
 }
 
-/// Чем закончился запуск функции или тега.
-pub(super) struct Ran {
-    pub(super) lines: usize,
-    pub(super) value: i32,
-    pub(super) failed: bool,
-    /// Кадр остановил `/return`: ваниль тогда называет результат.
-    pub(super) returned: bool,
-}
-
-/// Сейчас выполняется `.mcfunction` (внешний `/return` ещё не внутри кадра).
-pub(super) fn in_function() -> bool {
-    DEPTH.with(Cell::get) > 0
+/// Чем закончился запуск функции.
+struct Ran {
+    value: i32,
+    failed: bool,
+    /// Кадр остановил `/return`: только тогда у функции есть результат.
+    returned: bool,
 }
 
 /// Записать остановку текущего кадра. Повтор не затирает уже запрошенный выход.
@@ -113,39 +107,118 @@ fn function(ctx: &super::Context<'_>, call: &Call<'_>) -> Outcome {
         Err(outcome) => return outcome,
     };
     if let Some(missing) = unknown_function(ctx.plan, name) {
-        return call.syntax("function", name, true, missing.0, vec![json!(missing.1)]);
+        return failed(missing.0, vec![json!(missing.1)]);
     }
-    match run_with(ctx.plan, call.source, name, args.as_ref()) {
-        Ok(_) if super::execute::take_refused() => Outcome::Silent,
-        Ok(done) => {
-            let shown = json!({"text": name.strip_prefix('#').map_or_else(
-                || super::args::resource_name(name),
-                super::args::resource_name,
-            )});
-            if done.failed {
-                // `/return fail`: то же сообщение с нулём, но это провал.
-                return failed("commands.function.result", vec![shown, json!(0)]);
-            }
-            if done.returned {
-                success(
-                    "commands.function.result",
-                    vec![shown, json!(done.value)],
-                    done.value,
-                )
-            } else {
-                success(
-                    "commands.function.scheduled.single",
-                    vec![shown],
-                    done.value,
-                )
-            }
+    let error = |error: String| Outcome::Feedback(json!({"text": error, "color": "red"}));
+    let ids = match members(ctx.plan, name) {
+        Ok(ids) => ids,
+        Err(text) => return error(text),
+    };
+    let shown = |id: &String| json!({"text": id});
+    let started = match ids.as_slice() {
+        [] => {
+            let id = super::args::resource_name(name.trim_start_matches('#'));
+            let key = "commands.function.scheduled.no_functions";
+            return failed(key, vec![json!({"text": id})]);
         }
-        Err(error) => Outcome::Feedback(json!({"text": error, "color": "red"})),
+        [one] => success("commands.function.scheduled.single", vec![shown(one)], 0),
+        many => {
+            let names = super::text::list(many.iter().map(shown).collect());
+            success("commands.function.scheduled.multiple", vec![names], 0)
+        }
+    };
+    let mut replies = vec![started];
+    let mut total = 0_i32;
+    for id in &ids {
+        match run_file(ctx, call.source, id, args.as_ref()) {
+            Ok(_) if super::execute::take_refused() => break,
+            Ok(ran) if ran.returned => {
+                total = total.wrapping_add(ran.value);
+                let with = vec![shown(id), json!(ran.value)];
+                let key = "commands.function.result";
+                // Число команды с несколькими функциями — сумма их `/return`.
+                replies.push(if ran.failed && ids.len() == 1 {
+                    unsuccessful(key, with)
+                } else {
+                    success(key, with, total)
+                });
+                // `/return run function #тег`: первая вернувшая и есть ответ.
+                if ctx.returning {
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(text) => return error(text),
+        }
     }
+    super::replies::keep_last(replies)
+}
+
+/// Функции за именем: сама функция или всё, что собрал тег.
+fn members(plan: &PlayPlan, name: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    collect(plan, name, 0, &mut out)?;
+    Ok(out)
+}
+
+fn collect(plan: &PlayPlan, name: &str, depth: u32, out: &mut Vec<String>) -> Result<(), String> {
+    let Some(tag) = name.strip_prefix('#') else {
+        let id = resource(name).ok_or_else(|| format!("invalid function name: {name}"))?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+        return Ok(());
+    };
+    if depth > MAX_DEPTH {
+        return Err(format!("function tag #{tag} is nested too deeply"));
+    }
+    let canonical = resource(tag).ok_or_else(|| format!("invalid function tag: #{tag}"))?;
+    let (namespace, path) = canonical
+        .split_once(':')
+        .ok_or_else(|| format!("invalid function tag: #{tag}"))?;
+    let file = data_root(plan)?
+        .join("data")
+        .join(namespace)
+        .join("tags")
+        .join("function")
+        .join(format!("{path}.json"));
+    let text =
+        std::fs::read_to_string(&file).map_err(|error| format!("function tag #{tag}: {error}"))?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|error| format!("function tag #{tag}: {error}"))?;
+    for entry in value
+        .get("values")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (id, required) = match entry {
+            Value::String(id) => (id.as_str(), true),
+            Value::Object(object) => (
+                object.get("id").and_then(Value::as_str).unwrap_or(""),
+                object
+                    .get("required")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+            ),
+            _ => continue,
+        };
+        if id.is_empty() {
+            continue;
+        }
+        if unknown_function(plan, id).is_some() {
+            if required {
+                return Err(format!("function tag #{tag}: missing {id}"));
+            }
+            continue;
+        }
+        collect(plan, id, depth + 1, out)?;
+    }
+    Ok(())
 }
 
 /// Ключ и имя, если функции или тега нет в датапаках.
-fn unknown_function(plan: &PlayPlan, name: &str) -> Option<(&'static str, String)> {
+pub(super) fn unknown_function(plan: &PlayPlan, name: &str) -> Option<(&'static str, String)> {
     let (tag, id) = match name.strip_prefix('#') {
         Some(id) => (true, id),
         None => (false, name),
@@ -171,45 +244,57 @@ fn unknown_function(plan: &PlayPlan, name: &str) -> Option<(&'static str, String
     (!file.is_file()).then_some((key, canonical))
 }
 
-/// Выполнить функцию или тег функций без аргументов макроса.
-pub(super) fn run(plan: &PlayPlan, source: &Source, name: &str) -> Result<Ran, String> {
-    run_with(plan, source, name, None)
+/// Выполнить функцию или тег без аргументов макроса; ответа нет.
+pub(super) fn run(ctx: &super::Context<'_>, source: &Source, name: &str) -> Result<(), String> {
+    for id in members(ctx.plan, name)? {
+        run_file(ctx, source, &id, None)?;
+    }
+    Ok(())
 }
 
-fn run_with(
-    plan: &PlayPlan,
+/// `execute if function`: число первого `/return` среди функций имени. Ни
+/// одна не вернула — провал, то есть ноль.
+pub(super) fn first_return(
+    ctx: &super::Context<'_>,
+    source: &Source,
+    name: &str,
+) -> Result<i32, String> {
+    for id in members(ctx.plan, name)? {
+        let ran = run_file(ctx, source, &id, None)?;
+        if ran.returned {
+            return Ok(ran.value);
+        }
+    }
+    Ok(0)
+}
+
+/// `CallFunction`: строки функции от имени `source` из точки `ctx`.
+fn run_file(
+    ctx: &super::Context<'_>,
     source: &Source,
     name: &str,
     args: Option<&Compound>,
 ) -> Result<Ran, String> {
+    let plan = ctx.plan;
     // Планировщик зовёт функцию мимо диспетчера: у неё свой бюджет. Из
     // `/function` бюджет уже открыт, и эта плата — `CallFunction`.
     let _limits = super::execute::LimitsGuard::open(plan);
     if !super::execute::spend_sequence() {
         return Ok(Ran {
-            lines: 0,
             value: 0,
             failed: false,
             returned: false,
         });
     }
     let _guard = DepthGuard::enter()?;
-    if let Some(tag) = name.strip_prefix('#') {
-        if args.is_some() {
-            return Err(format!("function tag #{tag} does not take macro arguments"));
-        }
-        run_tag(plan, source, tag)
-    } else {
-        run_file(plan, source, name, args)
-    }
-}
-
-fn run_file(
-    plan: &PlayPlan,
-    source: &Source,
-    name: &str,
-    args: Option<&Compound>,
-) -> Result<Ran, String> {
+    // Источник функции один на все строки: она не едет за сущностью.
+    let (pos, yaw, pitch) = ctx.look(source);
+    let ctx = super::Context::at(plan, pos, yaw, pitch).anchored(ctx.anchor);
+    // `withSuppressedOutput`: строки функции не отвечают и админам.
+    let source = &Source {
+        inform_admins: false,
+        ..source.clone()
+    };
     let canonical = resource(name).ok_or_else(|| format!("invalid function name: {name}"))?;
     let (namespace, path) = canonical
         .split_once(':')
@@ -223,8 +308,6 @@ fn run_file(
     let text =
         std::fs::read_to_string(&file).map_err(|error| format!("function {name}: {error}"))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut lines = 0;
-    let mut last = 0;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -242,95 +325,23 @@ fn run_file(
         } else {
             line
         };
-        let outcome = plan.run_command(source, line);
+        let queued = super::replies::mark();
+        let _ = ctx.run(source, line);
+        super::replies::forget_after(queued);
         if super::execute::take_refused() || super::execute::sequence_exhausted() {
             break;
         }
-        lines += 1;
-        // `/return` ставит флаг текущего кадра и не должен считаться «последней строкой».
+        // `/return` ставит флаг текущего кадра.
         if let Some(stop) = pending_return() {
             return Ok(Ran {
-                lines,
                 value: stop.value,
                 failed: stop.failed,
                 returned: true,
             });
         }
-        last = match outcome {
-            Some(outcome) => command_result(&outcome),
-            None => 0,
-        };
     }
     Ok(Ran {
-        lines,
-        value: last,
-        failed: false,
-        returned: false,
-    })
-}
-
-fn run_tag(plan: &PlayPlan, source: &Source, name: &str) -> Result<Ran, String> {
-    let canonical = resource(name).ok_or_else(|| format!("invalid function tag: #{name}"))?;
-    let (namespace, path) = canonical
-        .split_once(':')
-        .ok_or_else(|| format!("invalid function tag: #{name}"))?;
-    let root = data_root(plan)?;
-    let file = root
-        .join("data")
-        .join(namespace)
-        .join("tags")
-        .join("function")
-        .join(format!("{path}.json"));
-    let text =
-        std::fs::read_to_string(&file).map_err(|error| format!("function tag #{name}: {error}"))?;
-    let value: Value =
-        serde_json::from_str(&text).map_err(|error| format!("function tag #{name}: {error}"))?;
-    let Some(values) = value.get("values").and_then(Value::as_array) else {
-        return Ok(Ran {
-            lines: 0,
-            value: 0,
-            failed: false,
-            returned: false,
-        });
-    };
-    let mut lines = 0;
-    let mut value_sum: i32 = 0;
-    for entry in values {
-        let (id, required) = match entry {
-            Value::String(id) => (id.as_str(), true),
-            Value::Object(object) => (
-                object.get("id").and_then(Value::as_str).unwrap_or(""),
-                object
-                    .get("required")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-            ),
-            _ => continue,
-        };
-        if id.is_empty() {
-            continue;
-        }
-        match run(plan, source, id) {
-            Ok(ran) if ran.failed && required => {
-                return Ok(Ran {
-                    lines: lines + ran.lines,
-                    value: 0,
-                    failed: true,
-                    returned: false,
-                });
-            }
-            Ok(ran) if ran.failed => {}
-            Ok(ran) => {
-                lines += ran.lines;
-                value_sum = value_sum.saturating_add(ran.value);
-            }
-            Err(error) if required => return Err(error),
-            Err(_) => {}
-        }
-    }
-    Ok(Ran {
-        lines,
-        value: value_sum,
+        value: 0,
         failed: false,
         returned: false,
     })
@@ -400,21 +411,44 @@ fn macro_args(
     let Some(kind) = input.word() else {
         return Err(bad("/function <name> with <block|entity|storage> <source>"));
     };
-    let root = match kind {
-        "block" => block_args(ctx, call, input)?,
-        "entity" => entity_args(ctx, call, input)?,
-        "storage" => storage_args(ctx.plan, input)?,
-        _ => {
-            return Err(bad("/function <name> with <block|entity|storage> <source>"));
-        }
+    let place = Place::parse(call, "function", kind, input)?;
+    let path = match input.is_empty() {
+        true => None,
+        false => Some(data::read_path(call, "function", input)?),
     };
-    let path = input.balanced();
-    if !input.rest().trim().is_empty() {
-        return Err(bad("Expected compound"));
+    if !input.is_empty() {
+        let key = "command.unknown.argument";
+        return Err(call.syntax("function", input.rest(), false, key, Vec::new()));
     }
-    match path {
-        None => Ok(Some(root)),
-        Some(path) => compound_at(&Tag::Compound(root), path).map(Some),
+    let root = place.open(ctx, call.source)?.nbt(ctx.plan)?;
+    let tag = match &path {
+        None => root,
+        Some(path) => data::single(&root, path)?,
+    };
+    match tag {
+        Tag::Compound(map) => Ok(Some(map)),
+        other => Err(failed(
+            "commands.function.error.argument_not_compound",
+            vec![type_name(&other).into()],
+        )),
+    }
+}
+
+/// `TagType.getName`.
+fn type_name(tag: &Tag) -> &'static str {
+    match tag {
+        Tag::Byte(_) => "BYTE",
+        Tag::Short(_) => "SHORT",
+        Tag::Int(_) => "INT",
+        Tag::Long(_) => "LONG",
+        Tag::Float(_) => "FLOAT",
+        Tag::Double(_) => "DOUBLE",
+        Tag::ByteArray(_) => "BYTE[]",
+        Tag::String(_) => "STRING",
+        Tag::List(_) => "LIST",
+        Tag::Compound(_) => "COMPOUND",
+        Tag::IntArray(_) => "INT[]",
+        Tag::LongArray(_) => "LONG[]",
     }
 }
 
@@ -423,76 +457,6 @@ fn compound_tag(text: &str) -> Result<Compound, Outcome> {
         Some(Tag::Compound(map)) => Ok(map),
         _ => Err(bad("Expected compound")),
     }
-}
-
-fn compound_at(root: &Tag, path: &str) -> Result<Compound, Outcome> {
-    let Some(steps) = super::snbt::parse_path(path) else {
-        return Err(bad("Expected nbt path"));
-    };
-    match super::snbt::get_path(root, &steps) {
-        Some(Tag::Compound(map)) => Ok(map),
-        Some(_) => Err(bad("Macro arguments must be a compound")),
-        None => Err(bad("Expected nbt path")),
-    }
-}
-
-fn block_args(
-    ctx: &super::Context<'_>,
-    call: &Call<'_>,
-    input: &mut super::args::Input<'_>,
-) -> Result<Compound, Outcome> {
-    let (Some(x), Some(y), Some(z)) = (input.word(), input.word(), input.word()) else {
-        return Err(bad("/function <name> with block <pos> [<path>]"));
-    };
-    let Some(coords) = super::args::coords3(x, y, z) else {
-        return Err(bad("/function <name> with block <pos> [<path>]"));
-    };
-    let pos = super::args::block_pos(
-        coords,
-        call.position(ctx),
-        super::args::Basis::from_rotation(0.0, 0.0),
-    );
-    ctx.plan.block_nbt(pos).ok_or_else(|| {
-        Outcome::Feedback(translate(
-            "commands.data.block.invalid",
-            vec![
-                Value::from(pos[0]),
-                Value::from(pos[1]),
-                Value::from(pos[2]),
-            ],
-        ))
-    })
-}
-
-fn entity_args(
-    ctx: &super::Context<'_>,
-    call: &Call<'_>,
-    input: &mut super::args::Input<'_>,
-) -> Result<Compound, Outcome> {
-    let Some(token) = input.balanced() else {
-        return Err(bad("/function <name> with entity <target> [<path>]"));
-    };
-    let list = match ctx.select(call.source, token, true) {
-        Ok(list) => list,
-        Err(error) => return Err(Outcome::Feedback(error.component())),
-    };
-    let Ok([target]) = <[_; 1]>::try_from(list) else {
-        return Err(Outcome::Feedback(translate(
-            "argument.entity.notfound.entity",
-            Vec::new(),
-        )));
-    };
-    Ok(ctx.plan.entity_nbt(&target))
-}
-
-fn storage_args(plan: &PlayPlan, input: &mut super::args::Input<'_>) -> Result<Compound, Outcome> {
-    let Some(token) = input.word() else {
-        return Err(bad("/function <name> with storage <id> [<path>]"));
-    };
-    let Some(id) = crate::play::command_storage::storage_id(token) else {
-        return Err(bad("/function <name> with storage <id> [<path>]"));
-    };
-    Ok(crate::play::command_storage::command_storage_get(plan, &id))
 }
 
 fn bad(text: &str) -> Outcome {

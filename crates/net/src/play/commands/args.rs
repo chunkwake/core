@@ -74,6 +74,11 @@ impl<'a> Input<'a> {
         self.rest
     }
 
+    /// Пропускает `used` байт, уже разобранных другим читателем.
+    pub fn skip(&mut self, used: usize) {
+        self.rest = self.rest[used..].trim_start();
+    }
+
     /// Следующее слово без его изъятия: нужно, чтобы отличить число от слова.
     pub fn peek_word(&self) -> Option<&'a str> {
         let rest = self.rest.trim_start();
@@ -327,23 +332,40 @@ pub struct Basis {
     left: [f64; 3],
     up: [f64; 3],
     forward: [f64; 3],
+    /// Высота якоря (`anchored eyes`) над точкой выполнения: от неё считается
+    /// только `^`, а `~` — от самой точки (`LocalCoordinates.getPosition`).
+    anchor: f64,
 }
 
 #[chunkwake_units::own_unit]
 impl Basis {
     pub fn from_rotation(yaw: f32, pitch: f32) -> Self {
-        let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
-        let (sy, cy) = yaw.sin_cos();
-        let (sp, cp) = pitch.sin_cos();
-        // В Minecraft yaw 0 — взгляд на юг (+Z), yaw 90 — на запад (−X).
-        let forward = [-sy * cp, -sp, cy * cp];
-        let left = [cy, 0.0, sy];
-        let up = [
-            forward[1] * left[2] - forward[2] * left[1],
-            forward[2] * left[0] - forward[0] * left[2],
-            forward[0] * left[1] - forward[1] * left[0],
+        // `LocalCoordinates.XYZ.apply`: табличные синусы и `float` до самых осей.
+        use chunkwake_worldgen::carver::{cos, sin};
+        const RAD: f32 = std::f32::consts::PI / 180.0;
+        let turn = |angle: f32| f64::from(angle * RAD);
+        let (yaw_cos, yaw_sin) = (cos(turn(yaw + 90.0)), sin(turn(yaw + 90.0)));
+        let axis = |angle: f32| {
+            let (flat, high) = (cos(turn(angle)), sin(turn(angle)));
+            [yaw_cos * flat, high, yaw_sin * flat].map(f64::from)
+        };
+        let forward = axis(-pitch);
+        let up = axis(-pitch + 90.0);
+        let left = [
+            up[1] * forward[2] - up[2] * forward[1],
+            up[2] * forward[0] - up[0] * forward[2],
+            up[0] * forward[1] - up[1] * forward[0],
         ];
-        Self { left, up, forward }
+        Self {
+            left,
+            up,
+            forward,
+            anchor: 0.0,
+        }
+    }
+
+    pub fn anchored(self, anchor: f64) -> Self {
+        Self { anchor, ..self }
     }
 
     /// Мировые координаты из записанных.
@@ -358,6 +380,9 @@ impl Basis {
                 Coord::Rel(v) => out[index] += v,
                 Coord::Local(_) => {}
             }
+        }
+        if Coord::any_local(c) {
+            out[1] += self.anchor;
         }
         let axes = [self.left, self.up, self.forward];
         for (axis, value) in c.iter().enumerate() {

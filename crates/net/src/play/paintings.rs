@@ -110,13 +110,13 @@ impl Painting {
         )
     }
 
-    fn center(&self) -> [f64; 3] {
+    pub(super) fn center(&self) -> [f64; 3] {
         let b = self.boxed();
         std::array::from_fn(|i| (b[0][i] + b[1][i]) / 2.0)
     }
 
     /// `getYRot`/`getXRot` (`HangingEntity.setDirection`).
-    fn angles(&self) -> (f32, f32) {
+    pub(super) fn angles(&self) -> (f32, f32) {
         (two_d(self.facing) as f32 * 90.0, 0.0)
     }
 }
@@ -491,7 +491,7 @@ impl PlayPlan {
     }
 
     /// Снять картину без игрока (опора пропала, взрыв).
-    fn break_painting(&self, target: i32, creative: bool) {
+    pub(super) fn break_painting(&self, target: i32, creative: bool) {
         let Some(mut p) = self.sim().paintings.lock().unwrap().remove(&target) else {
             return;
         };
@@ -525,6 +525,13 @@ impl PlayPlan {
             ];
             let vel = items::pop_velocity(rand::random(), rand::random());
             self.drop_item(at, vel, stack, items::BLOCK_DELAY);
+        }
+    }
+
+    /// Коробки картин для снарядов.
+    pub(super) fn painting_boxes(&self, add: &mut dyn FnMut(i32, [[f64; 3]; 2])) {
+        for (&id, p) in self.sim().paintings.lock().unwrap().iter() {
+            add(id, p.boxed());
         }
     }
 

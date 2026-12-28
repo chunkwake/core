@@ -79,20 +79,13 @@ impl PlayPlan {
         out
     }
 
-    pub(super) fn villager_named(
-        &self,
-        trader: TraderKind,
-        kind: &str,
-        profession: &str,
-    ) -> String {
+    /// `VillagerProfession.name`: безработный — `villager.none`.
+    pub(in crate::play) fn villager_named(&self, trader: TraderKind, profession: &str) -> String {
         if trader == TraderKind::Wandering {
             return "entity.minecraft.wandering_trader".into();
         }
-        let short = |n: &str| n.trim_start_matches("minecraft:").to_owned();
-        if profession == "minecraft:none" {
-            return format!("entity.minecraft.villager.{}", short(kind));
-        }
-        format!("entity.minecraft.villager.{}", short(profession))
+        let short = profession.trim_start_matches("minecraft:");
+        format!("entity.minecraft.villager.{short}")
     }
 
     /// `/summon minecraft:villager <pos> <nbt>`.

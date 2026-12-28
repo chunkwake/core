@@ -762,6 +762,17 @@ impl PlayPlan {
         ])
     }
 
+    /// Подушки и узлы поводка для снарядов.
+    pub(super) fn attached_boxes(&self, add: &mut dyn FnMut(i32, [[f64; 3]; 2])) {
+        let mut ids: Vec<i32> = self.sim().props.lock().unwrap().keys().copied().collect();
+        ids.extend(self.sim().knots.lock().unwrap().keys());
+        for id in ids {
+            if let Some(bounds) = self.attached_box(id) {
+                add(id, bounds);
+            }
+        }
+    }
+
     /// `getPickResult`: подушка своего цвета, у узла — поводок.
     pub(super) fn pick_attached(&self, id: i32) -> Option<(Stack, [[f64; 3]; 2])> {
         let bounds = self.attached_box(id)?;

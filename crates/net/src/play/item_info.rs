@@ -190,6 +190,15 @@ impl PlayPlan {
             "compass" if extra.lodestone.is_some() => {
                 return serde_json::json!({"translate": "item.minecraft.lodestone_compass"});
             }
+            "player_head" => {
+                // `PlayerHeadItem.getName`: «Голова игрока Ada».
+                let owner = extra.profile.as_ref().and_then(|p| p.name.as_deref());
+                if let Some(owner) = owner {
+                    let key = "block.minecraft.player_head.named";
+                    return serde_json::json!({"translate": key, "with": [owner]});
+                }
+                None
+            }
             _ => None,
         };
         if let Some(special) = special {

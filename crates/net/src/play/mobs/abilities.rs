@@ -382,9 +382,6 @@ impl PlayPlan {
             None,
             match species {
                 _ if crossbow => "minecraft:item.crossbow.shoot",
-                Species::Stray => "minecraft:entity.stray.shoot",
-                Species::Bogged => "minecraft:entity.bogged.shoot",
-                Species::Parched => "minecraft:entity.parched.shoot",
                 _ => "minecraft:entity.skeleton.shoot",
             },
             crate::sounds::HOSTILE,

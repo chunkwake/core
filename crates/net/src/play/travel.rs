@@ -324,6 +324,11 @@ impl PlayPlan {
         if now != stream.center() {
             self.stream_move(conn, stream, now).await?;
         }
+        // Перенос не трогает `onGround`: его сообщает только клиент.
+        let on_ground = {
+            let players = self.hub.players.lock().unwrap();
+            players.get(&uuid).is_some_and(|p| p.on_ground)
+        };
         // `TeleportCommand.performTeleport`: относительным полям — прибавка.
         let (mut at, mut turn) = (pos, (yaw, pitch));
         if relatives != 0
@@ -359,7 +364,7 @@ impl PlayPlan {
             Move {
                 pos: Some(pos),
                 rot: Some((yaw, pitch)),
-                on_ground: false,
+                on_ground,
             },
         );
         Ok(now)

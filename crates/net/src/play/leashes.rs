@@ -346,7 +346,7 @@ impl PlayPlan {
             }
             self.play_sound(
                 None,
-                "minecraft:entity.lead.tied",
+                "minecraft:item.lead.tied",
                 crate::sounds::NEUTRAL,
                 knot_pos(block),
                 1.0,
@@ -397,7 +397,7 @@ impl PlayPlan {
                 }
                 self.play_sound(
                     None,
-                    "minecraft:entity.lead.untied",
+                    "minecraft:item.lead.untied",
                     crate::sounds::NEUTRAL,
                     pos,
                     1.0,
@@ -424,7 +424,7 @@ impl PlayPlan {
         }
         self.play_sound(
             None,
-            "minecraft:entity.lead.tied",
+            "minecraft:item.lead.tied",
             crate::sounds::NEUTRAL,
             pos,
             1.0,
@@ -459,7 +459,7 @@ impl PlayPlan {
                 }
                 self.play_sound(
                     None,
-                    "minecraft:entity.lead.untied",
+                    "minecraft:item.lead.untied",
                     crate::sounds::NEUTRAL,
                     pos,
                     1.0,
@@ -483,7 +483,7 @@ impl PlayPlan {
         }
         self.play_sound(
             None,
-            "minecraft:entity.lead.tied",
+            "minecraft:item.lead.tied",
             crate::sounds::NEUTRAL,
             pos,
             1.0,
@@ -673,7 +673,7 @@ impl PlayPlan {
         }
         self.play_sound(
             None,
-            "minecraft:entity.lead.tied",
+            "minecraft:item.lead.tied",
             crate::sounds::NEUTRAL,
             center,
             1.0,
@@ -906,7 +906,7 @@ impl PlayPlan {
         for pos in breaks {
             self.play_sound(
                 None,
-                "minecraft:entity.lead.break",
+                "minecraft:item.lead.break",
                 crate::sounds::NEUTRAL,
                 pos,
                 1.0,

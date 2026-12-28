@@ -133,6 +133,11 @@ pub fn nbt_path() -> Parser {
     Parser::NbtPath
 }
 
+/// `minecraft:float_range`: `0.5`, `1..2.5`.
+pub fn float_range() -> Parser {
+    Parser::FloatRange
+}
+
 /// `minecraft:int_range`: `1`, `1..5`, `..5`, `1..`.
 pub fn int_range() -> Parser {
     Parser::IntRange

@@ -663,7 +663,7 @@ impl PlayPlan {
                         self.block_sound(
                             Some(uuid),
                             if enchanted {
-                                "minecraft:block.chiseled_bookshelf.pickup_enchanted"
+                                "minecraft:block.chiseled_bookshelf.pickup.enchanted"
                             } else {
                                 "minecraft:block.chiseled_bookshelf.pickup"
                             },
@@ -693,7 +693,7 @@ impl PlayPlan {
                     self.block_sound(
                         Some(uuid),
                         if enchanted {
-                            "minecraft:block.chiseled_bookshelf.insert_enchanted"
+                            "minecraft:block.chiseled_bookshelf.insert.enchanted"
                         } else {
                             "minecraft:block.chiseled_bookshelf.insert"
                         },

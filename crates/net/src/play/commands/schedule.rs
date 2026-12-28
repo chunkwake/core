@@ -150,7 +150,9 @@ impl PlayPlan {
             due
         };
         for entry in due {
-            if let Err(error) = function::run(self, &entry.source, &entry.name) {
+            if let Err(error) =
+                function::run(&super::Context::new(self), &entry.source, &entry.name)
+            {
                 tracing::warn!("scheduled function {}: {error}", entry.name);
             }
         }

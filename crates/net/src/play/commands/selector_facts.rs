@@ -11,6 +11,25 @@ pub(super) struct WorldFacts<'a> {
 }
 
 /// `EntityType.getDimensions` не-мобов: у мобов и игроков рамка живая.
+/// Высота сущности вида `kind` — точка, где сидит пассажир.
+pub(in crate::play) fn kind_height(kind: &str) -> f64 {
+    kind_size(kind).1
+}
+
+/// Глаза не-мобов (`EntityType.Builder.eyeHeight`), иначе 0,85 высоты.
+pub(super) fn kind_eyes(kind: &str) -> f64 {
+    // `EntityDimensions` хранит высоты во `float`.
+    let eyes: f32 = match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+        "arrow" | "spectral_arrow" | "trident" => 0.13,
+        "tnt" => 0.15,
+        "armor_stand" => 1.7775,
+        "item_frame" | "glow_item_frame" => 0.0,
+        "leash_knot" => 0.0625,
+        _ => kind_size(kind).1 as f32 * 0.85,
+    };
+    eyes.into()
+}
+
 fn kind_size(kind: &str) -> (f64, f64) {
     match kind.strip_prefix("minecraft:").unwrap_or(kind) {
         "item" | "snowball" | "ice_ball" | "egg" | "ender_pearl" | "eye_of_ender"
@@ -59,7 +78,7 @@ impl PlayPlan {
         Some(chunkwake_mechanics::stack_nbt::tag_to_json(&name))
     }
 
-    /// `ItemEntity.getName`: лежащий предмет зовётся как его стопка.
+    /// Имя не по виду: предмет зовётся как стопка, житель — по профессии.
     fn item_label(&self, target: &Target) -> Option<Value> {
         if target.name == "minecraft:falling_block" {
             // `FallingBlockEntity.getTypeName`: «Падающий блок: песок».
@@ -71,6 +90,13 @@ impl PlayPlan {
                 "translate": "entity.minecraft.falling_block_type",
                 "with": [{ "translate": key }],
             }));
+        }
+        if target.name == "minecraft:villager" {
+            // `Villager.getTypeName`: житель зовётся по профессии.
+            let villagers = self.sim().villagers.lock().unwrap();
+            let villager = villagers.get(&target.entity_id)?;
+            let key = self.villager_named(villager.trader, &villager.profession);
+            return Some(json!({ "translate": key }));
         }
         if target.name != "minecraft:item" {
             return None;
@@ -129,7 +155,15 @@ impl Facts for WorldFacts<'_> {
         if let Some(name) = self.ctx.plan.shared_of(target.entity_id).name {
             return crate::play::signs::plain(&name);
         }
-        let key = format!("entity.{}", target.name.replacen(':', ".", 1));
+        let label = self.ctx.plan.item_label(target);
+        let own = label
+            .as_ref()
+            .filter(|_| target.name == "minecraft:villager");
+        let own = own.and_then(|label| label["translate"].as_str());
+        let key = own.map_or_else(
+            || format!("entity.{}", target.name.replacen(':', ".", 1)),
+            str::to_owned,
+        );
         let lang = self.ctx.plan.command_lang.lock().unwrap();
         lang.get(&key).cloned().unwrap_or(key)
     }
@@ -197,7 +231,8 @@ impl Facts for WorldFacts<'_> {
         };
         let source = Source::player(target.uuid, target.name.clone(), 4);
         let _there = self.ctx.plan.enter(target);
-        let mut scene = loot_eval::Scene::at(self.ctx, &source, target.pos);
+        let at = super::Context::at(self.ctx.plan, target.pos, target.yaw, target.pitch);
+        let mut scene = loot_eval::Scene::command(&at, &source);
         loot_eval::test(&mut scene, &value, &roots).unwrap_or(false)
     }
 }

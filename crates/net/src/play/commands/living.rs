@@ -5,11 +5,10 @@
 
 use super::Context;
 use super::args;
-use super::dispatch::{Call, Outcome, translate};
+use super::dispatch::{Call, Outcome, failed, success, translate};
 use super::entity::usage;
 use super::selector::Target;
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 /// `/tag <targets> <add|remove|list> [name]`.
 pub(super) fn tag(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
@@ -259,76 +258,42 @@ pub(super) fn ride(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
 }
 
 fn dismount(ctx: &Context<'_>, target: &Target) -> Outcome {
-    let _there = ctx.plan.enter(target);
-    let Some(vehicle) = ctx.plan.unlink_rider(target.uuid) else {
-        return Outcome::Feedback(translate("commands.ride.not_riding", Vec::new()));
-    };
-    send_vehicle(ctx, vehicle);
-    Outcome::Feedback(translate(
+    let vehicle = ctx.plan.vehicle_target(target);
+    if !ctx.plan.stop_riding(target) {
+        return failed("commands.ride.not_riding", vec![name_of(target)]);
+    }
+    let from = vehicle.as_ref().map_or(Value::Null, name_of);
+    success(
         "commands.ride.dismount.success",
-        vec![name_of(target)],
-    ))
+        vec![name_of(target), from],
+        1,
+    )
 }
 
+/// `RideCommand.mount`: порядок отказов ванильный.
 fn mount(ctx: &Context<'_>, target: &Target, vehicle: &Target) -> Outcome {
+    let names = || vec![name_of(target), name_of(vehicle)];
+    if let Some(now) = ctx.plan.vehicle_target(target) {
+        return failed(
+            "commands.ride.already_riding",
+            vec![name_of(target), name_of(&now)],
+        );
+    }
     if vehicle.game_mode.is_some() {
-        return Outcome::Feedback(translate(
-            "commands.ride.mount.failure.cant_ride_players",
-            Vec::new(),
-        ));
+        let key = "commands.ride.mount.failure.cant_ride_players";
+        return failed(key, Vec::new());
+    }
+    if ctx.plan.carries(target.uuid, vehicle.uuid) {
+        return failed("commands.ride.mount.failure.loop", Vec::new());
     }
     if ctx.plan.target_dim(target) != ctx.plan.target_dim(vehicle) {
-        return Outcome::Feedback(translate(
-            "commands.ride.mount.failure.wrong_dimension",
-            Vec::new(),
-        ));
+        let key = "commands.ride.mount.failure.wrong_dimension";
+        return failed(key, Vec::new());
     }
-    let _there = ctx.plan.enter(vehicle);
-    if !ctx.plan.is_living(vehicle) {
-        return Outcome::Feedback(translate("commands.ride.mount.failure.generic", Vec::new()));
+    if !ctx.plan.start_riding(target, vehicle) {
+        return failed("commands.ride.mount.failure.generic", names());
     }
-    if rides_toward(ctx, vehicle.uuid, target.uuid) {
-        return Outcome::Feedback(translate("commands.ride.mount.failure.loop", Vec::new()));
-    }
-    if ctx.plan.vehicle_of(target.uuid).is_some() {
-        return Outcome::Feedback(translate("commands.ride.already_riding", Vec::new()));
-    }
-    ctx.plan.link_rider(target.uuid, vehicle.uuid);
-    send_vehicle(ctx, vehicle.uuid);
-    Outcome::Feedback(translate(
-        "commands.ride.mount.success",
-        vec![name_of(target), name_of(vehicle)],
-    ))
-}
-
-/// `true`, если `from`, поднимаясь по транспортам, доходит до `stop`.
-fn rides_toward(ctx: &Context<'_>, from: Uuid, stop: Uuid) -> bool {
-    if from == stop {
-        return true;
-    }
-    let mut cursor = Some(from);
-    for _ in 0..32 {
-        let Some(current) = cursor else {
-            return false;
-        };
-        if current == stop {
-            return true;
-        }
-        cursor = ctx.plan.vehicle_of(current);
-    }
-    false
-}
-
-fn send_vehicle(ctx: &Context<'_>, vehicle: Uuid) {
-    let passengers = ctx.plan.passengers_of(vehicle);
-    let Some(vehicle_target) = ctx.plan.command_target(vehicle) else {
-        return;
-    };
-    let ids: Vec<i32> = passengers
-        .iter()
-        .filter_map(|uuid| ctx.plan.command_target(*uuid).map(|t| t.entity_id))
-        .collect();
-    ctx.plan.send_passengers(vehicle_target.entity_id, &ids);
+    success("commands.ride.mount.success", names(), 1)
 }
 
 /// `/trigger <objective> [add|set <value>]`.
@@ -500,18 +465,22 @@ fn int_span(token: &str) -> Result<(i32, i32), bool> {
     }
 }
 
-fn one_entity(
+pub(super) fn one_entity(
     ctx: &Context<'_>,
     call: &Call<'_>,
     token: &str,
     allow_entities: bool,
 ) -> Result<Target, Outcome> {
+    // `EntityArgument.parse` отказывает ещё при разборе и ставит курсор в начало.
+    if super::selector::Selector::parse(token).is_ok_and(|s| s.many()) {
+        let key = match allow_entities {
+            true => "argument.entity.toomany",
+            false => "argument.player.toomany",
+        };
+        return Err(call.syntax_at_start(call.name, key));
+    }
     match ctx.select(call.source, token, allow_entities) {
-        Ok(list) if list.len() == 1 => Ok(list.into_iter().next().unwrap()),
-        Ok(_) => Err(Outcome::Feedback(translate(
-            "argument.entity.toomany",
-            Vec::new(),
-        ))),
+        Ok(list) => Ok(list.into_iter().next().unwrap()),
         Err(error) => Err(Outcome::Feedback(error.component())),
     }
 }
