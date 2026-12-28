@@ -545,14 +545,9 @@ impl Overworld {
 
     /// Ближайший биом для `/locate biome`. Имя — `plains` или `minecraft:plains`.
     ///
-    /// Поиск идёт на высоте игрока, а в ответ подставляется поверхность
-    /// столбца: иначе `/tp` по клику оставляет ноги внутри холма.
+    /// `LocateCommand.locateBiome`: до 6400 блоков, высота — самой клетки.
     pub fn locate_biome(&self, name: &str, origin: [i32; 3]) -> Option<[i32; 3]> {
-        let mut hit = self.noise.find_biome(name, origin, 4_096)?;
-        if let Some(cols) = self.columns() {
-            hit[1] = cols.base_height(hit[0], hit[2]);
-        }
-        Some(hit)
+        self.noise.find_biome(name, origin, 6400)
     }
 
     /// Ближайшая поставленная структура для `/locate structure`. Чанк не

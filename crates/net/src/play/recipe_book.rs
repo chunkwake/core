@@ -20,6 +20,8 @@ pub enum SlotDisp {
     AnyFuel,
     /// `TagSlotDisplay` с прямым набором предметов.
     Items(Vec<i32>),
+    /// `ItemSlotDisplay`: станок.
+    Item(i32),
     Stack {
         item: i32,
         count: i32,
@@ -255,6 +257,8 @@ pub struct RecipeEntry {
     /// `showNotification` (флаг 1 в `recipe_book_add`).
     pub notification: bool,
     pub special: Option<SpecialCraft>,
+    /// `Recipe.isSpecial`: в книгу не попадает, номера отображения нет.
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -287,7 +291,9 @@ impl RecipeBookData {
     }
 
     pub fn entry_by_display(&self, display_id: i32) -> Option<&RecipeEntry> {
-        self.entries.iter().find(|e| e.display_id == display_id)
+        self.entries
+            .iter()
+            .find(|e| e.display_id == display_id && !e.hidden)
     }
 
     /// Подобрать особый рецепт под сетку.
@@ -670,7 +676,7 @@ impl RecipeBookData {
     pub fn learnable(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for e in &self.entries {
-            if out.last() != Some(&e.id) {
+            if !e.hidden && out.last() != Some(&e.id) {
                 out.push(e.id.clone());
             }
         }
@@ -1178,6 +1184,8 @@ pub fn load(
     });
     paths.sort();
     let mut entries: Vec<RecipeEntry> = Vec::new();
+    // Номера отображений идут подряд только у рецептов книги.
+    let mut next_display = 0;
     let mut groups: HashMap<String, i32> = HashMap::new();
     let mut stone_index = 0usize;
     let dye_component = components.get("minecraft:dye").copied().unwrap_or(0);
@@ -1219,7 +1227,7 @@ pub fn load(
             if id == 0 {
                 SlotDisp::Empty
             } else {
-                SlotDisp::Stack { item: id, count: 1 }
+                SlotDisp::Item(id)
             }
         };
         let (displays, placement, requirements, result) = match type_name {
@@ -1878,8 +1886,10 @@ pub fn load(
                 .unwrap_or("misc")),
         };
         let special = special_of(type_name, &json, items, tags);
+        let hidden = type_name.starts_with("crafting_special_");
         for (di, display) in displays.into_iter().enumerate() {
-            let display_id = entries.len() as i32;
+            let display_id = if hidden { -1 } else { next_display };
+            next_display += i32::from(!hidden);
             entries.push(RecipeEntry {
                 id: id.clone(),
                 display_id,
@@ -1891,6 +1901,7 @@ pub fn load(
                 placement: placement.clone(),
                 notification,
                 special: if di == 0 { special.clone() } else { None },
+                hidden,
             });
         }
     }
@@ -2089,6 +2100,9 @@ fn write_slot(w: &mut Writer, slot: &SlotDisp) {
                     w.var_int(item);
                 }
             }
+        }
+        SlotDisp::Item(item) => {
+            w.var_int(4).var_int(*item);
         }
         SlotDisp::Stack { item, count } => {
             w.var_int(5)
@@ -2304,6 +2318,8 @@ impl PlayPlan {
                 self.recipe_book()
                     .entries_for(id)
                     .into_iter()
+                    // Особые рецепты могли остаться в старых сохранениях.
+                    .filter(|e| !e.hidden)
                     .map(|e| (e.display_id, false, state.highlight.contains(&e.id), e))
             })
             .collect();
@@ -2359,6 +2375,15 @@ impl PlayPlan {
         true
     }
 
+    /// `RecipeCraftingHolder.awardUsedRecipes`: скрафченный рецепт
+    /// открывается в книге.
+    pub(super) fn award_used_recipe(&self, uuid: Uuid, id: String, used: &[String]) {
+        self.advancement_recipe_crafted(uuid, &id, used);
+        if !self.recipe_known(uuid, &id) {
+            self.recipe_give(uuid, &[id]);
+        }
+    }
+
     /// `/recipe give`: выдать рецепты и отправить `recipe_book_add`.
     pub(crate) fn recipe_give(&self, uuid: Uuid, ids: &[String]) -> usize {
         let mut rows = Vec::new();
@@ -2380,7 +2405,8 @@ impl PlayPlan {
         let state = all.entry(uuid).or_default();
         for id in ids {
             let list = self.recipe_book().entries_for(id);
-            if list.is_empty() {
+            // `ServerRecipeBook.addRecipes` пропускает особые рецепты.
+            if list.is_empty() || list[0].hidden {
                 continue;
             }
             let canonical = list[0].id.clone();
@@ -2465,6 +2491,11 @@ impl PlayPlan {
     /// Рецепт по id (без namespace).
     pub(crate) fn recipe_book_entry(&self, id: &str) -> Option<&RecipeEntry> {
         self.recipe_book().entry(id)
+    }
+
+    /// Открытые игроку рецепты по алфавиту.
+    pub fn known_recipes(&self, uuid: Uuid) -> Vec<String> {
+        self.collect_recipe_book(uuid).0
     }
 
     /// Проверка, выдан ли игроку рецепт.
@@ -2725,6 +2756,7 @@ mod tests {
             placement: Placement::None,
             notification: false,
             special: Some(special),
+            hidden: true,
         }
     }
 

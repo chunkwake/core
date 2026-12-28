@@ -39,7 +39,14 @@ impl PlayPlan {
         let Some(uuid) = player else {
             return true;
         };
-        !self.vars.flag("limited_crafting") || self.recipe_known(uuid, id)
+        // `RecipeCraftingHolder.setRecipeUsed`: особым рецептам книга не нужна.
+        !self.vars.flag("limited_crafting")
+            || self.recipe_known(uuid, id)
+            || self
+                .survival
+                .recipe_book
+                .entry(id)
+                .is_none_or(|entry| entry.hidden)
     }
 
     /// Результат крафта для сетки `size × size`.
@@ -110,9 +117,26 @@ impl PlayPlan {
         size: usize,
         player: Option<Uuid>,
     ) -> Option<(String, Stack)> {
-        if let Some((id, out)) = self.find_craft(grid, size) {
-            return self.craft_allowed(player, &id).then_some((id, out));
+        // `RecipeMap.getRecipesFor`: из подошедших берётся первый по имени, и
+        // `firework_rocket` опережает `firework_rocket_simple`.
+        let plain = self.find_craft(grid, size);
+        let special = match &plain {
+            Some((id, _)) if id != "minecraft:firework_rocket_simple" => None,
+            _ => self.special_craft(grid, size, player),
+        };
+        if special.is_some() {
+            return special;
         }
+        plain.filter(|(id, _)| self.craft_allowed(player, id))
+    }
+
+    /// Особый рецепт: ракеты, окраска, копии книг, починка.
+    fn special_craft(
+        &self,
+        grid: &[Slot],
+        size: usize,
+        player: Option<Uuid>,
+    ) -> Option<(String, Stack)> {
         let ids: Vec<Option<i32>> = grid.iter().map(|s| s.map(|s| s.item)).collect();
         let explosions: Vec<Option<chunkwake_protocol::components::Explosion>> = grid
             .iter()

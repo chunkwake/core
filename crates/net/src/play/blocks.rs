@@ -74,6 +74,9 @@ impl PlayPlan {
         // Но только для отсутствующего столбца: у частично выгруженного
         // региона флаг `evicted` иначе перечитывал бы файл на каждую правку.
         if !self.dim_state().edited.read().unwrap().contains_key(&key) {
+            if self.has_terrain() && LoadedOnly::active() {
+                return None;
+            }
             self.ensure_region(key.0, key.1);
         }
         // Чанк шума появится при отправке игроку, а не из тика.
@@ -90,6 +93,12 @@ impl PlayPlan {
         let (old, inserted) = {
             let mut world = self.dim_state().edited.write().unwrap();
             let inserted = !world.contains_key(&key);
+            if inserted && self.has_terrain() {
+                // Чанк выгрузили после проверки выше: шаблон на его месте
+                // стёр бы сохранённое.
+                drop(world);
+                return self.set_block([x, y, z], state);
+            }
             let (column, rev) = world.entry(key).or_insert_with(|| (template.clone(), 0));
             let old = column.set_block(lx, ry as usize, lz, state);
             if old == state {
@@ -444,6 +453,7 @@ impl PlayPlan {
         let mut lit = Vec::new();
         let mut inserted: FastSet<(i32, i32)> = FastSet::default();
         let mut stale: FastSet<(i32, i32)> = FastSet::default();
+        let mut late = Vec::new();
         {
             let mut world = self.dim_state().edited.write().unwrap();
             let mut dirty = self.dim_state().dirty.lock().unwrap();
@@ -454,6 +464,11 @@ impl PlayPlan {
                 }
                 let ry = (y - min_y) as usize;
                 let fresh = !world.contains_key(&key);
+                if fresh && self.has_terrain() {
+                    // Чанк успели выгрузить: правка пойдёт отдельно, с загрузкой.
+                    late.push((i, [x, y, z], state));
+                    continue;
+                }
                 let (column, rev) = world.entry(key).or_insert_with(|| (template.clone(), 0));
                 let old = column.set_block((x & 15) as usize, ry, (z & 15) as usize, state);
                 olds[i] = Some(old);
@@ -477,6 +492,9 @@ impl PlayPlan {
                     lit.push([x, ry as i32, z]);
                 }
             }
+        }
+        for (i, pos, state) in late {
+            olds[i] = self.set_block(pos, state);
         }
         if changed.is_empty() {
             return olds;

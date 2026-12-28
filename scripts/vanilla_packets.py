@@ -114,13 +114,35 @@ def segments(trace):
     return out
 
 
+def item_set(m):
+    """Набор предметов: ваниль называет тег, мы перечисляем его состав."""
+    return f"items[{', '.join(sorted(re.findall(r'=minecraft:([a-z0-9_]+)}', m[0])))}]"
+
+
+def advancements(line):
+    """Пакет достижений — по строке на запись: порядок в наборах у ванили случаен."""
+    head, added, rest = re.match(r'(.*?)added=\[(.*)\], removed=\[(.*)$', line).groups()
+    removed, progress = rest.split('], progress={', 1)
+    added = [x.rstrip(', ') for x in added.split('PositionedAdvancement(')[1:]]
+    removed = [x for x in removed.split(', ') if x]
+    progress = re.findall(r'minecraft:[\w/]+:AdvancementProgress\{criteria=\{.*?\}\}(?=, requirements)', progress)
+    progress = [x[:x.index('{')] + ' ' + ' '.join(sorted(re.findall(r'[^\s{]+=CriterionProgress\{\S+?\}', x)))
+                for x in progress]
+    return [f'update_advancements {what} {x}' for what, all in
+            (('+', added), ('-', removed), ('=', progress)) for x in all] + ([head] if 'Reset=true' in head else [])
+
+
 # Случайное или своё у каждого сервера: на поведение клиента не влияет.
 NOISE = [
+    # Детей узла ваниль держит в наборе по адресам в памяти: высота случайна.
+    (r'(\)\), x=\d+), y=[\d.]+\)', r'\1)'),
+    (r'(sound=minecraft:entity\.item\.pickup,.*, pitch=)[\d.]+', r'\1'),
+    (r'(NamedSet\(TagKey\[[^\]]*\]\)|DirectSet)\[\[Reference\{ResourceKey\[minecraft:item /.*?\]\]', item_set),
     (r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', 'uuid'),
     (r'UUID|uuid:\[I;[^\]]*\]', 'uuid'),
-    (r'obtained=[^}]*', 'obtained'),
+    (r'obtained=\d[^}]*', 'obtained=true'),
     (r'entityIds=\[[^\]]*\]', 'entityIds'),
-    (r'(ClientboundAddEntityPacket\(id=item,.*?), movement=.*', r'\1'),
+    (r'(ClientboundAddEntityPacket\(id=(?:item|experience_orb),.*?), movement=.*', r'\1'),
     (r'(ClientboundSetEntityMotionPacket\(id=item,).*', r'\1'),
     (r'(ClientboundPlayerPositionPacket\()id=\d+, ', r'\1'),
     # `LivingEntity.getVoicePitch`: высота голоса случайна.
@@ -211,6 +233,9 @@ def tidy(lines):
             continue
         for pattern, to in NOISE:
             line = re.sub(pattern, to, line)
+        if line.startswith('update_advancements '):
+            out.update(advancements(line))
+            continue
         if m := CHAT.match(line):
             out.update(f'system_chat {part} overlay={m[2]}' for part in chat(m[1]))
             continue
@@ -231,12 +256,36 @@ def explained(known, command, side, line):
     return any(re.search(pattern, f'{command} | {side} {line}') for pattern in known)
 
 
+# Эти пакеты уходят в конце тика: у подвисшего сервера — под чужой командой.
+TICKED = ('update_advancements', 'recipe_book_add', 'remove_entities', 'section_blocks_update', 'update_attributes')
+
+
+def late(rows, reach=20):
+    """Снимает пары: одна и та же строка у двух серверов под соседними командами."""
+    for i, (_, mine, _) in enumerate(rows):
+        for line in [x for x in mine if x.startswith(TICKED)]:
+            for _, _, other in sorted(rows[max(0, i - reach):i + reach], key=lambda r: abs(rows.index(r) - i)):
+                if line in other:
+                    mine.remove(line)
+                    other.remove(line)
+                    break
+
+
 def compare(script, vanilla, ours, known):
-    bad = 0
+    rows = []
     for i, command in enumerate(script):
-        a, b = tidy(vanilla.get(i, [])), tidy(ours.get(i, []))
+        if command.startswith('wait '):
+            continue
+        # Пауза принадлежит команде перед ней: ответ мог прийти и в следующий тик.
+        end = i + 1
+        while end < len(script) and script[end].startswith('wait '):
+            end += 1
+        a, b = (tidy([x for j in range(i, end) for x in side.get(j, [])]) for side in (vanilla, ours))
         new = [('ваниль', x) for x in a if x not in b], [('наше', x) for x in b if x not in a]
-        a, b = ([x for side, x in lines if not explained(known, command, side, x)] for lines in new)
+        rows.append((command, *([x for side, x in lines if not explained(known, command, side, x)] for lines in new)))
+    late(rows)
+    bad = 0
+    for command, a, b in rows:
         if not a and not b:
             continue
         bad += 1

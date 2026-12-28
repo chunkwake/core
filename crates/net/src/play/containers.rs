@@ -769,6 +769,10 @@ impl PlayPlan {
         self.materialize_void(key.0, key.1);
         let template = self.template();
         let mut world = self.dim_state().edited.write().unwrap();
+        // Чанк могли выгрузить после проверки: шаблон на его место не ставим.
+        if self.has_terrain() && !world.contains_key(&key) {
+            return;
+        }
         let (column, rev) = world.entry(key).or_insert_with(|| (template.clone(), 0));
         match be {
             Some(be) => {

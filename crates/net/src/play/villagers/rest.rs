@@ -44,7 +44,11 @@ impl PlayPlan {
         v.body.settle();
         self.hub.send(
             None,
-            play::entity_meta(self.ids.set_entity_data, id, &[(6, play::Meta::Pose(2))]),
+            chunkwake_protocol::inventory::set_entity_sleeping(
+                self.ids.set_entity_data,
+                id,
+                Some(head),
+            ),
         );
         self.hub.send(
             None,
@@ -81,7 +85,7 @@ impl PlayPlan {
         v.move_speed = 0.0;
         self.hub.send(
             None,
-            play::entity_meta(self.ids.set_entity_data, id, &[(6, play::Meta::Pose(0))]),
+            chunkwake_protocol::inventory::set_entity_sleeping(self.ids.set_entity_data, id, None),
         );
         self.hub.send(
             None,

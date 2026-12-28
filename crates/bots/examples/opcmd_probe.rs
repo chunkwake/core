@@ -7,6 +7,7 @@
 use chunkwake_bots::{Client, Event, Ids};
 use chunkwake_data::packets::{Direction, PacketTable, State};
 use chunkwake_protocol::Writer;
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::time::Duration;
 
 /// Печатаемые UTF-8 строки пакета: грубо, но для глаз хватает.
@@ -21,7 +22,48 @@ fn strings(body: &[u8]) -> Vec<String> {
 /// Читает события `ms` миллисекунд: захваченные пакеты копятся в клиенте.
 async fn wait(c: &mut Client, ms: u64) {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
-    while let Ok(Ok(_)) = tokio::time::timeout_at(deadline, c.next_event()).await {}
+    while let Ok(Ok(event)) = tokio::time::timeout_at(deadline, c.next_event()).await {
+        if let Event::OpenScreen { window, .. } = event {
+            WINDOW.store(window, Relaxed);
+        }
+    }
+}
+
+/// Открытое окно; 0 — свой инвентарь.
+static WINDOW: AtomicI32 = AtomicI32::new(0);
+
+/// Действие рукой в `CMD_FILE`: `.use x y z` — ПКМ по блоку, `.click слот
+/// кнопка`, `.button номер` — кнопка окна, `.close`.
+fn action(line: &str, id: impl Fn(&str) -> i32) -> Option<Vec<u8>> {
+    let mut words = line.strip_prefix('.')?.split_whitespace();
+    let what = words.next()?;
+    let n: Vec<i64> = words.filter_map(|word| word.parse().ok()).collect();
+    let window = WINDOW.load(Relaxed);
+    let mut w = Writer::new();
+    match (what, &n[..]) {
+        ("use", &[x, y, z]) => {
+            let pos = (x & 0x3FF_FFFF) << 38 | (z & 0x3FF_FFFF) << 12 | y & 0xFFF;
+            w.var_int(id("use_item_on")).var_int(0).i64(pos).var_int(1);
+            w.f32(0.5).f32(1.0).f32(0.5).bool(false).bool(false);
+            w.var_int(1);
+        }
+        ("click", &[slot, button]) => {
+            w.var_int(id("container_click")).var_int(window).var_int(0);
+            w.u16(slot as u16).u8(button as u8).var_int(0);
+            // Предсказания нет: сервер сам пришлёт, что вышло.
+            w.var_int(0).bool(false);
+        }
+        ("button", &[button]) => {
+            w.var_int(id("container_button_click")).var_int(window);
+            w.var_int(button as i32);
+        }
+        ("close", _) => {
+            w.var_int(id("container_close")).var_int(window);
+            WINDOW.store(0, Relaxed);
+        }
+        _ => return None,
+    }
+    Some(w.buf)
 }
 
 #[tokio::main]
@@ -109,9 +151,15 @@ async fn main() {
             // `!` — без паузы после команды: метки `vanilla_packets.py`.
             let (line, gap) = line.strip_prefix('!').map_or((line, gap), |l| (l, 0));
             println!("> /{line}");
-            let mut w = Writer::new();
-            w.var_int(cmd).string(line);
-            c.send_raw(&w.buf).await.unwrap();
+            let packet = action(line, |name| {
+                table.id(State::Play, Direction::Serverbound, name).unwrap()
+            });
+            let packet = packet.unwrap_or_else(|| {
+                let mut w = Writer::new();
+                w.var_int(cmd).string(line);
+                w.buf
+            });
+            c.send_raw(&packet).await.unwrap();
             wait(&mut c, gap).await;
             drain(&mut c);
         }

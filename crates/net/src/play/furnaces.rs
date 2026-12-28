@@ -32,9 +32,6 @@ impl PlayPlan {
                 fur.cook_total = int("cooking_total_time");
                 fur.lit_remaining = int("lit_time_remaining");
                 fur.lit_total = int("lit_total_time");
-                if let Some(Tag::Float(x)) = be.nbt.get("chunkwake:experience") {
-                    fur.xp = *x;
-                }
                 if let Some(Tag::Compound(used)) = be.nbt.get("RecipesUsed") {
                     for (id, count) in used {
                         if let (Some(index), Some(n)) = (self.cook_index(id), count.as_i64()) {
@@ -42,6 +39,15 @@ impl PlayPlan {
                         }
                     }
                 }
+                // У ванили опыт считается по списку, свой счёт есть не всегда.
+                fur.xp = match be.nbt.get("chunkwake:experience") {
+                    Some(Tag::Float(xp)) => *xp,
+                    _ => {
+                        let used = fur.used.iter();
+                        used.map(|(&i, &n)| self.cook_experience(i) * n as f32)
+                            .sum()
+                    }
+                };
                 // Прежний свой формат.
                 if let Some(Tag::List(list)) = be.nbt.get("chunkwake:recipes_used") {
                     for entry in list {
@@ -121,7 +127,7 @@ impl PlayPlan {
             remainder: &rem,
             sponge: None,
         };
-        let Some((fur, viewers, mut xp, taken)) = self.with_furnace(pos, |e| {
+        let Some((fur, viewers, mut xp, taken, used)) = self.with_furnace(pos, |e| {
             // Результат забрали — опыт за всё сготовленное (`FurnaceResultSlot`).
             let before = e.f.slots[furnace::RESULT];
             let amount =
@@ -129,15 +135,29 @@ impl PlayPlan {
             let item = before.filter(|_| amount > 0).map(|r| (r.item, amount));
             let taken = amount > 0;
             e.f.set_slots(slots, &env);
-            let xp = if taken {
-                e.f.take_xp(rand::random())
+            let (xp, used) = if taken {
+                let used = std::mem::take(&mut e.f.used);
+                (e.f.take_xp(rand::random()), used)
             } else {
-                0
+                Default::default()
             };
-            (e.f.clone(), e.viewers.clone(), xp, item)
+            (e.f.clone(), e.viewers.clone(), xp, item, used)
         }) else {
             return;
         };
+        // `awardUsedRecipesAndPopExperience`: открыть всё, что готовилось.
+        let used: Vec<String> = used.keys().filter_map(|&i| self.cook_id(i)).collect();
+        if !used.is_empty() {
+            self.recipe_give(me, &used);
+            let items: Vec<String> = slots
+                .iter()
+                .flatten()
+                .map(|stack| self.item_name(stack.item).to_owned())
+                .collect();
+            for id in &used {
+                self.advancement_recipe_crafted(me, id, &items);
+            }
+        }
         if let Some((item, amount)) = taken
             && let Some(changed) = self.sync_player_event(Event::FurnaceExtract, me, || {
                 let [x, y, z] = pos;

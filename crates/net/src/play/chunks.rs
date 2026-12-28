@@ -144,6 +144,28 @@ thread_local! {
     /// `read` встал бы навсегда — поток держит read-guard и ждёт его же.
     pub(super) static HELD_WORLD: std::cell::Cell<Option<HeldColumns>> =
         const { std::cell::Cell::new(None) };
+    static LOADED_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Пока жив, `set_block` этого потока не поднимает выгруженный чанк, а
+/// пропускает правку. Нужен под замком сущностей: загрузка региона ждёт
+/// выгрузчика (`region_load`), а тот — этих же сущностей.
+pub(super) struct LoadedOnly(bool);
+
+impl LoadedOnly {
+    pub(super) fn enter() -> Self {
+        Self(LOADED_ONLY.with(|c| c.replace(true)))
+    }
+
+    pub(super) fn active() -> bool {
+        LOADED_ONLY.with(std::cell::Cell::get)
+    }
+}
+
+impl Drop for LoadedOnly {
+    fn drop(&mut self) {
+        LOADED_ONLY.with(|c| c.set(self.0));
+    }
 }
 
 /// Чей `edited` и в каком измерении читается: план, измерение, карта.

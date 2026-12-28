@@ -25,13 +25,17 @@ SOURCES = [
     "mechanics/src/**/*.rs",
     "mobs/src/**/*.rs",
 ]
+# За этим следит `LoadedOnly` (`chunks.rs`): под ним выгруженный чанк не грузят.
 LOADERS = ["net:ensure_region"]
 # Голема собирает только поставленная тыква; под замком сущностей меняют двери,
 # кровати и прочее, поэтому повторный захват через него невозможен.
 PLACED_ONLY = ["net:try_spawn_golem"]
+# Их замыкание читает мир: замок `edited` держится до конца вызова. Вложенный
+# такой же вызов на том же потоке замка не берёт (`HELD_WORLD`).
+WORLD_READERS = ["with_world"]
 FN = re.compile(r"\n(    |)(?:pub(?:\([^)]*\))? )?(?:async )?fn (\w+)")
 TOKEN = re.compile(
-    r"[{};]|=>|(?<![(,=])\s(?:\|\||&&)\s|\.(\w+)\s*\.(lock|read|write)\(\)"
+    r"[{};]|=>|(?<![(,=])\s(?:\|\||&&)\s|\.(\w+)(?:\[[^\n]*?\])?\s*\.(lock|read|write)\(\)"
     r"|\bdrop\((\w+)\)|\bself\s*\.(\w+)\("
 )
 
@@ -104,6 +108,9 @@ def scan(body):
                 tmp.append((k[1], depth, "", k.start()))
         elif k[4]:
             yield "call", k[4], [h[0] for h in held + tmp], k.start()
+            if k[4] in WORLD_READERS:
+                # Замыкание `with_world(|w| …)` идёт под чтением мира.
+                tmp.append(("edited", depth, "", k.start()))
 
 
 def closure(takes, calls):
@@ -150,6 +157,8 @@ def main():
     for name in PLACED_ONLY:
         own.pop(name, None)
         calls.pop(name, None)
+    for name in WORLD_READERS:
+        own.pop(f"net:{name}", None)
     own = closure(own, calls)
     pairs, again = {}, {}
     for file, name, kind, what, under, line in events:

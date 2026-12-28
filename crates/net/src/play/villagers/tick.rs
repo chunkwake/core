@@ -39,6 +39,7 @@ impl PlayPlan {
         if self.sim().villagers.lock().unwrap().is_empty() {
             return;
         }
+        let _loaded_only = LoadedOnly::enter();
         let now = self.game_time();
         // `PoiCompetitorScan` и `YieldJobSite` — OneShot core-пакета, то есть
         // проверяются каждый тик, а не раз в 20.

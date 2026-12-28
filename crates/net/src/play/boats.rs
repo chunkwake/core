@@ -1153,10 +1153,12 @@ impl PlayPlan {
         let mut player_seats = Vec::new();
         // `ServerPlayer.push` шлёт себе `set_entity_motion`.
         let mut player_pushes: Vec<(Uuid, Vec<u8>)> = Vec::new();
+        // Мир — последним: под чтением мира сущностей не ждут, иначе запись
+        // чанка между двумя потоками останавливает оба.
+        let mut villagers = self.sim().villagers.lock().unwrap();
+        let mut boats = self.sim().boats.lock().unwrap();
+        let mut mobs = self.sim().mobs.lock().unwrap();
         self.with_world(|w| {
-            let mut villagers = self.sim().villagers.lock().unwrap();
-            let mut boats = self.sim().boats.lock().unwrap();
-            let mut mobs = self.sim().mobs.lock().unwrap();
             let mut living = passengers::Living {
                 mobs: &mut mobs,
                 villagers: &mut villagers,
@@ -1324,6 +1326,9 @@ impl PlayPlan {
                 }
             }
         });
+        drop(mobs);
+        drop(boats);
+        drop(villagers);
         for (uuid, packet) in player_pushes {
             self.send_to(uuid, packet);
         }

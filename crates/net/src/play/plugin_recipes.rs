@@ -438,6 +438,22 @@ impl PlayPlan {
         Some(c.id.clone())
     }
 
+    /// Опыт за одну готовку рецепта.
+    pub(super) fn cook_experience(&self, index: u32) -> f32 {
+        if index < COOK_BASE {
+            let recipe = self.survival.recipes.cooking_at(index as usize);
+            return recipe.map_or(0.0, |recipe| recipe.experience);
+        }
+        let set = self.survival.plugin_recipes.get();
+        let custom = set
+            .as_ref()
+            .and_then(|set| set.list.get((index - COOK_BASE) as usize)?.as_ref());
+        match custom.map(|custom| &custom.kind) {
+            Some(Kind::Cook { experience, .. }) => *experience,
+            _ => 0.0,
+        }
+    }
+
     /// Номер рецепта печи по имени.
     pub(super) fn cook_index(&self, id: &str) -> Option<u32> {
         if let Some(i) = self.survival.recipes.cooking_index_by_id(id) {
@@ -518,6 +534,23 @@ impl PlayPlan {
             }));
         }
         out
+    }
+
+    /// Имя выбранного рецепта камнереза: порядок как у [`Self::stone_choices`].
+    pub(super) fn stone_recipe(&self, input: &Stack, selected: usize) -> Option<String> {
+        let recipes = &self.survival.recipes;
+        let set = self.survival.plugin_recipes.get();
+        let own = recipes
+            .stonecutting_for(input.item)
+            .iter()
+            .map(|&i| recipes.stonecutting()[i].id.clone())
+            .filter(|id| set.as_ref().is_none_or(|s| s.keeps(id)));
+        let customs = set.iter().flat_map(|set| set.customs());
+        let customs = customs.filter_map(|c| match &c.kind {
+            Kind::Stonecutting(choice) if choice.test(input) => c.result.map(|_| c.id.clone()),
+            _ => None,
+        });
+        own.chain(customs).nth(selected)
     }
 
     /// Принимает ли камнерез предмет.

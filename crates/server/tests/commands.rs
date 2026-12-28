@@ -6192,6 +6192,206 @@ fn command_success_is_told_to_other_operators() {
     );
 }
 
+/// Рецепты, которые ваниль откроет за один предмет: по файлам достижений и
+/// тегов, мимо нашего разбора.
+fn recipes_for_item(item: &str) -> std::collections::BTreeSet<String> {
+    fn json(path: &std::path::Path) -> Value {
+        let text = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+    fn holds(data: &std::path::Path, want: &Value, item: &str) -> bool {
+        match want {
+            Value::Array(list) => list.iter().any(|want| holds(data, want, item)),
+            Value::Object(entry) => holds(data, &entry["id"], item),
+            Value::String(name) => match name.strip_prefix("#minecraft:") {
+                Some(tag) => {
+                    let path = data.join(format!("tags/item/{tag}.json"));
+                    holds(data, &json(&path)["values"], item)
+                }
+                None => name == item,
+            },
+            _ => false,
+        }
+    }
+    let data = data_dir().unwrap().join("data/minecraft");
+    let mut out = std::collections::BTreeSet::new();
+    let mut dirs = vec![data.join("advancement/recipes")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let file = json(&path);
+            let criteria = file["criteria"].as_object().unwrap();
+            let opened = criteria.values().any(|criterion| {
+                criterion["trigger"] == "minecraft:inventory_changed"
+                    && criterion["conditions"]["items"]
+                        .as_array()
+                        .is_some_and(|sets| {
+                            sets.iter().all(|set| holds(&data, &set["items"], item))
+                        })
+            });
+            if opened {
+                for recipe in file["rewards"]["recipes"].as_array().into_iter().flatten() {
+                    let recipe = recipe.as_str().unwrap();
+                    out.insert(recipe.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn an_item_in_the_inventory_opens_the_vanilla_recipes() {
+    let plan = world!();
+    let items = [
+        "minecraft:netherite_ingot",
+        "minecraft:oak_log",
+        "minecraft:cobblestone",
+        "minecraft:redstone",
+        "minecraft:white_wool",
+    ];
+    for (n, item) in items.into_iter().enumerate() {
+        let name = format!("Ada{n}");
+        let ada = chunkwake_net::Uuid::from_u128(2100 + n as u128);
+        plan.present_player(ada, &name);
+        plan.tick_once();
+        assert!(plan.known_recipes(ada).is_empty(), "{item}");
+        run(&plan, &format!("give {name} {item}"));
+        plan.tick_once();
+        let known: std::collections::BTreeSet<String> =
+            plan.known_recipes(ada).into_iter().collect();
+        let want = recipes_for_item(item);
+        assert!(!want.is_empty(), "{item}");
+        assert_eq!(known, want, "{item}");
+    }
+}
+
+#[test]
+fn a_finished_advancement_pays_experience_once() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(2110);
+    plan.present_player(ada, "Ada");
+    // В данных ванили за `adventure/adventuring_time` положено 500 очков.
+    let points = |plan: &PlayPlan| run(plan, "experience query Ada levels");
+    assert!(points(&plan).contains("Ada 0"), "{}", points(&plan));
+    run(
+        &plan,
+        "advancement grant Ada only minecraft:adventure/adventuring_time",
+    );
+    plan.tick_once();
+    // `2.5·L² − 40.5·L + 360`: 19-й уровень набирается за 493 очка, 20-й за 550.
+    let after = points(&plan);
+    assert!(after.contains("Ada 19"), "{after}");
+    run(
+        &plan,
+        "advancement grant Ada only minecraft:adventure/adventuring_time",
+    );
+    plan.tick_once();
+    assert_eq!(points(&plan), after);
+}
+
+#[test]
+fn the_player_sees_only_the_open_part_of_the_tree() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(2111);
+    plan.present_player(ada, "Ada");
+    plan.enter_advancements(ada);
+    assert!(plan.visible_advancements(ada).is_empty());
+    plan.tick_once();
+    // `recipes/decorations/crafting_table` открывается триггером `tick`.
+    assert_eq!(plan.known_recipes(ada), ["minecraft:crafting_table"]);
+    let opened = ["recipes/decorations/crafting_table", "recipes/root"];
+    assert_eq!(plan.visible_advancements(ada), opened);
+    run(&plan, "advancement grant Ada only minecraft:story/root");
+    plan.tick_once();
+    let story = |plan: &PlayPlan| -> Vec<String> {
+        let all = plan.visible_advancements(ada);
+        all.into_iter()
+            .filter(|id| id.starts_with("story/"))
+            .collect()
+    };
+    // Корень и ещё два шага вглубь.
+    assert_eq!(
+        story(&plan),
+        ["story/mine_stone", "story/root", "story/upgrade_tools"]
+    );
+    run(&plan, "advancement revoke Ada only minecraft:story/root");
+    plan.tick_once();
+    assert!(story(&plan).is_empty(), "{:?}", story(&plan));
+}
+
+#[test]
+fn the_special_rocket_recipe_wins_over_the_simple_one() {
+    use chunkwake_net::play::bench::crafted;
+    let plan = world!();
+    // `RecipeMap` держит рецепты по имени: `firework_rocket` раньше
+    // `firework_rocket_simple`, и книга от простой ракеты не меняется.
+    for grid in [
+        &["minecraft:paper", "minecraft:gunpowder"][..],
+        &[
+            "minecraft:paper",
+            "minecraft:gunpowder",
+            "minecraft:gunpowder",
+        ],
+    ] {
+        let made = crafted(&plan, grid);
+        assert_eq!(made, Some(("minecraft:firework_rocket".into(), 3)));
+    }
+    let planks = crafted(&plan, &["minecraft:oak_log"]);
+    assert_eq!(planks, Some(("minecraft:oak_planks".into(), 4)));
+}
+
+#[test]
+fn a_furnace_from_nbt_remembers_its_experience() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    run(
+        &plan,
+        &format!(
+            "setblock 2 {y} 2 minecraft:furnace{{RecipesUsed:\
+             {{\"minecraft:iron_ingot_from_smelting_raw_iron\":10}}}}"
+        ),
+    );
+    // Опыт рецепта в данных ванили — 0,7 за слиток.
+    let xp = chunkwake_net::play::bench::furnace_experience(&plan, [2, y, 2]);
+    assert!(xp.is_some_and(|xp| (xp - 7.0).abs() < 1e-4), "{xp:?}");
+}
+
+#[test]
+fn through_and_until_cover_the_vanilla_branch() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(2113);
+    plan.present_player(ada, "Ada");
+    // У ветки `adventure/voluntary_exile` один предок и один потомок.
+    let until = run(
+        &plan,
+        "advancement grant Ada until minecraft:adventure/voluntary_exile",
+    );
+    assert!(until.contains("many.to.one.success 2 Ada"), "{until}");
+    let through = run(
+        &plan,
+        "advancement grant Ada through minecraft:adventure/voluntary_exile",
+    );
+    assert!(through.contains("many.to.one.success 3 Ada"), "{through}");
+}
+
+#[test]
+fn special_recipes_cannot_be_given() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(2112);
+    plan.present_player(ada, "Ada");
+    let special = run(&plan, "recipe give Ada minecraft:firework_rocket");
+    assert!(special.contains("argument.resource.not_found"), "{special}");
+    run(&plan, "recipe give Ada *");
+    let known = plan.known_recipes(ada);
+    assert!(known.iter().any(|id| id == "minecraft:stick"));
+    assert!(!known.iter().any(|id| id == "minecraft:firework_rocket"));
+}
+
 #[test]
 fn advancement_chat_follows_the_gamerule() {
     let plan = world!();
@@ -7306,4 +7506,28 @@ fn names_in_answers_follow_the_entity() {
         "item replace entity Ada hotbar.0 with player_head[profile=\"Notch\"]",
     );
     assert!(head.contains("player_head.named"), "{head}");
+}
+
+/// Клиент кладёт спящего вдоль кровати по `SLEEPING_POS`: без места сна он
+/// рисовал жителя поперёк.
+#[test]
+fn a_sleeping_villager_tells_where_its_bed_is() {
+    use chunkwake_net::play::bench;
+    let plan = world!();
+    let (foot, head) = ([8, 100, 8], [8, 100, 9]);
+    run(&plan, "setblock 8 99 8 stone");
+    run(&plan, "setblock 8 99 9 stone");
+    run(&plan, "setblock 8 100 8 red_bed[facing=south,part=foot]");
+    run(&plan, "setblock 8 100 9 red_bed[facing=south,part=head]");
+    run(&plan, "summon villager 9.5 100 8.5");
+    plan.tick_once();
+    let id = bench::villagers(&plan)[0];
+    let [near, later] = bench::put_to_bed(&plan, id, foot);
+    let want = chunkwake_protocol::inventory::set_entity_sleeping(
+        bench::entity_data_id(&plan),
+        id,
+        Some(head),
+    );
+    assert!(near.contains(&want), "видящим рядом место сна не ушло");
+    assert!(later.contains(&want), "пришедшим позже место сна не ушло");
 }

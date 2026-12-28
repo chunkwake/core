@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot};
 use uuid::Uuid;
 
+mod advancement_tree;
 mod advancements;
 mod api_blocks;
 mod api_server;

@@ -1638,50 +1638,62 @@ impl Generator {
         self.biomes.name(&q).map(str::to_owned)
     }
 
-    /// Ближайшая точка биома `name` в квадрате радиуса `radius` блоков.
+    /// `BiomeSource.findClosestBiome3d`: ближайшая точка биома `name`.
     ///
-    /// Сначала шаг 32 (кольца от игрока), чтобы команда не обходила каждый
-    /// блок; первое совпадение — ответ. `None` — в радиусе такого биома нет
-    /// или климат не посчитан.
+    /// Столбцы идут спиралью с шагом 32 до `radius` блоков, в столбце — высоты
+    /// от `origin` наружу через 64: пещерные биомы видны и с поверхности.
+    /// Столбцы считают несколько потоков, ответ — первый по порядку обхода.
     pub fn find_biome(&self, name: &str, origin: [i32; 3], radius: i32) -> Option<[i32; 3]> {
+        const COLUMN: i32 = 32;
+        const LEVEL: i32 = 64;
+        /// Столбцов за один заход потока.
+        const BATCH: usize = 64;
         let want = if name.contains(':') {
             name.to_owned()
         } else {
             format!("minecraft:{name}")
         };
-        let (ox, oy, oz) = (
-            origin[0],
-            origin[1].clamp(self.min_y, self.min_y + self.height - 1),
-            origin[2],
-        );
-        let hit = |x: i32, z: i32| {
-            self.biome_name_at(x, oy, z)
-                .is_some_and(|n| n == want)
-                .then_some([x, oy, z])
+        let known = match &self.fixed_biome {
+            Some(fixed) => *fixed == want,
+            None => self.biomes.names().contains(&want),
         };
-        if let Some(p) = hit(ox, oz) {
-            return Some(p);
+        if !known {
+            return None;
         }
-        let step = 32;
-        let mut r = step;
-        while r <= radius {
-            let mut x = ox - r;
-            while x <= ox + r {
-                if let Some(p) = hit(x, oz - r).or_else(|| hit(x, oz + r)) {
-                    return Some(p);
-                }
-                x += step;
+        let levels = out_from(origin[1], self.min_y + 1, self.min_y + self.height, LEVEL);
+        let columns = spiral(radius.div_euclid(COLUMN));
+        let hit = |&(dx, dz): &(i32, i32)| {
+            let (x, z) = (origin[0] + dx * COLUMN, origin[2] + dz * COLUMN);
+            let there = |&&y: &&i32| self.biome_name_at(x, y, z).is_some_and(|n| n == want);
+            levels.iter().find(there).map(|&y| [x, y, z])
+        };
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let best = std::sync::Mutex::new((usize::MAX, None));
+        let workers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 8));
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let from = next.fetch_add(BATCH, std::sync::atomic::Ordering::Relaxed);
+                        if from >= columns.len() || best.lock().unwrap().0 < from {
+                            return;
+                        }
+                        let batch = &columns[from..(from + BATCH).min(columns.len())];
+                        let found = batch
+                            .iter()
+                            .enumerate()
+                            .find_map(|(i, c)| Some((i, hit(c)?)));
+                        if let Some((i, pos)) = found {
+                            let mut best = best.lock().unwrap();
+                            if from + i < best.0 {
+                                *best = (from + i, Some(pos));
+                            }
+                        }
+                    }
+                });
             }
-            let mut z = oz - r + step;
-            while z < oz + r {
-                if let Some(p) = hit(ox - r, z).or_else(|| hit(ox + r, z)) {
-                    return Some(p);
-                }
-                z += step;
-            }
-            r += step;
-        }
-        None
+        });
+        best.into_inner().unwrap().1
     }
 
     /// Имя биома для сырой точки климата — для тестов и сверки.
@@ -1839,9 +1851,67 @@ fn read_biomes(data_dir: &Path) -> Result<biome::BiomeSource, String> {
     }
 }
 
+/// `BlockPos.spiralAround(ZERO, radius, EAST, SOUTH)`: квадрат со стороной
+/// `2 · radius + 1` витками от середины.
+fn spiral(radius: i32) -> Vec<(i32, i32)> {
+    const STEPS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+    let mut out = vec![(0, 0)];
+    let (mut x, mut z) = (0, 0);
+    for leg in 0..4 * radius {
+        let (dx, dz) = STEPS[(leg % 4) as usize];
+        for _ in 0..leg / 2 + 1 {
+            x += dx;
+            z += dz;
+            out.push((x, z));
+        }
+    }
+    // Последний виток ваниль проходит без одной клетки в конце.
+    if radius > 0 {
+        let (dx, dz) = STEPS[0];
+        for _ in 0..2 * radius {
+            x += dx;
+            z += dz;
+            out.push((x, z));
+        }
+    }
+    out
+}
+
+/// `Mth.outFromOrigin`: от `origin` наружу через `step`, сначала вверх.
+fn out_from(origin: i32, low: i32, high: i32, step: i32) -> Vec<i32> {
+    let origin = origin.clamp(low, high);
+    let mut out = vec![origin];
+    let mut away = step;
+    while origin + away <= high || origin - away >= low {
+        out.extend(
+            [origin + away, origin - away]
+                .into_iter()
+                .filter(|y| (low..=high).contains(y)),
+        );
+        away += step;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_spiral_visits_every_cell_of_the_square_once() {
+        let cells = spiral(3);
+        assert_eq!(cells[..5], [(0, 0), (1, 0), (1, 1), (0, 1), (-1, 1)]);
+        let unique: std::collections::HashSet<_> = cells.iter().copied().collect();
+        assert_eq!((cells.len(), unique.len()), (49, 49));
+        assert!(cells.iter().all(|(x, z)| x.abs() <= 3 && z.abs() <= 3));
+        assert_eq!(spiral(0), [(0, 0)]);
+    }
+
+    #[test]
+    fn heights_go_out_from_the_origin_up_first() {
+        assert_eq!(out_from(62, -64, 319, 64), [62, 126, -2, 190, 254, 318]);
+        assert_eq!(out_from(500, -64, 319, 200), [319, 119]);
+    }
 
     fn temp(name: &str) -> std::path::PathBuf {
         let dir =

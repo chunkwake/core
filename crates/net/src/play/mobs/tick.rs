@@ -1300,6 +1300,18 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
+            // `PlayWithItemsGoal`: до чтения мира — замок предметов под
+            // ним не берут (`scripts/lock_order.py`).
+            for e in mobs.values_mut() {
+                if e.mob.species == Species::Dolphin
+                    && e.mob.alive()
+                    && awake(e.mob.pos)
+                    && e.mob.born_tick != server_tick
+                    && (job == 0 || e.mob.born_job != job)
+                {
+                    self.dolphin_item_tick(&mut e.mob);
+                }
+            }
             // Один замок мира на всю фазу: коробки коллизий читаются тысячами раз.
             self.with_world(|w| {
                 // Мобы считаются кусками на пуле тика (`crate::par`): каждый
@@ -2041,9 +2053,6 @@ impl PlayPlan {
                                     bee_works.push(BeeWork::Grow(at, next));
                                     e.mob.crops_grown = e.mob.crops_grown.saturating_add(1);
                                 }
-                            }
-                            if species == Species::Dolphin {
-                                self.dolphin_item_tick(&mut e.mob);
                             }
                             if species == Species::Axolotl {
                                 if e.mob.axolotl_play_dead > 0 {

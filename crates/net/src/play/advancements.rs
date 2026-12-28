@@ -5,6 +5,7 @@
 //! Прогресс хранится по игроку (advancement → критерий → время получения) и
 //! пишется в `advancements/<uuid>.json`.
 
+use super::advancement_tree::{Index, Tree};
 use super::*;
 use std::path::Path;
 
@@ -47,6 +48,14 @@ pub enum EntityPred {
     },
 }
 
+/// `InventoryChangeTrigger.Slots`: границы числа ячеек.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SlotCounts {
+    pub occupied: Option<(i32, i32)>,
+    pub full: Option<(i32, i32)>,
+    pub empty: Option<(i32, i32)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct AdvancementCriterion {
     pub name: String,
@@ -56,6 +65,8 @@ pub struct AdvancementCriterion {
     /// `conditions.items` из нескольких предикатов (`inventory_changed`): в
     /// инвентаре должны лежать все сразу — четыре части незеритовой брони.
     pub item_sets: Vec<Vec<String>>,
+    /// `conditions.slots` (`inventory_changed`): сколько ячеек занято.
+    pub slots: Option<SlotCounts>,
     /// `conditions.entity.predicate.minecraft:entity_type`.
     pub entities: Vec<String>,
     /// `conditions.recipes` (для `recipe_unlocked`).
@@ -180,6 +191,8 @@ pub struct AdvancementDisplay {
     pub title: serde_json::Value,
     pub description: serde_json::Value,
     pub icon: String,
+    /// `icon.components`: узоры знамени, черепки вазы.
+    pub icon_components: Option<serde_json::Value>,
     /// `AdvancementType.id`: task=0, challenge=1, goal=2.
     pub frame: i32,
     pub background: Option<String>,
@@ -226,6 +239,11 @@ pub struct AdvancementDef {
     pub display: Option<AdvancementDisplay>,
     pub requirements: Vec<Vec<String>>,
     pub criteria: Vec<AdvancementCriterion>,
+    /// `rewards`: очки опыта и рецепты для книги.
+    pub experience: i32,
+    pub recipes: Vec<String>,
+    /// `sends_telemetry_event`.
+    pub telemetry: bool,
     pub x: f32,
     pub y: f32,
 }
@@ -670,6 +688,7 @@ fn parse_display(v: &serde_json::Value) -> Option<AdvancementDisplay> {
             .cloned()
             .unwrap_or(serde_json::Value::String(String::new())),
         icon,
+        icon_components: d.pointer("/icon/components").cloned(),
         frame,
         background: d
             .get("background")
@@ -687,7 +706,7 @@ fn parse_display(v: &serde_json::Value) -> Option<AdvancementDisplay> {
     })
 }
 
-fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDef> {
+pub(super) fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDef> {
     let parent = json
         .get("parent")
         .and_then(|p| p.as_str())
@@ -732,6 +751,14 @@ fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDe
             if item_sets.len() < 2 {
                 item_sets.clear();
             }
+            let slots = c.pointer("/conditions/slots").map(|v| {
+                let bounds = |key: &str| v.get(key).and_then(bounds_i32);
+                SlotCounts {
+                    occupied: bounds("occupied"),
+                    full: bounds("full"),
+                    empty: bounds("empty"),
+                }
+            });
             let entities = c
                 .get("conditions")
                 .and_then(|c| c.get("entity"))
@@ -1235,6 +1262,7 @@ fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDe
                 trigger,
                 items,
                 item_sets,
+                slots,
                 entities,
                 recipes,
                 blocks,
@@ -1300,13 +1328,23 @@ fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDe
         .and_then(|r| r.as_array())
         .map(|groups| groups.iter().map(json_string_list).collect::<Vec<_>>())
         .filter(|g| !g.is_empty())
-        .unwrap_or_else(|| vec![criteria.iter().map(|c| c.name.clone()).collect()]);
+        // `AdvancementRequirements.allOf`: без списка нужны все критерии.
+        .unwrap_or_else(|| criteria.iter().map(|c| vec![c.name.clone()]).collect());
     Some(AdvancementDef {
         id: id.to_owned(),
         parent,
         display,
         requirements,
         criteria,
+        experience: json
+            .pointer("/rewards/experience")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0) as i32,
+        recipes: json
+            .pointer("/rewards/recipes")
+            .map(json_string_list)
+            .unwrap_or_default(),
+        telemetry: json["sends_telemetry_event"] == true,
         x: 0.0,
         y: 0.0,
     })
@@ -1344,6 +1382,8 @@ pub struct Advancements {
     data_dir: std::path::PathBuf,
     defs: std::sync::OnceLock<Vec<AdvancementDef>>,
     ids: std::sync::OnceLock<FastMap<String, usize>>,
+    tree: std::sync::OnceLock<Tree>,
+    triggers: std::sync::OnceLock<Index>,
 }
 
 #[chunkwake_units::own_unit]
@@ -1353,6 +1393,8 @@ impl Advancements {
             data_dir: data_dir.to_path_buf(),
             defs: std::sync::OnceLock::new(),
             ids: std::sync::OnceLock::new(),
+            tree: std::sync::OnceLock::new(),
+            triggers: std::sync::OnceLock::new(),
         }
     }
 
@@ -1374,6 +1416,15 @@ impl Advancements {
             })
             .get(id)
             .copied()
+    }
+
+    pub(super) fn tree(&self) -> &Tree {
+        self.tree.get_or_init(|| Tree::new(self.defs()))
+    }
+
+    /// Критерии по событиям; `build` нужен один раз: он знает теги предметов.
+    pub(super) fn triggers(&self, build: impl FnOnce(&[AdvancementDef]) -> Index) -> &Index {
+        self.triggers.get_or_init(|| build(self.defs()))
     }
 
     fn defs(&self) -> &Vec<AdvancementDef> {
@@ -1404,47 +1455,7 @@ pub fn load_advancements(data_dir: &Path) -> Vec<AdvancementDef> {
         def.criteria.shrink_to_fit();
         def.requirements.shrink_to_fit();
     }
-    // Раскладка дерева: корни в (0,0), дети справа со сдвигом по вертикали.
-    let children: FastMap<String, Vec<String>> = {
-        let mut map: FastMap<String, Vec<String>> = FastMap::default();
-        for a in &out {
-            if let Some(p) = &a.parent {
-                map.entry(p.clone()).or_default().push(a.id.clone());
-            }
-        }
-        map
-    };
-    let mut pos: FastMap<String, (f32, f32)> = FastMap::default();
-    let roots: Vec<String> = out
-        .iter()
-        .filter(|a| a.parent.is_none())
-        .map(|a| a.id.clone())
-        .collect();
-    let mut stack: Vec<(String, f32, f32, f32)> = roots
-        .iter()
-        .enumerate()
-        .map(|(i, id)| (id.clone(), 0.0, i as f32 * 2.0, 1.0))
-        .collect();
-    while let Some((id, x, y, _)) = stack.pop() {
-        pos.insert(id.clone(), (x, y));
-        if let Some(kids) = children.get(&id) {
-            let n = kids.len() as f32;
-            for (i, kid) in kids.iter().enumerate() {
-                stack.push((
-                    kid.clone(),
-                    x + 1.5,
-                    y + (i as f32 - (n - 1.0) / 2.0) * 1.5,
-                    0.0,
-                ));
-            }
-        }
-    }
-    for a in &mut out {
-        if let Some(&(x, y)) = pos.get(&a.id) {
-            a.x = x;
-            a.y = y;
-        }
-    }
+    super::advancement_tree::arrange(&mut out);
     out
 }
 
@@ -1518,22 +1529,13 @@ impl PlayPlan {
         })
     }
 
-    fn adv_done(progress: &FastMap<String, i64>, def: &AdvancementDef) -> bool {
+    pub(super) fn adv_done(progress: &FastMap<String, i64>, def: &AdvancementDef) -> bool {
         !def.requirements.is_empty()
             && def.requirements.iter().all(|group| {
                 group
                     .iter()
                     .any(|name| progress.get(name).is_some_and(|&at| at > 0))
             })
-    }
-
-    fn adv_parent_done(&self, progress: &AdvProgress, parent: Option<&str>) -> bool {
-        let Some(parent) = parent else {
-            return true;
-        };
-        self.adv(parent).is_some_and(|def| {
-            progress.get(parent).is_some_and(|p| Self::adv_done(p, def)) || def.criteria.is_empty()
-        })
     }
 
     /// Добавить критерии по триггеру и отправить прогресс.
@@ -1581,51 +1583,6 @@ impl PlayPlan {
         });
     }
 
-    /// `InventoryChangeTrigger` по содержимому инвентаря: предмет мог прийти
-    /// из сундука, со стола или от плагина, а не только с земли. `known` —
-    /// чем игрок владел при прошлой проверке.
-    pub(super) fn inventory_triggers(&self, uuid: Uuid, slots: &[Option<Stack>]) {
-        let mut held: Vec<i32> = slots.iter().flatten().map(|s| s.item).collect();
-        held.sort_unstable();
-        held.dedup();
-        {
-            let mut seen = self.inventory_seen.lock().unwrap();
-            let known = seen.entry(uuid).or_default();
-            let fresh = held.iter().any(|item| known.binary_search(item).is_err());
-            known.clone_from(&held);
-            if !fresh {
-                return;
-            }
-        }
-        let names: Vec<&str> = held.iter().map(|&item| self.item_name(item)).collect();
-        let has = |wants: &[String]| {
-            wants
-                .iter()
-                .any(|want| names.iter().any(|name| self.item_matches(want, name)))
-        };
-        self.advancement_run(uuid, "minecraft:inventory_changed", |c| {
-            if c.item_sets.is_empty() {
-                c.items.is_empty() || has(&c.items)
-            } else {
-                c.item_sets.iter().all(|wants| has(wants))
-            }
-        });
-    }
-
-    /// `RecipeUnlockedTrigger` для набора рецептов: один проход вместо
-    /// вызова `advancement_trigger` на каждый рецепт (`/recipe give *`).
-    pub(crate) fn advancement_recipes_unlocked(&self, uuid: Uuid, ids: &[String]) {
-        self.advancement_run(uuid, "minecraft:recipe_unlocked", |c| {
-            c.recipes.is_empty()
-                || c.recipes
-                    .iter()
-                    .any(|want| ids.iter().any(|id| short(want) == short(id)))
-        });
-    }
-
-    /// `item_used_on_block`: предмет в руке и блок под прицелом.
-    /// `FilledBucketTrigger`: игрок получил ведро с существом.
-    /// `UsingItemTrigger`: предмет используется (`ServerPlayer.updateUsingItem`).
     pub(crate) fn advancement_using_item(
         &self,
         uuid: Uuid,
@@ -2409,92 +2366,8 @@ impl PlayPlan {
         short(want) == short(name)
     }
 
-    fn advancement_run(
-        &self,
-        uuid: Uuid,
-        trigger: &str,
-        accept: impl Fn(&AdvancementCriterion) -> bool,
-    ) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
-        let mut changed = Vec::new();
-        let mut completed = Vec::new();
-        // Выданные критерии — для события после замка.
-        let mut granted = Vec::new();
-        let watched = self.event_listens(crate::live::Event::PlayerAdvancementCriterionGrant);
-        {
-            let mut all = self.advancement_progress.lock().unwrap();
-            let progress = all.entry(uuid).or_default();
-            for def in self.survival.advancements.iter() {
-                // Событие чаще всего не относится к этому достижению:
-                // без дешёвой проверки триггера мы бы заводили запись в
-                // карте прогресса и клонировали id на каждое событие.
-                if !def.criteria.iter().any(|c| c.trigger == trigger) {
-                    continue;
-                }
-                // `PlayerAdvancements.award` на родителя не смотрит: «Не отходя
-                // от кассы!» выдают и без «Приключений». Рецепты открывает
-                // книга рецептов, их достижения ждут корня `recipes/root`.
-                if def.display.is_none() && !self.adv_parent_done(progress, def.parent.as_deref()) {
-                    continue;
-                }
-                let was = progress
-                    .get(&def.id)
-                    .is_some_and(|p| Self::adv_done(p, def));
-                let mut touched = false;
-                {
-                    let entry = progress.entry(def.id.clone()).or_default();
-                    for c in &def.criteria {
-                        if c.trigger != trigger || !accept(c) {
-                            continue;
-                        }
-                        if !entry.contains_key(&c.name) {
-                            entry.insert(c.name.clone(), now);
-                            touched = true;
-                            if watched {
-                                granted.push((def.id.clone(), c.name.clone()));
-                            }
-                        }
-                    }
-                }
-                if touched {
-                    changed.push(def.id.clone());
-                    let entry = &progress[&def.id];
-                    if !was && Self::adv_done(entry, def) {
-                        completed.push(def.id.clone());
-                    }
-                }
-            }
-        }
-        for (id, criterion) in granted {
-            if self.criterion_vetoed(uuid, &id, &criterion) {
-                if let Some(p) = self
-                    .advancement_progress
-                    .lock()
-                    .unwrap()
-                    .get_mut(&uuid)
-                    .and_then(|all| all.get_mut(&id))
-                {
-                    p.remove(&criterion);
-                }
-                completed.retain(|c| *c != id);
-            }
-        }
-        changed.sort();
-        changed.dedup();
-        completed.sort();
-        completed.dedup();
-        if !changed.is_empty() {
-            self.send_advancement_progress(uuid, &changed);
-        }
-        for id in completed {
-            self.announce_advancement(uuid, &id);
-        }
-    }
-
     /// `ItemPredicate.test` по имени: предмет или `#тег`.
-    fn item_matches(&self, want: &str, name: &str) -> bool {
+    pub(super) fn item_matches(&self, want: &str, name: &str) -> bool {
         if let Some(tag) = want.strip_prefix('#') {
             let key = if tag.contains(':') {
                 tag.to_owned()
@@ -2527,7 +2400,7 @@ impl PlayPlan {
         short(want) == short(name)
     }
 
-    fn announce_advancement(&self, uuid: Uuid, id: &str) {
+    pub(super) fn announce_advancement(&self, uuid: Uuid, id: &str) {
         let Some(def) = self.adv(id) else {
             return;
         };
@@ -2571,7 +2444,25 @@ impl PlayPlan {
         );
     }
 
-    fn adv_body(w: &mut Writer, def: &AdvancementDef, icon_id: Option<i32>) {
+    /// `ItemStackTemplate` значка вместе с компонентами.
+    fn icon_stack(&self, display: &AdvancementDisplay) -> Stack {
+        let plain = Stack {
+            item: self.item_id(&display.icon).unwrap_or(0),
+            count: 1,
+            damage: 0,
+            extra: 0,
+        };
+        let Some(components) = &display.icon_components else {
+            return plain;
+        };
+        let json = serde_json::json!({"id": display.icon, "count": 1, "components": components});
+        let Tag::Compound(nbt) = crate::stack_nbt::json_to_tag(&json) else {
+            return plain;
+        };
+        crate::stack_nbt::from_nbt(&nbt, |name| self.item_id(name)).unwrap_or(plain)
+    }
+
+    fn adv_body(&self, w: &mut Writer, def: &AdvancementDef) {
         // parent: optional identifier.
         w.bool(def.parent.is_some());
         if let Some(parent) = &def.parent {
@@ -2582,11 +2473,7 @@ impl PlayPlan {
         if let Some(d) = &def.display {
             text::write_component(w, &d.title);
             text::write_component(w, &d.description);
-            // icon: ItemStackTemplate (item, count, пустой patch).
-            w.var_int(icon_id.unwrap_or(0))
-                .var_int(1)
-                .var_int(0)
-                .var_int(0);
+            chunkwake_protocol::inventory::write_stack_template(w, &self.icon_stack(d));
             w.var_int(d.frame);
             let mut flags = 0i32;
             if d.background.is_some() {
@@ -2611,83 +2498,50 @@ impl PlayPlan {
                 w.string(name);
             }
         }
-        w.bool(true);
+        w.bool(def.telemetry);
     }
 
-    fn advancement_packets(
+    /// `ClientboundUpdateAdvancementsPacket`; номера — по таблице достижений.
+    pub(super) fn advancement_packet(
         &self,
         reset: bool,
-        added: &[&AdvancementDef],
-        progress: &[(String, FastMap<String, i64>)],
+        added: &[u32],
+        removed: &[u32],
+        changed: &[u32],
+        progress: &AdvProgress,
     ) -> Vec<u8> {
+        let defs = &self.survival.advancements;
         let mut w = Writer::new();
         w.var_int(self.ids.update_advancements).bool(reset);
         w.var_int(added.len() as i32);
-        for def in added {
+        for &index in added {
+            let def = &defs[index as usize];
             w.string(&format!("minecraft:{}", def.id));
-            let icon = def.display.as_ref().and_then(|d| self.item_id(&d.icon));
-            Self::adv_body(&mut w, def, icon);
+            self.adv_body(&mut w, def);
             w.f32(def.x).f32(def.y);
         }
-        w.var_int(0); // removed
-        w.var_int(progress.len() as i32);
-        for (id, criteria) in progress {
-            w.string(&format!("minecraft:{id}"));
-            w.var_int(criteria.len() as i32);
-            for (name, at) in criteria {
-                // `CriterionProgress`: optional Instant (bool + long). Время
-                // пишется только у полученного критерия, иначе клиент читает
-                // лишние 8 байт и падает на декодировании пакета.
-                w.string(name).bool(*at > 0);
-                if *at > 0 {
-                    w.i64(*at);
+        w.var_int(removed.len() as i32);
+        for &index in removed {
+            w.string(&format!("minecraft:{}", defs[index as usize].id));
+        }
+        w.var_int(changed.len() as i32);
+        for &index in changed {
+            let def = &defs[index as usize];
+            let held = progress.get(&def.id);
+            w.string(&format!("minecraft:{}", def.id));
+            w.var_int(def.criteria.len() as i32);
+            for criterion in &def.criteria {
+                // `CriterionProgress`: время пишется только у полученного.
+                let at = held.and_then(|held| held.get(&criterion.name));
+                let at = at.copied().filter(|&at| at > 0);
+                w.string(&criterion.name).bool(at.is_some());
+                if let Some(at) = at {
+                    w.i64(at);
                 }
             }
         }
         w.bool(true);
         w.buf
-    }
-
-    /// Полный пакет при входе: все определения и накопленный прогресс.
-    pub(crate) fn full_advancement_packet(&self, uuid: Uuid) -> Option<Vec<u8>> {
-        if self.survival.advancements.is_empty() {
-            return None;
-        }
-        let all: Vec<&AdvancementDef> = self.survival.advancements.iter().collect();
-        let progress = self
-            .advancement_progress
-            .lock()
-            .unwrap()
-            .get(&uuid)
-            .map(|p| {
-                p.iter()
-                    .map(|(id, c)| (id.clone(), c.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        Some(self.advancement_packets(true, &all, &progress))
-    }
-
-    fn send_advancement_progress(&self, uuid: Uuid, ids: &[String]) {
-        if ids.is_empty() {
-            return;
-        }
-        let all = self.advancement_progress.lock().unwrap();
-        let progress: Vec<(String, FastMap<String, i64>)> = ids
-            .iter()
-            .map(|id| {
-                (
-                    id.clone(),
-                    all.get(&uuid)
-                        .and_then(|p| p.get(id))
-                        .cloned()
-                        .unwrap_or_default(),
-                )
-            })
-            .collect();
-        drop(all);
-        let packet = self.advancement_packets(false, &[], &progress);
-        self.send_to(uuid, packet);
     }
 
     /// Загруженный с диска прогресс.
@@ -2728,6 +2582,8 @@ impl PlayPlan {
 
     pub(crate) fn forget_advancements(&self, uuid: Uuid) {
         self.advancement_progress.lock().unwrap().remove(&uuid);
+        self.advancement_views.lock().unwrap().remove(&uuid);
+        self.level_sounds.lock().unwrap().remove(&uuid);
         self.inventory_seen.lock().unwrap().remove(&uuid);
     }
 
@@ -2765,97 +2621,46 @@ impl PlayPlan {
         out
     }
 
-    /// Выдать критерии достижения (`criterion = None` — все).
+    /// `AdvancementCommands.Action.GRANT`: один критерий или все оставшиеся.
     pub(crate) fn advancement_grant(&self, uuid: Uuid, id: &str, criterion: Option<&str>) -> bool {
-        let Some(def) = self.adv(id) else {
+        let Some(index) = self.survival.advancements.index(id) else {
             return false;
         };
-        let was = {
-            let all = self.advancement_progress.lock().unwrap();
-            all.get(&uuid)
-                .and_then(|progress| progress.get(id))
-                .is_some_and(|entry| Self::adv_done(entry, def))
-        };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
-        let mut changed = vec![id.to_owned()];
-        let mut names: Vec<String> = def
-            .criteria
-            .iter()
-            .filter(|c| criterion.is_none_or(|name| c.name == name))
-            .map(|c| c.name.clone())
-            .collect();
-        if self.event_listens(crate::live::Event::PlayerAdvancementCriterionGrant) {
-            // Уже выданные не переспрашиваем; событие — без замка прогресса.
-            if let Some(have) = self
-                .advancement_progress
-                .lock()
-                .unwrap()
-                .get(&uuid)
-                .and_then(|all| all.get(id))
-            {
-                names.retain(|n| !have.contains_key(n));
-            }
-            names.retain(|n| !self.criterion_vetoed(uuid, id, n));
-        }
+        let def = &self.survival.advancements[index];
         let mut granted = false;
-        {
-            let mut all = self.advancement_progress.lock().unwrap();
-            let entry = all
-                .entry(uuid)
-                .or_default()
-                .entry(id.to_owned())
-                .or_default();
-            for name in names {
-                entry.entry(name).or_insert_with(|| {
-                    granted = true;
-                    now
-                });
+        for known in &def.criteria {
+            if criterion.is_none_or(|name| known.name == name) {
+                granted |= self.award_criterion(uuid, index as u32, &known.name);
             }
-        }
-        // Родительские достижения тоже нужны для видимости.
-        for p in self.adv_ancestors(id) {
-            changed.push(p.clone());
-        }
-        let done = {
-            let all = self.advancement_progress.lock().unwrap();
-            all.get(&uuid)
-                .and_then(|progress| progress.get(id))
-                .is_some_and(|entry| Self::adv_done(entry, def))
-        };
-        self.send_advancement_progress(uuid, &changed);
-        // `/advancement grant` объявляет только что закрытое достижение.
-        if !was && done {
-            self.announce_advancement(uuid, id);
         }
         granted
     }
 
+    /// `PlayerAdvancements.revoke` для одного критерия или всех полученных.
     pub(crate) fn advancement_revoke(&self, uuid: Uuid, id: &str, criterion: Option<&str>) -> bool {
-        let mut changed = vec![id.to_owned()];
-        let mut revoked = false;
-        {
+        let Some(index) = self.survival.advancements.index(id) else {
+            return false;
+        };
+        let def = &self.survival.advancements[index];
+        let (revoked, reopened) = {
             let mut all = self.advancement_progress.lock().unwrap();
             let progress = all.entry(uuid).or_default();
-            match criterion {
-                Some(name) => {
-                    if let Some(entry) = progress.get_mut(id) {
-                        revoked = entry.remove(name).is_some();
-                        if entry.is_empty() {
-                            progress.remove(id);
-                        }
-                    }
-                }
-                None => {
-                    revoked = progress.remove(id).is_some_and(|entry| !entry.is_empty());
-                }
+            let Some(held) = progress.get_mut(id) else {
+                return false;
+            };
+            let was = Self::adv_done(held, def);
+            let before = held.len();
+            held.retain(|name, _| criterion.is_some_and(|criterion| name != criterion));
+            let revoked = held.len() != before;
+            let reopened = was && !Self::adv_done(held, def);
+            if held.is_empty() {
+                progress.remove(id);
             }
+            (revoked, reopened)
+        };
+        if revoked {
+            self.mark_advancement(uuid, index as u32, reopened);
         }
-        for p in self.adv_ancestors(id) {
-            changed.push(p);
-        }
-        self.send_advancement_progress(uuid, &changed);
         revoked
     }
 
@@ -2869,10 +2674,14 @@ impl PlayPlan {
         self.adv_descendants(id)
     }
 
-    pub(crate) fn advancement_through(&self, id: &str, include: bool) -> Vec<String> {
+    /// `AdvancementCommands.Mode`: `until` — предки и само достижение,
+    /// `through` — ещё и все потомки.
+    pub(crate) fn advancement_through(&self, id: &str, children: bool) -> Vec<String> {
         let mut out = self.adv_ancestors(id);
-        if include {
-            out.insert(0, id.to_owned());
+        if children {
+            out.extend(self.adv_descendants(id));
+        } else {
+            out.push(id.to_owned());
         }
         out
     }

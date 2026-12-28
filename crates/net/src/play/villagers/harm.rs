@@ -315,6 +315,14 @@ impl PlayPlan {
         }
         if let Some(bed) = bed {
             self.set_bed_occupied(bed, false);
+            self.hub.send(
+                None,
+                chunkwake_protocol::inventory::set_entity_sleeping(
+                    self.ids.set_entity_data,
+                    id,
+                    None,
+                ),
+            );
         }
     }
 

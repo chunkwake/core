@@ -168,6 +168,7 @@ impl PlayPlan {
         lap(PH_BLOCKS, &mut watch);
         self.flush_moves();
         self.tick_player_triggers();
+        self.tick_advancements();
         self.tick_crowds();
         self.tick_bodies();
         lap(PH_MOVES, &mut watch);
@@ -357,6 +358,11 @@ impl PlayPlan {
         watch: Option<&chunkwake_metrics::profile::Stopwatch>,
     ) {
         let (mobs, sim, fluids, arrows) = self.tick_pressure();
+        let tnt: usize = self
+            .dims
+            .values()
+            .map(|state| state.sim.tnt.lock().unwrap().len())
+            .sum();
         let phases = watch
             .map(|w| {
                 use chunkwake_metrics::profile::{PHASE_COUNT, PHASES};
@@ -376,7 +382,7 @@ impl PlayPlan {
             })
             .unwrap_or_default();
         tracing::debug!(
-            "slow tick: {work_ms:.0} ms mobs={mobs} sim={sim} fluids={fluids} arrows={arrows} {phases}"
+            "slow tick: {work_ms:.0} ms mobs={mobs} sim={sim} fluids={fluids} arrows={arrows} tnt={tnt} {phases}"
         );
     }
 
@@ -540,7 +546,11 @@ impl PlayPlan {
         let plan = Arc::downgrade(self);
         let (done, finished) = tokio::sync::oneshot::channel();
         let runtime = tokio::runtime::Handle::current();
+        // Номер идущего тика; ноль — тик закончен.
+        let running = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        watch_tick(Arc::downgrade(self), running.clone());
         let body = move || {
+            let mut number = 0;
             let _done = done;
             let _runtime = runtime.enter();
             let mut interval = TICK;
@@ -583,7 +593,10 @@ impl PlayPlan {
                     hooks.settle(TICK);
                 }
                 plan.ticking.store(true, Ordering::Release);
+                number += 1;
+                running.store(number, Ordering::Relaxed);
                 plan.tick_once();
+                running.store(0, Ordering::Relaxed);
                 plan.ticking.store(false, Ordering::Release);
                 // `/tick sprint`: следующий тик сразу; сессиям — шанс взять
                 // замки между тиками.
@@ -740,6 +753,41 @@ impl PlayPlan {
 pub(super) fn return_tick_buffer<T>(slot: &Mutex<Vec<T>>, buf: &mut Vec<T>) {
     buf.clear();
     *slot.lock().unwrap() = std::mem::take(buf);
+}
+
+/// Столько тик может идти, прежде чем в журнале появится предупреждение
+/// (`WatchdogThread` у Paper: `early-warning-delay` — 10 секунд).
+const STUCK_AFTER: Duration = Duration::from_secs(10);
+
+/// Сторож тика: вставший мир сам ничего о себе не напишет. Замков не берёт —
+/// их, возможно, и держит вставший поток.
+fn watch_tick(plan: std::sync::Weak<PlayPlan>, running: Arc<std::sync::atomic::AtomicU64>) {
+    let watch = move || {
+        let (mut seen, mut since, mut told) = (0, Instant::now(), 0);
+        while plan.strong_count() > 0 {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = running.load(Ordering::Relaxed);
+            if now == 0 || now != seen {
+                if told > 0 {
+                    tracing::warn!("the tick has finished, the world goes on");
+                }
+                (seen, since, told) = (now, Instant::now(), 0);
+                continue;
+            }
+            let stuck = since.elapsed().as_secs() / STUCK_AFTER.as_secs();
+            if stuck > told {
+                told = stuck;
+                tracing::error!(
+                    "the tick has been running for {} s, the world is stopped (last finished phase: {})",
+                    since.elapsed().as_secs(),
+                    chunkwake_metrics::profile::last_phase().unwrap_or("none")
+                );
+            }
+        }
+    };
+    let _ = std::thread::Builder::new()
+        .name("tick-watchdog".into())
+        .spawn(watch);
 }
 
 #[cfg(test)]

@@ -415,6 +415,7 @@ pub(super) fn give(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             count,
             extra,
             parsed.damage.unwrap_or(0),
+            true,
         ) {
             given += 1;
         }

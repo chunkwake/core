@@ -281,7 +281,7 @@ impl PlayPlan {
         Some(id)
     }
 
-    pub(super) fn villager_packets(&self, id: i32, v: &Villager) -> Option<Vec<Vec<u8>>> {
+    pub(in crate::play) fn villager_packets(&self, id: i32, v: &Villager) -> Option<Vec<Vec<u8>>> {
         let mut out = vec![play::add_entity_moving(
             self.ids.add_entity,
             id,
@@ -330,6 +330,14 @@ impl PlayPlan {
             None,
             None,
         ));
+        // Без места кровати клиент кладёт спящего поперёк неё.
+        if v.sleeping.is_some() {
+            out.push(chunkwake_protocol::inventory::set_entity_sleeping(
+                self.ids.set_entity_data,
+                id,
+                v.sleeping,
+            ));
+        }
         Some(out)
     }
 

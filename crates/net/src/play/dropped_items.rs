@@ -13,6 +13,41 @@ pub(super) struct Touch {
 
 #[own_unit]
 impl PlayPlan {
+    /// `GiveCommand.giveItem`: каждая вошедшая стопка звучит как подобранная и
+    /// на миг показана предметом, а `left` невошедших падает под ноги — поднять
+    /// их может только этот игрок.
+    pub(super) fn show_given(&self, uuid: Uuid, stack: Stack, left: i32, max: i32) {
+        let Some((feet, yaw, pitch)) = self.player_at(uuid) else {
+            return;
+        };
+        let max = max.max(1);
+        let throw = |count: i32| {
+            let vel = items::throw_velocity(yaw, pitch, rand::random());
+            let stack = Stack { count, ..stack };
+            self.drop_item(items::throw_origin(feet), vel, stack, Duration::ZERO)
+        };
+        let taken = stack.count - left;
+        for _ in 0..(taken + max - 1) / max {
+            let shown = throw(1);
+            if let Some(item) = self.sim().dropped.lock().unwrap().get_mut(&shown) {
+                // `makeFakeItem`: поднять нельзя, исчезнет в следующий тик.
+                item.pickup_delay = items::NEVER_PICK_UP;
+                item.age = items::LIFETIME_TICKS - 1;
+            }
+            let pitch = ((rand::random::<f32>() - rand::random::<f32>()) * 0.7 + 1.0) * 2.0;
+            self.player_sound(uuid, "minecraft:entity.item.pickup", 0.2, pitch);
+        }
+        let mut left = left;
+        while left > 0 {
+            let count = left.min(max);
+            left -= count;
+            let item = throw(count);
+            if let Some(item) = self.sim().dropped.lock().unwrap().get_mut(&item) {
+                item.target = Some(uuid.as_u128());
+            }
+        }
+    }
+
     /// Бросает предмет: клиентам — спавн со скоростью, дальше физику ведёт
     /// `tick_items`.
     pub(super) fn drop_item(
@@ -754,7 +789,6 @@ impl PlayPlan {
             );
             let name = self.item_name(d.stack.item).to_owned();
             self.award_stat(uuid, "minecraft:picked_up", &name, got);
-            self.advancement_trigger(uuid, "minecraft:inventory_changed", Some(&name));
             if left == 0 {
                 taken.push(id);
             } else {
@@ -1039,7 +1073,9 @@ impl PlayPlan {
                     continue;
                 }
                 // `ItemEntity.tick`: задержка подбора убывает каждый тик.
-                d.pickup_delay = d.pickup_delay.saturating_sub(1);
+                if d.pickup_delay != items::NEVER_PICK_UP {
+                    d.pickup_delay = d.pickup_delay.saturating_sub(1);
+                }
                 let cell = d.pos.map(|c| c.floor() as i32);
                 let dry = |p: [i32; 3]| {
                     w.block(p).is_none_or(|s| {

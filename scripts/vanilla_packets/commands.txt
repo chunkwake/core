@@ -483,6 +483,104 @@ execute if items block 3 -60 3 container.0 stone[count=5]
 execute if data block 3 -60 3 Items[{id:"minecraft:stone"}]
 data remove block 3 -60 3 Items[0]
 setblock 3 -60 3 air
+# --- рецепты и достижения
+wait 6000
+clear @s
+wait 300
+give @s minecraft:oak_log
+wait 300
+give @s minecraft:netherite_ingot
+wait 300
+give @s minecraft:cobblestone 64
+wait 300
+give @s minecraft:white_wool
+wait 300
+item replace entity @s armor.head with minecraft:iron_helmet
+wait 300
+item replace entity @s hotbar.0 with minecraft:oak_planks 4
+item replace entity @s hotbar.2 with minecraft:stone 4
+item replace entity @s hotbar.3 with minecraft:netherite_upgrade_smithing_template
+item replace entity @s hotbar.4 with minecraft:diamond_sword
+item replace entity @s hotbar.5 with minecraft:netherite_ingot
+item replace entity @s hotbar.7 with minecraft:paper
+item replace entity @s hotbar.8 with minecraft:gunpowder
+setblock 2 -60 2 minecraft:stonecutter
+setblock 3 -60 2 minecraft:smithing_table
+setblock 1 -60 2 minecraft:furnace{Items:[{Slot:2b,id:"minecraft:iron_ingot",count:2}],RecipesUsed:{"minecraft:iron_ingot_from_smelting_raw_iron":10}}
+wait 300
+recipe take @s *
+.click 36 0
+.click 1 1
+.click 3 1
+.click 36 0
+.click 0 0
+.click 37 0
+wait 300
+.click 43 0
+.click 1 0
+.click 44 0
+.click 2 0
+.click 0 0
+.click 43 0
+wait 300
+.use 2 -60 2
+wait 300
+.click 31 0
+.click 0 0
+.button 2
+.click 1 0
+wait 300
+.click 31 0
+.close
+.use 3 -60 2
+wait 300
+.click 34 0
+.click 0 0
+.click 35 0
+.click 1 0
+.click 36 0
+.click 2 0
+.click 3 0
+wait 300
+.click 34 0
+.close
+.use 1 -60 2
+wait 300
+.click 2 0
+wait 300
+.click 36 0
+.close
+fill 1 -60 2 3 -60 2 air
+advancement revoke @s everything
+gamemode survival
+clear @s
+give @s minecraft:cobblestone 2368
+wait 1500
+kill @e[type=item]
+clear @s
+wait 300
+gamemode creative
+recipe give @s minecraft:firework_rocket
+recipe give @s minecraft:decorated_pot
+recipe give @s minecraft:net_such
+recipe give @s minecraft:stone_bricks
+recipe take @s minecraft:stone_bricks
+advancement grant @s only minecraft:husbandry/balanced_diet minecraft:apple
+advancement grant @s only minecraft:adventure/adventuring_time
+wait 300
+advancement grant @s only minecraft:adventure/hero_of_the_village
+advancement grant @s through minecraft:adventure/voluntary_exile
+advancement grant @s only minecraft:adventure/salvage_sherd
+wait 300
+advancement revoke @s only minecraft:adventure/salvage_sherd
+advancement revoke @s from minecraft:adventure/root
+advancement grant @s from minecraft:end/root
+wait 300
+advancement revoke @s everything
+wait 300
+recipe take @s *
+clear @s
+wait 300
 # --- смерть последней: дальше бот мёртв
 gamemode survival
 damage @s 1000 lava

@@ -542,6 +542,7 @@ impl PlayPlan {
         count: i32,
         extra: u32,
         damage: i32,
+        shown: bool,
     ) -> bool {
         if !self.live.lock().unwrap().contains_key(&uuid) {
             return false;
@@ -553,6 +554,8 @@ impl PlayPlan {
                 count,
                 extra,
                 damage,
+                max: self.max_stack(item),
+                shown,
             },
         );
         true

@@ -752,13 +752,10 @@ impl Client {
                 if r.bool().map_err(err)? {
                     chunkwake_protocol::text::read_component(&mut r).map_err(err)?;
                     chunkwake_protocol::text::read_component(&mut r).map_err(err)?;
-                    r.var_int().map_err(err)?; // icon item
-                    r.var_int().map_err(err)?; // count
-                    let plus = r.var_int().map_err(err)?.max(0);
-                    let minus = r.var_int().map_err(err)?.max(0);
-                    // Патчи компонентов в наших достижениях пустые.
-                    if plus != 0 || minus != 0 {
-                        return Err("advancement icon components are not empty".into());
+                    // Номеров всех компонентов бот не знает: значок с
+                    // незнакомым проверяет `packet_check.py` классами игры.
+                    if chunkwake_protocol::inventory::read_stack_template(&mut r, 0).is_err() {
+                        return Ok(Event::Other);
                     }
                     r.var_int().map_err(err)?; // frame
                     let flags = i32::from_be_bytes(r.bytes(4).map_err(err)?.try_into().unwrap());
@@ -808,7 +805,10 @@ impl Client {
             let mut entries = Vec::new();
             for _ in 0..n {
                 let display = r.var_int().map_err(err)?;
-                read_recipe_display(&mut r)?;
+                // Как со значком достижения: незнакомый боту компонент.
+                if read_recipe_display(&mut r).is_err() {
+                    return Ok(Event::Other);
+                }
                 r.var_int().map_err(err)?; // группа: 0 — нет, иначе номер + 1
                 r.var_int().map_err(err)?; // recipe_book_category
                 if r.bool().map_err(err)? {
@@ -831,7 +831,7 @@ impl Client {
             Ok(Event::RecipeBookRemove(displays))
         } else if id == self.ids.place_ghost_recipe {
             let container = r.var_int().map_err(err)?;
-            read_recipe_display(&mut r)?;
+            let _ = read_recipe_display(&mut r);
             Ok(Event::PlaceGhostRecipe(container))
         } else if id == self.ids.set_time {
             if POLL_STATS.load(std::sync::atomic::Ordering::Relaxed) {

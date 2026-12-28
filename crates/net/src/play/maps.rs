@@ -807,7 +807,7 @@ impl PlayPlan {
     }
 
     /// Звук забранного результата, не чаще раза за тик (`lastSoundTime`).
-    pub(super) fn cartography_sound(&self, pos: [i32; 3]) {
+    pub(super) fn take_result_sound(&self, pos: [i32; 3], sound: &str) {
         let now = self.game_time.load(Ordering::Relaxed);
         {
             let mut store = self.maps.lock().unwrap();
@@ -816,12 +816,6 @@ impl PlayPlan {
             }
             store.last_sound = now;
         }
-        self.block_sound(
-            None,
-            "minecraft:ui.cartography_table.take_result",
-            pos,
-            1.0,
-            1.0,
-        );
+        self.block_sound(None, sound, pos, 1.0, 1.0);
     }
 }

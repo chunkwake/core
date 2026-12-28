@@ -309,6 +309,7 @@ fn give(ctx: &Context<'_>, source: &Source, path: &[&str], input: &mut args::Inp
                 stack.count,
                 stack.extra,
                 stack.damage,
+                false,
             ) {
                 tracked.push(*stack);
             }

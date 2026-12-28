@@ -121,7 +121,8 @@ impl PlayPlan {
         let mut grind_took = false;
         let mut anvil_took = false;
         let mut smithing_took = false;
-        let mut smithing_recipe: Option<(String, Vec<String>)> = None;
+        // Рецепт кузнечного стола или камнереза и его состав до расхода.
+        let mut used_recipe: Option<(String, Vec<String>)> = None;
         let mut loom_took = false;
         let mut carto_took = false;
         let mut trade_vetoed = false;
@@ -190,7 +191,7 @@ impl PlayPlan {
                         .iter()
                         .flatten()
                         .map(|s| self.item_name(s.item).to_owned());
-                    smithing_recipe = Some((id, used.collect()));
+                    used_recipe = Some((id, used.collect()));
                 }
                 for slot in &mut slots[..3] {
                     if let Some(s) = slot {
@@ -239,6 +240,11 @@ impl PlayPlan {
                 return;
             }
             if kind == Kind::Stonecutter {
+                if let (Some(input), Some(selected)) = (slots[0], stone_selection)
+                    && let Some(id) = self.stone_recipe(&input, selected)
+                {
+                    used_recipe = Some((id, vec![self.item_name(input.item).to_owned()]));
+                }
                 if let Some(input) = slots[0].as_mut() {
                     input.count -= 1;
                     if input.count <= 0 {
@@ -447,10 +453,16 @@ impl PlayPlan {
             thrown.clear();
             crafted_taken.clear();
         }
-        if let Some((recipe, used)) = smithing_recipe
+        if kind == Kind::Stonecutter
+            && !crafted_taken.is_empty()
+            && let Some(w) = window.as_ref()
+        {
+            self.take_result_sound(w.pos, "minecraft:ui.stonecutter.take_result");
+        }
+        if let Some((recipe, used)) = used_recipe
             && !crafted_taken.is_empty()
         {
-            self.advancement_recipe_crafted(me, &recipe, &used);
+            self.award_used_recipe(me, recipe, &used);
         }
         if matches!(kind, Kind::Player | Kind::Crafting) && !crafted_taken.is_empty() {
             // `ResultSlot`: `ItemCraftedEvent` на каждое взятие результата.
@@ -484,20 +496,19 @@ impl PlayPlan {
             // сетки до расхода (сетка 2×2 в инвентаре, 3×3 у верстака).
             let size = if kind == Kind::Crafting { 3 } else { 2 };
             let grid = &view_before[1..1 + size * size];
-            if let Some((id, _)) = self.find_craft(grid, size) {
+            if let Some((id, _)) = self.craft_with_id(grid, size, Some(me)) {
                 let used: Vec<String> = grid
                     .iter()
                     .flatten()
                     .map(|s| self.item_name(s.item).to_owned())
                     .collect();
-                self.advancement_recipe_crafted(me, &id, &used);
+                self.award_used_recipe(me, id, &used);
             }
         }
         if matches!(kind, Kind::Player | Kind::Crafting | Kind::Furnace) {
             for s in &crafted_taken {
                 let name = self.item_name(s.item).to_owned();
                 self.award_stat(me, "minecraft:crafted", &name, s.count);
-                self.advancement_trigger(me, "minecraft:inventory_changed", Some(&name));
             }
         }
         if carto_took {
@@ -511,7 +522,7 @@ impl PlayPlan {
                 self.finish_map_processing(s);
             }
             if let Some(w) = window.as_ref() {
-                self.cartography_sound(w.pos);
+                self.take_result_sound(w.pos, "minecraft:ui.cartography_table.take_result");
             }
         }
         if kind == Kind::Loom {

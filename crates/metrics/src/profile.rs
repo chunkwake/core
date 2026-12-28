@@ -12,6 +12,15 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Последняя законченная фаза тика: по ней видно, где тик встал.
+static LAST_PHASE: AtomicUsize = AtomicUsize::new(PHASE_COUNT);
+
+/// Имя последней законченной фазы; `None` — фаз ещё не было.
+pub fn last_phase() -> Option<&'static str> {
+    PHASES.get(LAST_PHASE.load(Ordering::Relaxed)).copied()
+}
 
 /// Сколько секунд профиля помним: как и остальная история, 15 минут.
 pub const PROFILE_SECONDS: usize = 900;
@@ -337,6 +346,7 @@ impl Stopwatch {
         let now = std::time::Instant::now();
         let elapsed = now.duration_since(self.last).as_secs_f64() * 1000.0;
         self.last = now;
+        LAST_PHASE.store(phase, Ordering::Relaxed);
         if let Some(slot) = self.marks.get_mut(phase) {
             *slot += elapsed as f32;
         }

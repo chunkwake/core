@@ -305,7 +305,17 @@ impl PlayPlan {
         // Слежение до отправки чанков, как в ванили (тик мира, затем
         // `send chunks`): сущность в только что пришедшем чанке
         // появится тиком позже.
-        sess.stream.pos = self.player_at(uuid).map(|p| p.0).unwrap_or(me.pos);
+        let at = self.player_at(uuid).map(|p| p.0).unwrap_or(me.pos);
+        sess.stream.pos = at;
+        // `ChunkMap.move`: седок сам позицию не шлёт, поэтому область чанков
+        // идёт за транспортом здесь — и у водителя, и у пассажиров.
+        if sess.in_boat || sess.in_cart || sess.in_horse.is_some() {
+            let now = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);
+            if now != sess.center {
+                self.stream_move(conn, &mut sess.stream, now).await?;
+                sess.center = now;
+            }
+        }
         sess.out.clear();
         self.refresh_visible(uuid, &sess.stream, &mut sess.visible, &mut sess.out);
         self.update_tracking(uuid, &sess.stream, &mut sess.visible, &mut sess.out);

@@ -402,12 +402,15 @@ pub enum Control {
         stacks: Vec<Stack>,
         max: i32,
     },
-    /// Выдать предмет (`/give`): id, количество, компоненты и износ.
+    /// Выдать предмет: id, количество, компоненты, износ и размер стопки.
     Give {
         item: i32,
         count: i32,
         extra: u32,
         damage: i32,
+        max: i32,
+        /// `/give`: звук подбора, излишек падает под ноги.
+        shown: bool,
     },
     /// Внутреннее: урон извне сессии (стрела из раздатчика). Последнее поле —
     /// уровень `minecraft:breach` у оружия атакующего (0 — без Breach).
@@ -843,6 +846,8 @@ impl Control {
                 count,
                 extra,
                 damage,
+                max,
+                ..
             } => {
                 let mut inv = crate::survival::Inventory {
                     slots: live.slots,
@@ -851,7 +856,6 @@ impl Control {
                     state: 0,
                     drag: Default::default(),
                 };
-                let max = if damage > 0 { 1 } else { 64 };
                 inv.add_components(item, count, max, extra, damage);
                 live.slots = inv.slots;
             }

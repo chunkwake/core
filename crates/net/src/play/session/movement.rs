@@ -111,21 +111,8 @@ impl PlayPlan {
                 return Ok(Flow::Done);
             }
         }
-        // В вагонетке и верхом позицию ведёт тик или водитель: чанки догоняют
-        // её здесь.
-        if (sess.in_cart || sess.in_horse.is_some())
-            && let Some((at, _, _)) = self.player_at(uuid)
-        {
-            let now = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);
-            if now != sess.center {
-                self.stream_move(conn, &mut sess.stream, now).await?;
-                sess.center = now;
-                sess.out.clear();
-                self.refresh_visible(uuid, &sess.stream, &mut sess.visible, &mut sess.out);
-                if !sess.out.is_empty() {
-                    conn.send_frames(&sess.out).await?;
-                }
-            }
+        // Позицию седока ведёт тик или водитель, чанки за ней — `tick_view`.
+        if riding && let Some((at, _, _)) = self.player_at(uuid) {
             state.vitals.reset_fall(at);
         }
         if riding {

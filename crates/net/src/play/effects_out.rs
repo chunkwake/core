@@ -84,15 +84,22 @@ impl PlayPlan {
         }
     }
 
-    /// Звуки опыта: сфера (`handleTakeItemEntity`) и каждые 5 уровней — `levelup`.
+    /// `Player.giveExperienceLevels`: каждый пятый уровень звучит, но не чаще
+    /// раза в 100 тиков, поэтому слышен первый из пройденных.
     pub(super) fn xp_sounds(&self, uuid: Uuid, old_level: i32, xp: &crate::xp::Experience) {
-        if xp.level > old_level && xp.level % 5 == 0 {
-            let f = if xp.level > 30 {
-                1.0
-            } else {
-                xp.level as f32 / 30.0
-            };
-            self.player_sound(uuid, "minecraft:entity.player.levelup", f * 0.75, 1.0);
+        let level = (old_level.div_euclid(5) + 1) * 5;
+        if level > xp.level {
+            return;
         }
+        let now = self.server_ticks.load(Ordering::Relaxed);
+        {
+            let mut last = self.level_sounds.lock().unwrap();
+            if last.get(&uuid).is_some_and(|&at| now <= at + 100) {
+                return;
+            }
+            last.insert(uuid, now);
+        }
+        let volume = level.min(30) as f32 / 30.0 * 0.75;
+        self.player_sound(uuid, "minecraft:entity.player.levelup", volume, 1.0);
     }
 }

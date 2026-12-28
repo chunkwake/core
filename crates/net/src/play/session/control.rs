@@ -589,17 +589,23 @@ impl PlayPlan {
                 count,
                 extra,
                 damage,
+                max,
+                shown,
             } => {
-                let max = self.max_stack(item);
-                let (changed, _) = state.inv.add_components(item, count, max, extra, damage);
-                if !changed.is_empty() {
-                    self.advancement_trigger(
-                        uuid,
-                        "minecraft:inventory_changed",
-                        Some(self.item_name(item)),
-                    );
-                }
+                let (changed, left) = state.inv.add_components(item, count, max, extra, damage);
                 self.send_slots(conn, &mut state.inv, &changed).await?;
+                if shown {
+                    // `Inventory.add`: у творческого лишнее просто исчезает.
+                    let creative = sess.login.spawn.game_mode == 1;
+                    let left = if creative { 0 } else { left };
+                    let stack = Stack {
+                        item,
+                        count,
+                        damage,
+                        extra,
+                    };
+                    self.show_given(uuid, stack, left, max);
+                }
             }
             Control::Hurt(d, cause, origin, disable, breach, blame) => {
                 if !state.vitals.dead && matches!(sess.login.spawn.game_mode, 0 | 2) {

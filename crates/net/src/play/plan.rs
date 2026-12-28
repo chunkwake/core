@@ -152,8 +152,16 @@ pub struct PlayPlan {
     pub(super) stats_dirty: Mutex<FastMap<Uuid, std::collections::HashSet<(i32, i32)>>>,
     /// Прогресс достижений по игрокам.
     pub(super) advancement_progress: Mutex<FastMap<Uuid, AdvProgress>>,
-    /// Предметы инвентаря при прошлой проверке `inventory_changed`.
-    pub(super) inventory_seen: Mutex<FastMap<Uuid, Vec<i32>>>,
+    /// Что из дерева достижений игрок уже видит и что ещё не отправлено.
+    pub(super) advancement_views: Mutex<FastMap<Uuid, advancement_tree::View>>,
+    /// Тик последнего звука нового уровня (`Player.lastLevelUpTime`).
+    pub(super) level_sounds: Mutex<FastMap<Uuid, u64>>,
+    /// Чанки, для которых структуры уже посчитаны фоном.
+    pub(super) structure_warm: Arc<Mutex<super::mining::StructureWarm>>,
+    /// Опыт за достижения: выдаётся в конце тика.
+    pub(super) advancement_experience: Mutex<Vec<(Uuid, i32)>>,
+    /// Инвентарь при прошлой проверке `inventory_changed`.
+    pub(super) inventory_seen: Mutex<FastMap<Uuid, advancement_tree::Seen>>,
     /// Книга рецептов по игрокам.
     pub(super) recipe_books: Mutex<FastMap<Uuid, recipe_book::BookState>>,
     /// `SignBlockEntity.playerWhoMayEdit`: кому открыт редактор таблички.
@@ -786,6 +794,10 @@ impl PlayPlan {
             stats: Mutex::new(FastMap::default()),
             stats_dirty: Mutex::new(FastMap::default()),
             advancement_progress: Mutex::new(FastMap::default()),
+            advancement_views: Mutex::new(FastMap::default()),
+            level_sounds: Mutex::new(FastMap::default()),
+            structure_warm: Arc::default(),
+            advancement_experience: Mutex::new(Vec::new()),
             inventory_seen: Mutex::new(FastMap::default()),
             recipe_books: Mutex::new(FastMap::default()),
             sign_editors: Mutex::new(FastMap::default()),

@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Состояние фонового поиска структур: готовые и считаемые чанки миров.
+#[derive(Default)]
+pub(super) struct StructureWarm {
+    ready: FastSet<(Dimension, (i32, i32))>,
+    pending: FastSet<(Dimension, (i32, i32))>,
+}
+
 /// `BrushItem`: непрерывное использование щётки по блоку.
 pub(super) struct BrushUse {
     pub(super) slot: usize,
@@ -248,11 +255,11 @@ impl PlayPlan {
                     names
                         .get_or_init(|| {
                             self.structures_at_fn()
+                                .filter(|f| self.structures_warm(f, feet))
                                 .map_or_else(HashSet::new, |f| f(feet))
                         })
                         .contains(name)
                 };
-                self.inventory_triggers(uuid, slots);
                 self.advancement_location(
                     uuid,
                     pos,
@@ -264,6 +271,41 @@ impl PlayPlan {
                 );
             });
         }
+    }
+
+    /// Готов ли ответ `StructuresAtFn` для чанка точки. Раскладка соседних
+    /// структур и первая загрузка их шаблонов стоят до секунд, поэтому их
+    /// считает фоновый поток, а триггер `location` повторяется через секунду.
+    fn structures_warm(&self, at: &StructuresAtFn, pos: [i32; 3]) -> bool {
+        /// Столько чанков считаются сразу: остальные дождутся своей секунды.
+        const AT_ONCE: usize = 2;
+        const REMEMBER: usize = 2048;
+        let key = (self.active_dim(), (pos[0] >> 4, pos[2] >> 4));
+        {
+            let mut warm = self.structure_warm.lock().unwrap();
+            if warm.ready.contains(&key) {
+                return true;
+            }
+            if warm.pending.len() >= AT_ONCE || !warm.pending.insert(key) {
+                return false;
+            }
+        }
+        let (warm, at) = (self.structure_warm.clone(), at.clone());
+        let started = std::thread::Builder::new()
+            .name("structures".into())
+            .spawn(move || {
+                at(pos);
+                let mut warm = warm.lock().unwrap();
+                warm.pending.remove(&key);
+                if warm.ready.len() >= REMEMBER {
+                    warm.ready.clear();
+                }
+                warm.ready.insert(key);
+            });
+        if started.is_err() {
+            self.structure_warm.lock().unwrap().pending.remove(&key);
+        }
+        false
     }
 
     pub(super) fn environment_kind(&self, state: Option<u32>) -> u16 {

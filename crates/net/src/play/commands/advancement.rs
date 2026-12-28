@@ -100,7 +100,9 @@ pub(super) fn advancement(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     }
     // Число успешных выдач: пара «игрок, достижение».
     let mut changed = 0;
+    let mut touched = Vec::new();
     for target in &targets {
+        let before = changed;
         for id in &ids {
             let done = if grant {
                 ctx.plan
@@ -111,11 +113,18 @@ pub(super) fn advancement(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             };
             changed += i32::from(done);
         }
+        if changed != before {
+            touched.push(target);
+        }
     }
-    let one_player = targets.len() == 1;
-    let who = match targets.first() {
+    // Успех называет только тех, кому что-то досталось, отказ — всех.
+    if touched.is_empty() {
+        touched.extend(&targets);
+    }
+    let one_player = touched.len() == 1;
+    let who = match touched.first() {
         Some(target) if one_player => target.shown(),
-        _ => json!(targets.len()),
+        _ => json!(touched.len()),
     };
     let (shape, with) = match (criterion.as_deref(), ids.as_slice()) {
         (Some(name), [id]) => (

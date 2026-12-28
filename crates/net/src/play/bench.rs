@@ -183,6 +183,22 @@ pub fn walk(plan: &PlayPlan, uuid: Uuid, pos: [f64; 3]) {
     );
 }
 
+/// Рецепт, который сработает для сетки 3×3 с предметами `items`, и сколько
+/// предметов выйдет.
+pub fn crafted(plan: &PlayPlan, items: &[&str]) -> Option<(String, i32)> {
+    let mut grid = [None; 9];
+    for (slot, name) in grid.iter_mut().zip(items) {
+        *slot = Some(Stack::new(plan.item_id(name)?, 1));
+    }
+    let (id, out) = plan.craft_with_id(&grid, 3, None)?;
+    Some((id, out.count))
+}
+
+/// Опыт, накопленный печью на месте `pos`.
+pub fn furnace_experience(plan: &PlayPlan, pos: [i32; 3]) -> Option<f32> {
+    plan.with_furnace(pos, |entry| entry.f.xp)
+}
+
 /// Выполняет `f` и отдаёт сообщения, ушедшие за это время в чат всем игрокам:
 /// `[имя] текст`.
 pub fn said<R>(plan: &PlayPlan, f: impl FnOnce() -> R) -> (R, Vec<String>) {
@@ -204,4 +220,38 @@ pub fn said<R>(plan: &PlayPlan, f: impl FnOnce() -> R) -> (R, Vec<String>) {
         lines.push(message);
     }
     (out, lines)
+}
+
+/// Кладёт жителя в кровать `bed`. Возвращает, что ушло игрокам рядом и что
+/// получит тот, кто увидит спящего позже. `None` в кровати — житель не лёг.
+pub fn put_to_bed(plan: &PlayPlan, id: i32, bed: [i32; 3]) -> [Vec<Vec<u8>>; 2] {
+    let mut hub = plan.hub.tx.subscribe();
+    let nbt = Compound::from([("cw.sleep".to_owned(), Tag::IntArray(bed.to_vec()))]);
+    plan.store_villager_nbt(id, &nbt);
+    let mut near = Vec::new();
+    while let Ok(sent) = hub.try_recv() {
+        near.extend(sent.raw.as_deref().map(|raw| raw.to_vec()));
+    }
+    let villagers = plan.sim().villagers.lock().unwrap();
+    let later = villagers
+        .get(&id)
+        .and_then(|v| plan.villager_packets(id, v))
+        .unwrap_or_default();
+    [near, later]
+}
+
+/// Номера живых жителей.
+pub fn villagers(plan: &PlayPlan) -> Vec<i32> {
+    plan.sim()
+        .villagers
+        .lock()
+        .unwrap()
+        .keys()
+        .copied()
+        .collect()
+}
+
+/// ID пакета `set_entity_data`.
+pub fn entity_data_id(plan: &PlayPlan) -> i32 {
+    plan.ids.set_entity_data
 }

@@ -29,14 +29,19 @@ fn recipe(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     } else {
         let name = args::resource_name(what);
         let name = name.trim_start_matches("minecraft:").to_owned();
-        if ctx.plan.recipe_book_entry(&name).is_none() {
-            return call.syntax(
-                "recipe",
-                what,
-                true,
-                "recipe.notFound",
-                vec![json!(format!("minecraft:{name}"))],
-            );
+        let full = format!("minecraft:{name}");
+        let with = vec![json!(full), json!("minecraft:recipe")];
+        match ctx.plan.recipe_book_entry(&name) {
+            Some(entry) if !entry.hidden => {}
+            // `ResourceArgument.getLearnableRecipe`: рецепт есть, но в книгу
+            // не попадает, — отказ уже при выполнении.
+            Some(_) => return failed("argument.resource.not_found", with),
+            None if name == "decorated_pot" || name.starts_with("brewing/") => {
+                return failed("argument.resource.not_found", with);
+            }
+            None => {
+                return call.syntax("recipe", what, true, "argument.resource.not_found", with);
+            }
         }
         vec![name]
     };

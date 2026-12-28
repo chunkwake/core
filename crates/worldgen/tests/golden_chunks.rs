@@ -153,3 +153,34 @@ fn chunk_blocks_match_golden() {
     }
     assert!(bad.is_empty(), "генерация изменилась:\n{}", bad.join("\n"));
 }
+
+/// `/locate biome` на сиде 8430756900859687929: откуда, какой биом, где его
+/// находит ванильный сервер 26.4.1.
+const BIOMES: &[([i32; 3], &str, [i32; 3])] = &[
+    ([-1077, 62, -9384], "ice_caves", [-789, -2, -9736]),
+    ([-1077, 62, -9384], "lush_caves", [-373, -2, -10152]),
+    ([-1077, 62, -9384], "dripstone_caves", [-821, -2, -9160]),
+    ([-1077, 62, -9384], "deep_dark", [-1429, -2, -8744]),
+    ([-1077, 62, -9384], "plains", [-1205, 62, -9224]),
+    ([-1077, 62, -9384], "desert", [-6581, 62, -11144]),
+    ([0, 64, 0], "ice_caves", [0, 0, 0]),
+    ([0, 64, 0], "lush_caves", [224, 0, -192]),
+    ([0, 64, 0], "dripstone_caves", [-352, 0, 352]),
+    ([0, 64, 0], "deep_dark", [-1024, 0, -1056]),
+    ([0, 64, 0], "plains", [-640, 64, -640]),
+    ([0, 64, 0], "desert", [2880, 128, -2048]),
+];
+
+#[test]
+fn biomes_are_found_where_vanilla_finds_them() {
+    let Some(data) = data_dir() else {
+        eprintln!("поиск биомов: нет данных, пропуск");
+        return;
+    };
+    let generator =
+        chunkwake_worldgen::Generator::load_with_version(&data, 8430756900859687929, None).unwrap();
+    for (from, name, want) in BIOMES {
+        let found = generator.find_biome(&format!("minecraft:{name}"), *from, 6400);
+        assert_eq!(found, Some(*want), "{name} от {from:?}");
+    }
+}

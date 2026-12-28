@@ -5,15 +5,20 @@
   "^data merge entity @e\\[type=mannequin.*update_attributes .*movement_speed, base=0\\.7, modifiers=\\[\\]": "Ваниль после чтения NBT повторяет атрибут с тем же значением, что ушло при появлении",
   "^data get storage t:a l\\[ ": "Ваниль падает на незакрытой скобке (Index out of bounds), мы отвечаем ошибкой разбора",
   "^gamemode .*update_attributes": "Два атрибута одним пакетом или двумя — для клиента одно и то же",
-  "^clear .*container_set_(slot|content)": "Весь инвентарь одним пакетом вместо изменённых слотов",
+  "^clear .*(container_set_(slot|content)|set_cursor_item .*contents=пусто)": "Весь инвентарь одним пакетом вместо изменённых слотов",
   "^(tp|execute|ride) .*ваниль player_position .*relatives=\\[\\]": "Ваниль повторяет телепорт, пока клиент его не подтвердил",
   "^ride @s mount .*ваниль player_position": "Место на транспорте клиент находит сам по `set_passengers`",
   "^summon .*наше +set_entity_data (armor_stand|item_display|oak_boat|minecart) ": "Поля со значением по умолчанию, которые клиент и так знает",
   "^summon armor_stand .*ваниль (set_entity_data armor_stand #9 float=20|update_attributes .*movement_speed, base=0\\.7,)": "Полное здоровье и скорость стойки: на экране их не видно",
   "^data get entity @s warden_spawn_tracker ": "Предупреждения у нас копит крикун, а не игрок: счётчик игрока стоит на нуле",
-  "^item .*(recipe_book_add|update_advancements|chat\\.type\\.advancement)": "Рецепты за полученный предмет в книгу ещё не добавляются; `inventory_changed` проверяется раз в секунду",
   "^kill .*porkchop": "Число отбивных случайно",
   "^(scoreboard|team) .*(reset_score|set_display_objective|set_player_team)": "Табло рассылает разницу одним пакетом: клиент приходит к тому же виду",
+  "^give .*наше +remove_entities": "Показной предмет живёт один тик: у нас он исчезает раньше следующей команды",
+  "^kill @e\\[type=item\\] .*commands\\.kill\\.success": "Успели ли исчезнуть показные предметы /give, зависит от тика",
   "^data get entity @s attributes\\[0\\]": "Порядок атрибутов у ванили задаёт хэш-таблица, от запуска к запуску он разный",
-  "^data get .*(recipe_book_add|update_advancements)": "Достижение за предмет приходит раз в секунду и попадает в случайную команду"
+  "^\\.(click|button|use|close) .*(container_set_|set_player_inventory|set_cursor_item)": "Окно после щелчка у нас приходит целиком, у ванили — изменёнными ячейками",
+  "^\\.use .*ваниль block_update": "Ваниль после щелчка по блоку повторяет его состояние",
+  "ваниль set_entity_data я #18 int=": "Счёт игрока для экрана смерти ещё не считается",
+  "update_advancements \\+ .*id=minecraft:adventure/(hero_of_the_village|voluntary_exile),": "Компоненты значка идут в другом порядке",
+  "^(item replace entity|clear) .*update_attributes .*minecraft:armor": "Ваниль шлёт и модификаторы с нулевой прочностью брони: клиенту всё равно"
 }

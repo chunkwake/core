@@ -87,6 +87,8 @@ pub const LIFETIME_TICKS: u32 = 6000;
 pub const HEALTH: i16 = 5;
 /// `INFINITE_LIFETIME`: возраст −32768 стоит, предмет не исчезает.
 pub const NO_AGE: u32 = -32768i32 as u32;
+/// `ItemEntity.INFINITE_PICKUP_DELAY`: поднять нельзя никогда.
+pub const NEVER_PICK_UP: u32 = 32767;
 /// Глаза игрока над ногами и высота выброса под ними.
 pub const EYE_HEIGHT: f64 = 1.62;
 const THROW_BELOW_EYES: f64 = 0.3;
@@ -185,9 +187,10 @@ pub fn settle(
 /// тот же предмет, влезает в одну стопку, хитбоксы 0.25 касаются с запасом
 /// 0.5 по горизонтали.
 pub fn can_merge(a: &Dropped, b: &Dropped, max_stack: i32) -> bool {
-    // `ItemEntity.isMergable`: `age < 6000`.
-    !a.expired()
-        && !b.expired()
+    // `ItemEntity.isMergable`: бесконечная задержка и возраст не сливаются.
+    let free = |d: &Dropped| !d.expired() && d.age != NO_AGE && d.pickup_delay != NEVER_PICK_UP;
+    free(a)
+        && free(b)
         && a.stack.same_kind(&b.stack)
         && a.stack.count + b.stack.count <= max_stack
         && (a.pos[0] - b.pos[0]).abs() < 0.75

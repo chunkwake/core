@@ -9,6 +9,7 @@ impl PlayPlan {
     /// `/data merge entity` для жителя: применяет NBT к живому состоянию
     /// (`Offers`, `VillagerData`, `Xp`, `Health`, `Pos`, `Gossips`, ...).
     pub(in crate::play) fn store_villager_nbt(&self, id: i32, nbt: &Compound) -> bool {
+        let _loaded_only = LoadedOnly::enter();
         let meta = {
             let mut villagers = self.sim().villagers.lock().unwrap();
             let Some(v) = villagers.get_mut(&id) else {
