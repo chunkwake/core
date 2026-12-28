@@ -6,11 +6,14 @@
 
 Сервер и библиотеки берутся из `target/vanilla-cache/jar-<версия>/server.jar`
 (другой путь — `--jar`) и один раз распаковываются рядом. Java 25 — из
-`CHUNKWAKE_JAVA` или `~/.gradle/jdks`. `LIST=1` печатает виды пакетов.
+`CHUNKWAKE_JAVA` или `~/.gradle/jdks`. `LIST=1` печатает виды пакетов,
+`--coverage` — чего во всех записях вместе ещё не было: пакетов, которые умеет
+слать сервер, частиц с параметрами, типов полей и компонентов предметов.
 """
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -44,31 +47,53 @@ def java() -> str:
     return "java"
 
 
-def main() -> int:
-    args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("dumps", nargs="+", type=Path)
-    args.add_argument(
-        "--jar", type=Path, default=ROOT / f"target/vanilla-cache/jar-{VERSION}/server.jar"
-    )
-    a = args.parse_args()
-    if not a.jar.exists():
-        print(f"нет {a.jar}", file=sys.stderr)
-        return 2
-    jars = unpack(a.jar)
+def sent() -> str:
+    """Имена пакетов фазы play, чьи номера сервер берёт из таблицы."""
+    play = ROOT / "crates/net/src/play"
+    code = (play / "plan.rs").read_text(encoding="utf-8")
+    names = set(re.findall(r'\bcb\(\s*"([a-z_]+)"', code))
+    # `RAW_PACKETS`: тела этих пакетов собирает Java.
+    raw = (play / "player_prefs.rs").read_text(encoding="utf-8")
+    names.update(re.findall(r'"([a-z_]+)"', raw.split("RAW_PACKETS", 1)[1].split("];", 1)[0]))
+    return ",".join(sorted(names))
+
+
+def run(jar: Path, dumps: list[Path], coverage: bool = False, trace: bool = False) -> int:
+    """`trace`: рядом с каждой записью — её содержание словами (`.trace`)."""
+    jars = unpack(jar)
     # Игра пишет `logs/` в рабочий каталог — пусть это будет каталог распаковки.
     done = subprocess.run(
         [
             java(),
             "-Dstdout.encoding=UTF-8",
             "-Dstderr.encoding=UTF-8",
+            # Предупреждение Java 25 о библиотеке самой игры.
+            "--sun-misc-unsafe-memory-access=allow",
+            f"-Dcoverage={str(coverage).lower()}",
+            f"-Dtrace={str(trace).lower()}",
+            f"-Dsent={sent()}",
             "-cp",
             os.pathsep.join(map(str, jars)),
             str(ROOT / "java/tools/audit/PacketCheck.java"),
-            *(str(d.resolve()) for d in a.dumps),
+            *(str(d.resolve()) for d in dumps),
         ],
         cwd=jars[0].parent,
     )
     return done.returncode
+
+
+def main() -> int:
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("dumps", nargs="+", type=Path)
+    args.add_argument(
+        "--jar", type=Path, default=ROOT / f"target/vanilla-cache/jar-{VERSION}/server.jar"
+    )
+    args.add_argument("--coverage", action="store_true", help="показать непроверенное")
+    a = args.parse_args()
+    if not a.jar.exists():
+        print(f"нет {a.jar}", file=sys.stderr)
+        return 2
+    return run(a.jar, a.dumps, a.coverage)
 
 
 if __name__ == "__main__":

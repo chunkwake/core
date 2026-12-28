@@ -92,8 +92,21 @@ impl PlayPlan {
         // Кадр со стрелами в теле свой у каждого момента: мимо запаса.
         let intercept =
             self.hooks().is_some_and(|h| h.packet_events()) || self.bodies.stuck_in(e.entity_id);
+        let gear = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&e.uuid)
+            .map(|p| p.gear)
+            .unwrap_or_default();
+        let gear = self.gear_packets(e.entity_id, &Outfit::default(), &gear);
         if !intercept && let Some(hit) = self.spawn_frames.lock().unwrap().get(&key) {
-            return hit.as_ref().clone();
+            let mut out = hit.as_ref().clone();
+            for packet in &gear {
+                out.extend(self.hub.frame(packet));
+            }
+            return out;
         }
         let mut packets: Vec<Vec<u8>> = vec![play::add_entity(
             self.ids.add_entity,
@@ -156,6 +169,35 @@ impl PlayPlan {
             }
             cache.insert(key, Arc::new(out.clone()));
         }
+        for packet in &gear {
+            if !intercept {
+                out.extend(self.hub.frame(packet));
+            } else if let Some(frame) = self.frame_for(me, packet) {
+                out.extend(frame);
+            }
+        }
+        out
+    }
+
+    /// `LivingEntity.handleEquipmentChanges` и флаги использования предмета:
+    /// что изменилось в виде игрока между `old` и `now`.
+    pub(super) fn gear_packets(&self, id: i32, old: &Outfit, now: &Outfit) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let slots: Vec<_> = (0u8..)
+            .zip(old.slots.iter().zip(&now.slots))
+            .filter(|(_, (was, is))| was != is)
+            .map(|(slot, (_, is))| (slot, *is))
+            .collect();
+        if !slots.is_empty() {
+            out.push(play::set_equipment(self.ids.set_equipment, id, &slots));
+        }
+        if old.using != now.using {
+            out.push(play::entity_meta(
+                self.ids.set_entity_data,
+                id,
+                &[(8, play::Meta::Byte(now.using))],
+            ));
+        }
         out
     }
 
@@ -183,10 +225,14 @@ impl PlayPlan {
         &self,
         me: Uuid,
         b: &Broadcast,
-        view: &stream::ChunkStream,
+        view: &mut stream::ChunkStream,
         visible: &mut FastSet<i32>,
         out: &mut Vec<u8>,
     ) {
+        if let Some(EntityEvent::Info(id)) = b.entity {
+            view.introduced.insert(id);
+        }
+        let view = &*view;
         if let Some(batch) = &b.blocks {
             let dim = self.active_dim();
             let intercept = self.hooks().is_some_and(|h| h.packet_events());
@@ -213,7 +259,7 @@ impl PlayPlan {
         }
         match &b.entity {
             Some(EntityEvent::Near(at, range)) if !view.hears(*at, *range) => {}
-            None | Some(EntityEvent::Near(..)) => {
+            None | Some(EntityEvent::Near(..) | EntityEvent::Info(_)) => {
                 if let (Some(raw), Some(hooks)) = (&b.raw, self.hooks())
                     && hooks.packet_events()
                     && let Some(id) = packet_id(raw)
@@ -292,6 +338,7 @@ impl PlayPlan {
         out: &mut Vec<u8>,
     ) {
         let here = e.dim == self.active_dim()
+            && view.introduced.contains(&e.entity_id)
             && view.sees(e.pos, PLAYER_TRACKING_RANGE)
             && !self.hub.hides(me, e.entity_id);
         match (here, visible.contains(&e.entity_id)) {

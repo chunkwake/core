@@ -85,8 +85,7 @@ impl PlayPlan {
             found
         };
         if let Some((id, pos, dead, health)) = mob_hit {
-            self.hub
-                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            self.show_hurt(id);
             self.hub.send_about(
                 id,
                 play::mob_data(self.ids.set_entity_data, id, health, None, None, None),
@@ -222,8 +221,7 @@ impl PlayPlan {
             }
         }
         if let Some((id, pos, dead, health)) = mob_hit {
-            self.hub
-                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            self.show_hurt(id);
             self.hub.send_about(
                 id,
                 play::mob_data(self.ids.set_entity_data, id, health, None, None, None),
@@ -358,8 +356,7 @@ impl PlayPlan {
                 found
             };
             if let Some((id, pos, dead, health)) = mob_hit {
-                self.hub
-                    .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                self.show_hurt(id);
                 self.hub.send_about(
                     id,
                     play::mob_data(self.ids.set_entity_data, id, health, None, None, None),

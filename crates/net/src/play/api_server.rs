@@ -146,7 +146,7 @@ impl PlayPlan {
                             center_z: n(3),
                             old_size: n(4),
                             new_size: n(5),
-                            lerp_millis: n(6) as i64,
+                            lerp_ticks: n(6) as i64,
                             warning_blocks: n(7) as i32,
                             warning_time: n(8) as i32,
                         },

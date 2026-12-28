@@ -666,10 +666,21 @@ pub fn format_tag(tag: &Tag) -> String {
         Tag::Compound(c) => format!(
             "{{{}}}",
             c.iter()
-                .map(|(k, v)| format!("{k}:{}", format_tag(v)))
+                .map(|(k, v)| format!("{}:{}", format_key(k), format_tag(v)))
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+    }
+}
+
+/// `SnbtPrinterTagVisitor.handleEscape`: простой ключ пишется как есть,
+/// остальные — в кавычках.
+fn format_key(key: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
+    if !key.is_empty() && key.chars().all(plain) {
+        key.to_owned()
+    } else {
+        format!("\"{}\"", escape(key))
     }
 }
 
@@ -680,6 +691,16 @@ fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ключ с двоеточием без кавычек обратно не читается.
+    #[test]
+    fn namespaced_keys_are_quoted() {
+        let text = r#"{"minecraft:oak_log":"axis",plain:1}"#;
+        let tag = parse_value(text).unwrap();
+        assert_eq!(parse_value(&format_tag(&tag)), Some(tag.clone()));
+        assert!(format_tag(&tag).contains(r#""minecraft:oak_log":"axis""#));
+        assert!(format_tag(&tag).contains("plain:1"));
+    }
 
     #[test]
     fn parses_compound_and_path() {

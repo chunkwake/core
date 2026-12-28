@@ -764,8 +764,8 @@ impl PlayPlan {
                 if let Some((pos, yaw, pitch, ground)) = moved {
                     self.hub.send_about(
                         id,
-                        play::teleport_entity(
-                            self.ids.teleport_entity,
+                        play::entity_position_sync(
+                            self.ids.entity_position_sync,
                             id,
                             pos,
                             yaw,

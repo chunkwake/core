@@ -188,6 +188,37 @@ pub struct AdvancementDisplay {
     pub hidden: bool,
 }
 
+/// `Advancement.decorateName`: название в скобках цвета рамки, а при наведении —
+/// оно же и описание.
+fn decorated_name(display: &AdvancementDisplay) -> serde_json::Value {
+    let color = if display.frame == 1 {
+        "dark_purple"
+    } else {
+        "green"
+    };
+    let component = |v: &serde_json::Value| match v {
+        serde_json::Value::Object(_) => v.clone(),
+        text => serde_json::json!({ "text": text }),
+    };
+    let mut title = component(&display.title);
+    let mut tooltip = title.clone();
+    if tooltip.get("color").is_none() {
+        tooltip["color"] = color.into();
+    }
+    let mut lines = match tooltip["extra"].take() {
+        serde_json::Value::Array(lines) => lines,
+        _ => Vec::new(),
+    };
+    lines.extend(["\n".into(), display.description.clone()]);
+    tooltip["extra"] = lines.into();
+    title["hover_event"] = serde_json::json!({"action": "show_text", "value": tooltip});
+    serde_json::json!({
+        "translate": "chat.square_brackets",
+        "with": [title],
+        "color": color,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct AdvancementDef {
     pub id: String,
@@ -1457,12 +1488,33 @@ impl PlayPlan {
     /// `Advancement.name`: название в скобках цветом рамки, без показа — id.
     pub(crate) fn advancement_name(&self, id: &str) -> serde_json::Value {
         match self.adv(id).and_then(|def| def.display.as_ref()) {
-            Some(display) => serde_json::json!({
-                "translate": "chat.square_brackets",
-                "with": [display.title.clone()],
-                "color": if display.frame == 1 { "dark_purple" } else { "green" },
-                "hover_event": {"action": "show_text", "value": display.description.clone()},
-            }),
+            Some(display) => {
+                // `Advancement.decorateName`: подсказка — название цветом
+                // рамки и описание с новой строки.
+                let color = if display.frame == 1 {
+                    "dark_purple"
+                } else {
+                    "green"
+                };
+                let object = |v: &serde_json::Value| match v {
+                    serde_json::Value::String(text) => serde_json::json!({ "text": text }),
+                    other => other.clone(),
+                };
+                let mut title = object(&display.title);
+                let mut tip = title.clone();
+                if tip.get("color").is_none() {
+                    tip["color"] = color.into();
+                }
+                let mut extra = tip["extra"].as_array().cloned().unwrap_or_default();
+                extra.extend(["\n".into(), display.description.clone()]);
+                tip["extra"] = extra.into();
+                title["hover_event"] = serde_json::json!({"action": "show_text", "value": tip});
+                serde_json::json!({
+                    "translate": "chat.square_brackets",
+                    "with": [title],
+                    "color": color,
+                })
+            }
             None => serde_json::json!({"text": format!("minecraft:{id}")}),
         }
     }
@@ -2534,7 +2586,7 @@ impl PlayPlan {
         };
         let message = serde_json::json!({
             "translate": format!("chat.type.advancement.{kind}"),
-            "with": [{"text": name}, display.title],
+            "with": [self.player_component(uuid, &name), decorated_name(display)],
         });
         let mut text = message.to_string();
         match self.advancement_done(uuid, id, Some(&text)) {

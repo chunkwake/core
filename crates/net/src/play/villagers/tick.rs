@@ -672,9 +672,14 @@ impl PlayPlan {
                     0.0,
                     on_ground,
                 ),
-                None => {
-                    play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, 0.0, on_ground)
-                }
+                None => play::entity_position_sync(
+                    self.ids.entity_position_sync,
+                    id,
+                    pos,
+                    yaw,
+                    0.0,
+                    on_ground,
+                ),
             };
             self.hub.send(None, packet);
             self.mark_work();
@@ -771,8 +776,10 @@ impl PlayPlan {
     }
 
     pub(in crate::play) fn villager_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
-        let villagers = self.sim().villagers.lock().unwrap();
-        let v = villagers.get(&id)?;
+        let mut villagers = self.sim().villagers.lock().unwrap();
+        let v = villagers.get_mut(&id)?;
+        // См. `mob_spawn`: дельты из очереди зрителя легли бы дважды.
+        v.sent_pos = play::UNSENT;
         self.villager_packets(id, v)
     }
 

@@ -248,34 +248,48 @@ impl PlayPlan {
     pub(crate) fn mob_attribute_packets(&self, id: i32, mob: &crate::mobs::Mob) -> Vec<Vec<u8>> {
         // Случайная прибавка `finalizeSpawn` сюда не входит: `follow_range` и
         // `knockback_resistance` клиенту не шлют.
-        let Some(attrs) = &mob.attrs else {
-            return Vec::new();
+        let changed = |name: &str| {
+            let attrs = mob.attrs.as_ref();
+            attrs.is_some_and(|attrs| attrs.states.iter().any(|(n, _)| n == name))
         };
-        attrs
-            .states
-            .iter()
-            .filter_map(|(name, state)| {
+        // `ServerEntity.sendPairingData`: скорость шлётся всегда, прыжок — у
+        // лошадей: под седоком моба двигает клиент и считает по ним.
+        let mut out: Vec<Vec<u8>> = ["minecraft:movement_speed", "minecraft:jump_strength"]
+            .into_iter()
+            .filter(|name| !changed(name))
+            .filter_map(|name| {
                 let attribute = *self.survival.attributes.get(name)?;
-                let base = state
-                    .base
-                    .or_else(|| mob.attr_base(name))
-                    .or_else(|| attributes::bounds(name).map(|b| b.base))?;
-                let mut mods = attrs.gear(name);
-                mods.extend(
-                    state
-                        .modifiers
-                        .iter()
-                        .map(|m| (m.id.clone(), m.amount, m.op)),
-                );
-                Some(update_attribute(
-                    self.ids.update_attributes,
-                    id,
-                    attribute,
-                    base,
-                    &mods,
-                ))
+                let base = mob.attr_base(name)?;
+                let packet = self.ids.update_attributes;
+                Some(update_attribute(packet, id, attribute, base, &[]))
             })
-            .collect()
+            .collect();
+        let Some(attrs) = &mob.attrs else {
+            return out;
+        };
+        let changed = attrs.states.iter().filter_map(|(name, state)| {
+            let attribute = *self.survival.attributes.get(name)?;
+            let base = state
+                .base
+                .or_else(|| mob.attr_base(name))
+                .or_else(|| attributes::bounds(name).map(|b| b.base))?;
+            let mut mods = attrs.gear(name);
+            mods.extend(
+                state
+                    .modifiers
+                    .iter()
+                    .map(|m| (m.id.clone(), m.amount, m.op)),
+            );
+            Some(update_attribute(
+                self.ids.update_attributes,
+                id,
+                attribute,
+                base,
+                &mods,
+            ))
+        });
+        out.extend(changed);
+        out
     }
 }
 
@@ -306,6 +320,7 @@ pub(super) fn attribute(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if targets.len() != 1 {
         return failed("argument.entity.toomany", Vec::new());
     }
+    let _there = ctx.plan.enter(target);
     let name = match location(attribute_name) {
         Some(name) => name,
         None => return invalid_resource(attribute_name),
@@ -393,11 +408,17 @@ fn get_value(
     Outcome::Feedback(translate(
         key,
         vec![
-            json!({"text": name}),
+            attribute_title(name),
             entity_name(target),
             Value::from(shown),
         ],
     ))
+}
+
+/// `Attribute.getDescriptionId`: имя атрибута на языке клиента.
+fn attribute_title(name: &str) -> Value {
+    let path = name.strip_prefix("minecraft:").unwrap_or(name);
+    json!({"translate": format!("attribute.name.{path}")})
 }
 
 fn set_base(
@@ -422,7 +443,7 @@ fn set_base(
     Outcome::Feedback(translate(
         "commands.attribute.base_value.set.success",
         vec![
-            json!({"text": name}),
+            attribute_title(name),
             entity_name(target),
             Value::from(value),
         ],
@@ -435,7 +456,7 @@ fn reset_base(ctx: &Context<'_>, target: &Target, name: &str, bounds: &Bounds) -
     Outcome::Feedback(translate(
         "commands.attribute.base_value.reset.success",
         vec![
-            json!({"text": name}),
+            attribute_title(name),
             entity_name(target),
             Value::from(bounds.base),
         ],
@@ -482,7 +503,7 @@ fn add_modifier(
             "commands.attribute.failed.modifier_already_present",
             vec![
                 json!({"text": id}),
-                json!({"text": name}),
+                attribute_title(name),
                 entity_name(target),
             ],
         );
@@ -500,7 +521,7 @@ fn add_modifier(
         "commands.attribute.modifier.add.success",
         vec![
             json!({"text": id}),
-            json!({"text": name}),
+            attribute_title(name),
             entity_name(target),
         ],
     ))
@@ -536,7 +557,7 @@ fn remove_modifier(
         return failed(
             "commands.attribute.failed.no_modifier",
             vec![
-                json!({"text": name}),
+                attribute_title(name),
                 entity_name(target),
                 json!({"text": id}),
             ],
@@ -547,7 +568,7 @@ fn remove_modifier(
         "commands.attribute.modifier.remove.success",
         vec![
             json!({"text": id}),
-            json!({"text": name}),
+            attribute_title(name),
             entity_name(target),
         ],
     ))
@@ -579,7 +600,7 @@ fn modifier_value(
         return failed(
             "commands.attribute.failed.no_modifier",
             vec![
-                json!({"text": name}),
+                attribute_title(name),
                 entity_name(target),
                 json!({"text": id}),
             ],
@@ -589,7 +610,7 @@ fn modifier_value(
         "commands.attribute.modifier.value.get.success",
         vec![
             json!({"text": id}),
-            json!({"text": name}),
+            attribute_title(name),
             entity_name(target),
             Value::from(amount * scale),
         ],

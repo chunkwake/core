@@ -346,8 +346,8 @@ impl PlayPlan {
                     [
                         (
                             id,
-                            play::teleport_entity(
-                                self.ids.teleport_entity,
+                            play::entity_position_sync(
+                                self.ids.entity_position_sync,
                                 id,
                                 pos,
                                 0.0,
@@ -1245,8 +1245,8 @@ impl PlayPlan {
                     [
                         (
                             id,
-                            play::teleport_entity(
-                                self.ids.teleport_entity,
+                            play::entity_position_sync(
+                                self.ids.entity_position_sync,
                                 id,
                                 pos,
                                 0.0,

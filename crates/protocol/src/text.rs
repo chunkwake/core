@@ -98,7 +98,13 @@ fn read_payload(r: &mut crate::Reader, tag: u8, depth: u32) -> crate::Result<Val
             let n = bounded_len(r, 1)?;
             let mut out = Vec::with_capacity(n);
             for _ in 0..n {
-                out.push(read_payload(r, inner, depth + 1)?);
+                out.push(match read_payload(r, inner, depth + 1)? {
+                    // `ListTag.tryUnwrap`: элемент разнородного списка.
+                    Value::Object(mut map) if map.len() == 1 && map.contains_key("") => {
+                        map.remove("").unwrap_or_default()
+                    }
+                    item => item,
+                });
             }
             Value::Array(out)
         }
@@ -360,7 +366,7 @@ pub fn apply_format(template: &str, args: &[String]) -> String {
 }
 
 /// Список NBT однороден: одинаковые скаляры — как есть, иначе каждый элемент —
-/// компонент-компаунд (строка → `{"text": ...}`).
+/// compound, а не-compound завёрнут в `{"": …}` (`ListTag.wrapIfNeeded`).
 fn list(w: &mut Writer, items: &[Value]) {
     let first = items.first().map(tag_of).unwrap_or(TAG_END);
     let same = items.iter().all(|x| tag_of(x) == first);
@@ -376,7 +382,7 @@ fn list(w: &mut Writer, items: &[Value]) {
         match x {
             Value::Object(_) => compound_body(w, x),
             other => {
-                str_entry(w, "text", &scalar_text(other));
+                named(w, "", other);
                 w.u8(TAG_END);
             }
         }
@@ -1097,8 +1103,9 @@ mod tests {
         s(&mut want, "extra");
         want.push(TAG_COMPOUND);
         want.extend(2i32.to_be_bytes());
+        // Строка рядом с compound завёрнута в `{"": …}`.
         want.push(TAG_STRING);
-        s(&mut want, "text");
+        s(&mut want, "");
         s(&mut want, "a");
         want.push(TAG_END);
         want.push(TAG_STRING);

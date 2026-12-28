@@ -234,8 +234,10 @@ pub struct Extra {
     /// Снятые компоненты предмета (`!minecraft:food`), по алфавиту.
     pub removed: Vec<String>,
     /// Компоненты, которых сервер не понимает: имя и SNBT значения, по имени.
-    /// В сеть не пишутся, но на диск и плагинам возвращаются как были.
+    /// На диск и плагинам возвращаются как были.
     pub other: Vec<(String, String)>,
+    /// Сетевой вид тех же компонентов: номер типа и тело.
+    pub wire: Vec<(i32, Vec<u8>)>,
 }
 
 /// `LodestoneTracker`: цель (измерение и блок) и следить ли за магнетитом.
@@ -390,7 +392,9 @@ pub struct ItemProfile {
 /// Пчела внутри улья (`Bees.Bee`): данные сущности и сколько она уже сидит.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HiveBee {
-    /// Сетевой NBT `entity_data`: байт типа `10` и тело compound.
+    /// Сетевой номер вида сущности (`TypedEntityData.type`).
+    pub kind: i32,
+    /// Сетевой NBT `entity_data` без поля `id`: байт типа `10` и тело compound.
     pub entity: Vec<u8>,
     pub ticks_in_hive: i32,
     pub min_ticks_in_hive: i32,
@@ -683,6 +687,18 @@ pub struct AttributeModifier {
     pub operation: String,
     /// Группа слотов (`mainhand`, `armor`, …); `None` — `any`.
     pub slot: Option<String>,
+    /// Строка в подсказке.
+    pub display: ModifierDisplay,
+}
+
+/// `ItemAttributeModifiers.Display`: что подсказка пишет о модификаторе.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ModifierDisplay {
+    #[default]
+    Default,
+    Hidden,
+    /// Свой текст: компонент в JSON.
+    Override(String),
 }
 
 pub type Filterable = (String, Option<String>);
@@ -861,6 +877,7 @@ pub fn intern(mut e: Extra) -> u32 {
     e.removed.sort_unstable();
     e.removed.dedup();
     e.other.sort_unstable();
+    e.wire.sort_unstable();
     while e.container.last() == Some(&None) {
         e.container.pop();
     }

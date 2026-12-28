@@ -423,6 +423,12 @@ impl PlayPlan {
         let uuid = me.entry.uuid;
         let ids = &self.ids;
         self.wake_player(uuid);
+        // Пока сессия ещё в прежнем мире: транспорт остаётся там.
+        let vehicle = self.vehicle_id(uuid);
+        if self.leave_vehicles(uuid) {
+            self.send_step_off(conn, vehicle).await?;
+            (sess.in_boat, sess.in_cart, sess.in_horse) = (false, false, None);
+        }
         let mut spawn = self.dimension_spawn(uuid, dim, &sess.login);
         // Режим нынешний, а не со входа: `respawn` его выставляет.
         let mode = self
@@ -476,6 +482,21 @@ impl PlayPlan {
                 chunk.1,
             ))
             .await?;
+            // `ServerPlayer.teleport`: место раньше `sendLevelInfo`. Иначе
+            // клиент ждёт чанк у прежней точки, снимает экран загрузки до
+            // прихода настоящих чанков и падает сквозь пол.
+            sess.teleport_id += 1;
+            sess.center = self
+                .teleport(
+                    conn,
+                    uuid,
+                    pos,
+                    yaw,
+                    pitch,
+                    sess.teleport_id,
+                    &mut sess.stream,
+                )
+                .await?;
             conn.send(&play::game_event(
                 ids.game_event,
                 game_event::LEVEL_CHUNKS_LOAD_START,
@@ -509,19 +530,20 @@ impl PlayPlan {
                 ))
                 .await?;
             }
+        } else {
+            sess.teleport_id += 1;
+            sess.center = self
+                .teleport(
+                    conn,
+                    uuid,
+                    pos,
+                    yaw,
+                    pitch,
+                    sess.teleport_id,
+                    &mut sess.stream,
+                )
+                .await?;
         }
-        sess.teleport_id += 1;
-        sess.center = self
-            .teleport(
-                conn,
-                uuid,
-                pos,
-                yaw,
-                pitch,
-                sess.teleport_id,
-                &mut sess.stream,
-            )
-            .await?;
         state.vitals.reset_fall(pos);
         sess.out.clear();
         self.refresh_visible(uuid, &sess.stream, &mut sess.visible, &mut sess.out);
@@ -654,6 +676,26 @@ impl PlayPlan {
                     }
                 }
             }
+            Control::Kill => {
+                let cause = Cause::Typed("minecraft:generic_kill");
+                if state.vitals.damage(f32::MAX) {
+                    self.hub.send(
+                        None,
+                        self.damage_packet(me.entity_id, cause.damage_type(), None, None),
+                    );
+                    self.send_health(conn, &state.vitals).await?;
+                    self.die(
+                        conn,
+                        me,
+                        &mut state.inv,
+                        &mut state.xp,
+                        cause,
+                        survival::Blame::NONE,
+                        0.0,
+                    )
+                    .await?;
+                }
+            }
             Control::Food(f) => {
                 state.vitals.food = f;
                 self.send_health(conn, &state.vitals).await?;
@@ -684,7 +726,6 @@ impl PlayPlan {
                     &mut sess.gliding,
                 )
                 .await?;
-                self.send_health(conn, &state.vitals).await?;
             }
             Control::Slot(w, s) => {
                 state.inv.slots[w] = s;
@@ -958,6 +999,9 @@ impl PlayPlan {
                 {
                     conn.send_frames(&frame).await?;
                 }
+                if !hide {
+                    sess.stream.introduced.insert(id);
+                }
             }
             Control::BreakBlock(pos) => {
                 let block = self.block(pos).unwrap_or(AIR);
@@ -1069,20 +1113,47 @@ impl PlayPlan {
                     }
                 }
             }
-            Control::Teleport(pos, yaw, pitch) => {
+            Control::Teleport(..) | Control::Shift(_) => {
+                let shift = match c {
+                    Control::Teleport(pos, yaw, pitch) => crate::live::Shift {
+                        pos,
+                        yaw,
+                        pitch,
+                        relatives: 0,
+                        from: None,
+                        look: None,
+                    },
+                    Control::Shift(shift) => shift,
+                    _ => return Ok(Flow::Pass),
+                };
+                let crate::live::Shift {
+                    pos, yaw, pitch, ..
+                } = shift;
                 self.wake_player(uuid);
+                let vehicle = self.vehicle_id(uuid);
+                if self.leave_vehicles(uuid) {
+                    self.send_step_off(conn, vehicle).await?;
+                    (sess.in_boat, sess.in_cart, sess.in_horse) = (false, false, None);
+                }
                 sess.teleport_id += 1;
                 sess.center = self
-                    .teleport(
+                    .teleport_by(
                         conn,
                         uuid,
                         pos,
                         yaw,
                         pitch,
+                        shift.relatives,
+                        shift.from,
+                        shift.look.is_some(),
                         sess.teleport_id,
                         &mut sess.stream,
                     )
                     .await?;
+                if let Some((at, entity)) = shift.look {
+                    conn.send(&play::player_look_at(ids.player_look_at, false, at, entity))
+                        .await?;
+                }
                 state.vitals.reset_fall(pos);
                 sess.out.clear();
                 self.refresh_visible(uuid, &sess.stream, &mut sess.visible, &mut sess.out);

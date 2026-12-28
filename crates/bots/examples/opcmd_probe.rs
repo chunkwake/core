@@ -106,6 +106,8 @@ async fn main() {
                 }
                 continue;
             }
+            // `!` — без паузы после команды: метки `vanilla_packets.py`.
+            let (line, gap) = line.strip_prefix('!').map_or((line, gap), |l| (l, 0));
             println!("> /{line}");
             let mut w = Writer::new();
             w.var_int(cmd).string(line);

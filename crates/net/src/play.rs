@@ -75,6 +75,8 @@ mod conduits;
 mod configuration_events;
 mod connection;
 mod console;
+mod dismount;
+mod movement_check;
 pub use console::QueryStatus;
 mod consumables;
 mod containers;

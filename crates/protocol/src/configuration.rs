@@ -142,6 +142,14 @@ pub fn update_tags<'a>(
     w.buf
 }
 
+/// `BrandPayload`: имя ядра. Клиент ждёт его ещё до входа в мир: без него
+/// экран F3 падает (`DebugEntryTps` берёт `serverBrand()` без проверки).
+pub fn brand(id: i32, name: &str) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).string("minecraft:brand").string(name);
+    w.buf
+}
+
 pub fn finish_configuration(id: i32) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id);

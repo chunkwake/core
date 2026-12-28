@@ -459,10 +459,7 @@ impl PlayPlan {
                             })
                     };
                     if let Some(mob) = hurt {
-                        self.hub.send_about(
-                            mob,
-                            play::hurt_animation(self.ids.hurt_animation, mob, 0.0),
-                        );
+                        self.show_hurt(mob);
                         self.refresh_mob(mob);
                     }
                 }

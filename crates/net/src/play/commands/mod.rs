@@ -48,6 +48,7 @@ pub use crate::snbt;
 pub mod state;
 pub mod team;
 pub mod test_cmd;
+mod text;
 mod time_cmd;
 pub mod waypoint;
 pub mod world;
@@ -158,6 +159,14 @@ impl<'a> Context<'a> {
             return Err(args::ArgError::new("argument.player.entities"));
         }
         let mut targets = self.targets();
+        let own = |t: &Target| Some(t.uuid) == source.uuid;
+        if selector.spans_worlds()
+            || (selector.kind() == selector::Kind::Self_
+                && source.uuid.is_some()
+                && !targets.iter().any(own))
+        {
+            targets.extend(self.plan.targets_away());
+        }
         // Цели снимка помечены номером, а в команде — настоящий UUID сущности;
         // `EntitySelector.findEntities` ищет его по всем мирам.
         if let Some(uuid) = selector.uuid
@@ -186,6 +195,7 @@ impl<'a> Context<'a> {
                         game_mode: Some(0),
                         tags: Vec::new(),
                         label: None,
+                        away: None,
                     })
                 })
         });
@@ -224,9 +234,21 @@ impl<'a> Context<'a> {
     }
 
     fn label(&self, target: &mut Target) {
-        if target.game_mode.is_none() {
-            target.label = Some(self.plan.target_component(target));
-        }
+        target.label = Some(self.plan.target_component(target));
+    }
+
+    /// Компонент команды с подставленными `selector`, `score` и `nbt`
+    /// (`ComponentArgument.getResolvedComponent`).
+    pub(crate) fn resolved(
+        &self,
+        call: &dispatch::Call<'_>,
+        viewer: Option<&str>,
+        component: &serde_json::Value,
+    ) -> serde_json::Value {
+        let mut out = component.clone();
+        let origin = Some(call.position(self));
+        crate::play::books::resolve_for(self, call.source, origin, viewer, &mut out);
+        out
     }
 
     /// `MessageArgument`: селекторы внутри сообщения — имена целей через запятую.
@@ -350,6 +372,19 @@ pub enum PluginAccess {
     Ops,
     NotOps,
     Nobody,
+}
+
+/// `SelectorContents.resolve`: имена целей через разделитель.
+pub(crate) fn selected_names(
+    plan: &PlayPlan,
+    targets: &[Target],
+    separator: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let names = targets.iter().map(|t| plan.target_component(t)).collect();
+    match separator {
+        Some(separator) => text::list_with(names, separator.clone()),
+        None => text::list(names),
+    }
 }
 
 #[chunkwake_units::own_unit]

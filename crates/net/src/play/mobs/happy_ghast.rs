@@ -210,7 +210,14 @@ impl PlayPlan {
         for (id, pos, yaw, pitch) in settled {
             self.hub.send_about(
                 id,
-                play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, pitch, false),
+                play::entity_position_sync(
+                    self.ids.entity_position_sync,
+                    id,
+                    pos,
+                    yaw,
+                    pitch,
+                    false,
+                ),
             );
         }
         for &(uuid, pos) in &seats {
@@ -238,7 +245,7 @@ impl PlayPlan {
         });
         for (uuid, _) in sunk {
             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
-            if let Some(spot) = self.leave_horse(uuid, yaw) {
+            if let Some(spot) = self.leave_horse(uuid) {
                 let _ = self.push_control(uuid, Control::Teleport(spot, yaw, pitch));
             }
         }

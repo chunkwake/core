@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// `ClientboundUpdateMobEffectPacket.FLAG_BLEND`: новый эффект проявляется
+/// плавно; обновлённый и показанный заново — сразу.
+pub(super) const BLEND: u8 = 8;
+
 /// Частицы эффектов с цветом, если он есть, и флаг «все скрытые».
 pub(super) type EffectLook = (Vec<(i32, Option<i32>)>, bool);
 
@@ -35,6 +39,8 @@ impl PlayPlan {
             self.set_mode_abilities(uuid, old.map_or(mode, |m| m as u8), mode);
         }
         conn.send(&self.abilities_packet(uuid, mode)).await?;
+        // Длина руки зависит от режима.
+        self.attribute_version.fetch_add(1, Ordering::Relaxed);
         self.hub.send(
             None,
             play::player_info_game_mode(ids.player_info_update, uuid, mode as i32),
@@ -141,6 +147,17 @@ impl PlayPlan {
                 now.entry(name.to_owned()).or_default().splice(0..0, mods);
             }
         }
+        // `ServerPlayer.updatePlayerAttributes`: в креативе рука длиннее.
+        if self.is_creative(uuid) {
+            for (kind, id, amount) in [
+                ("block", "minecraft:creative_mode_block_range", 0.5),
+                ("entity", "minecraft:creative_mode_entity_range", 2.0),
+            ] {
+                now.entry(format!("minecraft:{kind}_interaction_range"))
+                    .or_default()
+                    .push((id.to_owned(), amount, 0));
+            }
+        }
         for name in ["minecraft:movement_speed", "minecraft:movement_efficiency"] {
             if let Some(m) = crate::enchanting::soul_speed_modifier(name, soul) {
                 now.entry(name.to_owned()).or_default().push(m);
@@ -238,8 +255,7 @@ impl PlayPlan {
             list.push(particle);
             all_ambient &= effect.ambient;
         }
-        let ambient = !list.is_empty() && all_ambient;
-        (list, ambient)
+        (list, all_ambient)
     }
 
     /// `MobEffect.onEffectAdded`: у некоторых эффектов есть звук появления.
@@ -432,7 +448,7 @@ impl PlayPlan {
             e.id,
             e.amplifier as i32,
             e.duration,
-            e.flags(),
+            e.flags() | (u8::from(fresh) * BLEND),
         ))
         .await?;
         self.sync_motion(conn, me.entry.uuid, me.entity_id, v, self.motion_mask(e.id))

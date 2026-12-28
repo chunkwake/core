@@ -167,6 +167,7 @@ pub struct ServerVars {
     /// Точка возрождения каждого измерения (ключ `dimension`); `None` в карте —
     /// спавн из настроек мира.
     world_spawns: Mutex<BTreeMap<String, [f64; 3]>>,
+    spawn_looks: Mutex<BTreeMap<String, (f32, f32)>>,
     /// `advance_weather` не трогает явно выставленную погоду, пока она не сменится.
     weather: Mutex<Weather>,
     /// `setidletimeout`: минуты; 0 — выключено.
@@ -342,7 +343,7 @@ fn default_warning_blocks() -> i32 {
     5
 }
 fn default_warning_time() -> i32 {
-    15
+    300
 }
 
 impl From<SavedBorder> for WorldBorder {
@@ -357,7 +358,12 @@ impl From<SavedBorder> for WorldBorder {
             damage: saved.damage,
             buffer: saved.buffer,
             warning_blocks: saved.warning_blocks,
-            warning_time: saved.warning_time,
+            // Старые файлы хранили 15 секунд, а не тики.
+            warning_time: if saved.warning_time == 15 {
+                300
+            } else {
+                saved.warning_time
+            },
         }
     }
 }
@@ -371,6 +377,9 @@ struct Saved {
     world_spawn: Option<[f64; 3]>,
     #[serde(default)]
     world_spawns: BTreeMap<String, [f64; 3]>,
+    /// `RespawnData.yaw/pitch` тех же точек.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    spawn_looks: BTreeMap<String, (f32, f32)>,
     #[serde(default)]
     access: AccessLists,
     /// Старые миры хранили только границу обычного мира.
@@ -394,6 +403,7 @@ impl ServerVars {
         Self {
             rules: Mutex::new(defaults()),
             world_spawns: Mutex::new(BTreeMap::new()),
+            spawn_looks: Mutex::new(BTreeMap::new()),
             weather: Mutex::new(Weather::default()),
             idle_timeout: Mutex::new(0),
             whitelist: Mutex::new(AccessLists::default()),
@@ -444,7 +454,7 @@ impl ServerVars {
             .and_then(|text| serde_json::from_str::<Saved>(&text).ok());
         let mut rules = defaults();
         let mut borders = default_borders();
-        let (spawns, access) = match saved {
+        let (spawns, looks, access) = match saved {
             Some(saved) => {
                 // Незнакомые правила из файла сохраняем: их могла записать
                 // другая версия сервера, и терять их при сохранении нельзя.
@@ -464,9 +474,9 @@ impl ServerVars {
                         .entry(Dimension::Overworld.key().to_owned())
                         .or_insert(old);
                 }
-                (spawns, saved.access)
+                (spawns, saved.spawn_looks, saved.access)
             }
-            None => (BTreeMap::new(), AccessLists::default()),
+            None => (BTreeMap::new(), BTreeMap::new(), AccessLists::default()),
         };
         if let Some(warning) = random_tick_warning(&rules) {
             tracing::warn!("{warning}");
@@ -474,6 +484,7 @@ impl ServerVars {
         Self {
             rules: Mutex::new(rules),
             world_spawns: Mutex::new(spawns),
+            spawn_looks: Mutex::new(looks),
             weather: Mutex::new(Weather::default()),
             idle_timeout: Mutex::new(0),
             whitelist: Mutex::new(access),
@@ -610,12 +621,21 @@ impl ServerVars {
         self.world_spawns.lock().unwrap().get(key).copied()
     }
 
-    pub fn set_world_spawn(&self, key: &str, pos: [f64; 3]) {
-        self.world_spawns
-            .lock()
-            .unwrap()
-            .insert(key.to_owned(), pos);
+    /// Поворот в точке мира (`RespawnData.yaw/pitch`).
+    pub fn world_spawn_look(&self, key: &str) -> (f32, f32) {
+        let looks = self.spawn_looks.lock().unwrap();
+        looks.get(key).copied().unwrap_or_default()
+    }
+
+    /// `ServerLevel.setRespawnData`; `false` — точка та же, рассылать нечего.
+    pub fn set_world_spawn(&self, key: &str, pos: [f64; 3], look: (f32, f32)) -> bool {
+        let old = self.world_spawns.lock().unwrap().insert(key.into(), pos);
+        let old_look = self.spawn_looks.lock().unwrap().insert(key.into(), look);
+        if old == Some(pos) && old_look.unwrap_or_default() == look {
+            return false;
+        }
         self.save();
+        true
     }
 
     pub fn idle_timeout(&self) -> i64 {
@@ -1132,6 +1152,7 @@ impl ServerVars {
             rules: self.rules.lock().unwrap().clone(),
             world_spawn: None,
             world_spawns: self.world_spawns.lock().unwrap().clone(),
+            spawn_looks: self.spawn_looks.lock().unwrap().clone(),
             access: self.whitelist.lock().unwrap().clone(),
             border: None,
             borders,
@@ -1577,8 +1598,8 @@ mod tests {
         {
             let vars = ServerVars::load(&dir);
             vars.set_rule("keep_inventory", RuleValue::Bool(true));
-            vars.set_world_spawn(Dimension::Overworld.key(), [1.0, 2.0, 3.0]);
-            vars.set_world_spawn(Dimension::Nether.key(), [4.0, 5.0, 6.0]);
+            vars.set_world_spawn(Dimension::Overworld.key(), [1.0, 2.0, 3.0], (90.0, 0.0));
+            vars.set_world_spawn(Dimension::Nether.key(), [4.0, 5.0, 6.0], (0.0, 0.0));
             vars.update_access(AccessList::BannedPlayers, "Griefer", Some(true));
         }
         let vars = ServerVars::load(&dir);

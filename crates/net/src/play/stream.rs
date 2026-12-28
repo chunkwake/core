@@ -112,6 +112,9 @@ pub(super) struct ChunkStream {
     pub(super) pos: [f64; 3],
     /// Чей это обзор: от него зависит, создавать ли новый рельеф.
     pub(super) viewer: Uuid,
+    /// Игроки (ID сущностей), чья запись таб-листа уже ушла этому клиенту.
+    /// Без неё он выбрасывает `add_entity` игрока, и тот остаётся невидимым.
+    pub(super) introduced: FastSet<i32>,
 }
 
 #[chunkwake_units::own_unit]
@@ -136,6 +139,7 @@ impl ChunkStream {
             sent: FastSet::default(),
             pos: [0.0; 3],
             viewer: Uuid::nil(),
+            introduced: FastSet::default(),
         }
     }
 
@@ -145,11 +149,13 @@ impl ChunkStream {
         let mut sender = std::mem::take(&mut self.sender);
         let pos = self.pos;
         let viewer = self.viewer;
+        let introduced = std::mem::take(&mut self.introduced);
         sender.pending.clear();
         *self = Self::new(center, self.radius);
         self.sender = sender;
         self.pos = pos;
         self.viewer = viewer;
+        self.introduced = introduced;
     }
 
     pub(super) fn center(&self) -> (i32, i32) {

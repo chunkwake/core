@@ -148,6 +148,8 @@ pub struct PlayPlan {
     pub(super) root_vehicles: Mutex<FastMap<Uuid, chunkwake_world::nbt::Compound>>,
     /// Статистика по игрокам: (тип, значение) → счётчик.
     pub(super) stats: Mutex<FastMap<Uuid, PlayerStats>>,
+    /// Счётчики, изменившиеся после последнего запроса статистики клиентом.
+    pub(super) stats_dirty: Mutex<FastMap<Uuid, std::collections::HashSet<(i32, i32)>>>,
     /// Прогресс достижений по игрокам.
     pub(super) advancement_progress: Mutex<FastMap<Uuid, AdvProgress>>,
     /// Предметы инвентаря при прошлой проверке `inventory_changed`.
@@ -303,6 +305,8 @@ pub struct PlayPlan {
     pub(crate) whitelist_enabled: AtomicBool,
     /// `allow-flight`: выживание и приключение тоже могут летать.
     pub(crate) allow_flight: AtomicBool,
+    /// Сколько динамита тикает за тик в одном мире (`max-tnt-per-tick`).
+    pub(super) tnt_per_tick: std::sync::atomic::AtomicUsize,
     /// `pause-when-empty-seconds` и сколько тиков подряд сервер пуст.
     pub(super) empty_pause: super::tick::EmptyPause,
     /// Каталог сервера для `/reload` (`ops.json`).
@@ -391,6 +395,8 @@ pub(super) const AIR: u32 = 0;
 
 /// Период рассылки движений (тик ванилы).
 pub(super) const TICK: Duration = Duration::from_millis(50);
+/// Не чаще раза в столько тиков отставшему клиенту заново шлётся его вид.
+pub(super) const RESYNC_TICKS: u64 = 100;
 
 /// Снимок игрока для сохранения — раз в 5 с.
 pub(super) const SNAPSHOT_TICKS: u32 = 100;
@@ -519,6 +525,8 @@ impl PlayPlan {
                 tab_list: cb("tab_list")?,
                 system_chat: cb("system_chat")?,
                 player_chat: cb("player_chat")?,
+                disguised_chat: cb("disguised_chat")?,
+                player_combat_kill: cb("player_combat_kill")?,
                 sb_chat: sb("chat")?,
                 sb_command_suggestion: sb("command_suggestion")?,
                 command_suggestions: cb("command_suggestions")?,
@@ -537,7 +545,8 @@ impl PlayPlan {
                 sb_move_rot: sb("move_player_rot")?,
                 sb_move_status: sb("move_player_status_only")?,
                 add_entity: cb("add_entity")?,
-                teleport_entity: cb("teleport_entity")?,
+                entity_position_sync: cb("entity_position_sync")?,
+                move_vehicle: cb("move_vehicle")?,
                 rotate_head: cb("rotate_head")?,
                 remove_entities: cb("remove_entities")?,
                 set_entity_data: cb("set_entity_data")?,
@@ -623,6 +632,8 @@ impl PlayPlan {
                 open_screen: cb("open_screen")?,
                 mount_screen_open: cb("mount_screen_open")?,
                 show_dialog: cb("show_dialog")?,
+                player_rotation: cb("player_rotation")?,
+                player_look_at: cb("player_look_at")?,
                 open_sign_editor: cb("open_sign_editor")?,
                 open_book: cb("open_book")?,
                 disconnect: cb("disconnect")?,
@@ -774,6 +785,7 @@ impl PlayPlan {
             bukkit_values: Mutex::new(FastMap::default()),
             root_vehicles: Mutex::new(FastMap::default()),
             stats: Mutex::new(FastMap::default()),
+            stats_dirty: Mutex::new(FastMap::default()),
             advancement_progress: Mutex::new(FastMap::default()),
             inventory_seen: Mutex::new(FastMap::default()),
             recipe_books: Mutex::new(FastMap::default()),
@@ -827,6 +839,7 @@ impl PlayPlan {
             save_hook: Mutex::new(None),
             whitelist_enabled: AtomicBool::new(false),
             allow_flight: AtomicBool::new(false),
+            tnt_per_tick: explosions::TNT_PER_TICK.into(),
             empty_pause: super::tick::EmptyPause::default(),
             reload_dir: None,
             world_dir: None,

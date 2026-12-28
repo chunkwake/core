@@ -1396,6 +1396,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         w.var_int(id_of(&crate::components::BEES_COMPONENT))
             .var_int(e.bees.len() as i32);
         for bee in &e.bees {
+            w.var_int(bee.kind);
             w.buf.extend_from_slice(&bee.entity);
             w.var_int(bee.ticks_in_hive).var_int(bee.min_ticks_in_hive);
         }
@@ -1477,6 +1478,7 @@ fn component_values(e: &crate::components::Extra) -> Vec<(i32, Vec<u8>)> {
         w.bool(lodestone.tracked);
         put(&c::LODESTONE_TRACKER_COMPONENT, w);
     }
+    out.extend(e.wire.iter().cloned());
     out
 }
 
@@ -1605,9 +1607,11 @@ fn read_component_value(
                 .filter(|s| **s != "any")
                 .map(|s| (*s).to_owned());
             // Показ в подсказке: 2 несёт свой текст.
-            if r.var_int()? == 2 {
-                crate::text::read_component(r)?;
-            }
+            let display = match r.var_int()? {
+                1 => c::ModifierDisplay::Hidden,
+                2 => c::ModifierDisplay::Override(crate::text::read_component(r)?.to_string()),
+                _ => c::ModifierDisplay::Default,
+            };
             if let Some(attribute) = c::attribute_name(attribute) {
                 e.attribute_modifiers.push(c::AttributeModifier {
                     attribute: attribute.to_owned(),
@@ -1615,6 +1619,7 @@ fn read_component_value(
                     amount_bits,
                     operation: operation.to_owned(),
                     slot,
+                    display,
                 });
             }
         }
@@ -1679,6 +1684,7 @@ fn nbt_len_u16(r: &mut &[u8]) -> Result<usize> {
 
 /// `ItemAttributeModifiers`: атрибут, модификатор, слот и показ по умолчанию.
 fn write_attribute_modifiers(w: &mut Writer, modifiers: &[crate::components::AttributeModifier]) {
+    use crate::components::ModifierDisplay;
     let resolved: Vec<_> = modifiers
         .iter()
         .filter_map(|modifier| {
@@ -1695,8 +1701,20 @@ fn write_attribute_modifiers(w: &mut Writer, modifiers: &[crate::components::Att
             .string(&modifier.id)
             .f64(f64::from_bits(modifier.amount_bits))
             .var_int(attribute_operation(&modifier.operation))
-            .var_int(equipment_slot_group(modifier.slot.as_deref()))
-            .var_int(0);
+            .var_int(equipment_slot_group(modifier.slot.as_deref()));
+        match &modifier.display {
+            ModifierDisplay::Default => {
+                w.var_int(0);
+            }
+            ModifierDisplay::Hidden => {
+                w.var_int(1);
+            }
+            ModifierDisplay::Override(text) => {
+                w.var_int(2);
+                let text = serde_json::from_str(text).unwrap_or_else(|_| text.as_str().into());
+                crate::text::write_component(w, &text);
+            }
+        }
     }
 }
 
@@ -2099,6 +2117,7 @@ fn read_bees_component(r: &mut Reader) -> Result<Vec<crate::components::HiveBee>
     let mut bees = Vec::with_capacity(n as usize);
     for _ in 0..n {
         bees.push(crate::components::HiveBee {
+            kind: r.var_int()?,
             entity: read_network_compound(r)?,
             ticks_in_hive: r.var_int()?,
             min_ticks_in_hive: r.var_int()?,
@@ -2928,19 +2947,31 @@ pub fn respawn(id: i32, spawn: &SpawnInfo, keep: u8) -> Vec<u8> {
 
 /// `ServerboundClientCommandPacket.Action::PERFORM_RESPAWN`.
 pub const PERFORM_RESPAWN: i32 = 0;
+/// `ServerboundClientCommandPacket.Action::REQUEST_STATS`.
+pub const REQUEST_STATS: i32 = 1;
 /// `ServerboundClientCommandPacket.Action::REQUEST_GAMERULE_VALUES`.
 pub const REQUEST_GAMERULE_VALUES: i32 = 2;
 
 /// `ClientboundDamageEventPacket` без источника-сущности и позиции.
 /// `damage_type` — сетевой ID в реестре `damage_type`.
-pub fn damage_event(id: i32, entity_id: i32, damage_type: i32) -> Vec<u8> {
+///
+/// `cause` — виновник, `direct` — сущность, задевшая цель сама (снаряд, динамит).
+pub fn damage_event(
+    id: i32,
+    entity_id: i32,
+    damage_type: i32,
+    cause: Option<i32>,
+    direct: Option<i32>,
+) -> Vec<u8> {
     let mut w = Writer::new();
-    // Holder реестра: ID + 1; ID сущностей-источников: 0 — нет.
+    // `ByteBufCodecs.holderRegistry`: номер записи без сдвига.
+    // У сущностей-источников 0 — нет, иначе ID + 1.
     w.var_int(id)
         .var_int(entity_id)
-        .var_int(damage_type + 1)
-        .var_int(0)
-        .var_int(0)
+        .var_int(damage_type)
+        .var_int(cause.map_or(0, |e| e + 1))
+        .var_int(direct.map_or(0, |e| e + 1))
+        // Точку источника игра пишет, только если её задали явно.
         .bool(false);
     w.buf
 }
@@ -3218,6 +3249,14 @@ pub const ENTITY_EVENT_USE_ITEM_COMPLETE: u8 = 9;
 mod tests {
     use super::*;
 
+    /// `DamageType.STREAM_CODEC` — `holderRegistry`: номер без сдвига, а у
+    /// виновников 0 значит «нет».
+    #[test]
+    fn damage_event_sends_plain_type_id() {
+        assert_eq!(damage_event(1, 2, 5, None, None), [1, 2, 5, 0, 0, 0]);
+        assert_eq!(damage_event(1, 2, 5, Some(7), Some(8)), [1, 2, 5, 8, 9, 0]);
+    }
+
     #[test]
     fn mount_screen_open_has_columns_and_entity() {
         let packet = mount_screen_open(90, 7, 5, 1234);
@@ -3284,6 +3323,7 @@ mod tests {
                     amount_bits: 2.5f64.to_bits(),
                     operation: "add_value".into(),
                     slot: Some("mainhand".into()),
+                    display: Default::default(),
                 }],
                 container_loot: Some(
                     "{loot_table:\"minecraft:chests/spawn_bonus_chest\",seed:7L}".into(),
@@ -4060,6 +4100,7 @@ mod tests {
         let stack = Stack {
             extra: crate::components::intern(crate::components::Extra {
                 bees: vec![crate::components::HiveBee {
+                    kind: 11,
                     entity: vec![10, 0],
                     ticks_in_hive: 4,
                     min_ticks_in_hive: 0,

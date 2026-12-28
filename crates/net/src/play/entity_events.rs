@@ -471,8 +471,11 @@ impl PlayPlan {
         mb::LOG_WOUNDS.store(listen, Ordering::Relaxed);
         // Чары после удара (`doPostAttackEffects`): отменённый удар их не даёт.
         let mut strikes: Vec<(i32, Vec<(u128, bool)>)> = Vec::new();
+        // Удары, которые не показали сразу.
+        let mut unseen = Vec::new();
         let hurt: Vec<(i32, Species, bool, Vec<mb::Wound>)> = {
             let mut mobs = self.sim().mobs.lock().unwrap();
+            unseen.extend(mobs.iter().filter_map(|(&id, e)| e.mob.impact.map(|_| id)));
             mobs.iter_mut()
                 .filter(|(_, e)| !e.mob.wounds.is_empty() || !e.mob.strikes.is_empty())
                 .map(|(&id, e)| {
@@ -488,6 +491,9 @@ impl PlayPlan {
                 })
                 .collect()
         };
+        for id in unseen {
+            self.show_hurt(id);
+        }
         if !listen {
             self.strike_effects(strikes);
             return;
@@ -595,6 +601,18 @@ impl PlayPlan {
     fn pay_deaths(&self, dead: impl IntoIterator<Item = (i32, MobEntry)>) {
         for (id, e) in dead {
             let Some(health) = self.mob_loot(id, &e) else {
+                // `LivingEntity.die`: поза умирающего.
+                self.hub.send_about(
+                    id,
+                    play::entity_meta(
+                        self.ids.set_entity_data,
+                        id,
+                        &[
+                            (6, play::Meta::Pose(mb::POSE_DYING)),
+                            (9, play::Meta::Float(0.0)),
+                        ],
+                    ),
+                );
                 self.pet_death_message(id, &e.mob);
                 continue;
             };
@@ -1178,19 +1196,23 @@ impl PlayPlan {
     /// Показать клиентам мобов после отката: позиция и метаданные.
     pub(super) fn resync_mobs(&self, ids: &[i32]) {
         for &id in ids {
-            let at = self
-                .sim()
-                .mobs
-                .lock()
-                .unwrap()
-                .get(&id)
-                .map(|e| (e.mob.pos, e.mob.yaw, e.mob.pitch, e.mob.on_ground));
+            let at = self.sim().mobs.lock().unwrap().get_mut(&id).map(|e| {
+                e.sent = play::quantize(e.mob.pos);
+                (e.mob.pos, e.mob.yaw, e.mob.pitch, e.mob.on_ground)
+            });
             let Some((pos, yaw, pitch, ground)) = at else {
                 continue;
             };
             self.hub.send_about(
                 id,
-                play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, pitch, ground),
+                play::entity_position_sync(
+                    self.ids.entity_position_sync,
+                    id,
+                    pos,
+                    yaw,
+                    pitch,
+                    ground,
+                ),
             );
             self.refresh_mob(id);
         }

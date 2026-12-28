@@ -7,6 +7,9 @@ pub const POSE_STANDING: u8 = 0;
 
 pub const POSE_LONG_JUMPING: u8 = 6;
 
+/// `Pose.DYING`: ставит `LivingEntity.die`.
+pub const POSE_DYING: u8 = 7;
+
 /// `Pose.ROARING` (индекс 11): страж во время рыка.
 pub const POSE_ROARING: u8 = 11;
 /// `Pose.USING_TONGUE`: лягушка ловит добычу языком.

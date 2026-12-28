@@ -48,17 +48,211 @@ public class PacketCheck {
     /** Сколько байт вокруг места ошибки показать ({@code -Dhex=…}). */
     private static final int HEX = Integer.getInteger("hex", 96);
 
+    /** Что встретилось во всех записях: виды пакетов, частиц и полей сущностей. */
+    private static final java.util.TreeSet<String> COVERED = new java.util.TreeSet<>();
+
     public static void main(String[] args) throws Exception {
         var out = System.out;
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
+        for (var field : net.minecraft.network.syncher.EntityDataSerializers.class.getFields()) {
+            FIELDS.put(field.get(null), field.getName().toLowerCase(java.util.Locale.ROOT));
+        }
         int bad = 0;
         for (String file : args) {
             bad += check(Path.of(file), out);
         }
+        if (Boolean.getBoolean("coverage")) {
+            coverage(out);
+        }
         out.println(bad == 0 ? "packet check: ok" : "packet check: ошибок " + bad);
         out.flush();
         Runtime.getRuntime().halt(bad == 0 ? 0 : 1);
+    }
+
+    /** Чего в записях не было; {@code -Dsent=…} — пакеты, которые наш сервер умеет слать. */
+    private static void coverage(java.io.PrintStream out) {
+        var packets = new java.util.TreeSet<String>();
+        GameProtocols.CLIENTBOUND_TEMPLATE.details().listPackets((type, id) -> packets.add(type.id().getPath()));
+        var sent = new java.util.TreeSet<>(List.of(System.getProperty("sent", "").split(",")));
+        sent.retainAll(packets);
+        report(out, "пакеты, которые шлёт сервер", "play/", sent);
+        packets.removeAll(sent);
+        packets.removeIf(name -> COVERED.contains("play/" + name));
+        out.println("сервер не шлёт никогда: " + String.join(" ", packets));
+        var particles = new java.util.TreeSet<String>();
+        BuiltInRegistries.PARTICLE_TYPE.keySet().forEach(id -> {
+            // Без параметров в кодеке ошибиться не в чем.
+            if (!(BuiltInRegistries.PARTICLE_TYPE.getValue(id) instanceof net.minecraft.core.particles.SimpleParticleType)) {
+                particles.add(id.getPath());
+            }
+        });
+        report(out, "частицы с параметрами", "particle/", particles);
+        var fields = new java.util.TreeSet<String>();
+        for (var field : net.minecraft.network.syncher.EntityDataSerializers.class.getFields()) {
+            fields.add(field.getName().toLowerCase(java.util.Locale.ROOT));
+        }
+        report(out, "типы полей сущностей", "field/", fields);
+        var components = new java.util.TreeSet<String>();
+        BuiltInRegistries.DATA_COMPONENT_TYPE.forEach(type -> {
+            if (!type.isTransient()) {
+                components.add(BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(type).getPath());
+            }
+        });
+        report(out, "компоненты предметов", "component/", components);
+    }
+
+    private static void report(java.io.PrintStream out, String what, String prefix, java.util.TreeSet<String> all) {
+        int before = all.size();
+        all.removeIf(name -> COVERED.contains(prefix + name));
+        out.println(what + ": проверено " + (before - all.size()) + " из " + before
+                + (all.isEmpty() ? "" : ", нет: " + String.join(" ", all)));
+    }
+
+    private static void particle(net.minecraft.core.particles.ParticleOptions options) {
+        COVERED.add("particle/" + BuiltInRegistries.PARTICLE_TYPE.getKey(options.getType()).getPath());
+    }
+
+    private static final Map<Object, String> FIELDS = new java.util.IdentityHashMap<>();
+
+    /** Обходит пакет: записи и коллекции — ради предметов в любой глубине. */
+    private static void note(Object value, int depth) {
+        if (value == null || depth > 8) {
+            return;
+        }
+        if (value instanceof net.minecraft.world.item.ItemStack stack) {
+            stack.getComponentsPatch().split().added().forEach(e -> COVERED.add(
+                    "component/" + BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(e.type()).getPath()));
+        } else if (value instanceof net.minecraft.core.particles.ParticleOptions options) {
+            particle(options);
+        } else if (value instanceof net.minecraft.network.syncher.SynchedEntityData.DataValue<?> field) {
+            COVERED.add("field/" + FIELDS.get(field.serializer()));
+            note(field.value(), depth + 1);
+        } else if (value instanceof java.util.Optional<?> some) {
+            some.ifPresent(v -> note(v, depth + 1));
+        } else if (value instanceof java.util.Collection<?> list) {
+            list.forEach(v -> note(v, depth + 1));
+        } else if (value instanceof com.mojang.datafixers.util.Pair<?, ?> pair) {
+            note(pair.getFirst(), depth + 1);
+            note(pair.getSecond(), depth + 1);
+        } else if (value instanceof net.minecraft.world.item.trading.MerchantOffer offer) {
+            note(offer.getBaseCostA(), depth + 1);
+            note(offer.getCostB(), depth + 1);
+            note(offer.getResult(), depth + 1);
+        } else if (value.getClass().getName().startsWith("net.minecraft.network.protocol.")) {
+            for (var field : value.getClass().getDeclaredFields()) {
+                if (!java.lang.reflect.Modifier.isStatic(field.getModifiers()) && !field.getType().isPrimitive()) {
+                    try {
+                        field.setAccessible(true);
+                        note(field.get(value), depth + 1);
+                    } catch (ReflectiveOperationException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Чанки, время, движение и служебное: в сверке двух серверов это шум. */
+    private static final java.util.Set<String> NOISE = java.util.Set.of(
+            "level_chunk_with_light", "forget_level_chunk", "chunk_batch_start", "chunk_batch_finished",
+            "set_chunk_cache_center", "light_update", "keep_alive", "ping", "set_time", "bundle_delimiter",
+            "move_entity_pos", "move_entity_pos_rot", "move_entity_rot", "entity_position_sync", "teleport_entity",
+            "rotate_head", "set_entity_motion", "commands", "player_info_update", "update_recipes");
+
+    /** Вид сущности по номеру — вместо случайного номера в выводе. */
+    private static final Map<Integer, String> KINDS = new HashMap<>();
+    private static com.mojang.serialization.DynamicOps<net.minecraft.nbt.Tag> ops;
+
+    private static String kind(int id) {
+        return KINDS.getOrDefault(id, id <= 0 ? String.valueOf(id) : "entity?");
+    }
+
+    /** Поля с номерами сущностей в пакетах. */
+    private static boolean entityField(String packet, String field) {
+        return field.toLowerCase(java.util.Locale.ROOT).contains("entity")
+                || packet.contains("Entity") && field.equals("id")
+                || java.util.Set.of("ClientboundAnimatePacket", "ClientboundSwingAnimationPacket",
+                        "ClientboundUpdateAttributesPacket", "ClientboundSetEquipmentPacket",
+                        "ClientboundSetPassengersPacket", "ClientboundSoundEntityPacket",
+                        "ClientboundDamageEventPacket", "ClientboundHurtAnimationPacket",
+                        "ClientboundUpdateMobEffectPacket", "ClientboundRemoveMobEffectPacket",
+                        "ClientboundPlayerCombatKillPacket").contains(packet)
+                        && java.util.Set.of("id", "playerId", "vehicle", "sourceId").contains(field);
+    }
+
+    private static <T> String encoded(com.mojang.serialization.Codec<T> codec, T value) {
+        return codec.encodeStart(ops, value).mapOrElse(String::valueOf, e -> value + "!");
+    }
+
+    private static <T> String component(net.minecraft.core.component.TypedDataComponent<T> c) {
+        String name = BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(c.type()).getPath();
+        return name + "=" + (c.type().isTransient() ? describe(c.value(), 0) : encoded(c.type().codecOrThrow(), c.value()));
+    }
+
+    private static String joined(java.util.stream.Stream<String> parts, String open, String close, boolean sort) {
+        return (sort ? parts.sorted() : parts).collect(java.util.stream.Collectors.joining(", ", open, close));
+    }
+
+    /** Содержимое пакета словами, одинаково для одинаковых пакетов двух серверов. */
+    private static String describe(Object v, int depth) {
+        return switch (v) {
+            case null -> "null";
+            case Float f -> number(f);
+            case Double d -> number(d);
+            case Number n -> n.toString();
+            case java.util.UUID u -> "uuid";
+            case net.minecraft.world.item.ItemStack s -> s.isEmpty() ? "пусто" : s.getCount() + "×" + s.getItem()
+                    + joined(s.getComponentsPatch().split().added().stream().map(c -> component(c)), "[", "]", true)
+                    + joined(s.getComponentsPatch().split().removed().stream().map(String::valueOf), "-[", "]", true);
+            case net.minecraft.network.chat.Component c ->
+                encoded(net.minecraft.network.chat.ComponentSerialization.CODEC, c);
+            case net.minecraft.core.particles.ParticleOptions p ->
+                encoded(net.minecraft.core.particles.ParticleTypes.CODEC, p);
+            case net.minecraft.nbt.Tag t -> t.toString();
+            case net.minecraft.core.Holder<?> h -> h.unwrapKey().map(k -> k.identifier().toString())
+                    .orElseGet(() -> describe(h.value(), depth + 1));
+            case java.util.Optional<?> o -> o.map(x -> describe(x, depth + 1)).orElse("-");
+            case java.util.Map<?, ?> m -> joined(m.entrySet().stream()
+                    .map(e -> describe(e.getKey(), depth + 1) + ":" + describe(e.getValue(), depth + 1)), "{", "}", true);
+            case java.util.Collection<?> l -> joined(l.stream().map(x -> describe(x, depth + 1)), "[", "]",
+                    l instanceof java.util.Set);
+            case com.mojang.datafixers.util.Pair<?, ?> p ->
+                describe(p.getFirst(), depth + 1) + "=" + describe(p.getSecond(), depth + 1);
+            case int[] a -> java.util.Arrays.toString(a);
+            case byte[] a -> java.util.HexFormat.of().formatHex(a);
+            case Object[] a -> describe(java.util.Arrays.asList(a), depth + 1);
+            case net.minecraft.network.syncher.SynchedEntityData.DataValue<?> f ->
+                "#" + f.id() + " " + FIELDS.get(f.serializer()) + "=" + describe(f.value(), depth + 1);
+            case Enum<?> e -> e.name();
+            default -> {
+                var type = v.getClass();
+                boolean ours = type.getName().startsWith("net.minecraft.network.protocol.");
+                if (depth > 12 || !ours && !type.isRecord()) {
+                    String text = v.toString().replaceAll("@[0-9a-f]{5,}", "");
+                    yield text;
+                }
+                var fields = java.util.Arrays.stream(type.getDeclaredFields())
+                        .filter(f -> !java.lang.reflect.Modifier.isStatic(f.getModifiers()))
+                        // Зерно звука и номер ответа случайны.
+                        .filter(f -> !java.util.Set.of("seed", "stateId").contains(f.getName()));
+                yield type.getSimpleName() + joined(fields.map(f -> {
+                    try {
+                        f.setAccessible(true);
+                        Object x = f.get(v);
+                        boolean entity = x instanceof Integer && ours && entityField(type.getSimpleName(), f.getName());
+                        return f.getName() + "=" + (entity ? kind((Integer) x) : describe(x, depth + 1));
+                    } catch (ReflectiveOperationException | RuntimeException e) {
+                        return f.getName() + "=" + v;
+                    }
+                }), "(", ")", false);
+            }
+        };
+    }
+
+    private static String number(double v) {
+        return new java.math.BigDecimal(Double.isFinite(v) ? v : 0).setScale(3, java.math.RoundingMode.HALF_UP)
+                .stripTrailingZeros().toPlainString();
     }
 
     private static int check(Path file, java.io.PrintStream out) throws Exception {
@@ -70,7 +264,10 @@ public class PacketCheck {
         net.minecraft.network.ProtocolInfo<?> play = null;
         PalettedContainerFactory sections = null;
         int total = 0;
-        try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
+        String target = file.toString().replaceFirst("\\.bin$", ".trace");
+        KINDS.clear();
+        try (var trace = Boolean.getBoolean("trace") ? new java.io.PrintStream(target, "UTF-8") : null;
+                var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
             while (in.available() > 0) {
                 int phase = in.readUnsignedByte();
                 byte[] body = new byte[in.readInt()];
@@ -88,6 +285,7 @@ public class PacketCheck {
                     }
                     play = GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(access));
                     sections = PalettedContainerFactory.create(access);
+                    ops = access.createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
                 }
                 int id = net.minecraft.network.VarInt.read(buf.duplicate());
                 String name = (phase == 0 ? "configuration" : "play") + " " + id;
@@ -97,6 +295,18 @@ public class PacketCheck {
                     name = (phase == 0 ? "configuration/" : "play/") + packet.type().id().getPath();
                     if (buf.isReadable()) {
                         throw new IllegalStateException("лишние байты: " + buf.readableBytes());
+                    }
+                    if (phase == 1) {
+                        note(packet, 0);
+                        if (packet instanceof net.minecraft.network.protocol.game.ClientboundLoginPacket p) {
+                            KINDS.put(p.playerId(), "я");
+                        } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundAddEntityPacket p) {
+                            KINDS.put(p.getId(), BuiltInRegistries.ENTITY_TYPE.getKey(p.getType()).getPath());
+                        }
+                        String kind = packet.type().id().getPath();
+                        if (trace != null && !NOISE.contains(kind)) {
+                            trace.println(kind + " " + describe(packet, 0).replace('\n', ' '));
+                        }
                     }
                     if (packet instanceof ClientboundRegistryDataPacket p) {
                         elements.computeIfAbsent(p.registry(), k -> new ArrayList<>()).addAll(p.entries());
@@ -115,6 +325,7 @@ public class PacketCheck {
                     errors.merge(name + ": " + root(e) + "\n      " + bytes, 1, Integer::sum);
                 }
                 seen.merge(name, 1, Integer::sum);
+                COVERED.add(name);
             }
         }
         out.println(file + ": пакетов " + total + ", видов " + seen.size() + ", ошибок " + errors.size());
@@ -160,6 +371,6 @@ public class PacketCheck {
             e = e.getCause();
         }
         String text = String.valueOf(e);
-        return text.length() > 400 ? text.substring(0, 400) : text;
+        return text.length() > 1500 ? text.substring(0, 1500) : text;
     }
 }

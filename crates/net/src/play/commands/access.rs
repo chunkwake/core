@@ -150,6 +150,7 @@ impl PlayPlan {
             game_mode: Some(0),
             tags: Vec::new(),
             label: None,
+            away: None,
         }));
         // Режим игры берём из зеркала: в записи таб-листа его нет.
         {
@@ -270,6 +271,26 @@ impl PlayPlan {
         out
     }
 
+    /// Сущности остальных миров: `EntitySelector.findEntities` без условий на
+    /// место обходит `getAllLevels`.
+    pub(crate) fn targets_away(&self) -> Vec<Target> {
+        let here = self.active_dim();
+        let mut out = Vec::new();
+        for &dim in self.dims.keys().filter(|&&d| d != here) {
+            let _inside = crate::play::enter_dim(dim);
+            out.extend(
+                self.targets_with(false)
+                    .into_iter()
+                    .filter(|t| t.game_mode.is_none())
+                    .map(|mut t| {
+                        t.away = Some(dim);
+                        t
+                    }),
+            );
+        }
+        out
+    }
+
     /// Одна цель по UUID без сборки всего снимка мира.
     ///
     /// Полный снимок перебирает игроков, мобов и предметы: для `@s` и
@@ -297,6 +318,7 @@ impl PlayPlan {
                 game_mode,
                 tags,
                 label: None,
+                away: None,
             });
         }
         let mob = {
@@ -378,6 +400,7 @@ impl PlayPlan {
 
     /// Виновник из селектора (`/damage … by`).
     pub(crate) fn blame_target(&self, target: &Target) -> crate::survival::Blame {
+        let _there = self.enter(target);
         use crate::survival::{Blame, intern_name};
         if target.game_mode.is_some() {
             return Blame::by(target.uuid.as_u128());
@@ -570,8 +593,9 @@ impl PlayPlan {
 
     /// `/kill`: живую сущность убиваем через урон, остальные удаляем из мира.
     pub(crate) fn kill_target(&self, target: &Target) -> bool {
+        let _there = self.enter(target);
         if target.game_mode.is_some() {
-            return self.push_control(target.uuid, Control::Health(0.0));
+            return self.push_control(target.uuid, Control::Kill);
         }
         if self
             .sim()
@@ -641,7 +665,8 @@ impl PlayPlan {
             duration,
             ambient: false,
             particles,
-            show_icon: true,
+            // `MobEffectInstance(…, ambient, visible)`: значок вместе с частицами.
+            show_icon: particles,
             age: 0,
         };
         if let Some(e) = self.mob_by_uuid(uuid) {
@@ -939,6 +964,11 @@ impl PlayPlan {
             .store(props.whitelist, std::sync::atomic::Ordering::Relaxed);
         self.allow_flight
             .store(props.allow_flight, std::sync::atomic::Ordering::Relaxed);
+        let spigot = std::fs::read_to_string(props.server_dir.join("spigot.yml"));
+        self.tnt_per_tick.store(
+            crate::play::explosions::tnt_limit(&spigot.unwrap_or_default()),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.vars.seed_pvp(props.pvp);
     }
 
@@ -1786,6 +1816,7 @@ impl PlayPlan {
 
     /// Снимок сущности: живые поля и ранее записанный `/data` хвост.
     pub(crate) fn entity_nbt(&self, target: &Target) -> Compound {
+        let _there = self.enter(target);
         let mut base = self.entity_base(target);
         // Что моб хранит сам, свежее записанного хвоста.
         let live = target.game_mode.is_none()
@@ -1820,6 +1851,7 @@ impl PlayPlan {
 
     /// Записывает снимок: живые поля применяются к игроку или мобу, остальное хранится.
     pub(crate) fn store_entity_nbt(&self, target: &Target, mut nbt: Compound) -> bool {
+        let _there = self.enter(target);
         self.apply_entity_fields(target, &nbt);
         // Что вид хранит сам, в хвост не идёт: иначе `data get` застыл бы на
         // записанном, хотя плагин уже сменил поле.
@@ -1868,6 +1900,7 @@ impl PlayPlan {
 
     /// Добавляет метку. `false` — она уже есть или меток больше 1024.
     pub(crate) fn add_tag(&self, target: &Target, name: &str) -> bool {
+        let _there = self.enter(target);
         if name.is_empty() || name.len() > 1024 {
             return false;
         }
@@ -1882,6 +1915,7 @@ impl PlayPlan {
 
     /// Снимает метку. `false` — такой не было.
     pub(crate) fn remove_tag(&self, target: &Target, name: &str) -> bool {
+        let _there = self.enter(target);
         self.edit_tags(target, |entry| {
             let before = entry.len();
             entry.retain(|tag| tag != name);
@@ -1891,6 +1925,7 @@ impl PlayPlan {
 
     /// Игрок или моб. Предмет, снаряд и опыт — нет.
     pub(crate) fn is_living(&self, target: &Target) -> bool {
+        let _there = self.enter(target);
         target.game_mode.is_some()
             || self
                 .sim()
@@ -2161,7 +2196,10 @@ impl PlayPlan {
                 crate::play::with_dim(dim, || {
                     let id = self.entity_by_uuid(uuid)?;
                     let list = self.targets_with(true);
-                    list.into_iter().find(|t| t.entity_id == id)
+                    list.into_iter().find(|t| t.entity_id == id).map(|mut t| {
+                        t.away = (dim != here && t.game_mode.is_none()).then_some(dim);
+                        t
+                    })
                 })
             })
     }
@@ -2309,21 +2347,18 @@ impl PlayPlan {
     fn entity_base(&self, target: &Target) -> Compound {
         let mut root = Compound::new();
         if target.game_mode.is_some() {
-            let pose = self.live.lock().unwrap().get(&target.uuid).map(|live| {
+            // Место — из списка игроков: зеркало `live` обновляется не на
+            // каждом шаге, и ответ отставал бы от ходящего игрока.
+            let (pos, yaw, pitch) =
+                self.player_at(target.uuid)
+                    .unwrap_or((target.pos, target.yaw, target.pitch));
+            let state = self.live.lock().unwrap().get(&target.uuid).map(|live| {
                 (
-                    live.pos,
-                    live.yaw,
-                    live.pitch,
                     live.health,
                     Some((live.slots, live.selected, live.game_mode)),
                 )
             });
-            let (pos, yaw, pitch, health, slots) = pose.unwrap_or_else(|| {
-                let (pos, yaw, pitch) =
-                    self.player_at(target.uuid)
-                        .unwrap_or((target.pos, target.yaw, target.pitch));
-                (pos, yaw, pitch, 20.0, None)
-            });
+            let (health, slots) = state.unwrap_or((20.0, None));
             insert_pose(&mut root, pos, yaw, pitch, health);
             if let Some((slots, selected, mode)) = slots {
                 root.insert(
@@ -2492,8 +2527,8 @@ impl PlayPlan {
         };
         self.hub.send(
             None,
-            chunkwake_protocol::play::teleport_entity(
-                self.ids.teleport_entity,
+            chunkwake_protocol::play::entity_position_sync(
+                self.ids.entity_position_sync,
                 id,
                 at,
                 yaw,
@@ -3252,7 +3287,7 @@ impl PlayPlan {
                 self.ids.set_border_lerp_size,
                 from,
                 to,
-                ticks.saturating_mul(50),
+                ticks,
             ),
         );
     }
@@ -3337,11 +3372,6 @@ impl PlayPlan {
         self.hub.send(None, packet);
     }
 
-    /// ID пакета `system_chat`.
-    pub(crate) fn chat_packet_id(&self) -> i32 {
-        self.ids.system_chat
-    }
-
     /// Рассылает точку возрождения мира (`/setworldspawn`).
     ///
     /// Карта Xaero и точка возрождения на клиенте берут её из
@@ -3349,6 +3379,7 @@ impl PlayPlan {
     /// меняла только сервер.
     pub(crate) fn broadcast_world_spawn(&self) {
         let dim = self.active_dim();
+        let look = self.vars.world_spawn_look(dim.key());
         let here = self.spawn_point();
         let pos = [
             here[0].floor() as i32,
@@ -3361,8 +3392,8 @@ impl PlayPlan {
                 self.ids.set_default_spawn_position,
                 dim.key(),
                 pos,
-                0.0,
-                0.0,
+                look.0,
+                look.1,
             ),
         );
     }
@@ -3376,16 +3407,8 @@ impl PlayPlan {
         self.drop_item(from, [0.0, 0.2, 0.0], stack, std::time::Duration::ZERO);
     }
 
-    /// Погода: начало/конец дождя и уровни дождя/грозы для клиента.
-    pub(crate) fn broadcast_weather(&self, weather: super::state::Weather) {
-        let event = if weather.rain { 1 } else { 2 };
-        self.hub.send(
-            None,
-            chunkwake_protocol::play::game_event(self.ids.game_event, event, 0.0),
-        );
-    }
-
-    /// Названный звук одному игроку (`/playsound`); `false` — звука нет в реестре.
+    /// Названный звук одному игроку (`/playsound`): по имени, как
+    /// `Holder.direct(SoundEvent.createVariableRangeEvent)`.
     ///
     /// `source` — категория: `master` = 0, `music` = 1, ….
     pub(crate) fn play_named_sound_from(
@@ -3397,14 +3420,11 @@ impl PlayPlan {
         pitch: f32,
         source: i32,
     ) -> bool {
-        if !self.survival.sounds.contains_key(name) {
-            return false;
-        }
         self.send_to(
             uuid,
-            chunkwake_protocol::play::sound(
+            chunkwake_protocol::play::sound_named(
                 self.ids.sound,
-                self.survival.sounds[name],
+                name,
                 source,
                 pos,
                 volume,
@@ -3457,22 +3477,6 @@ impl PlayPlan {
             uuid,
             chunkwake_protocol::play::clear_titles(self.ids.clear_titles, reset),
         );
-    }
-
-    /// Цели счёта по токену: селектор, `*` или имя держателя.
-    pub(crate) fn score_holders(&self, token: &str) -> Vec<String> {
-        if token == "*" {
-            return self.objective_holders();
-        }
-        if token.starts_with('@') {
-            return self
-                .command_targets_named(token)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|t| t.name)
-                .collect();
-        }
-        vec![token.to_owned()]
     }
 
     /// Все держатели счёта во всех целях.
@@ -3575,6 +3579,12 @@ impl PlayPlan {
             board.display.insert(slot.to_owned(), objective.to_owned());
         });
         true
+    }
+
+    /// `Objective.getRenderType`: 0 — числа, 1 — сердца.
+    pub(crate) fn objective_render_type(&self, name: &str) -> Option<i32> {
+        let board = self.scoreboard.lock().unwrap();
+        board.objectives.get(name).map(|o| o.render_type)
     }
 
     /// Цель, показанная в слоте.
@@ -3872,6 +3882,7 @@ pub(crate) fn entity_ref(entity_id: i32, pos: [f64; 3], name: &str) -> Target {
         game_mode: None,
         tags: Vec::new(),
         label: None,
+        away: None,
     }
 }
 

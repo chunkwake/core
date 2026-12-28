@@ -510,8 +510,7 @@ impl PlayPlan {
             }
         }
         if let Some((id, died)) = struck {
-            self.hub
-                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            self.show_hurt(id);
             if died {
                 self.hub
                     .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));

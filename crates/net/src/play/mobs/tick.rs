@@ -16,6 +16,10 @@ const SHULKER_FACES: [[i32; 3]; 6] = [
     [1, 0, 0],
 ];
 
+/// `ServerEntity`: раз в столько рассылок уходит точная позиция вместо дельты
+/// (`teleportDelay > 400`).
+const SYNC_TICKS: u32 = 400;
+
 /// Рейд глазами разбойника.
 #[derive(Clone, Copy)]
 struct RaidSnap {
@@ -2625,10 +2629,7 @@ impl PlayPlan {
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
                                 {
-                                    packets.push((
-                                        id,
-                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
-                                    ));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -2731,10 +2732,7 @@ impl PlayPlan {
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
                                 {
-                                    packets.push((
-                                        id,
-                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
-                                    ));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -3376,10 +3374,7 @@ impl PlayPlan {
                                 if damage > 0.0
                                     && let Some(died) = mb::hurt(&mut e.mob, damage, harm, 0.0)
                                 {
-                                    packets.push((
-                                        id,
-                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
-                                    ));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -3470,10 +3465,7 @@ impl PlayPlan {
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, 1.0, mb::Source::of(kind), 0.0)
                                 {
-                                    packets.push((
-                                        id,
-                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
-                                    ));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -3511,10 +3503,7 @@ impl PlayPlan {
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, 1.0, mb::Source::of("melting"), 0.0)
                                 {
-                                    packets.push((
-                                        id,
-                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
-                                    ));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -3792,10 +3781,7 @@ impl PlayPlan {
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
                                 {
-                                    packets.push((
-                                        id,
-                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
-                                    ));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -4113,9 +4099,16 @@ impl PlayPlan {
                             let seated = e.vehicle.is_some();
                             if seated {
                                 e.sent = q;
-                                e.moves = 59;
+                                e.moves = SYNC_TICKS - 1;
                             }
-                            let moved = q != e.sent;
+                            // Стоячий моб молчит, поэтому землю под ним клиент
+                            // узнаёт отдельной точной позицией.
+                            let landed = m.on_ground != e.sent_ground;
+                            if landed && !seated {
+                                e.sent_ground = m.on_ground;
+                                e.moves = SYNC_TICKS - 1;
+                            }
+                            let moved = q != e.sent || landed && !seated;
                             let turned = (rot.0 - e.sent_rot.0).abs() > 1.0
                                 || (rot.1 - e.sent_rot.1).abs() > 1.0;
                             if seated && turned {
@@ -4134,7 +4127,7 @@ impl PlayPlan {
                             } else if moved || turned {
                                 e.moves += 1;
                                 let packet = match play::delta(e.sent, q)
-                                    .filter(|_| !e.moves.is_multiple_of(60))
+                                    .filter(|_| !e.moves.is_multiple_of(SYNC_TICKS))
                                 {
                                     Some(d) => play::move_entity_pos_rot(
                                         self.ids.move_entity_pos_rot,
@@ -4144,12 +4137,11 @@ impl PlayPlan {
                                         m.pitch,
                                         m.on_ground,
                                     ),
-                                    None => play::teleport_entity(
-                                        self.ids.teleport_entity,
+                                    None => play::entity_position_sync_head(
+                                        self.ids.entity_position_sync,
                                         id,
                                         m.pos,
-                                        m.yaw,
-                                        m.pitch,
+                                        (m.yaw, m.pitch, m.head_yaw),
                                         m.on_ground,
                                     ),
                                 };
@@ -4381,7 +4373,7 @@ impl PlayPlan {
         // моба; игрок получает телепорт на безопасную точку, как при высадке.
         for (rider, pos, yaw) in bucks {
             let pitch = self.player_at(rider).map_or(0.0, |p| p.2);
-            if let Some(spot) = self.leave_horse(rider, yaw) {
+            if let Some(spot) = self.leave_horse(rider) {
                 let _ = self.push_control(rider, Control::Teleport(spot, yaw, pitch));
             }
             sounds.push((
@@ -4803,6 +4795,13 @@ impl PlayPlan {
                     .filter_map(|id| Some((*id, mobs.remove(id)?)))
                     .collect()
             };
+            for (id, e) in &dead {
+                // `LivingEntity.tickDeath`: облачко; дракон исчезает без него.
+                if e.mob.death_time > 0 && e.mob.species != Species::EnderDragon {
+                    self.hub
+                        .send_about(*id, inv::entity_event(self.ids.entity_event, *id, 60));
+                }
+            }
             self.hub.remove_tracked(&gone);
             // Смерть наездника/раввагера: снять посадку и обновить
             // `set_passengers` живого транспорта.

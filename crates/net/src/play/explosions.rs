@@ -12,6 +12,34 @@ pub(super) fn blast_drop_chance(decay: bool, power: f32) -> f32 {
     }
 }
 
+/// `max-tnt-per-tick` из `spigot.yml`, раздел `world-settings.default`.
+/// Сервер Paper по умолчанию тикает сотню динамита за тик, `0` и меньше — весь.
+pub(super) fn tnt_limit(text: &str) -> usize {
+    let mut path: Vec<(usize, &str)> = Vec::new();
+    for line in text.lines() {
+        let body = line.trim_start();
+        let Some((key, value)) = body.split_once(':').filter(|_| !body.starts_with('#')) else {
+            continue;
+        };
+        let depth = line.len() - body.len();
+        path.retain(|&(d, _)| d < depth);
+        path.push((depth, key.trim()));
+        let keys: Vec<&str> = path.iter().map(|p| p.1).collect();
+        if keys == ["world-settings", "default", "max-tnt-per-tick"] {
+            let value = value.split('#').next().unwrap_or("").trim();
+            return match value.parse::<i64>() {
+                Ok(n) if n > 0 => n as usize,
+                Ok(_) => usize::MAX,
+                Err(_) => TNT_PER_TICK,
+            };
+        }
+    }
+    TNT_PER_TICK
+}
+
+/// `SpigotWorldConfig.maxTntTicksPerTick`.
+pub(super) const TNT_PER_TICK: usize = 100;
+
 /// Радиус порыва от заряда вихря (`BreezeWindCharge.explode`).
 pub(super) const BREEZE_WIND_RADIUS: f32 = 3.0;
 
@@ -59,6 +87,7 @@ impl PlayPlan {
             incendiary: false,
             source: None,
         };
+        self.index_tnt(id, tnt.pos);
         self.sim().tnt.lock().unwrap().insert(id, tnt);
         self.mark_work();
         if let Some(packets) = self.tnt_spawn(id) {
@@ -73,6 +102,7 @@ impl PlayPlan {
         let angle = rand::random::<f64>() * std::f64::consts::TAU;
         let mut tnt = crate::tnt::Primed::new(origin, angle, fuse);
         tnt.source = source;
+        self.index_tnt(id, tnt.pos);
         self.sim().tnt.lock().unwrap().insert(id, tnt);
         self.mark_work();
         if let Some(packets) = self.tnt_spawn(id) {
@@ -133,9 +163,10 @@ impl PlayPlan {
         {
             let mut entities = self.sim().tnt.lock().unwrap();
             self.with_world(|w| {
+                let mut turns = self.tnt_per_tick.load(Ordering::Relaxed);
                 for (&id, entity) in entities.iter_mut() {
                     if id >= newborn {
-                        continue;
+                        break;
                     }
                     let chunk = (
                         entity.pos[0].floor() as i32 >> 4,
@@ -144,6 +175,11 @@ impl PlayPlan {
                     if !simulated.is_empty() && !simulated.contains(&chunk) {
                         continue;
                     }
+                    // Paper, `max-tnt-per-tick`: остальной динамит ждёт очереди.
+                    if turns == 0 {
+                        break;
+                    }
+                    turns -= 1;
                     let old_pos = entity.pos;
                     let expired = self.tnt_physics(entity, w);
                     let clipped = border.clip_movement(now, old_pos, entity.pos, crate::tnt::WIDTH);
@@ -169,8 +205,8 @@ impl PlayPlan {
                     [
                         (
                             id,
-                            play::teleport_entity(
-                                self.ids.teleport_entity,
+                            play::entity_position_sync(
+                                self.ids.entity_position_sync,
                                 id,
                                 pos,
                                 0.0,
@@ -186,12 +222,21 @@ impl PlayPlan {
                 }),
         );
         let explodes = self.vars.flag("tnt_explodes");
+        if explodes && !due.is_empty() {
+            let tnt = self.sim().tnt.lock().unwrap();
+            if tnt.len() >= CELLS_FROM {
+                let mut cells = Cells::default();
+                tnt.iter().for_each(|(&id, t)| cells.add(id, t.pos));
+                *self.sim().tnt_cells.lock().unwrap() = Some(cells);
+            }
+        }
         for &(id, pos) in &due {
             if explodes {
                 self.explode_tnt(id, pos);
             }
             self.sim().tnt.lock().unwrap().remove(&id);
         }
+        *self.sim().tnt_cells.lock().unwrap() = None;
         let ids: Vec<i32> = due.iter().map(|(id, _)| *id).collect();
         self.removal_cause(&ids, "EXPLODE");
         self.hub.remove_tracked(&ids);
@@ -323,8 +368,7 @@ impl PlayPlan {
                             .find(|(_, e)| e.mob.uuid == uuid)
                             .map(|(&id, _)| id);
                         if let Some(id) = id {
-                            self.hub
-                                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                            self.show_hurt(id);
                         }
                     }
                 }
@@ -369,8 +413,7 @@ impl PlayPlan {
                             .find(|(_, e)| e.mob.uuid == uuid)
                             .map(|(&id, _)| id);
                         if let Some(id) = id {
-                            self.hub
-                                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                            self.show_hurt(id);
                         }
                     }
                 }
@@ -419,8 +462,7 @@ impl PlayPlan {
                             .find(|(_, e)| e.mob.uuid == uuid)
                             .map(|(&id, _)| id);
                         if let Some(id) = id {
-                            self.hub
-                                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                            self.show_hurt(id);
                         }
                     }
                 }
@@ -461,8 +503,7 @@ impl PlayPlan {
                             .find(|(_, e)| e.mob.uuid == uuid)
                             .map(|(&id, _)| id);
                         if let Some(id) = id {
-                            self.hub
-                                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                            self.show_hurt(id);
                         }
                     }
                 }
@@ -724,23 +765,23 @@ impl PlayPlan {
         water_shield: Option<[i32; 3]>,
         blue: bool,
     ) -> Vec<[i32; 3]> {
-        let cache = std::cell::RefCell::new(HashMap::<[i32; 3], Option<f32>>::new());
         let is_rail = |p: [i32; 3]| {
             self.block(p)
                 .is_some_and(|s| self.state_name(s).ends_with("rail"))
         };
-        let affected = crate::tnt::affected(
-            center,
-            power,
-            |p| {
-                *cache.borrow_mut().entry(p).or_insert_with(|| {
-                    let Some(state) = self.block(p) else {
+        // Замок мира берётся один раз на все лучи.
+        let affected = self.with_world(|w| {
+            crate::tnt::affected(
+                center,
+                power,
+                |p| {
+                    let Some(state) = w.block(p) else {
                         return Some(f32::INFINITY);
                     };
                     if water_shield == Some(p) {
                         return Some(100.0);
                     }
-                    if self.state_name(state).ends_with("air") {
+                    if state == AIR || self.state_name(state).ends_with("air") {
                         return None;
                     }
                     if rails_safe && (is_rail(p) || is_rail([p[0], p[1] + 1, p[2]])) {
@@ -756,10 +797,10 @@ impl PlayPlan {
                         return Some(resistance.min(0.8));
                     }
                     Some(resistance)
-                })
-            },
-            rand::random,
-        );
+                },
+                rand::random,
+            )
+        });
         let mut blocks: Vec<_> = affected
             .into_iter()
             .filter(|&p| !(rails_safe && (is_rail(p) || is_rail([p[0], p[1] + 1, p[2]]))))
@@ -1063,13 +1104,12 @@ impl PlayPlan {
                     entry.charged_creeper_kill = true;
                     skull_dropped = true;
                 }
-                damaged.push(mpos);
-                self.hub
-                    .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                damaged.push((id, mpos));
             }
         }
         drop(mobs);
-        for pos in damaged {
+        for (id, pos) in damaged {
+            self.show_hurt(id);
             self.emit_vibration(pos, "minecraft:entity_damage");
         }
         self.blast_villagers(
@@ -1097,34 +1137,229 @@ impl PlayPlan {
         feet: [f64; 3],
         size: (f64, f64),
     ) -> f64 {
-        let (width, height) = size;
-        let low = [feet[0] - width / 2.0, feet[1], feet[2] - width / 2.0];
-        let step = [width, height, width].map(|v| 1.0 / (v * 2.0 + 1.0));
-        let inset = step.map(|s| (1.0 - (1.0 / s).floor() * s) / 2.0);
-        let points = |axis: usize| {
-            let mut at = 0.0;
-            std::iter::from_fn(move || {
-                let now = at;
-                at += step[axis];
-                (now <= 1.0).then_some(now)
-            })
-        };
-        self.with_world(|w| {
-            let (mut seen, mut all) = (0u32, 0u32);
-            for x in points(0) {
-                for y in points(1) {
-                    for z in points(2) {
-                        let p = [
-                            low[0] + width * x + inset[0],
-                            low[1] + height * y,
-                            low[2] + width * z + inset[2],
-                        ];
-                        seen += u32::from(self.clear_line(w, p, center));
-                        all += 1;
-                    }
+        self.with_world(|w| seen_part(feet, size, |p| self.clear_line(w, p, center)))
+    }
+}
+
+/// Доля точек рамки, для которых `visible` истинно.
+fn seen_part(feet: [f64; 3], size: (f64, f64), visible: impl Fn([f64; 3]) -> bool) -> f64 {
+    let (width, height) = size;
+    let low = [feet[0] - width / 2.0, feet[1], feet[2] - width / 2.0];
+    let step = [width, height, width].map(|v| 1.0 / (v * 2.0 + 1.0));
+    let inset = step.map(|s| (1.0 - (1.0 / s).floor() * s) / 2.0);
+    let points = |axis: usize| {
+        let mut at = 0.0;
+        std::iter::from_fn(move || {
+            let now = at;
+            at += step[axis];
+            (now <= 1.0).then_some(now)
+        })
+    };
+    let (mut seen, mut all) = (0u32, 0u32);
+    for x in points(0) {
+        for y in points(1) {
+            for z in points(2) {
+                let p = [
+                    low[0] + width * x + inset[0],
+                    low[1] + height * y,
+                    low[2] + width * z + inset[2],
+                ];
+                seen += u32::from(visible(p));
+                all += 1;
+            }
+        }
+    }
+    f64::from(seen as f32 / all.max(1) as f32)
+}
+
+/// С какого числа зарядов взрывы ищут соседей по клеткам.
+const CELLS_FROM: usize = 256;
+
+/// Сторона клетки указателя: два радиуса обычного TNT.
+const CELL: f64 = 8.0;
+
+/// Динамит по клеткам. В большом кубе зажжены десятки тысяч зарядов, и
+/// перебирать их все на каждый взрыв нельзя.
+#[derive(Default)]
+pub(super) struct Cells(FastMap<[i32; 3], Vec<i32>>);
+
+#[own_unit]
+impl Cells {
+    fn add(&mut self, id: i32, pos: [f64; 3]) {
+        let cell = pos.map(|v| (v / CELL).floor() as i32);
+        self.0.entry(cell).or_default().push(id);
+    }
+
+    /// Кто может быть не дальше `reach`, по возрастанию ID.
+    fn around(&self, center: [f64; 3], reach: f64) -> Vec<i32> {
+        let low = center.map(|v| ((v - reach) / CELL).floor() as i32);
+        let high = center.map(|v| ((v + reach) / CELL).floor() as i32);
+        let mut out = Vec::new();
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for z in low[2]..=high[2] {
+                    out.extend(self.0.get(&[x, y, z]).into_iter().flatten());
                 }
             }
-            f64::from(seen as f32 / all.max(1) as f32)
+        }
+        out.sort_unstable();
+        out
+    }
+}
+
+#[own_unit]
+impl PlayPlan {
+    /// Заряд, зажжённый взрывом, виден следующим взрывам того же тика.
+    fn index_tnt(&self, id: i32, pos: [f64; 3]) {
+        if let Some(cells) = self.sim().tnt_cells.lock().unwrap().as_mut() {
+            cells.add(id, pos);
+        }
+    }
+}
+
+/// Препятствия вокруг взрыва. Когда рядом сотни сущностей, лучи к каждой
+/// дороги: таблица сумм сразу говорит, что между ними и центром пусто, а
+/// лучам — какие клетки не смотреть.
+struct Shade<'a> {
+    plan: &'a PlayPlan,
+    world: &'a WorldView<'a>,
+    center: [f64; 3],
+    low: [i32; 3],
+    side: i32,
+    /// Состояния клеток; у клетки без формы — воздух.
+    states: Vec<u32>,
+    /// Сколько клеток с формой в углу `[0; x) × [0; y) × [0; z)`.
+    sums: Vec<u32>,
+}
+
+/// С какого числа целей таблица окупается.
+const SHADE_FROM: usize = 6;
+
+/// С какого числа целей их считают несколько ядер.
+const SHADE_PARALLEL: usize = 32;
+
+impl<'a> Shade<'a> {
+    fn new(plan: &'a PlayPlan, world: &'a WorldView<'a>, center: [f64; 3], power: f32) -> Self {
+        // Дальняя точка рамки цели — на её рост дальше радиуса.
+        let reach = (f64::from(power) * 2.0).ceil().min(64.0) as i32 + 2;
+        let low = center.map(|v| v.floor() as i32 - reach);
+        let side = reach * 2 + 1;
+        let row = side as usize + 1;
+        let mut sums = vec![0u32; row * row * row];
+        let mut states = vec![AIR; (row - 1).pow(3)];
+        let bottom = world.min_y;
+        let top = bottom + world.template.height() as i32;
+        for x in 0..side {
+            for z in 0..side {
+                let (cx, cz) = (low[0] + x, low[2] + z);
+                // Столбец ищется один раз на всю высоту.
+                let column = world.columns.get(&(cx >> 4, cz >> 4)).map(|c| &c.0);
+                let mut line = 0;
+                for y in 0..side {
+                    let cy = low[1] + y;
+                    let state = match column {
+                        Some(c) if (bottom..top).contains(&cy) => c.block(
+                            (cx & 15) as usize,
+                            (cy - bottom) as usize,
+                            (cz & 15) as usize,
+                        ),
+                        _ => world.block([cx, cy, cz]).unwrap_or(AIR),
+                    };
+                    let [x, y, z] = [x, y, z].map(|v| v as usize);
+                    if state != AIR && !plan.shape_at(Some(state), low).is_empty() {
+                        states[(x * (row - 1) + z) * (row - 1) + y] = state;
+                        line += 1;
+                    }
+                    let i = |x: usize, y: usize, z: usize| (x * row + z) * row + y;
+                    sums[i(x + 1, y + 1, z + 1)] =
+                        line + sums[i(x, y + 1, z + 1)] + sums[i(x + 1, y + 1, z)]
+                            - sums[i(x, y + 1, z)];
+                }
+            }
+        }
+        Self {
+            plan,
+            world,
+            center,
+            low,
+            side,
+            states,
+            sums,
+        }
+    }
+
+    /// Форма клетки: из таблицы, а за её краем — из мира.
+    fn shape(&self, cell: [i32; 3]) -> &'a [[f64; 6]] {
+        let at: [i32; 3] = std::array::from_fn(|i| cell[i] - self.low[i]);
+        if at.iter().any(|v| !(0..self.side).contains(v)) {
+            return self.plan.shape_at(self.world.block(cell), cell);
+        }
+        match self.states[((at[0] * self.side + at[2]) * self.side + at[1]) as usize] {
+            AIR => &[],
+            state => self.plan.shape_at(Some(state), cell),
+        }
+    }
+
+    /// Пусто ли в клетках от `a` до `b`; `None` — вышли за таблицу.
+    fn empty(&self, a: [i32; 3], b: [i32; 3]) -> Option<bool> {
+        let a: [i32; 3] = std::array::from_fn(|i| a[i] - self.low[i]);
+        let b: [i32; 3] = std::array::from_fn(|i| b[i] - self.low[i] + 1);
+        if a.iter().any(|&v| v < 0) || b.iter().any(|&v| v > self.side) {
+            return None;
+        }
+        let row = self.side as usize + 1;
+        let s = |x: i32, y: i32, z: i32| {
+            i64::from(self.sums[(x as usize * row + z as usize) * row + y as usize])
+        };
+        let count =
+            s(b[0], b[1], b[2]) - s(a[0], b[1], b[2]) - s(b[0], a[1], b[2]) - s(b[0], b[1], a[2])
+                + s(a[0], a[1], b[2])
+                + s(a[0], b[1], a[2])
+                + s(b[0], a[1], a[2])
+                - s(a[0], a[1], a[2]);
+        Some(count == 0)
+    }
+
+    fn exposure(&self, feet: [f64; 3], size: (f64, f64)) -> f64 {
+        let half = size.0 / 2.0;
+        let low = [feet[0] - half, feet[1], feet[2] - half];
+        let high = [feet[0] + half, feet[1] + size.1, feet[2] + half];
+        let a = std::array::from_fn(|i| low[i].min(self.center[i]).floor() as i32);
+        let b = std::array::from_fn(|i| high[i].max(self.center[i]).floor() as i32);
+        if self.empty(a, b) == Some(true) {
+            return 1.0;
+        }
+        seen_part(feet, size, |p| {
+            mobs::clear_way(p, self.center, |cell| self.shape(cell))
+        })
+    }
+}
+
+#[own_unit]
+impl PlayPlan {
+    /// [`Self::blast_hit`] для множества целей одного вида.
+    pub(super) fn blast_hits(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        feet: &[[f64; 3]],
+        size: (f64, f64),
+        aim: f64,
+    ) -> Vec<Option<(f32, [f64; 3])>> {
+        if feet.len() < SHADE_FROM {
+            let hit = |&p: &[f64; 3]| self.blast_hit(center, power, p, size, aim);
+            return feet.iter().map(hit).collect();
+        }
+        self.with_world(|w| {
+            let shade = Shade::new(self, w, center, power);
+            let hit = |&p: &[f64; 3]| {
+                Self::blast_hit_by(center, power, p, aim, || shade.exposure(p, size))
+            };
+            if feet.len() < SHADE_PARALLEL {
+                return feet.iter().map(hit).collect();
+            }
+            use rayon::prelude::*;
+            feet.par_iter().with_min_len(16).map(hit).collect()
         })
     }
 
@@ -1138,6 +1373,19 @@ impl PlayPlan {
         size: (f64, f64),
         aim: f64,
     ) -> Option<(f32, [f64; 3])> {
+        Self::blast_hit_by(center, power, feet, aim, || {
+            self.explosion_exposure(center, feet, size)
+        })
+    }
+
+    /// [`Self::blast_hit`] с готовым ответом, какая доля цели видна.
+    fn blast_hit_by(
+        center: [f64; 3],
+        power: f32,
+        feet: [f64; 3],
+        aim: f64,
+        exposure: impl FnOnce() -> f64,
+    ) -> Option<(f32, [f64; 3])> {
         let reach = f64::from(power * 2.0);
         let far = |p: [f64; 3]| {
             let d: [f64; 3] = std::array::from_fn(|i| p[i] - center[i]);
@@ -1147,7 +1395,7 @@ impl PlayPlan {
         if power < 1.0e-5 || dist > reach {
             return None;
         }
-        let exposure = self.explosion_exposure(center, feet, size);
+        let exposure = exposure();
         let damage = crate::tnt::damage(dist, exposure, power);
         let (way, len) = far([feet[0], feet[1] + aim, feet[2]]);
         let k = (1.0 - dist / reach) * exposure / len.max(1.0e-9);
@@ -1169,12 +1417,13 @@ impl PlayPlan {
         let sim = self.sim();
         let mut gone = Vec::new();
         let mut spill = Vec::new();
-        for (&id, d) in sim.dropped.lock().unwrap().iter_mut() {
-            if !near(d.pos) {
-                continue;
-            }
-            // `getEyeHeight` предмета — 0.85 его роста.
-            let hit = self.blast_hit(center, power, d.pos, (0.25, 0.25), 0.2125);
+        let mut items = sim.dropped.lock().unwrap();
+        let mut close: Vec<_> = items.iter_mut().filter(|(_, d)| near(d.pos)).collect();
+        let feet: Vec<_> = close.iter().map(|(_, d)| d.pos).collect();
+        // `getEyeHeight` предмета — 0.85 его роста.
+        let hits = self.blast_hits(center, power, &feet, (0.25, 0.25), 0.2125);
+        for ((id, d), hit) in close.iter_mut().zip(hits) {
+            let id = **id;
             let Some((damage, push)) = hit else { continue };
             if !self.item_resists(d.stack, kind) && d.hurt(damage) {
                 gone.push(id);
@@ -1184,6 +1433,8 @@ impl PlayPlan {
             add(&mut d.vel, push);
             d.on_ground = false;
         }
+        drop(close);
+        drop(items);
         if !gone.is_empty() {
             let mut dropped = sim.dropped.lock().unwrap();
             for id in &gone {
@@ -1196,9 +1447,30 @@ impl PlayPlan {
         for (pos, stack) in spill {
             self.drop_item(pos, [0.0, 0.05, 0.0], stack, Duration::from_millis(10));
         }
-        for t in sim.tnt.lock().unwrap().values_mut().filter(|t| near(t.pos)) {
-            if let Some((_, push)) = self.blast_hit(center, power, t.pos, (0.98, 0.98), 0.0) {
-                add(&mut t.vel, push);
+        {
+            let mut tnt = sim.tnt.lock().unwrap();
+            // Указатель ведёт только взрывы своего тика; без него — перебор.
+            let close: Vec<(i32, [f64; 3])> = match sim.tnt_cells.lock().unwrap().as_ref() {
+                Some(cells) => cells
+                    .around(center, f64::from(power) * 2.0)
+                    .into_iter()
+                    .filter_map(|id| Some((id, tnt.get(&id)?.pos)))
+                    .filter(|(_, pos)| near(*pos))
+                    .collect(),
+                None => tnt
+                    .iter()
+                    .filter(|(_, t)| near(t.pos))
+                    .map(|(&id, t)| (id, t.pos))
+                    .collect(),
+            };
+            let feet: Vec<_> = close.iter().map(|c| c.1).collect();
+            let hits = self.blast_hits(center, power, &feet, (0.98, 0.98), 0.0);
+            for ((id, _), hit) in close.iter().zip(hits) {
+                if let Some((_, push)) = hit
+                    && let Some(t) = tnt.get_mut(id)
+                {
+                    add(&mut t.vel, push);
+                }
             }
         }
         for f in sim
@@ -1228,7 +1500,37 @@ impl PlayPlan {
 
 #[cfg(test)]
 mod blast_drop_tests {
-    use super::blast_drop_chance;
+    use super::{Cells, blast_drop_chance, tnt_limit};
+
+    #[test]
+    fn cells_return_everyone_within_reach() {
+        let spots: Vec<[f64; 3]> = (0..4000)
+            .map(|i| [i % 23, i / 7 % 29 - 14, i / 3 % 31 - 15].map(|v| f64::from(v) * 1.3))
+            .collect();
+        let mut cells = Cells::default();
+        for (id, pos) in spots.iter().enumerate() {
+            cells.add(id as i32, *pos);
+        }
+        for center in [[0.0, 0.0, 0.0], [-7.9, 3.0, 8.0], [15.5, -16.0, -0.1]] {
+            let near = |p: &[f64; 3]| {
+                let d: f64 = (0..3).map(|i| (p[i] - center[i]).powi(2)).sum();
+                d <= 64.0
+            };
+            let mut found = cells.around(center, 8.0);
+            found.retain(|&id| near(&spots[id as usize]));
+            let all: Vec<i32> = (0..4000).filter(|&i| near(&spots[i as usize])).collect();
+            assert_eq!(found, all);
+        }
+    }
+
+    #[test]
+    fn tnt_limit_reads_only_the_default_world_section() {
+        let yml = "settings:\n  max-tnt-per-tick: 5\nworld-settings:\n  default:\n    # x: 1\n    max-tnt-per-tick: 250\n";
+        assert_eq!(tnt_limit(yml), 250);
+        assert_eq!(tnt_limit(&yml.replace("250", "0")), usize::MAX);
+        assert_eq!(tnt_limit("settings:\n  max-tnt-per-tick: 5\n"), 100);
+        assert_eq!(tnt_limit(""), 100);
+    }
 
     #[test]
     fn decay_uses_inverse_power_and_off_keeps_the_loot() {

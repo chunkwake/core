@@ -73,14 +73,19 @@ Veinminer после такой проверки прогоняются вжив
 ## Пакеты глазами клиента
 
 Бот читает пакеты по нашим же таблицам, поэтому лишнее поле или недостающий
-реестр он может не заметить. Это проверяют настоящие классы игры: любая проба с
-`CW_DUMP` записывает всё, что прислал сервер, а `packet_check.py` разбирает
-запись ванильными кодеками.
+реестр он может не заметить. Это проверяют настоящие классы игры: `live_probe.sh`
+записывает всё, что сервер прислал ботам, и после прогона отдаёт записи
+`packet_check.py`. Пакет, который игра не прочитала до последнего байта, — код
+возврата 1. У каждого подключения свой файл: `packets.bin`, `packets.2.bin`…
+(первые восемь). Отключается `PACKETS=0`; другой путь задаёт `CW_DUMP`.
 
 ```bash
-CW_DUMP=dump.bin bash scripts/live_probe.sh 25701 60 target/debug/examples/load_probe.exe {addr} {packets}
-python scripts/packet_check.py dump.bin
+bash scripts/live_probe.sh 25701 60 target/debug/examples/load_probe.exe {addr} {packets}
+python scripts/packet_check.py --coverage запись.bin
 ```
+
+`--coverage` перечисляет, чего в записях не было: видов пакетов, частиц, типов
+полей и компонентов предметов.
 
 Чем больше видов пакетов в записи, тем больше толку: команды `/scoreboard`,
 `/team`, `/stopsound`, предметы с редкими компонентами и книга рецептов уже
@@ -91,3 +96,41 @@ python scripts/packet_check.py dump.bin
 что и у клиента: без нового реестра проверка падает на том же месте. Каждый
 пакет должен прочитаться до последнего байта, секции чанков — тоже. После
 перехода на новую версию игры это первая проверка, ещё до входа своим клиентом.
+
+## Настоящий клиент
+
+Бот не заметит, что F3 роняет игру или что лодка не держит седока: он сам решает,
+что делать с пакетом. `real_client/check.py` запускает два настоящих клиента со
+скрытым окном, водит игроков клавишами и спрашивает у клиента, что тот видит:
+друга и вещи в его руках, место после `/tp` и смены мира, лодку, плавание, мобов
+у стен.
+
+```bash
+python scripts/real_client/prepare.py --game <папка с versions, libraries и assets> --work E:/tmp/rc
+python scripts/real_client/check.py --work E:/tmp/rc
+python scripts/real_client/check.py --work E:/tmp/rc --only boat
+python scripts/real_client/check.py --work E:/tmp/rc --vanilla --accept-vanilla-eula
+```
+
+`prepare.py` копирует установленную игру и ничего не скачивает. С `--vanilla` те
+же проверки проходит ванильный сервер: сбой там — ошибка самой проверки.
+
+## Пакеты рядом с ванилью
+
+Прочитанный пакет ещё не значит верный: тип урона со сдвигом на единицу
+читается без ошибок, но это другой урон. `vanilla_packets.py` поднимает
+`server.jar` и Chunkwake, один и тот же бот шлёт обоим команды из
+[commands.txt](../scripts/vanilla_packets/commands.txt), и ответы сравниваются
+пакет за пакетом.
+
+```bash
+python scripts/vanilla_packets.py --accept-vanilla-eula --work E:/tmp/vp
+python scripts/vanilla_packets.py --accept-vanilla-eula --work E:/tmp/vp --only summon
+python scripts/vanilla_packets.py --accept-vanilla-eula --work E:/tmp/vp --again
+```
+
+Полный прогон — полторы минуты, `--only` оставляет команды с этой строкой,
+`--again` сравнивает прошлые записи заново. Случайное (UUID, разлёт дропа) и
+поля со значением по умолчанию сравнение отбрасывает. Известные отличия с
+причиной лежат в `scripts/vanilla_packets/known.json`: ключ — выражение для
+команды и строки пакета.

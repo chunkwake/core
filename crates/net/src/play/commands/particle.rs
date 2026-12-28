@@ -174,8 +174,6 @@ fn particle_options(
         },
     };
     let body = match name {
-        "minecraft:dust" => dust_body(name, config.as_ref())?,
-        "minecraft:dust_color_transition" => transition_body(name, config.as_ref())?,
         "minecraft:block"
         | "minecraft:block_crumble"
         | "minecraft:block_marker"
@@ -183,33 +181,55 @@ fn particle_options(
         | "minecraft:falling_dust" => block_body(ctx, name, config.as_ref())?,
         "minecraft:item" => item_body(ctx, name, config.as_ref())?,
         "minecraft:vibration" => vibration_body(ctx, name, config.as_ref())?,
-        "minecraft:trail" => trail_option(name, config.as_ref())?,
-        "minecraft:sculk_charge" => float_body(name, config.as_ref(), "roll")?,
+        _ => return plain_options(name, config.as_ref()),
+    };
+    Ok(Some(body))
+}
+
+/// Частица из NBT (`{type:…,параметры}`): номер вида и параметры. Виды с
+/// блоком, предметом и целью сюда не входят — `None`.
+pub(crate) fn plain_particle(plan: &PlayPlan, nbt: &Compound) -> Option<Vec<u8>> {
+    let name = args::resource_name(nbt.get("type")?.as_str()?);
+    let mut config = nbt.clone();
+    config.remove("type");
+    let config = (!config.is_empty()).then_some(config);
+    let options = plain_options(&name, config.as_ref()).ok()?;
+    let mut w = Writer::new();
+    w.var_int(plan.particle_id(&name)?);
+    w.buf.extend(options.unwrap_or_default());
+    Some(w.buf)
+}
+
+/// Параметры, которым не нужны ни мир, ни реестры.
+fn plain_options(name: &str, config: Option<&Compound>) -> Result<Option<Vec<u8>>, Outcome> {
+    let body = match name {
+        "minecraft:dust" => dust_body(name, config)?,
+        "minecraft:dust_color_transition" => transition_body(name, config)?,
+        "minecraft:trail" => trail_option(name, config)?,
+        "minecraft:sculk_charge" => float_body(name, config, "roll")?,
         "minecraft:shriek" => {
-            let delay = int_field(name, config.as_ref(), "delay", 0, i32::MAX)?;
+            let delay = int_field(name, config, "delay", 0, i32::MAX)?;
             var_int_body(delay)
         }
         "minecraft:flash" | "minecraft:tinted_leaves" | "minecraft:entity_effect" => {
-            let color = argb_field(name, config.as_ref(), "color")?;
+            let color = argb_field(name, config, "color")?;
             i32_body(color)
         }
-        "minecraft:effect" | "minecraft:instant_effect" => spell_body(name, config.as_ref())?,
+        "minecraft:effect" | "minecraft:instant_effect" => spell_body(name, config)?,
         "minecraft:dragon_breath" => {
-            let power = optional_float(name, config.as_ref(), "power", 1.0)?;
+            let power = optional_float(name, config, "power", 1.0)?;
             f32_body(power)
         }
         "minecraft:bubble_column_up" => {
-            let chance = optional_float(name, config.as_ref(), "pop_chance", 0.5)?;
+            let chance = optional_float(name, config, "pop_chance", 0.5)?;
             if chance > 1.0 {
                 return Err(invalid(name));
             }
             f32_body(chance)
         }
-        "minecraft:current_down" => f32_body(optional_float(name, config.as_ref(), "radius", 0.5)?),
-        "minecraft:geyser" | "minecraft:geyser_plume" => geyser_body(name, config.as_ref(), false)?,
-        "minecraft:geyser_base" | "minecraft:geyser_poof" => {
-            geyser_body(name, config.as_ref(), true)?
-        }
+        "minecraft:current_down" => f32_body(optional_float(name, config, "radius", 0.5)?),
+        "minecraft:geyser" | "minecraft:geyser_plume" => geyser_body(name, config, false)?,
+        "minecraft:geyser_base" | "minecraft:geyser_poof" => geyser_body(name, config, true)?,
         _ => {
             if config.is_some() {
                 return Err(invalid(name));
@@ -338,7 +358,7 @@ fn trail_option(name: &str, config: Option<&Compound>) -> Result<Vec<u8>, Outcom
 fn spell_body(name: &str, config: Option<&Compound>) -> Result<Vec<u8>, Outcome> {
     let color = match config.and_then(|c| c.get("color")) {
         Some(tag) => rgb(tag).ok_or_else(|| invalid(name))?,
-        None => 0x00FF_FFFF,
+        None => -1,
     };
     let power = optional_float(name, config, "power", 1.0)?;
     let mut w = Writer::new();
@@ -472,7 +492,7 @@ fn channels<const N: usize>(tag: &Tag, len: usize) -> Option<[f64; N]> {
 }
 
 fn pack_channels(r: f64, g: f64, b: f64, a: f64) -> i32 {
-    let byte = |v: f64| (v * 255.0).round() as i32;
+    let byte = |v: f64| (v * 255.0).floor() as i32;
     (byte(a) << 24) | (byte(r) << 16) | (byte(g) << 8) | byte(b)
 }
 

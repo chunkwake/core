@@ -152,3 +152,56 @@ pub fn read(plan: &PlayPlan, origin: [i32; 3], count: i32) -> u32 {
     }
     sum
 }
+
+/// Урон и толчок взрыва по целям; `None` — не задело.
+pub type Hits = Vec<Option<(f32, [f64; 3])>>;
+
+/// Видимость целей из центра взрыва: по одной и общим расчётом.
+pub fn exposures(plan: &PlayPlan, center: [f64; 3], power: f32, feet: &[[f64; 3]]) -> [Hits; 2] {
+    let size = (0.98, 0.98);
+    let single = |&p: &[f64; 3]| plan.blast_hit(center, power, p, size, 0.0);
+    [
+        feet.iter().map(single).collect(),
+        plan.blast_hits(center, power, feet, size, 0.0),
+    ]
+}
+
+/// Пускает ли сервер игрока из `from` в `to` (`handlePlayerPositionChange`).
+pub fn step_allowed(plan: &PlayPlan, uuid: Uuid, from: [f64; 3], to: [f64; 3]) -> bool {
+    plan.refuse_step(uuid, from, to, false).is_none()
+}
+
+/// Шаг игрока, как из пакета движения.
+pub fn walk(plan: &PlayPlan, uuid: Uuid, pos: [f64; 3]) {
+    plan.moved(
+        uuid,
+        Move {
+            pos: Some(pos),
+            rot: None,
+            on_ground: true,
+        },
+    );
+}
+
+/// Выполняет `f` и отдаёт сообщения, ушедшие за это время в чат всем игрокам:
+/// `[имя] текст`.
+pub fn said<R>(plan: &PlayPlan, f: impl FnOnce() -> R) -> (R, Vec<String>) {
+    let mut chat = plan.hub.tx.subscribe();
+    let out = f();
+    let mut lines = Vec::new();
+    while let Ok(sent) = chat.try_recv() {
+        let Some(raw) = &sent.raw else { continue };
+        let mut r = chunkwake_protocol::Reader::new(raw);
+        if r.var_int().ok() != Some(plan.ids.disguised_chat) {
+            continue;
+        }
+        let mut text = || chunkwake_protocol::text::read_component(&mut r).ok();
+        let plain = |v: serde_json::Value| match v {
+            serde_json::Value::String(s) => s,
+            v => v["text"].as_str().unwrap_or_default().to_owned(),
+        };
+        let message = text().map(plain).unwrap_or_default();
+        lines.push(message);
+    }
+    (out, lines)
+}

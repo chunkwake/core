@@ -623,6 +623,8 @@ pub struct Mob {
     pub wounds: Vec<Wound>,
     /// Удары, после которых сработают чары (`doPostAttackEffects`): чей и рукой ли.
     pub strikes: Vec<(u128, bool)>,
+    /// Удар, принятый целиком: клиенты о нём ещё не знают (`broadcastDamageEvent`).
+    pub impact: Option<Source>,
     /// `Warden.AngerManagement.highestAnger`.
     pub warden_highest_anger: u16,
     /// Синхронизируемый `Warden.CLIENT_ANGER_LEVEL` (16, INT).
@@ -844,6 +846,7 @@ impl Mob {
             aggressive: false,
             last_hurt_by: None,
             last_damage_source: None,
+            impact: None,
             last_damage_kind: "",
             out: Vec::new(),
             chicken_jockey: false,

@@ -36,7 +36,7 @@ fn clear(ctx: &Context<'_>, call: &Call<'_>, input: &mut args::Input<'_>) -> Out
     if players.len() == 1 {
         Outcome::Feedback(translate(
             "commands.dialog.clear.single",
-            vec![json!({"text": players[0].name})],
+            vec![players[0].shown()],
         ))
     } else {
         Outcome::Feedback(translate(
@@ -59,8 +59,23 @@ fn show(ctx: &Context<'_>, call: &Call<'_>, input: &mut args::Input<'_>) -> Outc
     };
     let id = dialog_id(dialog);
     let mut opened = false;
-    for player in &players {
-        opened |= ctx.plan.open_dialog(player.uuid, &id);
+    if dialog.starts_with('{') {
+        // `ResourceOrIdArgument`: диалог целиком, без записи в реестре.
+        let Some(tag) = crate::snbt::parse_value(dialog) else {
+            return failed("argument.nbt.expected.compound", Vec::new());
+        };
+        let packet = chunkwake_protocol::play::show_inline_dialog(
+            ctx.plan.ids.show_dialog,
+            &chunkwake_world::nbt::write_network_tag(&tag),
+        );
+        for player in &players {
+            ctx.plan.send_to(player.uuid, packet.clone());
+            opened = true;
+        }
+    } else {
+        for player in &players {
+            opened |= ctx.plan.open_dialog(player.uuid, &id);
+        }
     }
     if !opened {
         return failed(
@@ -71,7 +86,7 @@ fn show(ctx: &Context<'_>, call: &Call<'_>, input: &mut args::Input<'_>) -> Outc
     if players.len() == 1 {
         Outcome::Feedback(translate(
             "commands.dialog.show.single",
-            vec![json!({"text": players[0].name})],
+            vec![players[0].shown()],
         ))
     } else {
         Outcome::Feedback(translate(

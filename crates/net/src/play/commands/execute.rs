@@ -768,6 +768,7 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                 };
                 let mut outcomes = Vec::new();
                 for target in targets {
+                    let _back = crate::play::enter_dim(ctx.plan.active_dim());
                     let mut branch = exec.clone();
                     if word == "as" {
                         branch.source =
@@ -775,7 +776,7 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                         (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
                     } else {
                         // `execute at`: позиция, поворот и измерение цели.
-                        branch.dim = ctx.plan.player_dim(target.uuid);
+                        branch.dim = ctx.plan.target_dim(&target);
                         ctx.plan.set_active_dimension(branch.dim);
                     }
                     branch.pos = target.pos;
@@ -1198,10 +1199,14 @@ fn store_score(ctx: &Context<'_>, exec: &Exec, mode: &str, tail: &str) -> Outcom
             vec![json!({"text": objective})],
         ));
     }
+    let holders = match ctx.holders(&exec.source, holder) {
+        Ok(holders) => holders,
+        Err(error) => return Outcome::Feedback(error.component()),
+    };
     let outcome = run_chain(ctx, exec, next);
     let stored = stored_amount(&outcome, mode);
-    for target in ctx.plan.score_holders(holder) {
-        ctx.plan.set_score(&target, objective, Some(stored));
+    for target in &holders {
+        ctx.plan.set_score(&target.name, objective, Some(stored));
     }
     outcome
 }
@@ -1914,6 +1919,7 @@ fn entity_stacks(
     target: &Target,
     token: &str,
 ) -> Option<Vec<chunkwake_protocol::inventory::Slot>> {
+    let _there = ctx.plan.enter(target);
     if target.game_mode.is_some() {
         let windows = player_windows(ctx, target.uuid, token)?;
         return Some(ctx.plan.player_windows(target.uuid, &windows));

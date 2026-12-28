@@ -22,6 +22,25 @@ pub(in crate::play) struct Blow<'a> {
 
 #[own_unit]
 impl PlayPlan {
+    fn villager_hurt(&self, id: i32, kind: &str, blame: crate::survival::Blame) -> Vec<u8> {
+        let cause = self.blamed_entity(blame);
+        self.damage_packet(id, kind, cause, blame.direct.map(|d| d.0))
+    }
+
+    /// Id сущности-виновника.
+    pub(in crate::play) fn blamed_entity(&self, blame: crate::survival::Blame) -> Option<i32> {
+        let by = blame.by?;
+        let player = {
+            let players = self.hub.players.lock().unwrap();
+            players.get(&Uuid::from_u128(by)).map(|p| p.entity_id)
+        };
+        player.or_else(|| {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let mob = mobs.iter().find(|(_, e)| e.mob.uuid == by);
+            mob.map(|(&id, _)| id)
+        })
+    }
+
     /// Виновник `by` — игрок или моб.
     pub(in crate::play) fn blow_by<'a>(&self, by: Option<u128>) -> Blow<'a> {
         let by = by.map(Uuid::from_u128);
@@ -206,6 +225,12 @@ impl PlayPlan {
             }
         }
         let infect = infected.is_some();
+        // `Entity.isSilent`: немой житель не кричит.
+        let voice = if infect || !self.shared_of(id).silent {
+            1.0
+        } else {
+            0.0
+        };
         self.play_sound(
             None,
             if infect {
@@ -223,17 +248,16 @@ impl PlayPlan {
             },
             crate::sounds::NEUTRAL,
             pos,
-            1.0,
+            voice,
             pitch,
         );
         self.emit_vibration(pos, "minecraft:entity_damage");
+        self.hub.send_about(id, self.villager_hurt(id, kind, blame));
         self.hub.send_about(
             id,
             play::mob_data(self.ids.set_entity_data, id, Some(health), None, None, None),
         );
         if !died {
-            self.hub
-                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
             return true;
         }
         self.emit_vibration(pos, "minecraft:entity_die");

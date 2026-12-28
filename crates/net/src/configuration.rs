@@ -15,6 +15,9 @@ use chunkwake_data::registries::RegistryData;
 use chunkwake_protocol::Reader;
 use chunkwake_protocol::configuration::{self as cfg, KnownPack};
 
+/// Имя ядра в `minecraft:brand`; Java отвечает тем же из `Server.getName()`.
+pub const SERVER_BRAND: &str = "Chunkwake";
+
 #[derive(Debug, Clone, Copy)]
 struct Ids {
     disconnect: i32,
@@ -78,10 +81,15 @@ impl ConfigurationPlan {
         let sb = |name| packets.id(State::Configuration, Direction::Serverbound, name);
         let pack = KnownPack::vanilla(version);
 
-        let greeting = vec![
+        // `startConfiguration`: сначала бренд. Имя то же, что `Server.getName()`.
+        let mut greeting: Vec<Vec<u8>> = cb("custom_payload")
+            .map(|id| cfg::brand(id, SERVER_BRAND))
+            .into_iter()
+            .collect();
+        greeting.extend([
             cfg::update_enabled_features(cb("update_enabled_features")?, &["minecraft:vanilla"]),
             cfg::select_known_packs(cb("select_known_packs")?, std::slice::from_ref(&pack)),
-        ];
+        ]);
 
         let registry_id = cb("registry_data")?;
         let mut sync: Vec<Vec<u8>> = registries

@@ -1400,8 +1400,11 @@ impl PlayPlan {
             put("Radius", Tag::Float(cl.radius));
             put("cw.effects", self.effects_tag(&cl.effects));
             put("cw.owner", Field::tag(&cl.owner));
-            if let Some(particle) = cl.particle {
-                put("cw.particle", Tag::Int(particle));
+            if let Some(particle) = &cl.particle {
+                put(
+                    "cw.particle",
+                    Tag::ByteArray(particle.iter().map(|&b| b as i8).collect()),
+                );
             }
         } else if let Some(fb) = self.sim().falling_blocks.lock().unwrap().get(&id) {
             put("Pos", pos_tag(fb.pos));
@@ -1801,7 +1804,7 @@ impl PlayPlan {
         if let Some(to) = pos {
             self.hub.send_about(
                 id,
-                play::teleport_entity(self.ids.teleport_entity, id, to, 0.0, 0.0, false),
+                play::entity_position_sync(self.ids.entity_position_sync, id, to, 0.0, 0.0, false),
             );
         }
         self.mark_work();

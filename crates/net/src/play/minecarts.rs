@@ -1715,8 +1715,8 @@ impl PlayPlan {
                     e.sent = (e.cart.pos, e.cart.yaw);
                     packets.push((
                         id,
-                        play::teleport_entity(
-                            self.ids.teleport_entity,
+                        play::entity_position_sync(
+                            self.ids.entity_position_sync,
                             id,
                             e.cart.pos,
                             e.cart.yaw,

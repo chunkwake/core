@@ -53,14 +53,23 @@ pub(super) fn parallel_dims() -> bool {
 }
 
 pub(crate) fn with_dim<R>(dim: Dimension, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Dimension>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            DIM_OVERRIDE.with(|c| c.set(self.0));
-        }
-    }
-    let _restore = Restore(DIM_OVERRIDE.with(|c| c.replace(Some(dim))));
+    let _inside = enter_dim(dim);
     f()
+}
+
+/// Возвращает прежнее измерение потока, когда уходит из области видимости.
+#[must_use]
+pub(crate) struct InDim(Option<Dimension>);
+
+impl Drop for InDim {
+    fn drop(&mut self) {
+        DIM_OVERRIDE.with(|c| c.set(self.0));
+    }
+}
+
+/// [`with_dim`] до конца области видимости: удобно в теле цикла по целям.
+pub(crate) fn enter_dim(dim: Dimension) -> InDim {
+    InDim(DIM_OVERRIDE.with(|c| c.replace(Some(dim))))
 }
 
 #[own_unit]

@@ -131,8 +131,7 @@ impl PlayPlan {
             }
         }
         for (id, pos, dead) in hits {
-            self.hub
-                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            self.show_hurt(id);
             if dead {
                 self.emit_vibration(pos, "minecraft:entity_die");
             }
@@ -424,8 +423,7 @@ impl PlayPlan {
             }
         }
         for (id, died, pos, sound, volume, baby, source) in &hits {
-            self.hub
-                .send_about(*id, play::hurt_animation(self.ids.hurt_animation, *id, yaw));
+            self.show_hurt(*id);
             self.refresh_mob(*id);
             self.play_sound(None, sound, *source, *pos, *volume, mob_pitch(sound, *baby));
             self.emit_vibration_from(*pos, "minecraft:entity_damage", uuid);
@@ -651,8 +649,7 @@ impl PlayPlan {
             }
         }
         for (id, died, pos, sound, volume, baby, source) in &hits {
-            self.hub
-                .send_about(*id, play::hurt_animation(self.ids.hurt_animation, *id, yaw));
+            self.show_hurt(*id);
             self.refresh_mob(*id);
             self.play_sound(None, sound, *source, *pos, *volume, mob_pitch(sound, *baby));
             self.emit_vibration_from(*pos, "minecraft:entity_damage", uuid);
@@ -1077,10 +1074,7 @@ impl PlayPlan {
         if died {
             self.emit_vibration_from(mpos, "minecraft:entity_die", uuid);
         }
-        self.hub.send_about(
-            target,
-            play::hurt_animation(self.ids.hurt_animation, target, yaw),
-        );
+        self.show_hurt(target);
         let packets = {
             let mobs = self.sim().mobs.lock().unwrap();
             mobs.get(&target).map(|e| self.mob_packets(target, &e.mob))
@@ -1279,8 +1273,7 @@ impl PlayPlan {
                     volume,
                     mob_pitch(&sound, baby),
                 );
-                self.hub
-                    .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                self.show_hurt(id);
                 self.refresh_mob(id);
                 self.emit_vibration(pos, "minecraft:entity_damage");
                 if died {
@@ -1405,8 +1398,7 @@ impl PlayPlan {
             }
         }
         for (id, (name, p, volume, baby, source), died) in hits {
-            self.hub
-                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            self.show_hurt(id);
             self.refresh_mob(id);
             self.play_sound(None, &name, source, p, volume, mob_pitch(&name, baby));
             self.emit_vibration(p, "minecraft:entity_damage");
@@ -1502,8 +1494,7 @@ impl PlayPlan {
             }
         }
         for (id, (name, p, volume, baby, source), died) in hits {
-            self.hub
-                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, yaw));
+            self.show_hurt(id);
             self.refresh_mob(id);
             self.play_sound(None, &name, source, p, volume, mob_pitch(&name, baby));
             self.emit_vibration_from(p, "minecraft:entity_damage", uuid);
@@ -1573,8 +1564,7 @@ impl PlayPlan {
                     play::set_entity_motion(self.ids.set_entity_motion, id, vel),
                 );
             }
-            self.hub
-                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, yaw));
+            self.show_hurt(id);
             self.emit_vibration_from(at, "minecraft:entity_damage", uuid);
         }
         // Частицы `sweep_attack` перед игроком.
@@ -1735,8 +1725,7 @@ impl PlayPlan {
                 died,
             )
         };
-        self.hub
-            .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+        self.show_hurt(id);
         self.refresh_mob(id);
         self.play_sound(None, &sound, source, pos, volume, mob_pitch(&sound, baby));
         self.emit_vibration(pos, "minecraft:entity_damage");

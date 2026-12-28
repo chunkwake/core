@@ -125,7 +125,7 @@ final class ConnectionEvents {
             c.call(new ClientTickEndEvent(p));
             return "";
         }, ClientTickEndEvent.getHandlerList());
-        // `откуда(x y z yaw pitch) куда(…)` → `<разрешить> <писать предупреждение>`.
+        // `откуда(x y z yaw pitch) куда(…) причина предупреждать` → `<разрешить> <писать предупреждение>`.
         PlayerEventTable.on(425, (c, p) -> {
             var from = c.at(0);
             from.setYaw(c.fl(3));
@@ -133,7 +133,7 @@ final class ConnectionEvents {
             var to = c.at(5);
             to.setYaw(c.fl(8));
             to.setPitch(c.fl(9));
-            var e = new PlayerFailMoveEvent(p, PlayerFailMoveEvent.FailReason.MOVED_TOO_QUICKLY, false, true,
+            var e = new PlayerFailMoveEvent(p, c.of(PlayerFailMoveEvent.FailReason.class, 10), false, c.b(11),
                     from, to);
             c.call(e);
             return (e.isAllowed() ? "1" : "0") + (e.getLogWarning() ? " 1" : " 0");

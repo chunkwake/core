@@ -2095,11 +2095,9 @@ fn process_stats(pid: u32) -> Option<(f64, u64)> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let fields: Vec<_> = stat.rsplit_once(')')?.1.split_whitespace().collect();
     let ticks: u64 = fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
-    let hz: f64 = String::from_utf8(Command::new("getconf").arg("CLK_TCK").output().ok()?.stdout)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
+    // `USER_HZ` — часть ABI ядра. `getconf` в минимальных образах нет, и без
+    // него пропадали и CPU, и RSS.
+    let hz = 100.0;
     let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let rss_kb: u64 = status
         .lines()

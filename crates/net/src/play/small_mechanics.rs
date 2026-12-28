@@ -522,8 +522,9 @@ impl PlayPlan {
 
     /// `DragonFireball.onHit`: облако дыхания (`EnderDragonFireballHitEvent`).
     pub(super) fn dragon_fireball_hit(&self, shot: i32, pos: [f64; 3]) {
-        // Облако садится на первую живую цель ближе 4 блоков.
-        let targets: Vec<(String, [f64; 3])> = self
+        // Игроки собираются до захвата мобов: тик мобов берёт эти замки
+        // в обратном порядке.
+        let players: Vec<_> = self
             .hub
             .players
             .lock()
@@ -537,6 +538,10 @@ impl PlayPlan {
                     crate::mobs::PLAYER_SIZE,
                 )
             })
+            .collect();
+        // Облако садится на первую живую цель ближе 4 блоков.
+        let targets: Vec<(String, [f64; 3])> = players
+            .into_iter()
             .chain(
                 self.sim()
                     .mobs

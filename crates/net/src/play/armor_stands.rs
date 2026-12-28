@@ -879,7 +879,14 @@ impl PlayPlan {
                 [
                     (
                         id,
-                        play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, 0.0, ground),
+                        play::entity_position_sync(
+                            self.ids.entity_position_sync,
+                            id,
+                            pos,
+                            yaw,
+                            0.0,
+                            ground,
+                        ),
                     ),
                     (
                         id,

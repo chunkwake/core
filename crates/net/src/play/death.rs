@@ -62,14 +62,7 @@ impl PlayPlan {
             _ => {}
         }
         self.set_client_loading(me.entry.uuid, Some(i64::MAX));
-        // Paper `removeVehicle` при смерти: `VehicleExitEvent` без отмены.
-        if let Some((kind, id, pos)) = self.boat_of_rider(me.entry.uuid) {
-            self.exit_notice(me.entry.uuid, &kind, id, pos);
-        } else if let Some((id, pos)) = self.cart_of_rider(me.entry.uuid) {
-            self.exit_notice(me.entry.uuid, "minecraft:minecart", id, pos);
-        }
-        self.leave_boat(me.entry.uuid, 0.0);
-        self.leave_minecart(me.entry.uuid);
+        self.leave_vehicles(me.entry.uuid);
         if let Some((pos, _, _)) = self.player_at(me.entry.uuid) {
             self.emit_vibration_from(pos, "minecraft:entity_die", me.entry.uuid);
             self.forgive_the_dead(me.entry.uuid, pos);
@@ -171,6 +164,18 @@ impl PlayPlan {
                 *xp = next;
             }
             tracing::info!("{} died ({})", me.entry.name, cause.death_key());
+            // `ServerPlayer.die`: текст экрана смерти; без правила он пуст.
+            let shown = message
+                .as_deref()
+                .filter(|_| self.vars.flag("show_death_messages"))
+                .and_then(|m| serde_json::from_str(m).ok())
+                .unwrap_or_else(|| serde_json::json!({"text": ""}));
+            conn.send(&play::player_combat_kill(
+                self.ids.player_combat_kill,
+                me.entity_id,
+                &shown,
+            ))
+            .await?;
             if self.vars.flag("show_death_messages")
                 && let Some(m) = message
             {
@@ -269,6 +274,15 @@ impl PlayPlan {
             (spawn[0].floor() as i32) >> 4,
             (spawn[2].floor() as i32) >> 4,
         );
+        // `PlayerList.respawn`: место раньше `sendLevelInfo`.
+        conn.send(&play::player_position(
+            self.ids.player_position,
+            teleport_id,
+            spawn,
+            yaw,
+            pitch,
+        ))
+        .await?;
         conn.send(&play::game_event(
             self.ids.game_event,
             game_event::LEVEL_CHUNKS_LOAD_START,
@@ -287,14 +301,6 @@ impl PlayPlan {
         } else if spawn_chunk != stream.center() {
             self.stream_move(conn, stream, spawn_chunk).await?;
         }
-        conn.send(&play::player_position(
-            self.ids.player_position,
-            teleport_id,
-            spawn,
-            yaw,
-            pitch,
-        ))
-        .await?;
         self.send_health(conn, v).await?;
         self.send_inventory(conn, inv).await?;
         // Клиент сам не сбрасывает прыжок и гравитацию вместе с эффектом.

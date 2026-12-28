@@ -77,7 +77,9 @@ impl PlayPlan {
         // `StatusOnly`: только флаги (на земле, упёрся в стену). Без него
         // стоящий игрок не «приземлялся» и не получал урон от падения.
         let moved = has_pos || has_rot || id == ids.sb_move_status;
-        if moved && sess.acked_teleport != sess.teleport_id {
+        // Телепорт отправлен, но не подтверждён, или ещё ждёт в очереди сессии
+        // (место игрока уже новое): клиент ходит от прежней точки.
+        if moved && (sess.acked_teleport != sess.teleport_id || self.shift_pending(uuid)) {
             return Ok(Flow::Done);
         }
         if moved {

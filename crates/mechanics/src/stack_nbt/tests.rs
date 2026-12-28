@@ -599,6 +599,7 @@ fn attribute_modifiers_round_trip_nbt_and_line() {
                     amount_bits: 2.5f64.to_bits(),
                     operation: "add_value".into(),
                     slot: Some("mainhand".into()),
+                    display: Default::default(),
                 },
                 components::AttributeModifier {
                     attribute: "minecraft:generic.armor".into(),
@@ -606,6 +607,7 @@ fn attribute_modifiers_round_trip_nbt_and_line() {
                     amount_bits: 0.25f64.to_bits(),
                     operation: "add_multiplied_base".into(),
                     slot: None,
+                    display: Default::default(),
                 },
             ],
             ..Default::default()
@@ -617,8 +619,6 @@ fn attribute_modifiers_round_trip_nbt_and_line() {
     let comps = nbt.get("components").and_then(Tag::as_compound).unwrap();
     let modifiers = comps
         .get("minecraft:attribute_modifiers")
-        .and_then(Tag::as_compound)
-        .and_then(|c| c.get("modifiers"))
         .and_then(Tag::as_list)
         .unwrap();
     assert_eq!(modifiers.len(), 2);
@@ -1195,6 +1195,7 @@ fn round_trip_with_components() {
         book: None,
         lore: vec![r#""строка""#.into()],
         raw: None,
+        wire: Vec::new(),
         raw_tail: None,
         rest: None,
         map_id: Some(12),
@@ -1395,4 +1396,82 @@ fn canonical_completes_short_names() {
         parts.get("minecraft:potion_contents"),
         Some(&Tag::Compound(water))
     );
+}
+
+fn stick_with(components: &str) -> components::Extra {
+    let text = format!(r#"{{id:"minecraft:stick",count:1,components:{{{components}}}}}"#);
+    let Some(Tag::Compound(c)) = crate::snbt::parse_value(&text) else {
+        panic!("{text}");
+    };
+    let stack = from_nbt(&c, |_| Some(1)).unwrap();
+    (*components::get(stack.extra)).clone()
+}
+
+/// `MobEffectInstance.Details`: частицы и значок по умолчанию видны, а значок
+/// без своего поля повторяет частицы.
+#[test]
+fn custom_potion_effect_shows_by_default() {
+    let _effects = effects_guard();
+    components::set_effects(vec![
+        "minecraft:speed".into(),
+        "minecraft:poison".into(),
+        "minecraft:regeneration".into(),
+    ]);
+    let shown = |details: &str| {
+        let e = stick_with(&format!(
+            r#""minecraft:potion_contents":{{custom_effects:[{{id:"minecraft:speed",duration:5{details}}}]}}"#
+        ));
+        (
+            e.potion_effects[0].show_particles,
+            e.potion_effects[0].show_icon,
+        )
+    };
+    assert_eq!(shown(""), (true, true));
+    assert_eq!(shown(",show_particles:0b"), (false, false));
+    assert_eq!(shown(",show_particles:0b,show_icon:1b"), (false, true));
+}
+
+/// `IntList` в NBT — `IntArrayTag`: цвета фейерверка приходят и так.
+#[test]
+fn firework_colors_read_from_int_array() {
+    let e = stick_with(
+        r#""minecraft:firework_explosion":{shape:"star",colors:[I;255,16711680],fade_colors:[1,2]}"#,
+    );
+    let explosion = e.explosion.unwrap();
+    assert_eq!(explosion.colors, [255, 16_711_680]);
+    assert_eq!(explosion.fade, [1, 2]);
+}
+
+/// `ItemAttributeModifiers.CODEC` — список, `display` не теряется.
+#[test]
+fn attribute_modifiers_are_a_list_with_display() {
+    let source = r#"[{type:"minecraft:armor",id:"a:b",amount:1.0d,operation:"add_value",slot:"head",display:{type:"override",value:{text:"x"}}},{type:"minecraft:armor",id:"a:c",amount:2.0d,operation:"add_value",display:{type:"hidden"}}]"#;
+    let e = stick_with(&format!(r#""minecraft:attribute_modifiers":{source}"#));
+    let displays: Vec<_> = e.attribute_modifiers.iter().map(|m| &m.display).collect();
+    assert!(
+        matches!(displays[0], components::ModifierDisplay::Override(text) if text.contains("x"))
+    );
+    assert_eq!(displays[1], &components::ModifierDisplay::Hidden);
+    let mut stack = Stack::new(1, 1);
+    stack.extra = components::intern(e);
+    let nbt = to_nbt(stack, "minecraft:stick").unwrap();
+    let list = nbt["components"].as_compound().unwrap()["minecraft:attribute_modifiers"]
+        .as_list()
+        .unwrap();
+    let kind = |i: usize| {
+        list[i].as_compound().unwrap()["display"]
+            .as_compound()
+            .unwrap()["type"]
+            .clone()
+    };
+    assert_eq!(kind(0), Tag::String("override".into()));
+    assert_eq!(kind(1), Tag::String("hidden".into()));
+}
+
+/// `ExtraCodecs.RGB_COLOR_CODEC`: цвет — число или три доли.
+#[test]
+fn custom_model_data_color_takes_channels() {
+    let tag = crate::snbt::parse_value("{colors:[255,[1.0,0.0,0.0]]}").unwrap();
+    let data = parse_custom_model_data(&tag).unwrap().unwrap();
+    assert_eq!(data.colors, [255, -65536]);
 }

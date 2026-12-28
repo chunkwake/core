@@ -5,6 +5,9 @@ use super::*;
 /// `Entity.FLAG_SWIMMING` (4) в `DATA_SHARED_FLAGS`.
 pub(super) const SWIMMING_FLAG: u8 = 0x10;
 
+/// `Entity.FLAG_INVISIBLE` (5) там же.
+const INVISIBLE_FLAG: u8 = 0x20;
+
 pub(super) const POSE_STANDING: u8 = 0;
 
 pub(super) const POSE_GLIDING: u8 = 1;
@@ -134,7 +137,9 @@ impl PlayPlan {
             swimming = was;
         }
         let flags = player_flags(now.sneaking, now.sprinting, now.gliding, now.burning)
-            | if swimming { SWIMMING_FLAG } else { 0 };
+            | if swimming { SWIMMING_FLAG } else { 0 }
+            // `ServerPlayer.updateInvisibilityStatus`: наблюдатель невидим.
+            | if now.free { INVISIBLE_FLAG } else { 0 };
         let wanted = if sleeping {
             POSE_SLEEPING
         } else if swimming {

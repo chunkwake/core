@@ -515,6 +515,7 @@ mod tests {
                 amount_bits: 4.0f64.to_bits(),
                 operation: "add_value".into(),
                 slot: slot.map(str::to_owned),
+                display: Default::default(),
             }],
             ..Default::default()
         })

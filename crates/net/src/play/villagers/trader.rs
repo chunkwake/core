@@ -329,6 +329,14 @@ impl PlayPlan {
                 &[(18, play::Meta::Int(0))],
             ));
         }
+        out.push(play::mob_data(
+            self.ids.set_entity_data,
+            id,
+            Some(v.health),
+            None,
+            None,
+            None,
+        ));
         Some(out)
     }
 

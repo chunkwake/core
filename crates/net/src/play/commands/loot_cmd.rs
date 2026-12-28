@@ -498,6 +498,7 @@ fn roll_kill(ctx: &Context<'_>, source: &Source, token: &str) -> Result<Rolled, 
             table: Some("minecraft:entities/player".into()),
         });
     }
+    let _there = ctx.plan.enter(target);
     let bits = mob_bits(ctx.plan, target.entity_id);
     let table = if let Some(bits) = &bits {
         bits.table.clone()

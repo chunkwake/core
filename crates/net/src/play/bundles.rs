@@ -361,6 +361,7 @@ mod tests {
         Stack {
             extra: components::intern(Extra {
                 bees: vec![HiveBee {
+                    kind: 11,
                     entity: vec![10],
                     ticks_in_hive: 0,
                     min_ticks_in_hive: 0,

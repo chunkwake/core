@@ -113,7 +113,14 @@ impl PlayPlan {
         }
         self.hub.send_about(
             id,
-            play::teleport_entity(self.ids.teleport_entity, id, meta.4, meta.5, 0.0, true),
+            play::entity_position_sync(
+                self.ids.entity_position_sync,
+                id,
+                meta.4,
+                meta.5,
+                0.0,
+                true,
+            ),
         );
         true
     }

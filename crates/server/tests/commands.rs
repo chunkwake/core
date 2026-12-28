@@ -91,12 +91,7 @@ fn world_at() -> Option<(Arc<PlayPlan>, PathBuf)> {
 
 /// Выполняет строку от консоли и отдаёт текст ответа.
 fn run(plan: &PlayPlan, line: &str) -> String {
-    let source = Source::console();
-    match commands::execute(plan, &source, line) {
-        Some(Outcome::Feedback(value)) | Some(Outcome::Broadcast(value)) => plain(&value),
-        Some(Outcome::Silent) => String::new(),
-        None => panic!("команда не распознана: {line}"),
-    }
+    run_as(plan, &Source::console(), line)
 }
 
 /// Склейка текста компонента (как её прочитает клиент): `text`, `extra`,
@@ -1675,10 +1670,13 @@ fn score_display_name_follows_the_score() {
     assert_eq!(plan.score_display_name("Ada", "obj"), None);
 }
 
+/// То же от имени `source`. У `/say` ответа нет, его текст — сообщение в чате.
 fn run_as(plan: &PlayPlan, source: &Source, line: &str) -> String {
-    match commands::execute(plan, source, line) {
+    let (outcome, said) =
+        chunkwake_net::play::bench::said(plan, || commands::execute(plan, source, line));
+    match outcome {
         Some(Outcome::Feedback(value)) | Some(Outcome::Broadcast(value)) => plain(&value),
-        Some(Outcome::Silent) => String::new(),
+        Some(Outcome::Silent) => said.join("\n"),
         None => panic!("команда не распознана: {line}"),
     }
 }
@@ -1881,7 +1879,7 @@ fn bossbar_enchant_spread_stopwatch_and_posteffect() {
         run(&plan, "bossbar set test:bar players Ada")
             .contains("commands.bossbar.set.players.success")
     );
-    assert!(run(&plan, "bossbar list").contains("test:bar"));
+    assert!(run(&plan, "bossbar list").contains("chat.square_brackets Hi"));
     assert!(run(&plan, "bossbar remove test:bar").contains("commands.bossbar.remove.success"));
     assert!(run(&plan, "bossbar get test:bar value").contains("commands.bossbar.unknown"));
 
@@ -3776,7 +3774,7 @@ fn loot_command_context_gates_commands_and_item_functions() {
         &plan,
         r#"execute if predicate {type:"minecraft:time_check",value:{min:0,max:2000}} run say day"#,
     );
-    assert!(day.contains("[Server] day"), "{day}");
+    assert!(day.contains("day"), "{day}");
     assert!(run(&plan, "time set 18000").contains("commands.time.set"));
     let night = run(
         &plan,
@@ -3786,7 +3784,7 @@ fn loot_command_context_gates_commands_and_item_functions() {
         night.contains("commands.execute.conditional.fail"),
         "{night}"
     );
-    assert!(!night.contains("[Server] day"), "{night}");
+    assert!(!night.contains("day"), "{night}");
 
     let blocked = run(
         &plan,
@@ -3816,7 +3814,7 @@ fn loot_command_context_gates_commands_and_item_functions() {
         &plan,
         "execute if predicate minecraft:cw/raining run say wet",
     );
-    assert!(wet.contains("[Server] wet"), "{wet}");
+    assert!(wet.contains("wet"), "{wet}");
     let missing = run(&plan, "execute if predicate minecraft:cw/missing run say x");
     assert!(missing.contains("predicate.unknown"), "{missing}");
 
@@ -3837,7 +3835,7 @@ fn loot_command_context_gates_commands_and_item_functions() {
         r#"execute as Ada if predicate {type:"minecraft:entity_scores",entity:"this",scores:{loot:1}} run say scored"#,
     );
     assert!(
-        scored.contains("[Server] scored") || scored.contains("scored"),
+        scored.contains("scored") || scored.contains("scored"),
         "{scored}"
     );
 
@@ -3852,7 +3850,7 @@ fn loot_command_context_gates_commands_and_item_functions() {
             "execute positioned 3 {y} 3 if predicate {{type:\"minecraft:match_block\",blocks:\"minecraft:stone\"}} run say rock"
         ),
     );
-    assert!(rock.contains("[Server] rock"), "{rock}");
+    assert!(rock.contains("rock"), "{rock}");
 
     assert!(
         run(
@@ -6516,4 +6514,126 @@ fn raw(plan: &PlayPlan, line: &str) -> String {
         Some(Outcome::Feedback(value)) | Some(Outcome::Broadcast(value)) => value.to_string(),
         other => panic!("нет ответа: {other:?}"),
     }
+}
+
+#[test]
+fn entities_of_other_worlds_are_teleport_targets() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(901);
+    plan.present_player(ada, "Ada");
+    run(
+        &plan,
+        "execute in minecraft:the_nether run forceload add 0 0",
+    );
+    let nether = "execute in minecraft:the_nether run";
+    run(&plan, &format!("{nether} summon minecraft:pig 2.5 100 2.5"));
+    // Селектор без положения видит все миры, с расстоянием — только свой.
+    let found = run(&plan, "execute if entity @e[type=pig]");
+    assert!(found.contains("execute.conditional.pass"), "{found}");
+    let local = run(
+        &plan,
+        "execute positioned 2.5 100 2.5 if entity @e[type=pig,distance=..9]",
+    );
+    assert!(local.contains("execute.conditional.fail"), "{local}");
+    let there = run(
+        &plan,
+        &format!("{nether} execute positioned 2.5 100 2.5 if entity @e[type=pig,distance=..9]"),
+    );
+    assert!(there.contains("execute.conditional.pass"), "{there}");
+    let moved = run(&plan, "tp Ada @e[type=pig,limit=1]");
+    assert!(
+        moved.contains("commands.teleport.success.entity"),
+        "{moved}"
+    );
+}
+
+#[test]
+fn data_get_follows_a_walking_player() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(902);
+    plan.present_player(ada, "Ada");
+    chunkwake_net::play::bench::walk(&plan, ada, [12.5, -60.0, 33.25]);
+    let pos = run(&plan, "data get entity Ada Pos");
+    assert!(pos.contains("12.5") && pos.contains("33.25"), "{pos}");
+}
+
+#[test]
+fn server_refuses_steps_into_blocks() {
+    use chunkwake_net::play::bench::step_allowed;
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(903);
+    plan.present_player(ada, "Ada");
+    run(&plan, "forceload add 0 0");
+    run(&plan, "fill 0 -60 0 15 -50 15 air");
+    run(&plan, "fill 5 -60 0 5 -58 15 stone");
+    let at = |x: f64, y: f64| [x, y, 8.5];
+    // Пол плоского мира — верх клетки -61.
+    assert!(step_allowed(&plan, ada, at(2.5, -60.0), at(2.8, -60.0)));
+    assert!(!step_allowed(&plan, ada, at(2.5, -60.0), at(2.5, -60.5)));
+    // Вплотную к стене можно, в стену и сквозь неё — нет.
+    assert!(step_allowed(&plan, ada, at(4.5, -60.0), at(4.7, -60.0)));
+    assert!(!step_allowed(&plan, ada, at(4.5, -60.0), at(5.0, -60.0)));
+    assert!(!step_allowed(&plan, ada, at(4.5, -60.0), at(7.0, -60.0)));
+    // Кого засыпало, тот выходит сам.
+    assert!(step_allowed(&plan, ada, at(5.5, -60.0), at(5.3, -60.0)));
+    // Ступенька в полблока проходится без прыжка.
+    run(&plan, "fill 3 -60 0 4 -60 15 stone_slab");
+    assert!(step_allowed(&plan, ada, at(2.5, -60.0), at(3.5, -59.5)));
+}
+
+#[test]
+fn crowded_blast_sees_the_same_as_a_single_target() {
+    let plan = world!();
+    run(&plan, "forceload add -16 -16 31 31");
+    run(&plan, "fill -9 -60 -9 9 -46 9 air");
+    for (i, block) in ["stone", "stone_slab", "oak_fence", "oak_stairs", "glass"]
+        .iter()
+        .enumerate()
+    {
+        let i = i as i32;
+        run(
+            &plan,
+            &format!(
+                "fill {} -60 {} {} -55 {} {block}",
+                i * 3 - 7,
+                i - 4,
+                i * 3 - 7,
+                i
+            ),
+        );
+        run(
+            &plan,
+            &format!("setblock {} -57 {} {block}", 5 - i * 2, i * 2 - 3),
+        );
+    }
+    let feet: Vec<[f64; 3]> = (0..600)
+        .map(|i| {
+            let cell = [i % 13 - 6, i / 7 % 11, i / 5 % 13 - 6].map(f64::from);
+            [cell[0] + 0.37, cell[1] - 60.0, cell[2] + 0.61]
+        })
+        .collect();
+    let center = [0.3, -56.94, 0.7];
+    let [single, crowd] = chunkwake_net::play::bench::exposures(&plan, center, 4.0, &feet);
+    assert_eq!(single, crowd);
+    // Проверка не пустая: есть и видимые, и заслонённые.
+    let shades: std::collections::BTreeSet<u32> =
+        single.iter().flatten().map(|h| h.0.to_bits()).collect();
+    assert!(shades.len() > 50, "{}", shades.len());
+}
+
+#[test]
+fn teleport_leaves_no_turn_without_targets() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(904);
+    plan.present_player(ada, "Ada");
+    let me = Source::player(ada, "Ada", 2);
+    run(&plan, "forceload add 0 0");
+    run(&plan, "summon minecraft:pig 2.5 -60 2.5");
+    let turned = run_as(&plan, &me, "tp @e[type=pig,limit=1] 2.5 -60 2.5 90 10");
+    assert!(
+        turned.contains("commands.teleport.success.location"),
+        "{turned}"
+    );
+    let refused = run_as(&plan, &me, "tp ~ ~ ~ 5 5");
+    assert!(!refused.contains("success"), "{refused}");
 }

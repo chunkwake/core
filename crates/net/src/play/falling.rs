@@ -407,7 +407,7 @@ impl PlayPlan {
         for (id, pos, vel) in moves {
             self.hub.send_in(
                 dim,
-                play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
+                play::entity_position_sync(self.ids.entity_position_sync, id, pos, 0.0, 0.0, false),
             );
             self.hub.send_in(
                 dim,

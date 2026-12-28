@@ -14,6 +14,8 @@ impl PlayPlan {
     ) -> Result<(), NetError> {
         self.tick_window(conn, me, state, sess).await?;
         self.tick_use_item(conn, me, state, sess).await?;
+        self.tick_gear(me, state, sess);
+        self.recover_from_lag(conn, me, sess).await?;
         self.tick_view(conn, me, state, sess).await?;
         self.tick_environment(conn, me, state, sess).await?;
         self.tick_digging(conn, me, state, sess).await?;
@@ -21,6 +23,48 @@ impl PlayPlan {
         self.tick_consume(conn, me, state, sess).await?;
         self.tick_effects(conn, me, state, sess).await?;
         self.tick_food(conn, me, state, sess).await
+    }
+
+    /// `LivingEntity.detectEquipmentUpdates`: остальные видят, что у игрока в
+    /// руках и на нём, и чем он пользуется.
+    fn tick_gear(&self, me: &Online, state: &PlayerState, sess: &mut Session) {
+        let slots = &state.inv.slots;
+        let using = sess
+            .spyglass
+            .or_else(|| state.vitals.block_use.map(|(slot, _, _)| slot))
+            .or_else(|| sess.drawing.map(|(slot, _)| slot))
+            .or_else(|| sess.trident_use.map(|(slot, _, _, _)| slot))
+            .or_else(|| sess.eating.map(|(slot, ..)| slot))
+            .or_else(|| sess.drinking.map(|(slot, _, _, _)| slot))
+            .or_else(|| sess.spear_use.as_ref().map(|s| s.slot))
+            .or_else(|| sess.brush_use.as_ref().map(|b| b.slot));
+        let gear = Outfit {
+            slots: [
+                state.inv.held(),
+                slots[8],
+                slots[7],
+                slots[6],
+                slots[5],
+                slots[survival::OFFHAND],
+            ],
+            using: using.map_or(0, |slot| if slot == survival::OFFHAND { 3 } else { 1 })
+                | if state.vitals.spin > 0 { 4 } else { 0 },
+        };
+        let riding = sess.in_boat || sess.in_cart || sess.in_horse.is_some();
+        if let Some(p) = self.hub.players.lock().unwrap().get_mut(&me.entry.uuid) {
+            p.riding = riding;
+        }
+        if gear == sess.gear {
+            return;
+        }
+        for packet in self.gear_packets(me.entity_id, &sess.gear, &gear) {
+            self.hub
+                .send_about_except(Some(me.entry.uuid), me.entity_id, packet);
+        }
+        sess.gear = gear;
+        if let Some(p) = self.hub.players.lock().unwrap().get_mut(&me.entry.uuid) {
+            p.gear = gear;
+        }
     }
 
     /// Окно, спам чата и скорость: всё, что идёт раньше предметов.
@@ -860,6 +904,7 @@ impl PlayPlan {
                         e.amplifier.clamp(0, 255) as u8,
                         e.duration,
                     );
+                    let fresh = state.vitals.effect(effect.id).is_none();
                     if state.vitals.add_effect(effect, false) {
                         conn.send(&chunkwake_protocol::inventory::update_mob_effect(
                             self.ids.update_mob_effect,
@@ -867,7 +912,7 @@ impl PlayPlan {
                             effect.id,
                             effect.amplifier as i32,
                             effect.duration,
-                            effect.flags(),
+                            effect.flags() | (u8::from(fresh) * player_state::BLEND),
                         ))
                         .await?;
                     }

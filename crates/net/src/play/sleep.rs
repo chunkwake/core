@@ -314,9 +314,6 @@ impl PlayPlan {
         // плагин может оставить дождь (`WeatherChangeEvent` с причиной SLEEP).
         self.weather_events(old, &mut clear, "SLEEP");
         self.vars.set_weather(clear);
-        if old.rain != clear.rain {
-            self.broadcast_weather(clear);
-        }
         for uuid in sleepers {
             self.wake_player(uuid);
         }

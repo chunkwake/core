@@ -130,12 +130,18 @@ impl PlayPlan {
 
     /// `Arrow.updateColor` → `PotionContents.getColor`.
     pub(super) fn potion_color(&self, extra: u32) -> i32 {
-        const WATER: i32 = -13_083_194;
         if let Some(own) = chunkwake_protocol::components::get(extra).potion_color {
             return own;
         }
+        self.effects_color(&self.potion_effects(extra))
+    }
+
+    /// `PotionContents.getColorOptional`: смесь цветов видимых эффектов, без
+    /// них — вода.
+    pub(super) fn effects_color(&self, effects: &[survival::Effect]) -> i32 {
+        const WATER: i32 = -13_083_194;
         let (mut sum, mut weight) = ([0; 3], 0);
-        for e in self.potion_effects(extra).iter().filter(|e| e.particles) {
+        for e in effects.iter().filter(|e| e.particles) {
             let Some(color) = self.effect_name(e.id).and_then(survival::effect_color) else {
                 continue;
             };
@@ -593,10 +599,12 @@ impl PlayPlan {
         rocket.explosions = explosions.min(u8::MAX as usize) as u8;
         rocket.angled = int("ShotAtAngle").is_some_and(|v| v != 0);
         rocket.life = int("Life").map_or(0, |v| v.clamp(0, i64::from(u16::MAX)) as u16);
-        rocket.lifetime = int("LifeTime").map_or_else(
-            || crate::arrows::rocket_lifetime(flight, rand::random(), rand::random()),
-            |v| v.clamp(0, i64::from(u16::MAX)) as u16,
-        );
+        // `readAdditionalSaveData`: без `LifeTime` срок нулевой, и ракета из
+        // `/summon` взрывается сразу. Срок по предмету — у запущенной.
+        rocket.lifetime = match nbt {
+            None => crate::arrows::rocket_lifetime(flight, rand::random(), rand::random()),
+            Some(_) => int("LifeTime").map_or(0, |v| v.clamp(0, i64::from(u16::MAX)) as u16),
+        };
         rocket
     }
 }

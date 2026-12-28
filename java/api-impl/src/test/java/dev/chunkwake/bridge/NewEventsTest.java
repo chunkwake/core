@@ -1,6 +1,7 @@
 package dev.chunkwake.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -488,10 +489,13 @@ class NewEventsTest {
         on(io.papermc.paper.event.player.PlayerFailMoveEvent.class,
                 io.papermc.paper.event.player.PlayerFailMoveEvent.getHandlerList(), e -> {
                     assertEquals(9.0, e.getTo().getX());
+                    assertEquals(io.papermc.paper.event.player.PlayerFailMoveEvent.FailReason.CLIPPED_INTO_BLOCK,
+                            e.getFailReason());
+                    assertFalse(e.getLogWarning());
                     e.setAllowed(true);
                     e.setLogWarning(false);
                 });
-        assertEquals("1 0", send(425, "1 64 1 0 0 9 64 1 90 0"));
+        assertEquals("1 0", send(425, "1 64 1 0 0 9 64 1 90 0 CLIPPED_INTO_BLOCK 0"));
         var seen = new java.util.ArrayList<Integer>();
         on(com.destroystokyo.paper.event.player.PlayerUseUnknownEntityEvent.class,
                 com.destroystokyo.paper.event.player.PlayerUseUnknownEntityEvent.getHandlerList(), e -> {

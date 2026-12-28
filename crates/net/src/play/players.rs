@@ -101,6 +101,23 @@ pub(super) fn game_mode_change(requested: i32, level: i32, current: u8) -> GameM
     }
 }
 
+/// Номер вида сообщения: записи `chat_type` уходят клиенту по алфавиту.
+fn chat_type_id(kind: &str) -> i32 {
+    const KINDS: [&str; 7] = [
+        "chat",
+        "emote_command",
+        "msg_command_incoming",
+        "msg_command_outgoing",
+        "say_command",
+        "team_msg_command_incoming",
+        "team_msg_command_outgoing",
+    ];
+    KINDS
+        .iter()
+        .position(|k| *k == kind)
+        .map_or(0, |i| i as i32)
+}
+
 #[own_unit]
 impl PlayPlan {
     /// Подключает диск: дальше регионы читаются при первом обращении к их чанкам.
@@ -312,6 +329,22 @@ impl PlayPlan {
         )
     }
 
+    /// Перенос игрока уже решён, но сессия его ещё не отправила клиенту.
+    pub(super) fn shift_pending(&self, uuid: Uuid) -> bool {
+        self.live_pending
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .is_some_and(|queue| {
+                queue.iter().any(|c| {
+                    matches!(
+                        c,
+                        Control::Teleport(..) | Control::Shift(_) | Control::DimensionChange(..)
+                    )
+                })
+            })
+    }
+
     /// Сессия приняла команду: дальше её результат несёт сам снимок сессии.
     pub(super) fn control_taken(&self, uuid: Uuid, c: &Control) {
         if let Some(pending) = self.live_pending.lock().unwrap().get_mut(&uuid)
@@ -376,8 +409,10 @@ impl PlayPlan {
             .map(Online::at)
             .collect();
         let mut gone = Vec::new();
+        let mut fresh = Vec::new();
         for e in &all {
             let here = e.dim == self.active_dim()
+                && view.introduced.contains(&e.entity_id)
                 && view.sees(e.pos, PLAYER_TRACKING_RANGE)
                 && !self.hub.hides(me, e.entity_id);
             match (here, visible.contains(&e.entity_id)) {
@@ -387,6 +422,7 @@ impl PlayPlan {
                         continue;
                     }
                     out.extend(self.spawn_frame(e, me));
+                    fresh.push(e.uuid);
                 }
                 (false, true) => {
                     gone.push(e.entity_id);
@@ -394,6 +430,14 @@ impl PlayPlan {
                     self.notify_event(Event::PlayerUntrackEntity, me, || format!("P:{}", e.uuid));
                 }
                 _ => {}
+            }
+        }
+        if !fresh.is_empty() {
+            let mut players = self.hub.players.lock().unwrap();
+            for uuid in fresh {
+                if let Some(p) = players.get_mut(&uuid) {
+                    p.resync();
+                }
             }
         }
         if !gone.is_empty() {
@@ -418,12 +462,13 @@ impl PlayPlan {
             here[1].floor() as i32,
             here[2].floor() as i32,
         ];
+        let look = self.vars.world_spawn_look(&self.login.spawn.dimension);
         conn.send(&play::set_default_spawn_position(
             self.ids.set_default_spawn_position,
             &self.login.spawn.dimension,
             pos,
-            0.0,
-            0.0,
+            look.0,
+            look.1,
         ))
         .await?;
         let now = self.game_time.load(Ordering::Relaxed);
@@ -482,7 +527,10 @@ impl PlayPlan {
             }
             _ => {
                 tracing::info!("<{name}> {}", log_line(text));
-                serde_json::json!({ "text": text })
+                serde_json::json!({
+                    "translate": "chat.type.text",
+                    "with": [self.player_component(uuid, name), {"text": text}],
+                })
             }
         };
         self.hub.send_global(self.chat_packet(uuid, text, &shown));
@@ -519,10 +567,30 @@ impl PlayPlan {
                 timestamp: now,
                 salt: 0,
                 unsigned: shown,
-                chat_type: 0,
+                // Строка уже собрана целиком: свой вид сообщения без обвязки,
+                // как `paper:raw`.
+                chat_type: play::ChatKind::Raw,
                 name: &serde_json::json!({ "text": "" }),
                 target: None,
             },
+        )
+    }
+
+    /// `ClientboundDisguisedChatPacket`: сообщение команды; `kind` — вид из
+    /// реестра `chat_type`, обвязку («[имя] текст») рисует клиент.
+    pub(super) fn disguised_chat(
+        &self,
+        kind: &str,
+        message: &serde_json::Value,
+        name: &serde_json::Value,
+        target: Option<&serde_json::Value>,
+    ) -> Vec<u8> {
+        play::disguised_chat(
+            self.ids.disguised_chat,
+            message,
+            play::ChatKind::Registered(chat_type_id(kind)),
+            name,
+            target,
         )
     }
 

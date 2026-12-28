@@ -227,14 +227,17 @@ impl PlayPlan {
         let Some(&ty) = self.survival.entity_types.get("minecraft:painting") else {
             return Vec::new();
         };
-        let center = p.center();
+        // `HangingEntity.getAddEntityPacket`: блок крепления, а не центр —
+        // клиент берёт из координат номер блока, и у чётных размеров центр
+        // попадает в соседний.
+        let block = p.pos.map(f64::from);
         let (yaw, pitch) = p.angles();
         let mut out = vec![play::add_entity_moving(
             self.ids.add_entity,
             id,
             p.uuid,
             ty,
-            center,
+            block,
             [0.0; 3],
             yaw,
             pitch,

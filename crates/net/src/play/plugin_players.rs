@@ -45,6 +45,8 @@ impl PlayPlan {
             text_filtering: false,
             locale: "en_us".into(),
             brand: String::new(),
+            gear: Default::default(),
+            riding: false,
             collects: true,
             dimension: Dimension::Overworld,
         };

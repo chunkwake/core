@@ -41,10 +41,11 @@ fn kind_size(kind: &str) -> (f64, f64) {
 impl PlayPlan {
     /// `Scoreboard`-имя цели: имя игрока либо UUID сущности.
     pub(crate) fn holder_of(&self, target: &Target) -> String {
+        let _there = self.enter(target);
         if target.game_mode.is_some() {
             target.name.clone()
         } else {
-            target.uuid.to_string()
+            self.native_uuid_of(target).to_string()
         }
     }
 
@@ -58,28 +59,31 @@ impl PlayPlan {
 
     /// `ItemEntity.getName`: лежащий предмет зовётся как его стопка.
     fn item_label(&self, target: &Target) -> Option<Value> {
+        if target.name == "minecraft:falling_block" {
+            // `FallingBlockEntity.getTypeName`: «Падающий блок: песок».
+            let blocks = self.sim().falling_blocks.lock().unwrap();
+            let state = blocks.get(&target.entity_id)?.state;
+            let block = self.state_name(state);
+            let key = format!("block.minecraft.{}", block.trim_start_matches("minecraft:"));
+            return Some(json!({
+                "translate": "entity.minecraft.falling_block_type",
+                "with": [{ "translate": key }],
+            }));
+        }
         if target.name != "minecraft:item" {
             return None;
         }
         let dropped = self.sim().dropped.lock().unwrap();
         let stack = dropped.get(&target.entity_id)?.stack;
         drop(dropped);
-        let custom = chunkwake_protocol::components::get(stack.extra)
-            .custom_name
-            .as_deref()
-            .and_then(|n| serde_json::from_str(n).ok());
-        let name = self.item_name(stack.item);
-        let block = self.survival.block_defaults.contains_key(name);
-        let kind = if block { "block" } else { "item" };
-        Some(custom.unwrap_or_else(
-            || json!({"translate": format!("{kind}.{}", name.replacen(':', ".", 1))}),
-        ))
+        Some(self.stack_title(stack))
     }
 
     /// `Entity.getDisplayName`: команда, бирка либо вид, наведение и вставка.
     pub(crate) fn target_component(&self, target: &Target) -> Value {
+        let _there = self.enter(target);
         if target.game_mode.is_some() {
-            return json!({"text": target.name});
+            return self.player_component(target.uuid, &target.name);
         }
         let kind = target.name.as_str();
         let label = self.target_label(target);
@@ -119,6 +123,7 @@ impl Facts for WorldFacts<'_> {
         if target.game_mode.is_some() {
             return target.name.clone();
         }
+        let _there = self.ctx.plan.enter(target);
         if let Some(name) = self.ctx.plan.shared_of(target.entity_id).name {
             return crate::play::signs::plain(&name);
         }
@@ -133,6 +138,7 @@ impl Facts for WorldFacts<'_> {
             let sneaking = plan.sneaking(target.uuid);
             return if sneaking { (0.6, 1.5) } else { (0.6, 1.8) };
         }
+        let _there = plan.enter(target);
         if let Some(e) = plan.sim().mobs.lock().unwrap().get(&target.entity_id) {
             return e.mob.size();
         }
@@ -162,6 +168,7 @@ impl Facts for WorldFacts<'_> {
     }
 
     fn nbt(&self, target: &Target) -> Compound {
+        let _there = self.ctx.plan.enter(target);
         let mut nbt = self.ctx.plan.entity_nbt(target);
         nbt.remove("id");
         nbt
@@ -187,6 +194,7 @@ impl Facts for WorldFacts<'_> {
             return false;
         };
         let source = Source::player(target.uuid, target.name.clone(), 4);
+        let _there = self.ctx.plan.enter(target);
         let mut scene = loot_eval::Scene::at(self.ctx, &source, target.pos);
         loot_eval::test(&mut scene, &value, &roots).unwrap_or(false)
     }

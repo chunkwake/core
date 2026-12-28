@@ -170,7 +170,14 @@ impl PlayPlan {
             if sync {
                 self.hub.send_about(
                     id,
-                    play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
+                    play::entity_position_sync(
+                        self.ids.entity_position_sync,
+                        id,
+                        pos,
+                        0.0,
+                        0.0,
+                        false,
+                    ),
                 );
             }
             self.hub.send_about(

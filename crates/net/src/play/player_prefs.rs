@@ -76,13 +76,47 @@ impl PlayPlan {
     }
 
     pub(super) fn set_mode_abilities(&self, uuid: Uuid, old: u8, mode: u8) {
+        // `ServerPlayerGameMode.changeGameModeForPlayer`: у самой земли полёт
+        // наблюдателя кончается.
+        let land = old != mode && mode != 3 && self.near_ground(uuid);
         self.edit_prefs(uuid, |p| {
             p.abilities.set_mode(mode);
+            p.abilities.flying &= !land;
             if old != mode {
                 p.previous_mode = Some(old);
             }
         });
         self.mirror_flight(uuid);
+    }
+
+    /// `ServerPlayerGameMode.isInRangeOfGround`: игрок ни во что не упёрся, а
+    /// опора меньше чем в блоке под ногами.
+    fn near_ground(&self, uuid: Uuid) -> bool {
+        let Some((feet, _, _)) = self.player_at(uuid) else {
+            return false;
+        };
+        let hits = |low: f64, high: f64| {
+            let cell = |v: f64| v.floor() as i32;
+            let (x, z) = (
+                [feet[0] - 0.3, feet[0] + 0.3],
+                [feet[2] - 0.3, feet[2] + 0.3],
+            );
+            let mut cells = (cell(x[0])..=cell(x[1])).flat_map(|bx| {
+                (cell(z[0])..=cell(z[1]))
+                    .flat_map(move |bz| (cell(low) - 1..=cell(high)).map(move |by| [bx, by, bz]))
+            });
+            cells.any(|at| {
+                let boxes = self.block(at).map(|state| self.collision_boxes(state));
+                boxes.into_iter().flatten().any(|b| {
+                    let edge = |axis: usize, side: usize| f64::from(at[axis]) + b[axis + side];
+                    let over = |axis: usize, span: [f64; 2]| {
+                        edge(axis, 0) < span[1] - 1e-7 && edge(axis, 3) > span[0] + 1e-7
+                    };
+                    over(0, x) && over(2, z) && over(1, [low, high])
+                })
+            })
+        };
+        !hits(feet[1], feet[1] + 1.8) && hits(feet[1] - 1.0, feet[1])
     }
 
     /// Полёт от плагина или клиента; снимок для геттеров — сразу.

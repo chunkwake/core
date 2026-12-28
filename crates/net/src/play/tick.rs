@@ -673,9 +673,18 @@ impl PlayPlan {
                 let q = play::quantize(p.pos);
                 p.moves = p.moves.wrapping_add(1);
                 let delta = play::delta(p.base, q).filter(|_| p.moves % SYNC_EVERY != 0);
-                p.base = q;
+                // `ServerEntity.sendChanges`: пассажиру — только поворот, а
+                // после высадки (`wasRiding`) — точное место.
+                p.base = if p.riding { play::UNSENT } else { q };
                 let e = p.at();
                 let packet = match delta {
+                    _ if p.riding => play::move_entity_rot(
+                        ids.move_entity_rot,
+                        e.entity_id,
+                        e.yaw,
+                        e.pitch,
+                        p.on_ground,
+                    ),
                     Some(d) => play::move_entity_pos_rot(
                         ids.move_entity_pos_rot,
                         e.entity_id,
@@ -684,8 +693,8 @@ impl PlayPlan {
                         e.pitch,
                         p.on_ground,
                     ),
-                    None => play::teleport_entity(
-                        ids.teleport_entity,
+                    None => play::entity_position_sync(
+                        ids.entity_position_sync,
                         e.entity_id,
                         e.pos,
                         e.yaw,

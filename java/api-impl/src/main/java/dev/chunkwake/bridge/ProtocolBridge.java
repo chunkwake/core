@@ -748,6 +748,22 @@ final class ProtocolBridge {
                 return data;
             }
             int chatTypeId = readVarInt(in);
+            // 0 — вид вписан в пакет целиком (`Holder.direct`): плагину он не
+            // нужен, а клиенту возвращается теми же байтами.
+            byte[] inlineType = null;
+            if (chatTypeId == 0) {
+                int from = data.length - in.available();
+                for (int side = 0; side < 2; side++) {
+                    readString(in);
+                    int parameters = readVarInt(in);
+                    for (int i = 0; i < parameters; i++) {
+                        readVarInt(in);
+                    }
+                    net.minecraft.nbt.NbtIo.readNetworkTag(
+                            in, net.minecraft.nbt.NbtAccounter.unlimitedHeap());
+                }
+                inlineType = java.util.Arrays.copyOfRange(data, from, data.length - in.available());
+            }
             net.minecraft.nbt.Tag chatNameTag = net.minecraft.nbt.NbtIo.readNetworkTag(
                     in, net.minecraft.nbt.NbtAccounter.unlimitedHeap());
             net.minecraft.network.chat.Component chatName = componentOf(chatNameTag);
@@ -823,7 +839,11 @@ final class ProtocolBridge {
                 writeComponentLike(out, changedUnsigned, unsignedTag, unsignedContent);
             }
             writeVarInt(bytes, changedFilter);
-            writeVarInt(bytes, (Integer) boundClass.getMethod("chatType").invoke(changedBound));
+            int changedType = (Integer) boundClass.getMethod("chatType").invoke(changedBound);
+            writeVarInt(bytes, changedType);
+            if (changedType == 0 && inlineType != null) {
+                out.write(inlineType);
+            }
             net.minecraft.network.chat.Component changedName =
                     (net.minecraft.network.chat.Component) boundClass.getMethod("name")
                             .invoke(changedBound);

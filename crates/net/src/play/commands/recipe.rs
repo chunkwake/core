@@ -56,7 +56,7 @@ fn recipe(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     };
     let mut with = vec![json!(total)];
     match targets.first() {
-        Some(t) if targets.len() == 1 => with.push(json!({ "text": t.name })),
+        Some(t) if targets.len() == 1 => with.push(t.shown()),
         _ => with.push(json!(targets.len())),
     }
     if total == 0 {

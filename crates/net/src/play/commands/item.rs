@@ -2,7 +2,7 @@
 
 use super::snbt;
 use chunkwake_protocol::components::{self, Extra};
-use chunkwake_world::nbt::Tag;
+use chunkwake_world::nbt::{Compound, Tag};
 use std::collections::HashMap;
 
 /// Предмет команды: id, компоненты и износ, если компонент `damage` был задан.
@@ -64,71 +64,63 @@ fn split_item(token: &str) -> Option<(&str, Option<&str>)> {
 
 type Parsed = (Extra, Option<i32>, Option<String>);
 
+/// Компоненты разбирает тот же код, что и предметы из файлов: у команды нет
+/// своего списка, поэтому ни один компонент по дороге не теряется.
 fn components_of(body: &str, ids: &HashMap<String, i32>) -> Option<Parsed> {
     let body = body.trim();
-    if body.is_empty() {
-        return Some((Extra::default(), None, None));
-    }
-    // Старый `{nbt}` целиком — compound компонентов, не список пар `key=value`.
+    let mut parts = Compound::default();
     if body.starts_with('{') {
+        // Старый `{nbt}` целиком — compound компонентов, не список пар `key=value`.
         let Tag::Compound(map) = snbt::parse_value(body)? else {
             return None;
         };
-        return Some(apply_map(map.into_iter().collect(), ids));
-    }
-    let mut pairs = Vec::new();
-    for part in split_top(body, ',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
+        parts = map;
+    } else {
+        for part in split_top(body, ',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            // `!name` убирает компонент, который у предмета есть с рождения.
+            if let Some(name) = part.strip_prefix('!') {
+                parts.insert(format!("!{}", resource(name.trim())), Tag::Byte(1));
+                continue;
+            }
+            let eq = part.find('=')?;
+            let value = snbt::parse_value(part[eq + 1..].trim())?;
+            parts.insert(resource(part[..eq].trim()), value);
         }
-        let eq = part.find('=')?;
-        let key = part[..eq].trim().to_owned();
-        let value = snbt::parse_value(part[eq + 1..].trim())?;
-        pairs.push((key, value, part.to_owned()));
     }
-    Some(apply_pairs(pairs, ids))
+    let mut item = Compound::from([
+        ("id".into(), Tag::String(PROBE.into())),
+        ("components".into(), Tag::Compound(parts)),
+    ]);
+    crate::stack_nbt::canonical(&mut item);
+    let parts = item.get("components")?.as_compound()?;
+    let damage = parts
+        .get("minecraft:damage")
+        .and_then(snbt::number)
+        .map(|n| n.max(0.0) as i32);
+    let potion = parts
+        .get("minecraft:potion_contents")
+        .and_then(Tag::as_compound)
+        .and_then(|c| c.get("potion")?.as_str())
+        .map(str::to_owned);
+    let known = |name: &str| {
+        (name == PROBE)
+            .then_some(0)
+            .or_else(|| item_id_of(ids, name))
+    };
+    let stack = crate::stack_nbt::from_nbt(&item, known)?;
+    Some((
+        components::get(stack.extra).as_ref().clone(),
+        damage,
+        potion,
+    ))
 }
 
-fn apply_map(pairs: Vec<(String, Tag)>, ids: &HashMap<String, i32>) -> Parsed {
-    apply_pairs(
-        pairs
-            .into_iter()
-            .map(|(k, v)| {
-                let shown = format!("{k}={}", snbt::format_tag(&v));
-                (k, v, shown)
-            })
-            .collect(),
-        ids,
-    )
-}
-
-fn apply_pairs(pairs: Vec<(String, Tag, String)>, ids: &HashMap<String, i32>) -> Parsed {
-    let mut extra = Extra::default();
-    let mut damage = None;
-    let mut potion = None;
-    let mut rest = Vec::new();
-    for (key, value, shown) in pairs {
-        if bare(&key) == "potion_contents" {
-            let name = match &value {
-                Tag::String(n) => Some(n.clone()),
-                Tag::Compound(c) => c.get("potion").and_then(|p| match p {
-                    Tag::String(n) => Some(n.clone()),
-                    _ => None,
-                }),
-                _ => None,
-            };
-            potion = name.map(|n| super::args::resource_name(&n));
-        }
-        if !apply_one(&mut extra, &mut damage, &key, value, ids) {
-            rest.push(shown);
-        }
-    }
-    if !rest.is_empty() {
-        extra.rest = Some(rest.join(","));
-    }
-    (extra, damage, potion)
-}
+/// Имя предмета, на котором разбираются компоненты.
+const PROBE: &str = "chunkwake:probe";
 
 /// Один компонент `set_components`. `item_name` пишется в своё поле,
 /// а не в `custom_name`, как при разборе аргумента предмета.
@@ -797,6 +789,7 @@ fn modifiers_of(tag: &Tag) -> Option<Vec<components::AttributeModifier>> {
                         .unwrap_or("add_value")
                         .to_owned(),
                     slot: map.get("slot").and_then(Tag::as_str).map(str::to_owned),
+                    display: crate::stack_nbt::modifier_display(map.get("display")),
                 })
             })
             .collect(),
@@ -1114,13 +1107,6 @@ mod tests {
         .unwrap();
         let extra = components::get(bad.extra);
         assert!(extra.charged.is_empty());
-        assert!(
-            extra
-                .rest
-                .as_deref()
-                .unwrap()
-                .contains("charged_projectiles")
-        );
 
         let box_item = parse_item(
             r#"minecraft:shulker_box[container=[{slot:0,item:{id:"diamond",count:4}},{slot:2,item:{id:"minecraft:arrow"}}]]"#,
@@ -1152,13 +1138,6 @@ mod tests {
         assert!(components::get(empty.extra).bundle.is_empty());
         let bad = parse_item(r#"minecraft:bundle[bundle_contents=[{id:"nope"}]]"#, &ids).unwrap();
         assert!(components::get(bad.extra).bundle.is_empty());
-        assert!(
-            components::get(bad.extra)
-                .rest
-                .as_deref()
-                .unwrap()
-                .contains("bundle_contents")
-        );
     }
 
     #[test]
@@ -1180,13 +1159,6 @@ mod tests {
         assert!(components::get(empty.extra).recipes.is_empty());
         let bad = parse_item(r#"minecraft:knowledge_book[recipes=[1]]"#, &ids).unwrap();
         assert!(components::get(bad.extra).recipes.is_empty());
-        assert!(
-            components::get(bad.extra)
-                .rest
-                .as_deref()
-                .unwrap()
-                .contains("recipes")
-        );
     }
 
     #[test]
@@ -1208,13 +1180,6 @@ mod tests {
         assert!(components::get(full.extra).rest.is_none());
         let bad = parse_item(r#"minecraft:player_head[profile=1]"#, &ids).unwrap();
         assert!(components::get(bad.extra).profile.is_none());
-        assert!(
-            components::get(bad.extra)
-                .rest
-                .as_deref()
-                .unwrap()
-                .contains("profile")
-        );
     }
 
     #[test]
@@ -1236,13 +1201,6 @@ mod tests {
         assert!(components::get(pot.extra).rest.is_none());
         let bad = parse_item(r#"minecraft:decorated_pot[pot_decorations=1]"#, &ids).unwrap();
         assert!(components::get(bad.extra).pot_decorations.is_none());
-        assert!(
-            components::get(bad.extra)
-                .rest
-                .as_deref()
-                .unwrap()
-                .contains("pot_decorations")
-        );
     }
 
     #[test]
@@ -1300,7 +1258,6 @@ mod tests {
         let broken =
             parse_item(r#"minecraft:paper[custom_model_data={floats:"no"}]"#, &ids).unwrap();
         assert!(components::get(broken.extra).custom_model_data.is_none());
-        assert!(components::get(broken.extra).rest.is_some());
     }
 
     #[test]
@@ -1326,6 +1283,5 @@ mod tests {
         )
         .unwrap();
         assert!(components::get(unknown.extra).hidden_components.is_empty());
-        assert!(components::get(unknown.extra).rest.is_some());
     }
 }

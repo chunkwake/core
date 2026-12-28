@@ -47,12 +47,20 @@ impl PlayPlan {
             p[1] = p[1].clamp(-2.0e7, 2.0e7);
             p[2] = p[2].clamp(-3.0e7, 3.0e7);
         }
+        // Лодку могли разбить, а из вагонетки — высадить: сверяемся с миром.
+        sess.in_boat = sess.in_boat && self.boat_of_rider(uuid).is_some();
+        sess.in_cart = sess.in_cart && self.cart_of_rider(uuid).is_some();
+        // `handlePlayerPositionChange`, пассажир: только поворот. Позицию
+        // клиент шлёт, пока не узнал о посадке, и она ничего не значит:
+        // место пассажира задаёт транспорт, а сходит он по шифту.
+        let riding = sess.in_boat || sess.in_cart || sess.in_horse.is_some();
+        if riding {
+            m.pos = None;
+        }
         // `handleMovePlayer`: `moved − expected > 100` (300 в полёте на
         // элитрах) — «moved too quickly», игрок возвращается на место.
         // Правила `player_movement_check` и `elytra_movement_check`.
         if let Some(to) = m.pos
-            && !sess.in_boat
-            && !sess.in_cart
             && self.vars.flag("player_movement_check")
             && (!sess.gliding || self.vars.flag("elytra_movement_check"))
             && let Some((from, fyaw, fpitch)) = self.player_at(uuid)
@@ -66,7 +74,7 @@ impl PlayPlan {
                     .plugin_event(Event::FailMove, uuid, || {
                         let (tyaw, tpitch) = m.rot.unwrap_or((fyaw, fpitch));
                         format!(
-                            "{} {} {} {fyaw} {fpitch} {} {} {} {tyaw} {tpitch}",
+                            "{} {} {} {fyaw} {fpitch} {} {} {} {tyaw} {tpitch} MOVED_TOO_QUICKLY 1",
                             from[0], from[1], from[2], to[0], to[1], to[2]
                         )
                     })
@@ -100,21 +108,6 @@ impl PlayPlan {
                 return Ok(Flow::Done);
             }
         }
-        // Свою позицию клиент шлёт только пешком: лодки под игроком уже нет.
-        if sess.in_boat && m.pos.is_some() {
-            sess.in_boat = false;
-            if let Some((kind, id, pos)) = self.boat_of_rider(uuid) {
-                self.exit_notice(uuid, &kind, id, pos);
-            }
-            self.leave_boat(uuid, 0.0);
-        }
-        if sess.in_cart && m.pos.is_some() {
-            sess.in_cart = false;
-            if let Some((id, pos)) = self.cart_of_rider(uuid) {
-                self.exit_notice(uuid, "minecraft:minecart", id, pos);
-            }
-            self.leave_minecart(uuid);
-        }
         // В вагонетке и верхом позицию ведёт тик или водитель: чанки догоняют
         // её здесь.
         if (sess.in_cart || sess.in_horse.is_some())
@@ -131,6 +124,57 @@ impl PlayPlan {
                 }
             }
             state.vitals.reset_fall(at);
+        }
+        if riding {
+            self.moved(uuid, m);
+            return Ok(Flow::Done);
+        }
+        // `isEntityCollidingWithAnythingNew` и «moved wrongly»: в блок и сквозь
+        // стену сервер не пускает и возвращает на прежнее место.
+        if let Some(to) = m.pos
+            && let Some((from, fyaw, fpitch)) = self.player_at(uuid)
+            && let Some(refusal) = self.refuse_step(uuid, from, to, sess.impulse2 > 0.01)
+        {
+            let (tyaw, tpitch) = m.rot.unwrap_or((fyaw, fpitch));
+            let wrongly = refusal == movement_check::Refusal::Wrongly;
+            let (mut allowed, mut log) = (false, wrongly);
+            if let Some(reply) = self
+                .plugin_event(Event::FailMove, uuid, || {
+                    format!(
+                        "{} {} {} {fyaw} {fpitch} {} {} {} {tyaw} {tpitch} {} {}",
+                        from[0],
+                        from[1],
+                        from[2],
+                        to[0],
+                        to[1],
+                        to[2],
+                        refusal.reason(),
+                        u8::from(wrongly)
+                    )
+                })
+                .await
+                && let Some((a, l)) = reply.trim().split_once(' ')
+            {
+                (allowed, log) = (a == "1", l == "1");
+            }
+            if !allowed {
+                if log {
+                    tracing::warn!("{} moved wrongly!", me.entry.name);
+                }
+                sess.teleport_id += 1;
+                sess.center = self
+                    .teleport(
+                        conn,
+                        uuid,
+                        from,
+                        tyaw,
+                        tpitch,
+                        sess.teleport_id,
+                        &mut sess.stream,
+                    )
+                    .await?;
+                return Ok(Flow::Done);
+            }
         }
         // `PlayerMoveEvent` (как Paper: сдвиг > 1/16 блока или поворот > 10°).
         if let Some((from, fyaw, fpitch)) = self.player_at(uuid)
@@ -508,7 +552,9 @@ impl PlayPlan {
         if shift && sess.in_cart && !self.exit_cancelled(uuid) {
             sess.in_cart = false;
             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
+            let vehicle = self.vehicle_id(uuid);
             if let Some(spot) = self.leave_minecart(uuid) {
+                self.send_step_off(conn, vehicle).await?;
                 sess.teleport_id += 1;
                 sess.center = self
                     .teleport(
@@ -530,7 +576,9 @@ impl PlayPlan {
         if shift && sess.in_boat && !self.exit_cancelled(uuid) {
             sess.in_boat = false;
             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
+            let vehicle = self.vehicle_id(uuid);
             if let Some(spot) = self.leave_boat(uuid, yaw) {
+                self.send_step_off(conn, vehicle).await?;
                 sess.teleport_id += 1;
                 sess.center = self
                     .teleport(
@@ -549,7 +597,9 @@ impl PlayPlan {
         if shift && sess.in_horse.is_some() && !self.exit_cancelled(uuid) {
             sess.in_horse = None;
             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
-            if let Some(spot) = self.leave_horse(uuid, yaw) {
+            let vehicle = self.vehicle_id(uuid);
+            if let Some(spot) = self.leave_horse(uuid) {
+                self.send_step_off(conn, vehicle).await?;
                 sess.teleport_id += 1;
                 sess.center = self
                     .teleport(
@@ -826,6 +876,10 @@ impl PlayPlan {
     ) -> Handled {
         let uuid = me.entry.uuid;
         let command = r.var_int()?;
+        if command == chunkwake_protocol::inventory::REQUEST_STATS {
+            conn.send(&self.stats_packet(uuid)).await?;
+            return Ok(Flow::Done);
+        }
         // Редактор правил: права мастера игры, как у `/gamerule`.
         if command == chunkwake_protocol::inventory::REQUEST_GAMERULE_VALUES {
             if self.op_level(uuid) >= 2 {

@@ -1,0 +1,5 @@
+{
+  "game_event ClientboundGameEventPacket\\(event=Type\\(id=[78]\\)": "Сила дождя и грозы меняется каждый тик, и ответ на команду попадает в другой тик",
+  "bubble_column_up .*pop_chance": "Значение по умолчанию записано явно, частица та же",
+  "campfire.*\\| \\S+ block_entity_data": "Paper хранит в костре StopCooking, а времена готовки шлёт вместе с предметами"
+}

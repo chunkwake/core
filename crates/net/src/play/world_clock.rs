@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// `Level.isRaining`: дождь идёт, когда его сила больше 0.2.
+pub(super) fn raining(level: f32) -> bool {
+    level > 0.2
+}
+
 #[own_unit]
 impl PlayPlan {
     /// Плюс тик игрового времени. Часы клиента идут сами (скорость 1);
@@ -10,13 +15,10 @@ impl PlayPlan {
         let now = self.game_time.fetch_add(1, Ordering::Relaxed) + 1;
         self.settle_borders(now);
         let old_weather = self.vars.weather();
-        if let Some(mut weather) = self.vars.tick_weather() {
-            if self.weather_events(old_weather, &mut weather, "NATURAL") {
-                self.vars.set_weather_flags(weather.rain, weather.thunder);
-            }
-            if old_weather.rain != weather.rain {
-                self.broadcast_weather(weather);
-            }
+        if let Some(mut weather) = self.vars.tick_weather()
+            && self.weather_events(old_weather, &mut weather, "NATURAL")
+        {
+            self.vars.set_weather_flags(weather.rain, weather.thunder);
         }
         self.tick_weather_levels();
         // `advance_time` выключено: часы стоят. Игровое время всё равно идёт.
@@ -61,6 +63,7 @@ impl PlayPlan {
         reverted
     }
 
+    /// Плавная сила дождя и грозы (`rainLevel`, `thunderLevel`).
     pub(super) fn tick_weather_levels(&self) {
         let weather = self.vars.weather();
         let mut levels = self.weather_levels.lock().unwrap();
@@ -78,10 +81,19 @@ impl PlayPlan {
                 None
             }
         };
-        let rain = fade(&mut levels.0, weather.rain);
-        let thunder = fade(&mut levels.1, weather.thunder);
+        let was = raining(levels.0);
+        let mut rain = fade(&mut levels.0, weather.rain);
+        let mut thunder = fade(&mut levels.1, weather.thunder);
+        let now = raining(levels.0);
+        // `ServerLevel.advanceWeatherCycle`: начало и конец дождя клиент
+        // слышит, когда сила пройдёт 0.2, и следом — обе силы заново: само
+        // событие ставит ему крайнюю.
+        let turn = (was != now).then_some(0.0);
+        if turn.is_some() {
+            (rain, thunder) = (Some(levels.0), Some(levels.1));
+        }
         drop(levels);
-        for (kind, value) in [(7, rain), (8, thunder)] {
+        for (kind, value) in [(if now { 1 } else { 2 }, turn), (7, rain), (8, thunder)] {
             if let Some(value) = value {
                 // Своя погода: уровень дождя мира не видна, гроза — только в дождь.
                 self.send_with_prefs(
@@ -173,5 +185,17 @@ impl PlayPlan {
                 self.sync_player_event(Event::PlayerCommandSend, uuid, || names.join(" "))?;
             Some(reply.split(' ').map(str::to_owned).collect())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Level.isRaining`: строго больше 0.2.
+    #[test]
+    fn rain_starts_above_a_fifth() {
+        assert!(!raining(0.2));
+        assert!(raining(0.21));
     }
 }

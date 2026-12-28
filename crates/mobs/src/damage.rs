@@ -345,6 +345,7 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
         amount - m.last_damage
     } else {
         m.invulnerable = m.invulnerable_duration;
+        m.impact = Some(src);
         amount
     };
     m.last_damage = amount;

@@ -1,0 +1,228 @@
+"""Одни и те же команды — бот на server.jar и на Chunkwake, пакеты сравниваются.
+
+Команды из `vanilla_packets/commands.txt` бот шлёт обоим серверам. Перед каждой
+идёт метка, поэтому видно, какая команда вызвала какие пакеты. Обе записи
+разбирает `PacketCheck.java` классами самой игры и печатает содержимое пакетов:
+номера сущностей заменены видами, UUID и случайные числа убраны.
+
+    py -3.10 scripts/vanilla_packets.py --accept-vanilla-eula [--only particle]
+
+Код возврата 1 — есть расхождения, которых нет в `vanilla_packets/known.json`.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import packet_check
+from vanilla_stand import GENERATED, JAR, LOW_PRIORITY, ROOT, VERSION, Server, java_25
+
+HERE = Path(__file__).with_name('vanilla_packets')
+BOT = 'probe'
+RULES = ['random_tick_speed 0', 'spawn_mobs false', 'advance_time false', 'advance_weather false']
+# Неживое и то, что меняет мир сильнее, чем проверяет пакет.
+SKIP_ENTITY = {'player', 'fishing_bobber', 'lightning_bolt', 'tnt', 'ender_dragon', 'wither', 'end_crystal'}
+
+
+def snbt(v):
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, dict):
+        return '{' + ','.join(f'{json.dumps(k)}:{snbt(x)}' for k, x in v.items()) + '}'
+    if isinstance(v, list):
+        return '[' + ','.join(map(snbt, v)) + ']'
+    return json.dumps(v, ensure_ascii=False)
+
+
+def commands(only):
+    reports = GENERATED / VERSION / 'reports'
+    best = {}
+    for path in sorted((reports / 'minecraft/components/item').glob('*.json')):
+        for key, value in json.loads(path.read_text('utf8')).get('components', {}).items():
+            size = len(snbt(value))
+            if size < 200 and size > len(snbt(best.get(key, ''))) or key not in best and size < 600:
+                best[key] = value
+    # `max_damage` требует `max_stack_size` 1, и наоборот не бывает.
+    components = [f'item replace entity @s hotbar.0 with stick[{"max_stack_size=1," if k == "minecraft:max_damage" else ""}'
+                  f'{k[10:]}={snbt(v)}]' for k, v in sorted(best.items())]
+    registry = json.loads((reports / 'registries.json').read_text('utf8'))
+    entities = []
+    for kind in sorted(registry['minecraft:entity_type']['entries']):
+        if kind[10:] not in SKIP_ENTITY:
+            entities += [f'summon {kind[10:]} 2.5 -60 2.5 {{NoAI:1b,NoGravity:1b,Silent:1b}}', f'kill @e[type={kind[10:]}]']
+    out = []
+    for line in (HERE / 'commands.txt').read_text('utf8').splitlines():
+        line = line.strip()
+        if line and not line.startswith('#'):
+            out += {'{C}': components, '{E}': entities}.get(line, [line])
+    # Без фильтра порядок важен: команды готовят почву следующим.
+    return [c for c in out if not only or any(o in c for o in only) or c == 'gamemode creative']
+
+
+def offline(name):
+    h = bytearray(hashlib.md5(f'OfflinePlayer:{name}'.encode()).digest())
+    h[6], h[8] = h[6] & 0x0F | 0x30, h[8] & 0x3F | 0x80
+    return str(uuid.UUID(bytes=bytes(h)))
+
+
+def record(server, script, gap, probe):
+    """Бот шлёт команды, `CW_DUMP` пишет всё, что ответил сервер."""
+    Server.connect(server)
+    for rule in RULES:
+        server.packet(f'gamerule {rule}')
+    server.packet('time set noon')
+    port = re.search(r'(?m)^server-port=(\d+)', (server.work / 'server.properties').read_text())[1]
+    dump = server.work / 'packets.bin'
+    env = {**os.environ, 'CW_DUMP': str(dump), 'CMD_FILE': str(script), 'GAP_MS': str(gap)}
+    packets = GENERATED / VERSION / 'reports/packets.json'
+    with (server.work / 'bot.log').open('wb') as log:
+        done = subprocess.run([probe, f'127.0.0.1:{port}', packets, BOT, "tp @s 0.5 -60 0.5 0 0"],
+                              env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=LOW_PRIORITY, timeout=900)
+    if done.returncode:
+        print(f'{server.name}: бот завершился с кодом {done.returncode}, журнал {server.work / "bot.log"}')
+        print((server.work / 'bot.log').read_text('utf8', 'replace')[-600:])
+
+
+def segments(trace):
+    """Метка → строки пакетов, отсортированные внутри команды."""
+    out, now = {}, None
+    for line in trace.read_text('utf8').splitlines():
+        if m := re.search(r'@@(\d+)@@', line):
+            now = out.setdefault(int(m[1]), [])
+        elif now is not None:
+            now.append(line)
+    return out
+
+
+# Случайное или своё у каждого сервера: на поведение клиента не влияет.
+NOISE = [
+    (r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', 'uuid'),
+    (r'UUID|uuid:\[I;[^\]]*\]', 'uuid'),
+    (r'obtained=[^}]*', 'obtained'),
+    (r'entityIds=\[[^\]]*\]', 'entityIds'),
+    (r'(ClientboundAddEntityPacket\(id=item,.*?), movement=.*', r'\1'),
+    (r'(ClientboundSetEntityMotionPacket\(id=item,).*', r'\1'),
+    (r'(?<=[\d.])[dfLbs](?=[,\]} ])', ''),
+    (r'(\d)\.0(?=[,\]} )])', r'\1'),
+]
+DATA = re.compile(r'set_entity_data ClientboundSetEntityDataPacket\(id=(.*?), packedItems=\[(.*)\]\)$')
+# Значение поля по умолчанию: ваниль его не шлёт, лишняя отправка безвредна.
+EMPTY = re.compile(r'^#\d+ (byte=0|int=0|long=0|float=0|boolean=false|optional_\w+=-|item_stack=.*air.*|particles=\[\])$')
+
+
+def tidy(lines):
+    """Строки команды без шума: одинаковые пакеты и поля сущности — один раз."""
+    out, fields = set(), {}
+    for line in lines:
+        if line.startswith('award_stats'):
+            continue
+        for pattern, to in NOISE:
+            line = re.sub(pattern, to, line)
+        if m := DATA.match(line):
+            for field in re.split(r', (?=#\d+ )', m[2]):
+                key = (m[1], field.split(' ')[0])
+                fields.setdefault(key, []).append(field)
+            continue
+        out.add(line)
+    for (entity, _), values in fields.items():
+        if not EMPTY.match(values[-1]):
+            out.add(f'set_entity_data {entity} {values[-1]}')
+    return sorted(out)
+
+
+def explained(known, command, side, line):
+    """Есть ли в `known.json` причина; ключ — выражение для `команда | сторона пакет`."""
+    return any(re.search(pattern, f'{command} | {side} {line}') for pattern in known)
+
+
+def compare(script, vanilla, ours, known):
+    bad = 0
+    for i, command in enumerate(script):
+        a, b = tidy(vanilla.get(i, [])), tidy(ours.get(i, []))
+        new = [('ваниль', x) for x in a if x not in b], [('наше', x) for x in b if x not in a]
+        a, b = ([x for side, x in lines if not explained(known, command, side, x)] for lines in new)
+        if not a and not b:
+            continue
+        bad += 1
+        print(f'/{command}')
+        for sign, lines in (('ваниль', a), ('наше  ', b)):
+            for line in lines[:6]:
+                print(f'    {sign} {line[:700]}')
+            if len(lines) > 6:
+                print(f'    {sign} … ещё {len(lines) - 6}')
+    return bad
+
+
+def play(work, script, a):
+    """Поднять оба сервера и записать ответы на команды."""
+    servers = []
+    try:
+        lines = []
+        for i, command in enumerate(script):
+            lines += [f'!tellraw @s "@@{i}@@"', command]
+        lines += [f'tellraw @s "@@{len(script)}@@"', 'wait 500']
+        for name in ('vanilla', 'ours'):
+            shutil.rmtree(work / name / 'world', ignore_errors=True)
+            (work / name).mkdir(parents=True, exist_ok=True)
+            (work / name / 'ops.json').write_text(json.dumps(
+                [{'uuid': offline(BOT), 'name': BOT, 'level': 4, 'bypassesPlayerLimit': True}]))
+        file = work / 'commands.txt'
+        file.write_text('\n'.join(lines), encoding='utf8')
+        (work / 'vanilla/eula.txt').write_text('eula=true\n')
+        exe = work / 'ours' / a.exe.name
+        shutil.copy2(a.exe, exe)
+        probe = work / a.probe.name
+        shutil.copy2(a.probe, probe)
+        servers.append(Server('ваниль', [a.java, '-XX:ActiveProcessorCount=2', '-Xmx1G',
+                                         f'-Djdk.net.unixdomain.tmpdir={work}', '-jar', str(a.jar.resolve()), 'nogui'],
+                              work / 'vanilla'))
+        servers.append(Server('chunkwake', [str(exe), 'run', '--dir', str(work / 'ours')], work / 'ours',
+                              'metrics-port={metrics}\n' + f'generated-dir={GENERATED.resolve().as_posix()}\n'))
+        with ThreadPoolExecutor() as pool:
+            list(pool.map(lambda s: record(s, file, a.gap, probe), servers))
+    finally:
+        with ThreadPoolExecutor() as pool:
+            list(pool.map(Server.stop, servers))
+
+
+def main():
+    sys.stdout.reconfigure(encoding='utf8')
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--accept-vanilla-eula', action='store_true', required=True)
+    p.add_argument('--jar', type=Path, default=JAR)
+    p.add_argument('--exe', type=Path, default=ROOT / 'target/debug/chunkwake.exe')
+    p.add_argument('--probe', type=Path, default=ROOT / 'target/debug/examples/opcmd_probe.exe')
+    p.add_argument('--java', default=java_25())
+    p.add_argument('--only', action='append', help='часть команды; можно несколько раз')
+    p.add_argument('--gap', type=int, default=100, help='мс после команды')
+    p.add_argument('--again', action='store_true', help='только сравнить записи, оставшиеся в --work')
+    p.add_argument('--work', type=Path, help='каталог серверов; без него временный')
+    a = p.parse_args()
+    script = commands(a.only)
+    work = a.work or Path(tempfile.mkdtemp(prefix='cw-packets-'))
+    started = time.monotonic()
+    dumps = [work / name / 'packets.bin' for name in ('vanilla', 'ours')]
+    if not a.again:
+        play(work, script, a)
+    code = packet_check.run(a.jar, dumps, coverage=True, trace=True)
+    vanilla, ours = (segments(d.with_suffix('.trace')) for d in dumps)
+    known = json.loads((HERE / 'known.json').read_text('utf8')) if (HERE / 'known.json').exists() else {}
+    bad = compare(script, vanilla, ours, known)
+    print(f'команд {len(script)}: отличается {bad}, известно {len(known)}; время {time.monotonic() - started:.0f} с')
+    if not a.work:
+        shutil.rmtree(work, ignore_errors=True)
+    sys.exit(1 if bad or code else 0)
+
+
+if __name__ == '__main__':
+    main()

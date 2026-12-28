@@ -1965,6 +1965,19 @@ fn survival_data(
         chunkwake_data::registries::builtin_entries_of(builtin, "data_component_type")
             .map_err(s)?;
     chunkwake_protocol::components::install_component_types(&data_components);
+    chunkwake_net::component_wire::install_registries(
+        chunkwake_net::component_wire::REGISTRY_NAMES
+            .iter()
+            .map(|&name| {
+                let synchronized = registries.synchronized.iter().find(|r| r.name == name);
+                let ids = match synchronized {
+                    Some(r) => r.entries.iter().cloned().zip(0..).collect(),
+                    None => builtin.get(name).cloned().unwrap_or_default(),
+                };
+                (name.to_owned(), ids)
+            })
+            .collect(),
+    );
     #[cfg(feature = "alloc-count")]
     chunkwake_server::alloc_count::log_phase("survival_data: достижения, теги, сущности");
     let block_tags = chunkwake_net::play::load_registry_tags(data_dir, "block");

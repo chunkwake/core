@@ -201,7 +201,15 @@ impl PlayPlan {
                 a.firework_item.or(a.pickup_item.filter(|_| a.thrown)),
                 (a.plugin_kind() == "minecraft:tipped_arrow")
                     .then(|| a.pickup_item.map_or(0, |s| s.extra)),
-                a.on_fire(),
+                // `AbstractHurtingProjectile.shouldBurn`: огненный шар горит.
+                a.on_fire()
+                    || matches!(
+                        a.thrown_kind,
+                        Some(
+                            crate::arrows::ThrownKind::SmallFireball
+                                | crate::arrows::ThrownKind::LargeFireball
+                        )
+                    ),
             )
         };
         // У зельевой стрелы нет своего вида сущности: это `arrow` с цветом зелья.

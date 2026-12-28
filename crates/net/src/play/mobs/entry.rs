@@ -137,7 +137,7 @@ pub(super) fn detach_riders(mobs: &mut FastMap<i32, MobEntry>, vehicle: i32) {
     }
 }
 
-pub(super) fn camel_seat_pos(mut pos: [f64; 3], yaw: f32, seat: u8) -> [f64; 3] {
+pub(in crate::play) fn camel_seat_pos(mut pos: [f64; 3], yaw: f32, seat: u8) -> [f64; 3] {
     let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
     let offset = if seat == 0 { 0.5 } else { -0.7 };
     pos[0] -= offset * sin;
@@ -514,8 +514,10 @@ pub(in crate::play) struct MobEntry {
     /// Разосланные активные эффекты `(id, amplifier, flags)`.
     pub(super) sent_effects: Vec<(i32, u8, u8)>,
     /// Последняя разосланная позиция (квантованная) и повороты.
-    pub(super) sent: [i64; 3],
+    pub(in crate::play) sent: [i64; 3],
     pub(super) sent_rot: (f32, f32, f32),
+    /// `ServerEntity.wasOnGround`: что клиенты знают о земле под мобом.
+    pub(super) sent_ground: bool,
     pub(super) moves: u32,
     /// Убит игроком: лут с `killed_by_player` и опыт.
     /// Тип урона добивающего удара (`minecraft:arrow`, `minecraft:trident`, ...).
@@ -593,6 +595,8 @@ pub(super) struct MobMeta {
     pub(super) guardian_target: i32,
     /// `TamableAnimal.DATA_FLAGS_ID`: 1 — сидит, 4 — приручён.
     pub(super) tame_flags: u8,
+    /// `TamableAnimal.DATA_OWNERUUID_ID`.
+    pub(super) owner: Option<u128>,
     /// `Enderman.DATA_CARRY_STATE`.
     pub(super) carried_block: Option<i32>,
     /// `Ghast.DATA_IS_CHARGING`.
@@ -742,6 +746,7 @@ impl Default for MobMeta {
             blaze_charged: false,
             guardian_target: 0,
             tame_flags: 0,
+            owner: None,
             carried_block: None,
             ghast_charging: false,
             ghast_holds: false,
@@ -853,6 +858,7 @@ impl MobMeta {
             blaze_charged: m.blaze_charged,
             guardian_target: m.guardian_target_id,
             tame_flags: u8::from(m.sitting) | (u8::from(m.tamed) << 2),
+            owner: m.owner,
             carried_block: m.carried_block,
             ghast_charging: m.ghast_charging,
             ghast_holds: m.is_quad_leash_holder(),
@@ -1126,6 +1132,9 @@ impl MobMeta {
                 if old.is_none_or(|m| m.tame_flags != self.tame_flags) {
                     out.push((18, Meta::Byte(self.tame_flags)));
                 }
+                if old.is_none_or(|m| m.owner != self.owner) {
+                    out.push((19, Meta::OptUuid(self.owner)));
+                }
                 if old.is_none_or(|m| m.cat_variant != self.cat_variant) {
                     out.push((20, Meta::CatVariant(self.cat_variant)));
                 }
@@ -1146,6 +1155,9 @@ impl MobMeta {
                 if old.is_none_or(|m| m.tame_flags != self.tame_flags) {
                     out.push((18, Meta::Byte(self.tame_flags)));
                 }
+                if old.is_none_or(|m| m.owner != self.owner) {
+                    out.push((19, Meta::OptUuid(self.owner)));
+                }
                 if old.is_none_or(|m| m.wolf_collar != self.wolf_collar) {
                     out.push((21, Meta::Int(i32::from(self.wolf_collar))));
                 }
@@ -1159,6 +1171,9 @@ impl MobMeta {
             Species::Nautilus | Species::ZombieNautilus => {
                 if old.is_none_or(|m| m.tame_flags != self.tame_flags) {
                     out.push((18, Meta::Byte(self.tame_flags)));
+                }
+                if old.is_none_or(|m| m.owner != self.owner) {
+                    out.push((19, Meta::OptUuid(self.owner)));
                 }
                 // TamableAnimal: 18/19, AbstractNautilus.DASH: 20.
                 if changed(|m| m.nautilus_dash) {
@@ -1174,6 +1189,9 @@ impl MobMeta {
             Species::Parrot => {
                 if old.is_none_or(|m| m.tame_flags != self.tame_flags) {
                     out.push((18, Meta::Byte(self.tame_flags)));
+                }
+                if old.is_none_or(|m| m.owner != self.owner) {
+                    out.push((19, Meta::OptUuid(self.owner)));
                 }
                 if old.is_none_or(|m| m.parrot_variant != self.parrot_variant) {
                     out.push((20, Meta::Int(i32::from(self.parrot_variant))));
@@ -1572,6 +1590,7 @@ impl MobEntry {
             meta: MobMeta::of(&mob),
             sent: play::quantize(mob.pos),
             sent_rot: (mob.yaw, mob.pitch, mob.head_yaw),
+            sent_ground: false,
             mob,
             moves: 0,
             looted: false,

@@ -68,7 +68,12 @@ pub(super) fn teleport(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             else {
                 return no_targets();
             };
-            let (moved, _) = move_all(ctx, &targets, dest.pos, Some((dest.yaw, dest.pitch)));
+            let turn = Some((dest.yaw, dest.pitch));
+            // `TeleportCommand.teleportToEntity`: в мир цели, а не того, кто
+            // написал команду.
+            let (moved, _) = crate::play::with_dim(ctx.plan.target_dim(&dest), || {
+                move_all(ctx, &targets, dest.pos, turn, 0, None)
+            });
             if moved.is_empty() {
                 return no_targets();
             }
@@ -86,11 +91,14 @@ pub(super) fn teleport(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         } => {
             let basis = args::Basis::from_rotation(look_yaw, look_pitch);
             let pos = basis.resolve(coords, base);
+            let relatives = relatives(&coords, rotation.as_ref());
+            let mut look = None;
             let turn = match facing {
                 Facing::None => rotation
                     .and_then(|(yaw, pitch)| args::rotation(&yaw, &pitch, (look_yaw, look_pitch))),
                 Facing::Pos(at) => {
                     let point = basis.resolve(at, base);
+                    look = Some((point, None));
                     Some(look_at(pos, point))
                 }
                 Facing::Entity { token, eyes } => {
@@ -105,10 +113,11 @@ pub(super) fn teleport(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                     if eyes {
                         point[1] += 1.62;
                     }
+                    look = Some((point, Some((dest.entity_id, eyes))));
                     Some(look_at(pos, point))
                 }
             };
-            let (moved, _) = move_all(ctx, &targets, pos, turn);
+            let (moved, _) = move_all(ctx, &targets, pos, turn, relatives, look);
             if moved.is_empty() {
                 return no_targets();
             }
@@ -277,19 +286,53 @@ fn read_location(words: &[&str]) -> Result<LocationArg, &'static str> {
     ))
 }
 
+/// `TeleportCommand.getRelatives`: `~` и `^` клиент прибавляет к своему.
+fn relatives(coords: &[args::Coord; 3], rotation: Option<&(String, String)>) -> i32 {
+    use chunkwake_protocol::play::relative as r;
+    let mut bits = 0;
+    for (axis, coord) in coords.iter().enumerate() {
+        if !matches!(coord, args::Coord::Abs(_)) {
+            bits |= (r::X | r::DELTA_X) << axis;
+        }
+    }
+    let from_look = |token: Option<&String>| token.is_none_or(|t| t.starts_with('~'));
+    if from_look(rotation.map(|(yaw, _)| yaw)) {
+        bits |= r::Y_ROT;
+    }
+    if from_look(rotation.map(|(_, pitch)| pitch)) {
+        bits |= r::X_ROT;
+    }
+    bits
+}
+
 /// Перемещает цели, возвращает сдвинутые и пропущенные.
 fn move_all(
     ctx: &Context<'_>,
     targets: &[Target],
     pos: [f64; 3],
     turn: Option<(f32, f32)>,
+    relatives: i32,
+    look: Option<crate::live::Look>,
 ) -> (Vec<Target>, Vec<Uuid>) {
     let mut moved = Vec::new();
     let mut skipped = Vec::new();
     for target in targets {
         // Без `facing` и углов оставляем текущий поворот, а не смотрим на юг.
         let (yaw, pitch) = turn.unwrap_or((target.yaw, target.pitch));
-        if ctx.plan.teleport_entity_to(target, pos, yaw, pitch) {
+        let done = if target.game_mode.is_some() {
+            let shift = crate::live::Shift {
+                pos,
+                yaw,
+                pitch,
+                relatives,
+                from: None,
+                look,
+            };
+            ctx.plan.shift_player(target, shift)
+        } else {
+            ctx.plan.teleport_entity_to(target, pos, yaw, pitch)
+        };
+        if done {
             moved.push(target.clone());
         } else {
             skipped.push(target.uuid);
@@ -318,6 +361,7 @@ fn entity_of(ctx: &Context<'_>, uuid: Uuid) -> Target {
         game_mode: Some(0),
         tags: Vec::new(),
         label: None,
+        away: None,
     })
 }
 
@@ -348,12 +392,18 @@ pub(super) fn give(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         ));
     };
     let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.extra, p));
+    let shown = ctx.plan.item_shown(chunkwake_protocol::inventory::Stack {
+        item: parsed.id,
+        count: 1,
+        damage: parsed.damage.unwrap_or(0),
+        extra,
+    });
     // Не больше ста стопок за раз.
     let most = ctx.plan.max_stack(parsed.id).saturating_mul(100);
     if count > most {
         return Outcome::Feedback(translate(
             "commands.give.failed.toomanyitems",
-            vec![Value::from(most), ctx.plan.item_shown(parsed.id)],
+            vec![Value::from(most), shown],
         ));
     }
     let mut given = 0;
@@ -375,7 +425,7 @@ pub(super) fn give(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         "commands.give.success.single",
         "commands.give.success.multiple",
         &targets[..given.min(targets.len())],
-        vec![Value::from(count), ctx.plan.item_shown(parsed.id)],
+        vec![Value::from(count), shown],
     )
 }
 
@@ -530,8 +580,10 @@ pub(super) fn effect(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         }
         let cleared: Vec<Target> = targets
             .into_iter()
-            .filter(|t| ctx.plan.has_effect(t.uuid, None))
-            .filter(|t| ctx.plan.clear_effects(t.uuid, None, true))
+            .filter(|t| {
+                let _there = ctx.plan.enter(t);
+                ctx.plan.has_effect(t.uuid, None) && ctx.plan.clear_effects(t.uuid, None, true)
+            })
             .collect();
         return match cleared.as_slice() {
             [] => Outcome::translate("commands.effect.clear.everything.failed"),
@@ -556,6 +608,7 @@ pub(super) fn effect(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         let cleared: Vec<Target> = targets
             .into_iter()
             .filter(|t| {
+                let _there = ctx.plan.enter(t);
                 let removed = effects
                     .iter()
                     .filter(|&&id| {
@@ -603,6 +656,7 @@ pub(super) fn effect(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let affected: Vec<Target> = targets
         .into_iter()
         .filter(|t| {
+            let _there = ctx.plan.enter(t);
             let given = effects
                 .iter()
                 .filter(|&&id| {
@@ -758,6 +812,7 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     };
     let damage_type = input.word().map(args::resource_name);
     let mut cause = match &damage_type {
+        Some(name) if name == "minecraft:generic" => crate::survival::Cause::Generic,
         Some(name) => crate::survival::Cause::from_damage_type(name),
         None => crate::survival::Cause::Generic,
     };
@@ -821,6 +876,21 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         direct: blame.direct,
         ..ctx.plan.blow_by(attacker.map(|a| a.as_u128()).or(blame.by))
     };
+    // `LivingEntity.hurtServer` вернёт `false`: творческий режим или прошлый
+    // удар был не слабее и ещё не «остыл».
+    let shielded = first.game_mode.is_some() && {
+        let live = ctx.plan.live.lock().unwrap();
+        live.get(&first.uuid).is_some_and(|live| {
+            matches!(live.game_mode, 1 | 3)
+                || live.extra.no_damage > 10 && amount <= live.extra.last_damage
+        })
+    };
+    if shielded {
+        return Outcome::Feedback(json!({
+            "translate": "commands.damage.invulnerable", "color": "red"
+        }));
+    }
+    let _there = ctx.plan.enter(&first);
     let hit_player = ctx.plan.push_control(
         first.uuid,
         Control::Hurt(amount, cause, origin, 0.0, 0, blame),
@@ -848,7 +918,7 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             vec![Value::from(amount), first.shown()],
         )
     } else {
-        Outcome::Feedback(translate("commands.damage.invulnerable", Vec::new()))
+        Outcome::Feedback(json!({"translate": "commands.damage.invulnerable", "color": "red"}))
     }
 }
 
@@ -874,7 +944,13 @@ pub(super) fn rotate(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     };
     let pos = first.pos;
     for target in &targets {
-        ctx.plan.teleport_to(target.uuid, pos, yaw, pitch);
+        let _there = ctx.plan.enter(target);
+        // `ServerPlayer.forceSetRotation`: игрока не сдвигает и не высаживает.
+        if target.game_mode.is_some() {
+            ctx.plan.rotate_player(target.uuid, yaw, pitch);
+        } else {
+            ctx.plan.teleport_to(target.uuid, pos, yaw, pitch);
+        }
     }
     success(
         "commands.rotate.success",
@@ -1342,7 +1418,8 @@ fn tp_spec(name: &str) -> super::dispatch::Spec {
         name,
         GAMEMASTERS,
         vec![
-            location(),
+            // Поворот и `facing` бывают только вместе с целями.
+            Spec::arg_leaf("location", GAMEMASTERS, vec3(), teleport),
             Spec::arg_leaf("destination", GAMEMASTERS, ent(false, true), teleport),
             args_group("targets", GAMEMASTERS, ent(false, false), teleport).with_children(vec![
                 location(),
@@ -1368,6 +1445,7 @@ mod tests {
             game_mode: Some(0),
             tags: Vec::new(),
             label: None,
+            away: None,
         }
     }
 

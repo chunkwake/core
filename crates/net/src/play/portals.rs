@@ -913,6 +913,24 @@ impl PlayPlan {
     /// `/tp` из команды: в `execute in <мир>` — переход в тот мир, как
     /// `Entity.teleport` в другой `ServerLevel`.
     pub(crate) fn command_teleport(&self, uuid: Uuid, pos: [f64; 3], yaw: f32, pitch: f32) -> bool {
+        self.command_shift(
+            uuid,
+            crate::live::Shift {
+                pos,
+                yaw,
+                pitch,
+                relatives: 0,
+                from: None,
+                look: None,
+            },
+        )
+    }
+
+    /// `/tp` игрока: относительные поля и `facing` доходят до клиента.
+    pub(crate) fn command_shift(&self, uuid: Uuid, shift: crate::live::Shift) -> bool {
+        let crate::live::Shift {
+            pos, yaw, pitch, ..
+        } = shift;
         // `TeleportCommand.performTeleport` → `PlayerTeleportEvent` с `COMMAND`;
         // отмена — без переноса (команда всё равно сообщает об успехе, как Paper).
         let target = (pos, yaw, pitch, self.active_dim());
@@ -933,7 +951,11 @@ impl PlayPlan {
             self.switch_player_dimension_look(uuid, dim, pos, (yaw, pitch));
             return true;
         }
-        self.teleport_player(uuid, pos, yaw, pitch)
+        if (pos, yaw, pitch) != (shift.pos, shift.yaw, shift.pitch) {
+            // Плагин выбрал другое место.
+            return self.teleport_player(uuid, pos, yaw, pitch);
+        }
+        self.push_control(uuid, Control::Shift(shift))
     }
 
     /// Переход с поворотом: взгляд сохраняется и доворачивается на `turn`

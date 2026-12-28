@@ -43,6 +43,7 @@ pub struct Ids {
     set_time: i32,
     open_screen: i32,
     award_stats: i32,
+    sb_client_command: i32,
     update_advancements: i32,
     recipe_book_add: i32,
     recipe_book_remove: i32,
@@ -90,6 +91,7 @@ impl Ids {
             set_time: id(Play, C, "set_time")?,
             open_screen: id(Play, C, "open_screen")?,
             award_stats: id(Play, C, "award_stats")?,
+            sb_client_command: id(Play, S, "client_command")?,
             update_advancements: id(Play, C, "update_advancements")?,
             recipe_book_add: id(Play, C, "recipe_book_add")?,
             recipe_book_remove: id(Play, C, "recipe_book_remove")?,
@@ -102,8 +104,13 @@ impl Ids {
     }
 }
 
+/// Клиенты спрашивают статистику раз в секунду (`client_command`,
+/// `REQUEST_STATS`): сам сервер, как и ванильный, её не присылает.
+pub static POLL_STATS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct Client {
     conn: Connection,
+    dump: Dump,
     ids: Ids,
     known: entity_fields::Known,
     /// Копить ошибки полей вместо разрыва связи: `Some` — список.
@@ -306,21 +313,41 @@ impl Entities {
 }
 
 /// `CW_DUMP=<файл>`: все пакеты фаз configuration (0) и play (1) подряд —
-/// фаза, длина (u32 BE), тело с ID. Файл разбирает настоящими классами игры
+/// фаза, длина (u32 BE), тело с ID. У второго и следующих подключений свой
+/// файл: `dump.2.bin`, `dump.3.bin`… Файлы разбирает настоящими классами игры
 /// `java/tools/audit/PacketCheck.java`.
-fn dump(phase: u8, packet: &[u8]) {
-    use std::io::Write as _;
-    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
-        std::sync::OnceLock::new();
-    let file = FILE.get_or_init(|| {
-        let path = std::env::var_os("CW_DUMP")?;
-        std::fs::File::create(path).ok().map(std::sync::Mutex::new)
-    });
-    if let Some(file) = file {
-        let mut out = vec![phase];
-        out.extend_from_slice(&(packet.len() as u32).to_be_bytes());
-        out.extend_from_slice(packet);
-        let _ = file.lock().unwrap().write_all(&out);
+struct Dump(Option<std::io::BufWriter<std::fs::File>>);
+
+impl Dump {
+    fn open() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static OPENED: AtomicU32 = AtomicU32::new(0);
+        let Some(path) = std::env::var_os("CW_DUMP") else {
+            return Self(None);
+        };
+        let mut path = std::path::PathBuf::from(path);
+        let n = OPENED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n > 1 {
+            path.set_extension(format!("{n}.bin"));
+        }
+        Self(
+            std::fs::File::create(path)
+                .ok()
+                .map(std::io::BufWriter::new),
+        )
+    }
+
+    fn write(&mut self, phase: u8, packet: &[u8]) {
+        use std::io::Write as _;
+        if let Some(file) = &mut self.0 {
+            // Сразу на диск: упавшая проба не вызывает деструкторов, а её
+            // последние пакеты нужнее всего.
+            let _ = file
+                .write_all(&[phase])
+                .and_then(|()| file.write_all(&(packet.len() as u32).to_be_bytes()))
+                .and_then(|()| file.write_all(packet))
+                .and_then(|()| file.flush());
+        }
     }
 }
 
@@ -352,6 +379,7 @@ impl Client {
         w.var_int(0).string(name).uuid(uuid::Uuid::nil());
         conn.send(&w.buf).await.map_err(err)?;
         let mut threshold = None;
+        let mut dump = Dump::open();
         loop {
             let p = conn.read_packet().await.map_err(err)?;
             let mut r = Reader::new(&p);
@@ -392,7 +420,7 @@ impl Client {
         .map_err(err)?;
         loop {
             let p = conn.read_packet().await.map_err(err)?;
-            dump(0, &p);
+            dump.write(0, &p);
             let mut r = Reader::new(&p);
             let id = r.var_int().map_err(err)?;
             if id == ids.cfg_known_packs {
@@ -415,6 +443,7 @@ impl Client {
         }
         Ok(Self {
             conn,
+            dump,
             ids,
             join_time: started.elapsed(),
             entity_id: 0,
@@ -437,7 +466,7 @@ impl Client {
 
     pub async fn next_event(&mut self) -> Result<Event, String> {
         let p = self.conn.read_packet().await.map_err(err)?;
-        dump(1, &p);
+        self.dump.write(1, &p);
         self.packets_in += 1;
         self.bytes_in += p.len() as u64;
         let mut r = Reader::new(&p);
@@ -785,6 +814,12 @@ impl Client {
             read_recipe_display(&mut r)?;
             Ok(Event::PlaceGhostRecipe(container))
         } else if id == self.ids.set_time {
+            if POLL_STATS.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut w = Writer::new();
+                w.var_int(self.ids.sb_client_command)
+                    .var_int(chunkwake_protocol::inventory::REQUEST_STATS);
+                self.send_raw(&w.buf).await?;
+            }
             let game_time = r.i64().map_err(err)?;
             Ok(Event::GameTime(game_time))
         } else {

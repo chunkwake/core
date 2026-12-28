@@ -167,6 +167,7 @@ pub(super) fn swing(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return Outcome::Feedback(translate("commands.swing.failed.notliving", Vec::new()));
     }
     for target in &living {
+        let _there = ctx.plan.enter(target);
         ctx.plan.swing(target.entity_id, hand, kind, duration);
     }
     if living.len() == 1 {
@@ -258,6 +259,7 @@ pub(super) fn ride(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
 }
 
 fn dismount(ctx: &Context<'_>, target: &Target) -> Outcome {
+    let _there = ctx.plan.enter(target);
     let Some(vehicle) = ctx.plan.unlink_rider(target.uuid) else {
         return Outcome::Feedback(translate("commands.ride.not_riding", Vec::new()));
     };
@@ -275,6 +277,13 @@ fn mount(ctx: &Context<'_>, target: &Target, vehicle: &Target) -> Outcome {
             Vec::new(),
         ));
     }
+    if ctx.plan.target_dim(target) != ctx.plan.target_dim(vehicle) {
+        return Outcome::Feedback(translate(
+            "commands.ride.mount.failure.wrong_dimension",
+            Vec::new(),
+        ));
+    }
+    let _there = ctx.plan.enter(vehicle);
     if !ctx.plan.is_living(vehicle) {
         return Outcome::Feedback(translate("commands.ride.mount.failure.generic", Vec::new()));
     }

@@ -23,6 +23,65 @@ impl PlayPlan {
             .unwrap_or_default()
     }
 
+    /// `ServerLevel.broadcastDamageEvent`: моб краснеет, а клиент узнаёт вид
+    /// урона и виновника. Без нового удара молчит.
+    pub(in crate::play) fn show_hurt(&self, id: i32) {
+        let (src, cause) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(src) = mobs.get_mut(&id).and_then(|e| e.mob.impact.take()) else {
+                return;
+            };
+            let cause = src.attacker.and_then(|by| {
+                let mob = mobs.iter().find(|(_, e)| e.mob.uuid == by);
+                mob.map(|(&id, _)| id)
+            });
+            (src, cause)
+        };
+        self.hub.send_about(id, self.hurt_event(id, &src, cause));
+    }
+
+    /// То же под замком мобов: виновник ищется только среди игроков.
+    pub(in crate::play) fn hurt_packet(&self, id: i32, m: &mut Mob) -> Option<(i32, Vec<u8>)> {
+        let src = m.impact.take()?;
+        Some((id, self.hurt_event(id, &src, None)))
+    }
+
+    fn hurt_event(&self, id: i32, src: &crate::mobs::Source, cause: Option<i32>) -> Vec<u8> {
+        let cause = cause.or_else(|| {
+            let players = self.hub.players.lock().unwrap();
+            let by = players.get(&Uuid::from_u128(src.attacker?));
+            by.map(|p| p.entity_id)
+        });
+        let direct = src.direct.map(|d| d.0);
+        self.damage_packet(id, src.kind, cause, direct)
+    }
+
+    /// `ClientboundDamageEventPacket`. Прямая причина без снаряда — сам виновник.
+    pub(in crate::play) fn damage_packet(
+        &self,
+        id: i32,
+        kind: &str,
+        cause: Option<i32>,
+        direct: Option<i32>,
+    ) -> Vec<u8> {
+        // Свои подвиды нужны только событиям плагинов.
+        let kind = match kind {
+            "" => "minecraft:generic",
+            "poison" => "minecraft:magic",
+            "melting" => "minecraft:on_fire",
+            "sweep" => "minecraft:player_attack",
+            kind => kind,
+        };
+        let damage_type = self.survival.damage_ids.get(kind).copied();
+        chunkwake_protocol::inventory::damage_event(
+            self.ids.damage_event,
+            id,
+            damage_type.unwrap_or_default(),
+            cause,
+            direct.or(cause),
+        )
+    }
+
     pub(in crate::play) fn mob_packets(&self, id: i32, m: &Mob) -> Vec<Vec<u8>> {
         let name = m
             .custom_name
@@ -63,6 +122,19 @@ impl PlayPlan {
         meta.extend(self.villager_data_fields(m));
         if !meta.is_empty() {
             out.push(play::entity_meta(self.ids.set_entity_data, id, &meta));
+        }
+        // `Mob.DATA_MOB_FLAGS_ID`; «в атаке» знает только `MobEntry`.
+        let flags = mob_flags(m, false);
+        if flags != 0 {
+            out.push(play::mob_flags(self.ids.set_entity_data, id, flags));
+        }
+        // Умирающего видно лежащим и тому, кто подошёл позже.
+        if m.health <= 0.0 && m.species != Species::EnderDragon {
+            out.push(play::entity_meta(
+                self.ids.set_entity_data,
+                id,
+                &[(6, play::Meta::Pose(crate::mobs::POSE_DYING))],
+            ));
         }
         // `ClientboundUpdateMobEffectPacket` для активных эффектов моба.
         for fx in &m.effects {
@@ -166,11 +238,26 @@ impl PlayPlan {
 
     /// Пакеты спавна моба для нового зрителя (`ServerEntity.sendPairingData`).
     pub(in crate::play) fn mob_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
-        let mobs = self.sim().mobs.lock().unwrap();
-        let e = mobs.get(&id)?;
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        let e = mobs.get_mut(&id)?;
+        // Зритель получил место со снимка, а в его очереди ещё могут лежать
+        // дельты до него: следующий тик скажет всем точную позицию.
+        e.sent = play::UNSENT;
         let mut out = self.mob_packets(id, &e.mob);
+        // `add_entity` не говорит, стоит ли моб на земле, а стоячий моб
+        // молчит: без этого курица машет крыльями, пока не шагнёт.
+        if e.mob.on_ground {
+            let (yaw, pitch) = (e.mob.yaw, e.mob.pitch);
+            out.push(play::move_entity_rot(
+                self.ids.move_entity_rot,
+                id,
+                yaw,
+                pitch,
+                true,
+            ));
+        }
         let flags = mob_flags(&e.mob, e.aggressive);
-        if flags != 0 {
+        if e.aggressive && flags != 0 {
             out.push(play::mob_flags(self.ids.set_entity_data, id, flags));
         }
         Some(out)
@@ -266,6 +353,7 @@ pub(super) fn mob_pitch(sound: &str, baby: bool) -> f32 {
 impl PlayPlan {
     /// Разослать метаданные моба заново (стрижка, рост).
     pub(in crate::play) fn refresh_mob(&self, id: i32) {
+        self.show_hurt(id);
         let (data, rich) = {
             let mobs = self.sim().mobs.lock().unwrap();
             let e = mobs.get(&id);

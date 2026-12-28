@@ -2,6 +2,60 @@
 
 use super::*;
 
+/// Свободен ли отрезок: `shape` отдаёт коробки клетки.
+pub(in crate::play) fn clear_way<'a>(
+    from: [f64; 3],
+    to: [f64; 3],
+    shape: impl Fn([i32; 3]) -> &'a [[f64; 6]],
+) -> bool {
+    // `BlockGetter.traverseBlocks`: каждая клетка на пути ровно раз.
+    let d: [f64; 3] = std::array::from_fn(|i| to[i] - from[i]);
+    let mut cell = from.map(chunkwake_mechanics::tnt::floor);
+    let last = to.map(chunkwake_mechanics::tnt::floor);
+    let step = d.map(|v| if v > 0.0 { 1 } else { -1 });
+    let mut next: [f64; 3] = std::array::from_fn(|i| {
+        let edge = f64::from(cell[i] + i32::from(step[i] > 0));
+        if d[i] == 0.0 {
+            f64::INFINITY
+        } else {
+            (edge - from[i]) / d[i]
+        }
+    });
+    loop {
+        let blocked = shape(cell).iter().any(|b| {
+            // Отрезок против коробки: общий промежуток по трём осям.
+            let (mut enter, mut leave) = (0.0f64, 1.0f64);
+            for i in 0..3 {
+                let (lo, hi) = (f64::from(cell[i]) + b[i], f64::from(cell[i]) + b[i + 3]);
+                if d[i] == 0.0 {
+                    if from[i] <= lo || from[i] >= hi {
+                        return false;
+                    }
+                    continue;
+                }
+                let (t1, t2) = ((lo - from[i]) / d[i], (hi - from[i]) / d[i]);
+                enter = enter.max(t1.min(t2));
+                leave = leave.min(t1.max(t2));
+            }
+            enter < leave
+        });
+        if blocked {
+            return false;
+        }
+        if cell == last {
+            return true;
+        }
+        let axis = (0..3)
+            .min_by(|&a, &b| next[a].total_cmp(&next[b]))
+            .unwrap_or(0);
+        if next[axis] > 1.0 {
+            return true;
+        }
+        cell[axis] += step[axis];
+        next[axis] += 1.0 / d[axis].abs();
+    }
+}
+
 #[own_unit]
 impl PlayPlan {
     /// Прямая видимость (`ClipContext.Block.COLLIDER`): точки отрезка через
@@ -45,52 +99,7 @@ impl PlayPlan {
         from: [f64; 3],
         to: [f64; 3],
     ) -> bool {
-        // `BlockGetter.traverseBlocks`: каждая клетка на пути ровно раз.
-        let d: [f64; 3] = std::array::from_fn(|i| to[i] - from[i]);
-        let mut cell = from.map(|v| v.floor() as i32);
-        let last = to.map(|v| v.floor() as i32);
-        let step = d.map(|v| if v > 0.0 { 1 } else { -1 });
-        let mut next: [f64; 3] = std::array::from_fn(|i| {
-            let edge = f64::from(cell[i] + i32::from(step[i] > 0));
-            if d[i] == 0.0 {
-                f64::INFINITY
-            } else {
-                (edge - from[i]) / d[i]
-            }
-        });
-        loop {
-            let blocked = self.shape_at(w.block(cell), cell).iter().any(|b| {
-                // Отрезок против коробки: общий промежуток по трём осям.
-                let (mut enter, mut leave) = (0.0f64, 1.0f64);
-                for i in 0..3 {
-                    let (lo, hi) = (f64::from(cell[i]) + b[i], f64::from(cell[i]) + b[i + 3]);
-                    if d[i] == 0.0 {
-                        if from[i] <= lo || from[i] >= hi {
-                            return false;
-                        }
-                        continue;
-                    }
-                    let (t1, t2) = ((lo - from[i]) / d[i], (hi - from[i]) / d[i]);
-                    enter = enter.max(t1.min(t2));
-                    leave = leave.min(t1.max(t2));
-                }
-                enter < leave
-            });
-            if blocked {
-                return false;
-            }
-            if cell == last {
-                return true;
-            }
-            let axis = (0..3)
-                .min_by(|&a, &b| next[a].total_cmp(&next[b]))
-                .unwrap_or(0);
-            if next[axis] > 1.0 {
-                return true;
-            }
-            cell[axis] += step[axis];
-            next[axis] += 1.0 / d[axis].abs();
-        }
+        clear_way(from, to, |cell| self.shape_at(w.block(cell), cell))
     }
 
     /// `Entity.thunderHit` для мобов: 5 урона, огонь на 8 секунд,
@@ -190,8 +199,7 @@ impl PlayPlan {
             self.refresh_mob_meta(id);
         }
         for (id, (name, pos, volume, baby, source), died) in hits {
-            self.hub
-                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            self.show_hurt(id);
             self.refresh_mob(id);
             self.play_sound(None, &name, source, pos, volume, mob_pitch(&name, baby));
             self.emit_vibration(pos, "minecraft:entity_damage");
@@ -1602,8 +1610,7 @@ impl PlayPlan {
             }
         }
         for id in hurt_anims {
-            self.hub
-                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            self.show_hurt(id);
         }
         for id in refreshes {
             self.refresh_mob(id);

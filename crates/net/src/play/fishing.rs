@@ -825,8 +825,8 @@ impl PlayPlan {
                 let (yaw, pitch) = crate::arrows::rotation(b.vel);
                 packets.push((
                     id,
-                    play::teleport_entity(
-                        self.ids.teleport_entity,
+                    play::entity_position_sync(
+                        self.ids.entity_position_sync,
                         id,
                         b.pos,
                         yaw,

@@ -230,7 +230,7 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
         damage: parsed.damage.unwrap_or(0),
         extra,
     };
-    let shown = ctx.plan.item_shown(parsed.id);
+    let shown = ctx.plan.item_shown(stack);
     if spread != Spread::Replace {
         return spread_with_entity(ctx, &targets, slot_token, stack, shown, spread);
     }
@@ -238,6 +238,7 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
     let mut changed_slots = 0i32;
     let mut last_error = None;
     for target in &targets {
+        let _there = ctx.plan.enter(target);
         if target.game_mode.is_none() {
             if let Some(n) = dress_mob(ctx, target.entity_id, slot_token, &[Some(stack)], spread) {
                 changed_slots += n;
@@ -250,17 +251,28 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
             ));
             continue;
         }
-        let selected = ctx
-            .plan
-            .live
-            .lock()
-            .unwrap()
-            .get(&target.uuid)
-            .map_or(0, |live| live.selected);
+        // Окно игрока: голова, грудь, ноги, ступни и вторая рука.
+        const WORN: [usize; 5] = [5, 6, 7, 8, 45];
+        let (selected, worn) = {
+            let live = ctx.plan.live.lock().unwrap();
+            let live = live.get(&target.uuid);
+            (
+                live.map_or(0, |live| live.selected),
+                WORN.map(|window| live.and_then(|live| live.slots[window])),
+            )
+        };
         let slots = match window_slots(selected, slot_token) {
             Some(slots) => slots,
             None => return unknown_slot(slot_token),
         };
+        // `LivingEntity.setItemSlot` → `onEquipItem`: звук надетого.
+        let mut now = worn;
+        for (place, window) in now.iter_mut().zip(WORN) {
+            if slots.contains(&window) {
+                *place = filled(stack);
+            }
+        }
+        ctx.plan.worn_sounds(target.uuid, &worn, &now);
         for window in &slots {
             ctx.plan
                 .push_control(target.uuid, Control::Slot(*window, filled(stack)));
@@ -360,7 +372,7 @@ fn replace_block(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome 
     }
     slots[index] = filled(stack);
     ctx.plan.set_container_slots(pos, &slots);
-    let shown = ctx.plan.item_shown(parsed.id);
+    let shown = ctx.plan.item_shown(stack);
     Outcome::Feedback(translate(
         "commands.item.block.set.success",
         vec![json!(pos[0]), json!(pos[1]), json!(pos[2]), shown],
@@ -390,6 +402,7 @@ fn replace_entity_from(
     let mut changed_slots = 0i32;
     let mut last_error = None;
     for target in targets {
+        let _there = ctx.plan.enter(target);
         if target.game_mode.is_none() {
             if let Some(n) = dress_mob(ctx, target.entity_id, slot_token, &sources, spread) {
                 changed_slots += n;
@@ -486,6 +499,7 @@ fn spread_with_entity(
     let mut changed_slots = 0i32;
     let mut last_error = None;
     for target in targets {
+        let _there = ctx.plan.enter(target);
         if target.game_mode.is_none() {
             if let Some(n) = dress_mob(ctx, target.entity_id, slot_token, &sources, spread) {
                 changed_slots += n;
@@ -604,7 +618,8 @@ fn read_stack(
         damage: parsed.damage.unwrap_or(0),
         extra,
     };
-    Ok((stack, ctx.plan.item_shown(parsed.id)))
+    let shown = ctx.plan.item_shown(stack);
+    Ok((stack, shown))
 }
 
 /// Стопки, которые реально пишутся: индекс слота и новое содержимое.
@@ -684,6 +699,7 @@ fn source_entity(
     }
     let mut out = Vec::new();
     for target in &list {
+        let _there = ctx.plan.enter(target);
         if target.game_mode.is_none() {
             let worn =
                 mob_slots(slot_token).and_then(|slots| ctx.plan.mob_worn(target.entity_id, &slots));
@@ -956,6 +972,7 @@ fn modify_entity(
     let mut changed_slots = 0i32;
     let mut last_error = None;
     for target in &targets {
+        let _there = ctx.plan.enter(target);
         if target.game_mode.is_none() {
             let slots = mob_slots(slot_token);
             let worn = slots
@@ -973,7 +990,7 @@ fn modify_entity(
                 };
                 if next != slot {
                     changed += 1;
-                    mob_writes.push((target.entity_id, index, next));
+                    mob_writes.push((target.away, target.entity_id, index, next));
                 }
             }
             if changed == 0 {
@@ -1017,7 +1034,8 @@ fn modify_entity(
         return last_error
             .unwrap_or_else(|| no_slot("commands.item.target.no_changes", slot_token));
     }
-    for (id, index, stack) in mob_writes {
+    for (away, id, index, stack) in mob_writes {
+        let _there = crate::play::enter_dim(away.unwrap_or_else(|| ctx.plan.active_dim()));
         ctx.plan.dress_mob(id, index, stack);
     }
     for (uuid, writes) in planned {

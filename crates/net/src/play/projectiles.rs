@@ -1125,7 +1125,14 @@ impl PlayPlan {
                 [
                     (
                         id,
-                        play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
+                        play::entity_position_sync(
+                            self.ids.entity_position_sync,
+                            id,
+                            pos,
+                            0.0,
+                            0.0,
+                            false,
+                        ),
                     ),
                     (
                         id,
@@ -1147,7 +1154,14 @@ impl PlayPlan {
             [
                 (
                     *id,
-                    play::teleport_entity(self.ids.teleport_entity, *id, *pos, 0.0, 0.0, false),
+                    play::entity_position_sync(
+                        self.ids.entity_position_sync,
+                        *id,
+                        *pos,
+                        0.0,
+                        0.0,
+                        false,
+                    ),
                 ),
                 (
                     *id,
@@ -1169,7 +1183,14 @@ impl PlayPlan {
                 [
                     (
                         id,
-                        play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
+                        play::entity_position_sync(
+                            self.ids.entity_position_sync,
+                            id,
+                            pos,
+                            0.0,
+                            0.0,
+                            false,
+                        ),
                     ),
                     (
                         id,
@@ -1235,10 +1256,7 @@ impl PlayPlan {
                 }
             }
             for (mob_id, died) in hits {
-                self.hub.send_about(
-                    mob_id,
-                    play::hurt_animation(self.ids.hurt_animation, mob_id, 0.0),
-                );
+                self.show_hurt(mob_id);
                 if died {
                     self.hub
                         .send_about(mob_id, inv::entity_event(self.ids.entity_event, mob_id, 3));
@@ -1368,6 +1386,7 @@ impl PlayPlan {
             let mut arrow_kill_advancements: Vec<ArrowKillAdv> = Vec::new();
             let mut mobs = self.sim().mobs.lock().unwrap();
             let mut damaged = Vec::new();
+            let mut struck = Vec::new();
             let mut stuck_in = Vec::new();
             let mut died = Vec::new();
             let mut killers = Vec::new();
@@ -1496,11 +1515,13 @@ impl PlayPlan {
                             ],
                         ));
                     }
-                    self.hub
-                        .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                    struck.push(id);
                 }
             }
             drop(mobs);
+            for id in struck {
+                self.show_hurt(id);
+            }
             for (id, (effect, amplifier, duration), _) in mob_arrow_effects {
                 let Some(name) = self.effect_name(effect) else {
                     continue;

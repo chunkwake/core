@@ -365,6 +365,43 @@ pub fn intern_name(name: &str) -> &'static str {
     s
 }
 
+/// Тег `#no_knockback`: такой урон не толкает и не кренит камеру.
+pub fn no_knockback(kind: &str) -> bool {
+    matches!(
+        kind.strip_prefix("minecraft:").unwrap_or(kind),
+        "explosion"
+            | "player_explosion"
+            | "bad_respawn_point"
+            | "in_fire"
+            | "lightning_bolt"
+            | "on_fire"
+            | "lava"
+            | "hot_floor"
+            | "sulfur_cube_hot"
+            | "in_wall"
+            | "cramming"
+            | "drown"
+            | "starve"
+            | "cactus"
+            | "fall"
+            | "ender_pearl"
+            | "fly_into_wall"
+            | "out_of_world"
+            | "generic"
+            | "magic"
+            | "wither"
+            | "dragon_breath"
+            | "dry_out"
+            | "sweet_berry_bush"
+            | "freeze"
+            | "stalagmite"
+            | "outside_border"
+            | "generic_kill"
+            | "campfire"
+            | "spear"
+    )
+}
+
 /// Виновник урона (`DamageSource.getEntity` и `getDirectEntity`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Blame {

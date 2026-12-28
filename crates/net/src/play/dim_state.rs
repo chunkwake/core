@@ -54,7 +54,11 @@ pub(crate) struct DimSim {
     pub(super) clouds: Mutex<FastMap<i32, area_cloud::Cloud>>,
     /// Летящие глаза Края (`EyeOfEnder`) по ID сущности.
     pub(super) eyes: Mutex<FastMap<i32, EnderEye>>,
-    pub(super) tnt: Mutex<FastMap<i32, crate::tnt::Primed>>,
+    /// Зажжённый динамит по порядку появления: лимит за тик отдаёт очередь
+    /// старшим.
+    pub(super) tnt: Mutex<std::collections::BTreeMap<i32, crate::tnt::Primed>>,
+    /// Указатель по клеткам на время взрывов одного тика.
+    pub(super) tnt_cells: Mutex<Option<explosions::Cells>>,
     /// Молнии измерения: ID, тик конца вспышки и позиция.
     pub(super) lightning: Mutex<Vec<super::lightning::Bolt>>,
     /// Отложенные тики жидкостей (`FlowingFluid`): место и тик.

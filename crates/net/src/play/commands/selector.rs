@@ -24,6 +24,8 @@ pub struct Target {
     pub tags: Vec<String>,
     /// Готовое имя сущности с наведением; выборка заполняет его сама.
     pub label: Option<serde_json::Value>,
+    /// Мир сущности, если это не мир команды: `@e` ищет по всем.
+    pub away: Option<crate::play::Dimension>,
 }
 
 impl Target {
@@ -861,6 +863,14 @@ impl Selector {
             || self.volume.iter().any(Option::is_some)
     }
 
+    /// Ищет ли селектор сущности во всех мирах сразу.
+    pub fn spans_worlds(&self) -> bool {
+        self.entities
+            && !self.players_only
+            && !matches!(self.kind, Kind::Self_ | Kind::Named)
+            && !self.world_limited()
+    }
+
     /// Подходит ли цель под условия селектора.
     fn matches(&self, target: &Target, origin: [f64; 3], facts: &dyn Facts) -> bool {
         if self.players_only && target.game_mode.is_none() {
@@ -1046,6 +1056,7 @@ mod tests {
             game_mode,
             tags: Vec::new(),
             label: None,
+            away: None,
         }
     }
 

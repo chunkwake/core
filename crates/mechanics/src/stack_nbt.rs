@@ -208,15 +208,14 @@ pub fn named_nbt(
                 if let Some(slot) = &m.slot {
                     c.insert("slot".into(), Tag::String(slot.clone()));
                 }
+                if let Some(display) = display_tag(&m.display) {
+                    c.insert("display".into(), display);
+                }
                 Tag::Compound(c)
             })
             .collect();
-        let mut component = Compound::new();
-        component.insert("modifiers".into(), Tag::List(modifiers));
-        comps.insert(
-            "minecraft:attribute_modifiers".into(),
-            Tag::Compound(component),
-        );
+        // `ItemAttributeModifiers.CODEC` — просто список.
+        comps.insert("minecraft:attribute_modifiers".into(), Tag::List(modifiers));
     }
     if e.potion.is_some()
         || !e.potion_effects.is_empty()
@@ -534,7 +533,64 @@ pub fn canonical(c: &mut Compound) {
         if let Tag::String(name) = tag
             && !name.contains(':')
         {
-            *name = format!("minecraft:{name}");
+            *name = match name.strip_prefix('#') {
+                Some(tag) => format!("#minecraft:{tag}"),
+                None => format!("minecraft:{name}"),
+            };
+        }
+    }
+    /// Имя или список имён.
+    fn full_all(tag: &mut Tag) {
+        match tag {
+            Tag::List(list) => list.iter_mut().for_each(full),
+            one => full(one),
+        }
+    }
+    /// Поля-имена в compound или в каждом compound списка.
+    fn full_fields(tag: &mut Tag, fields: &[&str]) {
+        match tag {
+            Tag::List(list) => list.iter_mut().for_each(|t| full_fields(t, fields)),
+            Tag::Compound(c) => {
+                for field in fields {
+                    if let Some(value) = c.get_mut(*field) {
+                        full_all(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn full_value(component: &str, value: &mut Tag) {
+        match component.trim_start_matches("minecraft:") {
+            "item_model" | "tooltip_style" | "note_block_sound" | "instrument"
+            | "jukebox_playable" | "recipes" => full_all(value),
+            "trim" => full_fields(value, &["material", "pattern"]),
+            "banner_patterns" => full_fields(value, &["pattern"]),
+            "attribute_modifiers" => match value {
+                // Прежний вид: список лежал в поле `modifiers`.
+                Tag::Compound(c) if c.contains_key("modifiers") => {
+                    full_fields(c.get_mut("modifiers").unwrap(), &["type", "id"]);
+                }
+                list => full_fields(list, &["type", "id"]),
+            },
+            "container_loot" => full_fields(value, &["loot_table"]),
+            "block_entity_data" | "entity_data" | "suspicious_stew_effects" => {
+                full_fields(value, &["id"]);
+            }
+            "use_cooldown" => full_fields(value, &["cooldown_group"]),
+            "tooltip_display" => full_fields(value, &["hidden_components"]),
+            "can_break" | "can_place_on" => full_fields(value, &["blocks"]),
+            "damage_resistant" => full_fields(value, &["types"]),
+            "lodestone_tracker" | "potion_contents" => {
+                for (field, name) in [("target", "dimension"), ("custom_effects", "id")] {
+                    if let Tag::Compound(c) = value
+                        && let Some(inner) = c.get_mut(field)
+                    {
+                        full_fields(inner, &[name]);
+                    }
+                }
+            }
+            _ => {}
         }
     }
     fn full_keys(c: &mut Compound) {
@@ -556,6 +612,9 @@ pub fn canonical(c: &mut Compound) {
         return;
     };
     full_keys(parts);
+    for (name, value) in parts.iter_mut() {
+        full_value(name, value);
+    }
     for key in ["minecraft:enchantments", "minecraft:stored_enchantments"] {
         if let Some(Tag::Compound(levels)) = parts.get_mut(key) {
             full_keys(levels);
@@ -688,7 +747,11 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             .and_then(Tag::as_str)
             .and_then(|name| components::RARITY_NAMES.iter().position(|&n| n == name))
             .map(|i| i as u8);
-        e.lock = m.get("minecraft:lock").map(crate::snbt::format_tag);
+        if let Some(lock) = m.get("minecraft:lock") {
+            e.lock = Some(crate::snbt::format_tag(lock));
+            e.wire
+                .extend(crate::component_wire::encode("minecraft:lock", lock));
+        }
         e.container_loot = m
             .get("minecraft:container_loot")
             .map(crate::snbt::format_tag);
@@ -803,6 +866,7 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                                 .unwrap_or("add_value")
                                 .to_owned(),
                             slot: c.get("slot").and_then(Tag::as_str).map(str::to_owned),
+                            display: modifier_display(c.get("display")),
                         })
                     })
                     .collect()
@@ -837,14 +901,17 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                                 .get("ambient")
                                 .and_then(Tag::as_i64)
                                 .is_some_and(|v| v != 0),
+                            // `MobEffectInstance.Details`: по умолчанию видны, а
+                            // значок повторяет частицы.
                             show_particles: c
                                 .get("show_particles")
                                 .and_then(Tag::as_i64)
-                                .is_some_and(|v| v != 0),
+                                .is_none_or(|v| v != 0),
                             show_icon: c
                                 .get("show_icon")
+                                .or_else(|| c.get("show_particles"))
                                 .and_then(Tag::as_i64)
-                                .is_some_and(|v| v != 0),
+                                .is_none_or(|v| v != 0),
                         })
                     })
                     .collect()
@@ -1104,7 +1171,7 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                 name => !KNOWN_COMPONENTS.contains(&name),
             };
             if lost {
-                e.other.push((key.clone(), crate::snbt::format_tag(tag)));
+                push_other(&mut e, key, crate::snbt::format_tag(tag), tag);
             }
         }
     }
@@ -2129,7 +2196,7 @@ fn line_json(s: Stack) -> serde_json::Map<String, Value> {
     if !e.bees.is_empty() {
         let bees = e.bees.iter().map(|bee| {
             serde_json::json!({
-                "entity": hex(&bee.entity),
+                "entity": hex(&compound_to_net(&hive_entity(bee))),
                 "ticks_in_hive": bee.ticks_in_hive,
                 "min_ticks_in_hive": bee.min_ticks_in_hive,
             })
@@ -2256,6 +2323,7 @@ fn line_json(s: Stack) -> serde_json::Map<String, Value> {
                     "amount": amount,
                     "operation": m.operation,
                     "slot": m.slot,
+                    "display": display_tag(&m.display).map(|tag| tag_to_json(&tag)),
                 })
             })
             .collect();
@@ -2591,7 +2659,13 @@ fn apply_json(
         .and_then(Value::as_str)
         .and_then(|name| components::RARITY_NAMES.iter().position(|&n| n == name))
         .map(|i| i as u8);
-    e.lock = j.get("lock").map(json_to_snbt);
+    if let Some(lock) = j.get("lock") {
+        e.lock = Some(json_to_snbt(lock));
+        e.wire.extend(crate::component_wire::encode(
+            "minecraft:lock",
+            &json_to_tag(lock),
+        ));
+    }
     e.container_loot = j.get("container_loot").map(json_to_snbt);
     e.block_entity_data = j.get("block_entity_data").and_then(|v| {
         Some(components::BlockEntityData {
@@ -2672,6 +2746,12 @@ fn apply_json(
                             .unwrap_or("add_value")
                             .to_owned(),
                         slot: m.get("slot").and_then(Value::as_str).map(str::to_owned),
+                        display: modifier_display(
+                            m.get("display")
+                                .filter(|v| v.is_object())
+                                .map(json_to_tag)
+                                .as_ref(),
+                        ),
                     })
                 })
                 .collect()
@@ -2943,11 +3023,11 @@ fn apply_json(
         e.bees = list
             .iter()
             .filter_map(|v| {
-                Some(components::HiveBee {
-                    entity: unhex(v.get("entity")?.as_str()?)?,
-                    ticks_in_hive: v.get("ticks_in_hive")?.as_i64()? as i32,
-                    min_ticks_in_hive: v.get("min_ticks_in_hive")?.as_i64()? as i32,
-                })
+                Some(hive_bee(
+                    &net_to_compound(&unhex(v.get("entity")?.as_str()?)?)?,
+                    v.get("ticks_in_hive")?.as_i64()? as i32,
+                    v.get("min_ticks_in_hive")?.as_i64()? as i32,
+                ))
             })
             .collect();
     }
@@ -2997,9 +3077,17 @@ fn apply_nbt_components(
             Some(p) if name == "minecraft:sulfur_cube_content" => {
                 e.sulfur_content = p.sulfur_content;
             }
-            _ => e.other.push((name.clone(), text.to_owned())),
+            _ => match crate::snbt::parse_value(text) {
+                Some(tag) => push_other(e, name, text.to_owned(), &tag),
+                None => e.other.push((name.clone(), text.to_owned())),
+            },
         }
     }
+}
+/// Компонент без своего поля: хранится текстом, клиенту уходит готовым телом.
+fn push_other(e: &mut components::Extra, name: &str, text: String, tag: &Tag) {
+    e.wire.extend(crate::component_wire::encode(name, tag));
+    e.other.push((name.to_owned(), text));
 }
 const LODESTONE: &str = "minecraft:lodestone_tracker";
 /// Компоненты, у которых есть своё поле в `Extra`.
@@ -3137,23 +3225,43 @@ pub fn hive_bees_from_tag(tag: &Tag) -> Vec<components::HiveBee> {
                 .or_else(|| c.get("MinOccupationTicks"))
                 .and_then(Tag::as_i64)
                 .unwrap_or(0);
-            Some(components::HiveBee {
-                entity: compound_to_net(entity),
-                ticks_in_hive: ticks.clamp(0, i32::MAX as i64) as i32,
-                min_ticks_in_hive: min.clamp(0, i32::MAX as i64) as i32,
-            })
+            Some(hive_bee(
+                entity,
+                ticks.clamp(0, i32::MAX as i64) as i32,
+                min.clamp(0, i32::MAX as i64) as i32,
+            ))
         })
         .collect()
 }
+/// `TypedEntityData`: вид отдельно от NBT, как он идёт по сети.
+fn hive_bee(entity: &Compound, ticks_in_hive: i32, min_ticks_in_hive: i32) -> components::HiveBee {
+    let id = entity.get("id").and_then(Tag::as_str);
+    let mut data = entity.clone();
+    data.remove("id");
+    components::HiveBee {
+        kind: components::entity_type_id(&crate::tags::resource_name(id.unwrap_or("bee")))
+            .unwrap_or(0),
+        entity: compound_to_net(&data),
+        ticks_in_hive,
+        min_ticks_in_hive,
+    }
+}
+/// NBT жильца вместе с `id`.
+fn hive_entity(bee: &components::HiveBee) -> Compound {
+    let mut data = net_to_compound(&bee.entity).unwrap_or_default();
+    if let Some(name) = components::entity_type_name(bee.kind) {
+        data.insert("id".into(), Tag::String(name.to_owned()));
+    }
+    data
+}
 fn bees_to_tags(bees: &[components::HiveBee]) -> Vec<Tag> {
     bees.iter()
-        .filter_map(|bee| {
-            let entity = net_to_compound(&bee.entity)?;
+        .map(|bee| {
             let mut c = Compound::new();
-            c.insert("entity_data".into(), Tag::Compound(entity));
+            c.insert("entity_data".into(), Tag::Compound(hive_entity(bee)));
             c.insert("ticks_in_hive".into(), Tag::Int(bee.ticks_in_hive));
             c.insert("min_ticks_in_hive".into(), Tag::Int(bee.min_ticks_in_hive));
-            Some(Tag::Compound(c))
+            Tag::Compound(c)
         })
         .collect()
 }
@@ -3438,7 +3546,36 @@ fn tag_f64(tag: &Tag) -> Option<f64> {
         _ => None,
     }
 }
+/// `ItemAttributeModifiers.Display` из NBT.
+pub fn modifier_display(tag: Option<&Tag>) -> components::ModifierDisplay {
+    use components::ModifierDisplay as D;
+    let Some(c) = tag.and_then(Tag::as_compound) else {
+        return D::Default;
+    };
+    let kind = c.get("type").and_then(Tag::as_str).unwrap_or_default();
+    match (kind.trim_start_matches("minecraft:"), c.get("value")) {
+        ("hidden", _) => D::Hidden,
+        ("override", Some(value)) => D::Override(tag_to_json(value).to_string()),
+        _ => D::Default,
+    }
+}
+/// То же обратно; показ по умолчанию не пишется.
+fn display_tag(display: &components::ModifierDisplay) -> Option<Tag> {
+    use components::ModifierDisplay as D;
+    let kind = |name: &str| ("type".to_owned(), Tag::String(name.to_owned()));
+    Some(Tag::Compound(match display {
+        D::Default => return None,
+        D::Hidden => Compound::from([kind("hidden")]),
+        D::Override(text) => {
+            let text = serde_json::from_str(text).unwrap_or_else(|_| text.as_str().into());
+            Compound::from([kind("override"), ("value".to_owned(), json_to_tag(&text))])
+        }
+    }))
+}
 fn int_list(tag: Option<&Tag>) -> Vec<i32> {
+    if let Some(Tag::IntArray(v)) = tag {
+        return v.clone();
+    }
     tag.and_then(Tag::as_list)
         .map(|l| l.iter().filter_map(Tag::as_i64).map(|v| v as i32).collect())
         .unwrap_or_default()
@@ -3558,6 +3695,14 @@ pub fn parse_custom_model_data(tag: &Tag) -> Result<Option<components::CustomMod
             }
             list.iter()
                 .map(|tag| {
+                    // `ExtraCodecs.RGB_COLOR_CODEC`: число или три доли.
+                    if let Some([r, g, b]) = tag.as_list() {
+                        let part = |tag| {
+                            let v = tag_f64(tag).ok_or(())?;
+                            Ok::<i32, ()>((v * 255.0).floor() as i32 & 255)
+                        };
+                        return Ok(255 << 24 | part(r)? << 16 | part(g)? << 8 | part(b)?);
+                    }
                     let n = tag_f64(tag).ok_or(())?;
                     i32::try_from(n as i64).map_err(|_| ())
                 })

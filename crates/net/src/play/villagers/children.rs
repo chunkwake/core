@@ -109,7 +109,14 @@ impl PlayPlan {
             v.sent_pos = play::quantize(v.pos);
             self.hub.send(
                 None,
-                play::teleport_entity(self.ids.teleport_entity, id, v.pos, v.yaw, 0.0, true),
+                play::entity_position_sync(
+                    self.ids.entity_position_sync,
+                    id,
+                    v.pos,
+                    v.yaw,
+                    0.0,
+                    true,
+                ),
             );
         }
         v.jump_target = None;

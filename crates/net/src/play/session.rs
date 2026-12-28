@@ -128,6 +128,11 @@ pub(super) struct Session {
     pub(super) last_environment_pos: [f64; 3],
     /// Пройденный путь: когда звучит следующий шаг.
     pub(super) stride: crate::mobs::steps::Stride,
+    /// Снаряжение, которое уже видят остальные.
+    pub(super) gear: Outfit,
+    /// Рассылки потеряны; повторить вид можно с тика `resync_after`.
+    pub(super) lagged: bool,
+    pub(super) resync_after: u64,
     pub(super) digging: Option<([i32; 3], u64)>,
     pub(super) delayed: Option<([i32; 3], u64)>,
     /// Трещины, которые видят другие игроки (`destroyBlockProgress`).
@@ -165,12 +170,6 @@ impl PlayPlan {
         login.entity_id = me.entity_id;
         login.spawn.game_mode = state.game_mode.unwrap_or(login.spawn.game_mode);
         conn.send(&play::login(ids.login, &login)).await?;
-        // Статистика и достижения — только после `login`: клиент обрабатывает
-        // `award_stats` через `LocalPlayer`, которого до login ещё нет
-        // (иначе NPE в `handleAwardStats` и «Ошибка сетевого протокола»).
-        if let Some(packet) = self.stats_packet(uuid) {
-            conn.send(&packet).await?;
-        }
         if let Some(packet) = self.full_advancement_packet(uuid) {
             conn.send(&packet).await?;
         }
@@ -190,13 +189,11 @@ impl PlayPlan {
         conn.send(&self.abilities_packet(uuid, login.spawn.game_mode))
             .await?;
         conn.send(&self.time_packet_for(uuid)).await?;
-        let weather = self.vars.weather();
+        // `PlayerList.sendLevelInfo`: о ясной погоде клиент не слышит.
         let levels = *self.weather_levels.lock().unwrap();
-        for (kind, value) in [
-            (if weather.rain { 1 } else { 2 }, 0.0),
-            (7, levels.0),
-            (8, levels.1),
-        ] {
+        let levels = Some(levels).filter(|l| world_clock::raining(l.0));
+        let events = levels.map(|(rain, thunder)| [(1, 0.0), (7, rain), (8, thunder)]);
+        for (kind, value) in events.into_iter().flatten() {
             conn.send(&play::game_event(ids.game_event, kind, value))
                 .await?;
         }
@@ -210,6 +207,15 @@ impl PlayPlan {
         conn.send(&self.commands_packet(uuid, level)).await?;
         conn.send(&permission_event(ids.entity_event, me.entity_id, level))
             .await?;
+        // `PlayerList.placeNewPlayer`: место раньше `sendLevelInfo`.
+        conn.send(&play::player_position(
+            ids.player_position,
+            1,
+            me.pos,
+            me.yaw,
+            me.pitch,
+        ))
+        .await?;
         conn.send(&play::game_event(
             ids.game_event,
             game_event::LEVEL_CHUNKS_LOAD_START,
@@ -228,30 +234,8 @@ impl PlayPlan {
         stream.viewer = uuid;
         stream.pos = me.pos;
         self.stream_start(conn, &mut stream).await?;
-        conn.send(&play::player_position(
-            ids.player_position,
-            1,
-            me.pos,
-            me.yaw,
-            me.pitch,
-        ))
-        .await?;
         // Таб-лист — все игроки; сущности — только в зоне видимости.
-        let tab: Vec<PlayerEntry> = self
-            .hub
-            .players
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|p| !self.hub.hides(uuid, p.entity_id))
-            .map(|p| p.entry.clone())
-            .collect();
-        // Свой TAB-лист тоже идёт через clientbound-мост: иначе плагин не
-        // увидит `PLAYER_INFO` для только что вошедшего игрока.
-        let tab_packet = play::player_info_add(ids.player_info_update, &tab);
-        if let Some(frame) = self.frame_for(uuid, &tab_packet) {
-            conn.send_frames(&frame).await?;
-        }
+        self.send_tab(conn, uuid, &mut stream).await?;
         let mut visible: FastSet<i32> = FastSet::default();
         let mut out: Vec<u8> = Vec::new();
         let dim = self.active_dim();
@@ -262,8 +246,14 @@ impl PlayPlan {
             .filter(|_| self.hooks().is_none())
             .filter(|e| e.dim == dim && stream.sees(e.pos, PLAYER_TRACKING_RANGE))
         {
+            if !stream.introduced.contains(&e.entity_id) {
+                continue;
+            }
             out.extend(self.spawn_frame(e, me.entry.uuid));
             visible.insert(e.entity_id);
+            if let Some(p) = self.hub.players.lock().unwrap().get_mut(&e.uuid) {
+                p.resync();
+            }
         }
         if !out.is_empty() {
             conn.send_frames(&out).await?;
@@ -366,6 +356,9 @@ impl PlayPlan {
             burning_visual: false,
             last_environment_pos: me.pos,
             stride: Default::default(),
+            gear: Outfit::default(),
+            lagged: false,
+            resync_after: 0,
             digging: None,
             delayed: None,
             crack: None,
@@ -441,8 +434,9 @@ impl PlayPlan {
                 _ = food_ticker.tick() => { self.on_tick(conn, me, state, sess).await?; Flow::Done }
                 event = rx.recv() => match event {
                     Ok(first) => { self.on_broadcast(conn, uuid, sess, first, &mut rx).await?; Flow::Done }
-                    // Отстали — пропущенное не догоняем (позиции выровняет периодический телепорт).
-                    Err(broadcast::error::RecvError::Lagged(_)) => Flow::Done,
+                    // Часть рассылок потеряна: что именно, не узнать, поэтому
+                    // клиент получит мир вокруг себя заново.
+                    Err(broadcast::error::RecvError::Lagged(_)) => { sess.lagged = true; Flow::Done }
                     Err(broadcast::error::RecvError::Closed) => Flow::Close,
                 },
                 packet = conn.read_packet(), if !control_first => self.on_packet(conn, me, state, sess, packet).await?,
@@ -451,6 +445,61 @@ impl PlayPlan {
                 return Ok(());
             }
         }
+    }
+
+    /// Таб-лист целиком: все, кого этому игроку не скрыли.
+    async fn send_tab(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        stream: &mut stream::ChunkStream,
+    ) -> Result<(), NetError> {
+        let (known, tab): (Vec<i32>, Vec<PlayerEntry>) = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|p| !self.hub.hides(uuid, p.entity_id))
+            .map(|p| (p.entity_id, p.entry.clone()))
+            .unzip();
+        // Свой TAB-лист тоже идёт через clientbound-мост: иначе плагин не
+        // увидит `PLAYER_INFO` для только что вошедшего игрока.
+        let packet = play::player_info_add(self.ids.player_info_update, &tab);
+        if let Some(frame) = self.frame_for(uuid, &packet) {
+            conn.send_frames(&frame).await?;
+        }
+        stream.introduced.extend(known);
+        Ok(())
+    }
+
+    /// Очередь рассылок переполнилась: потерянные спавны, дельты и блоки не
+    /// восстановить, поэтому таб-лист, сущности и чанки уходят заново. Чаще
+    /// раза в [`RESYNC_TICKS`] нельзя: медленному клиенту стало бы только хуже.
+    pub(super) async fn recover_from_lag(
+        &self,
+        conn: &mut Connection,
+        me: &Online,
+        sess: &mut Session,
+    ) -> Result<(), NetError> {
+        if !sess.lagged || sess.game_ticks < sess.resync_after {
+            return Ok(());
+        }
+        sess.lagged = false;
+        sess.resync_after = sess.game_ticks + RESYNC_TICKS;
+        let uuid = me.entry.uuid;
+        tracing::debug!(
+            "{}: broadcast queue overflow, resending the view",
+            me.entry.name
+        );
+        self.send_tab(conn, uuid, &mut sess.stream).await?;
+        let gone: Vec<i32> = sess.visible.drain().collect();
+        if !gone.is_empty() {
+            conn.send(&play::remove_entities(self.ids.remove_entities, &gone))
+                .await?;
+        }
+        sess.stream.restart(sess.center);
+        self.stream_start(conn, &mut sess.stream).await
     }
 
     /// Забираем всё, что уже накопилось, и пишем одним вызовом.
@@ -469,9 +518,16 @@ impl PlayPlan {
                 && b.only.is_none_or(|o| o == uuid)
                 && b.dim.is_none_or(|d| d == self.active_dim())
             {
-                self.deliver(uuid, &b, &sess.stream, &mut sess.visible, &mut sess.out);
+                self.deliver(uuid, &b, &mut sess.stream, &mut sess.visible, &mut sess.out);
             }
-            next = rx.try_recv().ok();
+            next = match rx.try_recv() {
+                Ok(b) => Some(b),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    sess.lagged = true;
+                    None
+                }
+                Err(_) => None,
+            };
         }
         if !sess.out.is_empty() {
             conn.send_frames(&sess.out).await?;

@@ -188,9 +188,34 @@ fn hit_point(
     p
 }
 
+/// Точка пассажира в лодке (`getPassengerAttachmentPoint`).
+fn seat_at(b: &Boat, index: usize, sideways: bool, low: f64) -> [f64; 3] {
+    let mut offset = if b.kind.contains("_chest_") {
+        0.15
+    } else {
+        0.0
+    };
+    if b.riders.len() > 1 {
+        offset = if index == 0 { 0.2 } else { -0.6 };
+        if sideways {
+            offset += 0.2;
+        }
+    }
+    let angle = -(b.yaw as f64).to_radians();
+    let (sin, cos) = angle.sin_cos();
+    [
+        b.pos[0] + offset * sin,
+        b.pos[1] + HEIGHT / 3.0 - low,
+        b.pos[2] + offset * cos,
+    ]
+}
+
+/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`: насколько игрок ниже сиденья.
+const PLAYER_SEAT_LOW: f64 = 0.6;
+
 /// `Entity.getCollisionHorizontalEscapeVector`: шаг в сторону взгляда за
 /// край коробки транспорта.
-fn escape_vector(vehicle_width: f64, passenger_width: f64, yaw: f32) -> [f64; 2] {
+pub(super) fn escape_vector(vehicle_width: f64, passenger_width: f64, yaw: f32) -> [f64; 2] {
     let d = (vehicle_width + passenger_width + 1.0e-5) / 2.0;
     let r = (yaw as f64).to_radians();
     let (f, g) = (-r.sin(), r.cos());
@@ -680,37 +705,7 @@ impl PlayPlan {
         self.unlink_rider(uuid);
         self.send_passengers(boat, &riders);
         self.emit_vibration(pos, "minecraft:entity_dismount");
-        Some(self.dismount_spot(pos, yaw))
-    }
-
-    /// `AbstractBoat.getDismountLocationForPassenger`: шаг за борт по взгляду;
-    /// над водой или без опоры — на лодку сверху (`Entity` по умолчанию).
-    pub(super) fn dismount_spot(&self, boat: [f64; 3], yaw: f32) -> [f64; 3] {
-        let fallback = [boat[0], boat[1] + HEIGHT, boat[2]];
-        let v = escape_vector(WIDTH * std::f64::consts::SQRT_2, 0.6, yaw);
-        let (x, z) = (boat[0] + v[0], boat[2] + v[1]);
-        let below = [
-            x.floor() as i32,
-            (boat[1] + HEIGHT).floor() as i32 - 1,
-            z.floor() as i32,
-        ];
-        let state = |p: [i32; 3]| self.block(p).unwrap_or(0);
-        if crate::fluids::state_fluid(&self.survival.placement, state(below)).is_some() {
-            return fallback;
-        }
-        let free = |p: [i32; 3]| !self.blocks_boat(state(p));
-        for floor in [
-            below,
-            [below[0], below[1] - 1, below[2]],
-            [below[0], below[1] + 1, below[2]],
-        ] {
-            let up = [floor[0], floor[1] + 1, floor[2]];
-            let head = [floor[0], floor[1] + 2, floor[2]];
-            if self.blocks_boat(state(floor)) && free(up) && free(head) {
-                return [x, up[1] as f64, z];
-            }
-        }
-        fallback
+        Some(self.dismount_spot(pos, yaw, dismount::PLAYER))
     }
 
     /// `ServerGamePacketListenerImpl.handleMoveVehicle`: водитель двигает свою лодку.
@@ -742,10 +737,16 @@ impl PlayPlan {
         if cm > 0 {
             self.award_stat(uuid, "minecraft:custom", "minecraft:boat_one_cm", cm);
         }
+        if corrected {
+            self.send_to(
+                uuid,
+                play::move_vehicle(self.ids.move_vehicle, pos, yaw, 0.0),
+            );
+        }
         self.hub.send_about_except(
-            if corrected { None } else { Some(uuid) },
+            Some(uuid),
             id,
-            play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, 0.0, false),
+            play::entity_position_sync(self.ids.entity_position_sync, id, pos, yaw, 0.0, false),
         );
         Some(pos)
     }
@@ -873,13 +874,20 @@ impl PlayPlan {
                     e.set_vehicle(None);
                     let yaw = e.yaw();
                     let old = e.pos();
-                    let spot = self.dismount_spot(b.pos, yaw);
+                    let spot = self.dismount_spot(b.pos, yaw, (e.size().0, &[e.size().1]));
                     e.ride_to(spot, yaw);
                     spots.push(old);
                     spots.push(spot);
                     self.hub.send_about(
                         r.1,
-                        play::teleport_entity(self.ids.teleport_entity, r.1, spot, yaw, 0.0, true),
+                        play::entity_position_sync(
+                            self.ids.entity_position_sync,
+                            r.1,
+                            spot,
+                            yaw,
+                            0.0,
+                            true,
+                        ),
                     );
                 }
                 self.unlink_rider(r.0);
@@ -1113,6 +1121,7 @@ impl PlayPlan {
         let mut gone = Vec::new();
         let mut marks = Vec::new();
         let mut player_ejects = Vec::new();
+        let mut player_seats = Vec::new();
         // `ServerPlayer.push` шлёт себе `set_entity_motion`.
         let mut player_pushes: Vec<(Uuid, Vec<u8>)> = Vec::new();
         self.with_world(|w| {
@@ -1149,7 +1158,13 @@ impl PlayPlan {
                     let riders: Vec<(Uuid, i32)> = std::mem::take(&mut b.riders);
                     for (uuid, rider) in riders {
                         let yaw = players.get(&uuid).map_or(b.yaw, |p| p.yaw);
-                        let spot = self.dismount_spot(b.pos, yaw);
+                        let size = living.get_mut(rider).map(|e| e.size());
+                        let spot = match size {
+                            Some((width, height)) => {
+                                self.dismount_spot(b.pos, yaw, (width, &[height]))
+                            }
+                            None => self.dismount_spot(b.pos, yaw, dismount::PLAYER),
+                        };
                         if players.contains_key(&uuid) {
                             player_ejects.push((uuid, spot));
                         } else if let Some(e) = living.get_mut(rider) {
@@ -1158,8 +1173,8 @@ impl PlayPlan {
                             marks.push(spot);
                             packets.push((
                                 rider,
-                                play::teleport_entity(
-                                    self.ids.teleport_entity,
+                                play::entity_position_sync(
+                                    self.ids.entity_position_sync,
                                     rider,
                                     spot,
                                     yaw,
@@ -1193,8 +1208,8 @@ impl PlayPlan {
                         b.sent = (b.pos, b.yaw);
                         packets.push((
                             id,
-                            play::teleport_entity(
-                                self.ids.teleport_entity,
+                            play::entity_position_sync(
+                                self.ids.entity_position_sync,
                                 id,
                                 b.pos,
                                 b.yaw,
@@ -1246,19 +1261,26 @@ impl PlayPlan {
                     }
                 }
             }
+            for b in boats.values() {
+                for (i, r) in b.riders.iter().enumerate() {
+                    if players.contains_key(&r.0) {
+                        player_seats.push((r.0, seat_at(b, i, false, PLAYER_SEAT_LOW)));
+                    }
+                }
+            }
             for &id in &gone {
                 if let Some(b) = boats.remove(&id) {
                     for r in &b.riders {
                         if let Some(e) = living.get_mut(r.1) {
                             e.set_vehicle(None);
                             let yaw = e.yaw();
-                            let spot = self.dismount_spot(b.pos, yaw);
+                            let spot = self.dismount_spot(b.pos, yaw, (e.size().0, &[e.size().1]));
                             e.ride_to(spot, yaw);
                             marks.push(spot);
                             packets.push((
                                 r.1,
-                                play::teleport_entity(
-                                    self.ids.teleport_entity,
+                                play::entity_position_sync(
+                                    self.ids.entity_position_sync,
                                     r.1,
                                     spot,
                                     yaw,
@@ -1283,22 +1305,17 @@ impl PlayPlan {
         for pos in marks {
             self.mark_entity_changed(pos);
         }
-        // Игрока-пассажира высаживаем после снятия замков: клиент сам
-        // спешивается по `set_passengers`, а сервер ставит его в точку высадки.
+        // Игрока-пассажира высаживаем после снятия замков: без пакета положения
+        // клиент остался бы на месте сиденья.
+        self.seat_players(player_seats);
         for (uuid, spot) in player_ejects {
-            self.moved(
-                uuid,
-                Move {
-                    pos: Some(spot),
-                    rot: None,
-                    on_ground: true,
-                },
-            );
+            let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
+            let _ = self.push_control(uuid, Control::Teleport(spot, yaw, pitch));
         }
     }
 
-    /// `AbstractBoat.positionRider`: мобы-пассажиры едут с лодкой (игроков
-    /// двигает их клиент).
+    /// `AbstractBoat.positionRider`: мобы-пассажиры едут с лодкой. Игрокам
+    /// места ставит [`Self::seat_players`].
     fn boat_riders(
         &self,
         b: &mut Boat,
@@ -1319,13 +1336,20 @@ impl PlayPlan {
                 self.unlink_rider(uuid);
                 continue;
             };
-            let at = self.passenger_seat(b, i, e);
+            let at = seat_at(b, i, e.sideways(), e.low());
             let yaw = self.passenger_yaw(b, i, e.sideways());
             let old = e.pos();
             if e.ride_to(at, yaw) {
                 packets.push((
                     rider,
-                    play::teleport_entity(self.ids.teleport_entity, rider, at, yaw, 0.0, true),
+                    play::entity_position_sync(
+                        self.ids.entity_position_sync,
+                        rider,
+                        at,
+                        yaw,
+                        0.0,
+                        true,
+                    ),
                 ));
                 if (old[0].floor() as i32) >> 4 != (at[0].floor() as i32) >> 4
                     || (old[2].floor() as i32) >> 4 != (at[2].floor() as i32) >> 4
@@ -1336,33 +1360,6 @@ impl PlayPlan {
             }
             i += 1;
         }
-    }
-
-    /// Точка пассажира в лодке (`getPassengerAttachmentPoint`).
-    fn passenger_seat(
-        &self,
-        b: &Boat,
-        index: usize,
-        rider: &dyn passengers::Passenger,
-    ) -> [f64; 3] {
-        let mut offset = if b.kind.contains("_chest_") {
-            0.15
-        } else {
-            0.0
-        };
-        if b.riders.len() > 1 {
-            offset = if index == 0 { 0.2 } else { -0.6 };
-            if rider.sideways() {
-                offset += 0.2;
-            }
-        }
-        let angle = -(b.yaw as f64).to_radians();
-        let (sin, cos) = angle.sin_cos();
-        [
-            b.pos[0] + offset * sin,
-            b.pos[1] + HEIGHT / 3.0 - rider.low(),
-            b.pos[2] + offset * cos,
-        ]
     }
 
     /// `calculatePassengerBodyYRot`: животные в полной лодке сидят боком.
@@ -1412,12 +1409,19 @@ impl PlayPlan {
                 b.riders.push((e.uuid(), rider));
                 self.link_rider(e.uuid(), b.uuid);
                 let index = b.riders.len() - 1;
-                let at = self.passenger_seat(b, index, e);
+                let at = seat_at(b, index, e.sideways(), e.low());
                 let yaw = self.passenger_yaw(b, index, e.sideways());
                 e.ride_to(at, yaw);
                 packets.push((
                     rider,
-                    play::teleport_entity(self.ids.teleport_entity, rider, at, yaw, 0.0, true),
+                    play::entity_position_sync(
+                        self.ids.entity_position_sync,
+                        rider,
+                        at,
+                        yaw,
+                        0.0,
+                        true,
+                    ),
                 ));
                 let ids: Vec<i32> = b.riders.iter().map(|r| r.1).collect();
                 packets.push((id, play::set_passengers(self.ids.set_passengers, id, &ids)));

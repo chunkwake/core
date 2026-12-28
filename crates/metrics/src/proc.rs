@@ -1,14 +1,14 @@
 //! Загрузка процесса и машины: ядра, RSS, потоки, память системы.
 //!
 //! `sysinfo` берёт числа из системных вызовов ОС (Windows: `GetSystemTimes`,
-//! `GetProcessMemoryInfo`; Linux: `/proc`), поэтому своих unsafe-обёрток не
-//! нужно, а крейт собирается на обеих целевых платформах.
+//! `GetProcessMemoryInfo`; Linux: `/proc`). Свой процесс на обеих платформах
+//! читается напрямую: на Windows это дешевле, на Linux надёжнее в контейнере.
 //!
 //! В `sysinfo` 0.40 конструкторы возвращают `Result`, а загрузка CPU — это
 //! разница между двумя опросами, поэтому первый снимок всегда нулевой.
 
 use serde::{Deserialize, Serialize};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
 use sysinfo::{RefreshKind, System};
 
@@ -48,11 +48,88 @@ pub struct ProcStats {
 pub struct ProcessSampler {
     /// `None` — ОС не поддерживается: тогда отдаём только нули и не падаем.
     system: Option<System>,
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
     pid: Option<sysinfo::Pid>,
     brand: String,
     #[cfg(windows)]
     own: own_win::OwnProcess,
+    #[cfg(target_os = "linux")]
+    own: own_linux::OwnProcess,
+}
+
+/// Свой процесс на Linux прямо из `/proc/self`.
+///
+/// `sysinfo` ради одного PID читает и `/proc/uptime`, и `/proc/stat`, и
+/// каталог задач; в контейнере, где часть `/proc` закрыта, вместе с одним
+/// числом пропадали все. Здесь каждое число добывается отдельно.
+#[cfg(any(target_os = "linux", test))]
+mod own_linux {
+    use std::time::Instant;
+
+    /// `USER_HZ`: единица времён в `/proc/<pid>/stat`, часть ABI ядра.
+    const TICKS_PER_SECOND: f64 = 100.0;
+
+    #[derive(Default)]
+    pub struct OwnProcess {
+        /// Прошлый опрос: время CPU процесса в тиках ядра и момент.
+        last: Option<(u64, Instant)>,
+        since: Option<Instant>,
+    }
+
+    /// Снимок процесса: CPU %, RSS, VSZ, потоки, аптайм в секундах.
+    #[derive(Debug, Default, PartialEq)]
+    pub struct Own {
+        pub cpu: f32,
+        pub rss: u64,
+        pub vsz: u64,
+        pub threads: usize,
+        pub uptime: u64,
+    }
+
+    /// `utime + stime`. Имя процесса в скобках может содержать пробелы и
+    /// скобки, поэтому поля считаются от последней закрывающей.
+    pub fn cpu_ticks(stat: &str) -> Option<u64> {
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+        let mut next = || fields.next()?.parse::<u64>().ok();
+        Some(next()? + next()?)
+    }
+
+    /// Число из строки `Имя:  123 kB` файла `/proc/<pid>/status`.
+    pub fn field(status: &str, name: &str) -> Option<u64> {
+        let line = status.lines().find_map(|l| l.strip_prefix(name))?;
+        let value = line.strip_prefix(':')?;
+        value.split_whitespace().next()?.parse().ok()
+    }
+
+    impl OwnProcess {
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        pub fn sample(&mut self) -> Own {
+            let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+            let (stat, status) = (read("/proc/self/stat"), read("/proc/self/status"));
+            self.take(&stat, &status, Instant::now())
+        }
+
+        pub fn take(&mut self, stat: &str, status: &str, now: Instant) -> Own {
+            let mut own = Own {
+                rss: field(status, "VmRSS").unwrap_or(0) * 1024,
+                vsz: field(status, "VmSize").unwrap_or(0) * 1024,
+                threads: field(status, "Threads").unwrap_or(0) as usize,
+                uptime: now.duration_since(*self.since.get_or_insert(now)).as_secs(),
+                cpu: 0.0,
+            };
+            if let Some(ticks) = cpu_ticks(stat) {
+                if let Some((was, at)) = self.last {
+                    let wall = now.duration_since(at).as_secs_f64();
+                    if wall > 0.0 {
+                        let busy = ticks.saturating_sub(was) as f64 / TICKS_PER_SECOND;
+                        own.cpu = (busy / wall * 100.0) as f32;
+                    }
+                }
+                self.last = Some((ticks, now));
+            }
+            own
+        }
+    }
 }
 
 /// Свой процесс на Windows без `sysinfo`.
@@ -194,23 +271,38 @@ impl ProcessSampler {
             .and_then(|system| system.cpus().first())
             .map(|cpu| cpu.brand().trim().to_owned())
             .unwrap_or_default();
-        #[cfg_attr(not(windows), allow(unused_mut))]
+        #[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_mut))]
         let mut sampler = Self {
             system,
             pid: sysinfo::get_current_pid().ok(),
             brand,
             #[cfg(windows)]
             own: own_win::OwnProcess::default(),
+            #[cfg(target_os = "linux")]
+            own: own_linux::OwnProcess::default(),
         };
         // Первая точка отсчёта CPU процесса — как первый опрос `sysinfo`.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let _ = sampler.own.sample();
         sampler
     }
 
     /// Опрос раз в секунду: возвращает снимок с уже посчитанной загрузкой.
     pub fn sample(&mut self) -> ProcStats {
+        #[cfg(target_os = "linux")]
+        let own = self.own.sample();
         let Some(system) = self.system.as_mut() else {
+            // Сведений о машине нет, но свой процесс виден и без них.
+            #[cfg(target_os = "linux")]
+            return ProcStats {
+                process_cpu: own.cpu,
+                rss: own.rss,
+                vsz: own.vsz,
+                threads: own.threads,
+                uptime: own.uptime,
+                ..ProcStats::default()
+            };
+            #[cfg(not(target_os = "linux"))]
             return ProcStats::default();
         };
         system.refresh_cpu_usage();
@@ -222,7 +314,7 @@ impl ProcessSampler {
         let (total_memory, used_memory) = own_win::system_memory().unwrap_or((0, 0));
         #[cfg(not(windows))]
         let (total_memory, used_memory) = (system.total_memory(), system.used_memory());
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         if let Some(pid) = self.pid {
             system.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&[pid]),
@@ -250,9 +342,12 @@ impl ProcessSampler {
             Some(o) => (o.cpu, o.rss, o.vsz, 0, o.uptime),
             None => (0.0, 0, 0, 0, 0),
         };
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        let (process_cpu, rss, vsz, threads, uptime) =
+            (own.cpu, own.rss, own.vsz, own.threads, own.uptime);
+        #[cfg(not(any(windows, target_os = "linux")))]
         let process = self.pid.and_then(|pid| system.process(pid));
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let (process_cpu, rss, vsz, threads, uptime) = match process {
             Some(p) => (
                 p.cpu_usage(),
@@ -295,6 +390,26 @@ fn tracing_free_log(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_process_numbers_come_from_proc_self() {
+        use std::time::{Duration, Instant};
+        let stat = |user: u32, kernel: u32| {
+            format!("7 (cw) 1 (x) S 1 7 7 0 -1 4194560 9 0 0 0 {user} {kernel} 0 0 20 0 12 0 5 1 2")
+        };
+        let status = "Name:\tcw\nVmSize:\t  2048 kB\nVmRSS:\t   512 kB\nThreads:\t12\n";
+        let start = Instant::now();
+        let mut own = own_linux::OwnProcess::default();
+        assert_eq!(own.take(&stat(100, 50), status, start).cpu, 0.0);
+        // За две секунды 300 + 100 тиков по 1/100 с: заняты два ядра.
+        let now = own.take(&stat(400, 150), status, start + Duration::from_secs(2));
+        assert_eq!(now.cpu, 200.0);
+        assert_eq!((now.rss, now.vsz), (512 * 1024, 2048 * 1024));
+        assert_eq!((now.threads, now.uptime), (12, 2));
+        // `stat` закрыт — остальные числа на месте.
+        let partial = own.take("", status, start + Duration::from_secs(3));
+        assert_eq!((partial.cpu, partial.rss), (0.0, 512 * 1024));
+    }
 
     #[test]
     fn reports_cores_and_memory() {

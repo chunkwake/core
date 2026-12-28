@@ -9,6 +9,7 @@ use std::time::Duration;
 
 #[tokio::main]
 async fn main() {
+    chunkwake_bots::POLL_STATS.store(true, std::sync::atomic::Ordering::Relaxed);
     let a: Vec<String> = std::env::args().collect();
     let table = PacketTable::load(a[2].as_ref()).unwrap();
     let ids = Ids::load(&table).unwrap();

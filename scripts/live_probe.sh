@@ -10,6 +10,10 @@
 # KEEP=1 — не стирать мир прошлого запуска (проверка сохранения),
 # EXTRA="c.jar" — в каталог extra: их грузит на ходу `PluginManager.loadPlugin`,
 # DURING="команда;…" — в консоль через DURING_AFTER секунд после захода бота.
+#
+# Всё, что сервер прислал ботам, после прогона читают классы самой игры
+# (`scripts/packet_check.py`); нечитаемый пакет — код возврата 1.
+# PACKETS=0 — не проверять, CW_DUMP=файл — куда писать записи.
 set -u
 port=$1; wait_s=$2; shift 2
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -58,6 +62,7 @@ if [ -z "${CHUNKWAKE_JAVA:-}" ]; then
 fi
 export CHUNKWAKE_JAVA CHUNKWAKE_PLUGIN_API=${CHUNKWAKE_PLUGIN_API:-$root/java/dist}
 log=$dir/server.log
+[ "${PACKETS:-1}" = 0 ] || export CW_DUMP=${CW_DUMP:-$LIVE_DIR/packets.bin}
 mkfifo "$dir/stdin" 2>/dev/null
 ( sleep 0.1; exec "$server" --dir "$(cygpath -w "$dir")" ) < <(tail -f -n +1 "$dir/console" 2>/dev/null & while [ ! -e "$dir/stop" ]; do sleep 0.3; [ -s "$dir/cmd" ] && { cat "$dir/cmd"; : > "$dir/cmd"; }; done) > "$log" 2>&1 &
 pid=$!
@@ -82,3 +87,8 @@ for _ in $(seq 1 40); do kill -0 $pid 2>/dev/null || break; sleep 0.25; done
 touch "$dir/stop"
 kill $pid 2>/dev/null
 echo "log: $log"
+[ "${PACKETS:-1}" = 0 ] && exit 0
+dumps=("${CW_DUMP%.bin}".bin "${CW_DUMP%.bin}".[0-9]*.bin)
+for i in "${!dumps[@]}"; do [ -s "${dumps[i]}" ] || unset "dumps[i]"; done
+[ ${#dumps[@]} -gt 0 ] || exit 0
+PYTHONUTF8=1 py -3.10 "$root/scripts/packet_check.py" "${dumps[@]}" || { echo "packets: ОШИБКИ"; exit 1; }

@@ -319,7 +319,7 @@ impl PlayPlan {
         let world = RespawnAt {
             dim: Dimension::Overworld,
             pos: self.spread_world_spawn(exact),
-            look: (0.0, 0.0),
+            look: self.vars.world_spawn_look(Dimension::Overworld.key()),
             missing: false,
             bed: false,
             anchor: false,

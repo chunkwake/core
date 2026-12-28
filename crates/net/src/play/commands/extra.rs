@@ -8,9 +8,10 @@
 use super::Context;
 use super::access::ColumnHeight;
 use super::args;
-use super::dispatch::{Call, Outcome, translate};
+use super::dispatch::{Call, Outcome, failed, report, success, translate};
 use super::entity::usage;
 use super::selector::Target;
+use super::text;
 use crate::live::Control;
 use crate::play::PlayPlan;
 use chunkwake_protocol::inventory::Stack;
@@ -140,8 +141,8 @@ impl PlayPlan {
         };
         self.hub.send(
             None,
-            chunkwake_protocol::play::teleport_entity(
-                self.ids.teleport_entity,
+            chunkwake_protocol::play::entity_position_sync(
+                self.ids.entity_position_sync,
                 id,
                 pos,
                 yaw,
@@ -160,11 +161,15 @@ impl PlayPlan {
             let _ = self.teleport_to(target.uuid, pos, target.yaw, target.pitch);
             return self.live.lock().unwrap().contains_key(&target.uuid);
         }
+        if target.away.is_some() {
+            return self.teleport_entity_to(target, pos, target.yaw, target.pitch);
+        }
         let found = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             match mobs.get_mut(&target.entity_id) {
                 Some(entry) => {
                     entry.mob.pos = pos;
+                    entry.sent = chunkwake_protocol::play::quantize(pos);
                     true
                 }
                 None => false,
@@ -173,8 +178,8 @@ impl PlayPlan {
         if found {
             self.hub.send_about(
                 target.entity_id,
-                chunkwake_protocol::play::teleport_entity(
-                    self.ids.teleport_entity,
+                chunkwake_protocol::play::entity_position_sync(
+                    self.ids.entity_position_sync,
                     target.entity_id,
                     pos,
                     target.yaw,
@@ -187,6 +192,55 @@ impl PlayPlan {
         self.place_non_mob(target, pos, target.yaw, false)
     }
 
+    /// Мир, в котором сейчас цель команды.
+    pub(crate) fn target_dim(&self, target: &Target) -> crate::play::Dimension {
+        if target.game_mode.is_some() {
+            return self.player_dim(target.uuid);
+        }
+        target
+            .away
+            .or_else(|| self.entity_dim(target.entity_id))
+            .unwrap_or_else(|| self.active_dim())
+    }
+
+    /// Мир цели до конца области видимости: всё, что команда делает с
+    /// сущностью, делается там, где она стоит.
+    pub(crate) fn enter(&self, target: &Target) -> crate::play::InDim {
+        crate::play::enter_dim(target.away.unwrap_or_else(|| self.active_dim()))
+    }
+
+    /// `/tp` игрока: место пишется сразу, чтобы следующая команда его видела.
+    pub(crate) fn shift_player(&self, target: &Target, mut shift: crate::live::Shift) -> bool {
+        let crate::live::Shift {
+            pos, yaw, pitch, ..
+        } = shift;
+        // При смене измерения позицию выставит `switch_player_dimension`:
+        // если записать её заранее, потеряется точка входа в Нижний мир
+        // (`nether_travel`) и предыдущее положение для триггеров.
+        let here = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&target.uuid)
+            .map(|p| p.dimension);
+        let wrote = here == Some(self.active_dim()) && {
+            if let Some(player) = self.hub.players.lock().unwrap().get_mut(&target.uuid) {
+                shift.from = Some((player.pos, player.yaw, player.pitch));
+                player.pos = pos;
+                player.yaw = yaw;
+                player.pitch = pitch;
+                true
+            } else {
+                false
+            }
+        };
+        if wrote {
+            self.move_locator(target.uuid);
+        }
+        self.command_shift(target.uuid, shift)
+    }
+
     /// `/tp` для любой цели: игроку — обычный телепорт, мобу и выпавшему
     /// предмету — `teleport_entity` с новым поворотом (`TeleportCommand`).
     pub(crate) fn teleport_entity_to(
@@ -197,30 +251,15 @@ impl PlayPlan {
         pitch: f32,
     ) -> bool {
         if target.game_mode.is_some() {
-            // При смене измерения позицию выставит `switch_player_dimension`:
-            // если записать её заранее, потеряется точка входа в Нижний мир
-            // (`nether_travel`) и предыдущее положение для триггеров.
-            let here = self
-                .hub
-                .players
-                .lock()
-                .unwrap()
-                .get(&target.uuid)
-                .map(|p| p.dimension);
-            let wrote = here == Some(self.active_dim()) && {
-                if let Some(player) = self.hub.players.lock().unwrap().get_mut(&target.uuid) {
-                    player.pos = pos;
-                    player.yaw = yaw;
-                    player.pitch = pitch;
-                    true
-                } else {
-                    false
-                }
+            let shift = crate::live::Shift {
+                pos,
+                yaw,
+                pitch,
+                relatives: 0,
+                from: None,
+                look: None,
             };
-            if wrote {
-                self.move_locator(target.uuid);
-            }
-            return self.teleport_to(target.uuid, pos, yaw, pitch);
+            return self.shift_player(target, shift);
         }
         // `/execute in … run tp`: сущность из другого мира уходит в этот.
         if let Some(from) = self.entity_dim(target.entity_id)
@@ -236,6 +275,7 @@ impl PlayPlan {
             match mobs.get_mut(&target.entity_id) {
                 Some(entry) => {
                     entry.mob.pos = pos;
+                    entry.sent = chunkwake_protocol::play::quantize(pos);
                     entry.mob.yaw = yaw;
                     entry.mob.pitch = pitch;
                     entry.mob.head_yaw = yaw;
@@ -263,8 +303,8 @@ impl PlayPlan {
         if teleported {
             self.hub.send_about(
                 target.entity_id,
-                chunkwake_protocol::play::teleport_entity(
-                    self.ids.teleport_entity,
+                chunkwake_protocol::play::entity_position_sync(
+                    self.ids.entity_position_sync,
                     target.entity_id,
                     pos,
                     yaw,
@@ -284,7 +324,7 @@ pub(super) fn bossbar(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let route: Vec<&str> = call.path.iter().map(String::as_str).collect();
     match route.as_slice() {
         ["list"] => list_bars(ctx),
-        ["add"] => add_bar(ctx, &mut input),
+        ["add"] => add_bar(ctx, call, &mut input),
         ["remove"] => remove_bar(ctx, &mut input),
         ["get"] => get_bar(ctx, &mut input),
         ["set"] => set_bar(ctx, call, &mut input),
@@ -292,7 +332,7 @@ pub(super) fn bossbar(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     }
 }
 
-fn add_bar(ctx: &Context<'_>, input: &mut args::Input<'_>) -> Outcome {
+fn add_bar(ctx: &Context<'_>, call: &Call<'_>, input: &mut args::Input<'_>) -> Outcome {
     let Some(id) = read_id(input) else {
         return usage("/bossbar add <id> <name>");
     };
@@ -303,9 +343,12 @@ fn add_bar(ctx: &Context<'_>, input: &mut args::Input<'_>) -> Outcome {
     if ctx.plan.boss_bars.lock().unwrap().contains_key(&id) {
         return fail("commands.bossbar.create.failed", vec![json!({"text": id})]);
     }
+    let Some(name) = text::parse(raw) else {
+        return failed("argument.component.invalid", Vec::new());
+    };
     let bar = BossBar {
         uuid: bar_uuid(&id),
-        name: component_value(raw),
+        name: ctx.resolved(call, None, &name),
         value: 0,
         max: 100,
         color: 6,
@@ -313,11 +356,19 @@ fn add_bar(ctx: &Context<'_>, input: &mut args::Input<'_>) -> Outcome {
         visible: true,
         players: BTreeSet::new(),
     };
-    ctx.plan.boss_bars.lock().unwrap().insert(id.clone(), bar);
-    Outcome::Feedback(translate(
+    let shown = shown_bar(&id, &bar);
+    let mut bars = ctx.plan.boss_bars.lock().unwrap();
+    bars.insert(id, bar);
+    success(
         "commands.bossbar.create.success",
-        vec![json!({"text": id})],
-    ))
+        vec![shown],
+        bars.len() as i32,
+    )
+}
+
+/// `CustomBossEvent.getDisplayName`.
+fn shown_bar(id: &str, bar: &BossBar) -> Value {
+    text::boss_bar(id, &bar.name, bar.color)
 }
 
 fn remove_bar(ctx: &Context<'_>, input: &mut args::Input<'_>) -> Outcome {
@@ -333,23 +384,27 @@ fn remove_bar(ctx: &Context<'_>, input: &mut args::Input<'_>) -> Outcome {
             chunkwake_protocol::play::boss_event_remove(ctx.plan.ids.boss_event, bar.uuid),
         );
     }
-    Outcome::Feedback(translate(
+    success(
         "commands.bossbar.remove.success",
-        vec![json!({"text": id})],
-    ))
+        vec![shown_bar(&id, &bar)],
+        ctx.plan.boss_bars.lock().unwrap().len() as i32,
+    )
 }
 
 fn list_bars(ctx: &Context<'_>) -> Outcome {
     let bars = ctx.plan.boss_bars.lock().unwrap();
     if bars.is_empty() {
-        return Outcome::Feedback(translate("commands.bossbar.list.bars.none", Vec::new()));
+        return report("commands.bossbar.list.bars.none", Vec::new(), 0);
     }
-    let mut names: Vec<&str> = bars.keys().map(String::as_str).collect();
-    names.sort_unstable();
-    Outcome::Feedback(translate(
+    let mut all: Vec<_> = bars.iter().collect();
+    all.sort_unstable_by_key(|(id, _)| id.as_str());
+    let names: Vec<Value> = all.iter().map(|(id, bar)| shown_bar(id, bar)).collect();
+    let count = names.len() as i32;
+    report(
         "commands.bossbar.list.bars.some",
-        vec![json!({"text": names.join(", ")})],
-    ))
+        vec![Value::from(count), text::list(names)],
+        count,
+    )
 }
 
 fn get_bar(ctx: &Context<'_>, input: &mut args::Input<'_>) -> Outcome {
@@ -363,44 +418,35 @@ fn get_bar(ctx: &Context<'_>, input: &mut args::Input<'_>) -> Outcome {
     let Some(bar) = bars.get(&id) else {
         return unknown_bar(&id);
     };
-    let id_text = json!({"text": id});
+    let shown = shown_bar(&id, bar);
     match field {
-        "value" => Outcome::Feedback(translate(
+        "value" => success(
             "commands.bossbar.get.value",
-            vec![id_text, Value::from(bar.value)],
-        )),
-        "max" => Outcome::Feedback(translate(
+            vec![shown, Value::from(bar.value)],
+            bar.value,
+        ),
+        "max" => success(
             "commands.bossbar.get.max",
-            vec![id_text, Value::from(bar.max)],
-        )),
-        "visible" => {
-            let key = if bar.visible {
-                "commands.bossbar.get.visible.visible"
-            } else {
-                "commands.bossbar.get.visible.hidden"
-            };
-            Outcome::Feedback(translate(
-                key,
-                vec![id_text, Value::from(i32::from(bar.visible))],
-            ))
-        }
+            vec![shown, Value::from(bar.max)],
+            bar.max,
+        ),
+        "visible" if bar.visible => success("commands.bossbar.get.visible.visible", vec![shown], 1),
+        "visible" => success("commands.bossbar.get.visible.hidden", vec![shown], 0),
         "players" => {
-            let names = player_names(ctx, &bar.players);
-            if names.is_empty() {
-                Outcome::Feedback(translate(
-                    "commands.bossbar.get.players.none",
-                    vec![id_text, Value::from(0)],
-                ))
-            } else {
-                Outcome::Feedback(translate(
-                    "commands.bossbar.get.players.some",
-                    vec![
-                        id_text,
-                        json!({"text": names.join(", ")}),
-                        Value::from(names.len() as i32),
-                    ],
-                ))
+            let online = online_players(ctx, &bar.players);
+            let count = online.len() as i32;
+            if online.is_empty() {
+                return success("commands.bossbar.get.players.none", vec![shown], 0);
             }
+            let names = online
+                .iter()
+                .map(|(uuid, name)| ctx.plan.player_component(*uuid, name))
+                .collect();
+            success(
+                "commands.bossbar.get.players.some",
+                vec![shown, Value::from(count), text::list(names)],
+                count,
+            )
         }
         _ => usage("/bossbar get <id> <max|players|value|visible>"),
     }
@@ -422,7 +468,7 @@ fn set_bar(ctx: &Context<'_>, call: &Call<'_>, input: &mut args::Input<'_>) -> O
         "color" => set_color(ctx, &id, input),
         "style" => set_style(ctx, &id, input),
         "visible" => set_visible(ctx, &id, input),
-        "name" => set_name(ctx, &id, input),
+        "name" => set_name(ctx, call, &id, input),
         "players" => set_players(ctx, call, &id, input),
         _ => usage("/bossbar set <id> <color|max|name|players|style|value|visible>"),
     }
@@ -440,12 +486,10 @@ fn set_value(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcom
     let Some(bar) = bars.get_mut(id) else {
         return unknown_bar(id);
     };
-    let stored = value.min(bar.max);
+    // `CustomBossEvent.setValue`: число хранится как есть, полоска обрезана.
+    let stored = value;
     if stored == bar.value {
-        return fail(
-            "commands.bossbar.set.value.unchanged",
-            vec![json!({"text": id})],
-        );
+        return fail("commands.bossbar.set.value.unchanged", Vec::new());
     }
     bar.value = stored;
     let packet = chunkwake_protocol::play::boss_event_progress(
@@ -455,14 +499,16 @@ fn set_value(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcom
     );
     let players = bar.players.clone();
     let visible = bar.visible;
+    let shown = shown_bar(id, bar);
     drop(bars);
     if visible {
         ctx.plan.send_players(&players, packet);
     }
-    Outcome::Feedback(translate(
+    success(
         "commands.bossbar.set.value.success",
-        vec![json!({"text": id}), Value::from(stored)],
-    ))
+        vec![shown, Value::from(stored)],
+        stored,
+    )
 }
 
 fn set_max(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcome {
@@ -477,16 +523,10 @@ fn set_max(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcome 
     let Some(bar) = bars.get_mut(id) else {
         return unknown_bar(id);
     };
-    if max == bar.max && bar.value <= max {
-        return fail(
-            "commands.bossbar.set.max.unchanged",
-            vec![json!({"text": id})],
-        );
+    if max == bar.max {
+        return fail("commands.bossbar.set.max.unchanged", Vec::new());
     }
     bar.max = max;
-    if bar.value > max {
-        bar.value = max;
-    }
     let packet = chunkwake_protocol::play::boss_event_progress(
         ctx.plan.ids.boss_event,
         bar.uuid,
@@ -494,14 +534,16 @@ fn set_max(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcome 
     );
     let players = bar.players.clone();
     let visible = bar.visible;
+    let shown = shown_bar(id, bar);
     drop(bars);
     if visible {
         ctx.plan.send_players(&players, packet);
     }
-    Outcome::Feedback(translate(
+    success(
         "commands.bossbar.set.max.success",
-        vec![json!({"text": id}), Value::from(max)],
-    ))
+        vec![shown, Value::from(max)],
+        max,
+    )
 }
 
 fn set_color(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcome {
@@ -513,10 +555,7 @@ fn set_color(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcom
         return unknown_bar(id);
     };
     if bar.color == color {
-        return fail(
-            "commands.bossbar.set.color.unchanged",
-            vec![json!({"text": id})],
-        );
+        return fail("commands.bossbar.set.color.unchanged", Vec::new());
     }
     bar.color = color;
     let packet = chunkwake_protocol::play::boss_event_style(
@@ -527,14 +566,12 @@ fn set_color(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcom
     );
     let players = bar.players.clone();
     let visible = bar.visible;
+    let shown = shown_bar(id, bar);
     drop(bars);
     if visible {
         ctx.plan.send_players(&players, packet);
     }
-    Outcome::Feedback(translate(
-        "commands.bossbar.set.color.success",
-        vec![json!({"text": id})],
-    ))
+    success("commands.bossbar.set.color.success", vec![shown], 0)
 }
 
 fn set_style(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcome {
@@ -546,10 +583,7 @@ fn set_style(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcom
         return unknown_bar(id);
     };
     if bar.overlay == overlay {
-        return fail(
-            "commands.bossbar.set.style.unchanged",
-            vec![json!({"text": id})],
-        );
+        return fail("commands.bossbar.set.style.unchanged", Vec::new());
     }
     bar.overlay = overlay;
     let packet = chunkwake_protocol::play::boss_event_style(
@@ -560,14 +594,12 @@ fn set_style(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcom
     );
     let players = bar.players.clone();
     let visible = bar.visible;
+    let shown = shown_bar(id, bar);
     drop(bars);
     if visible {
         ctx.plan.send_players(&players, packet);
     }
-    Outcome::Feedback(translate(
-        "commands.bossbar.set.style.success",
-        vec![json!({"text": id})],
-    ))
+    success("commands.bossbar.set.style.success", vec![shown], 0)
 }
 
 fn set_visible(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcome {
@@ -584,7 +616,7 @@ fn set_visible(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outc
         } else {
             "commands.bossbar.set.visibility.unchanged.hidden"
         };
-        return fail(key, vec![json!({"text": id})]);
+        return fail(key, Vec::new());
     }
     bar.visible = visible;
     let players = bar.players.clone();
@@ -593,6 +625,7 @@ fn set_visible(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outc
     } else {
         chunkwake_protocol::play::boss_event_remove(ctx.plan.ids.boss_event, bar.uuid)
     };
+    let shown = shown_bar(id, bar);
     drop(bars);
     ctx.plan.send_players(&players, packet);
     let key = if visible {
@@ -600,38 +633,36 @@ fn set_visible(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outc
     } else {
         "commands.bossbar.set.visible.success.hidden"
     };
-    Outcome::Feedback(translate(key, vec![json!({"text": id})]))
+    success(key, vec![shown], 0)
 }
 
-fn set_name(ctx: &Context<'_>, id: &str, input: &mut args::Input<'_>) -> Outcome {
+fn set_name(ctx: &Context<'_>, call: &Call<'_>, id: &str, input: &mut args::Input<'_>) -> Outcome {
     let raw = input.rest().trim();
     if raw.is_empty() {
         return usage("/bossbar set <id> name <name>");
     }
-    let name = component_value(raw);
+    let Some(name) = text::parse(raw) else {
+        return failed("argument.component.invalid", Vec::new());
+    };
+    let name = ctx.resolved(call, None, &name);
     let mut bars = ctx.plan.boss_bars.lock().unwrap();
     let Some(bar) = bars.get_mut(id) else {
         return unknown_bar(id);
     };
     if bar.name == name {
-        return fail(
-            "commands.bossbar.set.name.unchanged",
-            vec![json!({"text": id})],
-        );
+        return fail("commands.bossbar.set.name.unchanged", Vec::new());
     }
     bar.name = name.clone();
     let packet =
         chunkwake_protocol::play::boss_event_name(ctx.plan.ids.boss_event, bar.uuid, &name);
     let players = bar.players.clone();
     let visible = bar.visible;
+    let shown = shown_bar(id, bar);
     drop(bars);
     if visible {
         ctx.plan.send_players(&players, packet);
     }
-    Outcome::Feedback(translate(
-        "commands.bossbar.set.name.success",
-        vec![json!({"text": id})],
-    ))
+    success("commands.bossbar.set.name.success", vec![shown], 0)
 }
 
 fn set_players(
@@ -653,10 +684,7 @@ fn set_players(
         return unknown_bar(id);
     };
     if bar.players == next {
-        return fail(
-            "commands.bossbar.set.players.unchanged",
-            vec![json!({"text": id})],
-        );
+        return fail("commands.bossbar.set.players.unchanged", Vec::new());
     }
     let removed: BTreeSet<Uuid> = bar.players.difference(&next).copied().collect();
     let added: BTreeSet<Uuid> = next.difference(&bar.players).copied().collect();
@@ -664,6 +692,7 @@ fn set_players(
     let uuid = bar.uuid;
     let add_packet = ctx.plan.boss_add_packet(bar);
     let visible = bar.visible;
+    let shown = shown_bar(id, bar);
     drop(bars);
     if visible {
         ctx.plan.send_players(
@@ -672,17 +701,19 @@ fn set_players(
         );
         ctx.plan.send_players(&added, add_packet);
     }
+    let count = targets.len() as i32;
     if targets.is_empty() {
-        Outcome::Feedback(translate(
-            "commands.bossbar.set.players.success.none",
-            vec![json!({"text": id})],
-        ))
-    } else {
-        Outcome::Feedback(translate(
-            "commands.bossbar.set.players.success.some",
-            vec![json!({"text": id}), Value::from(targets.len() as i32)],
-        ))
+        return success("commands.bossbar.set.players.success.none", vec![shown], 0);
     }
+    let names = targets
+        .iter()
+        .map(|t| ctx.plan.target_component(t))
+        .collect();
+    success(
+        "commands.bossbar.set.players.success.some",
+        vec![shown, Value::from(count), text::list(names)],
+        count,
+    )
 }
 
 /// `/stopwatch`.
@@ -957,6 +988,7 @@ pub(super) fn enchant(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut applied = Vec::new();
     let mut single_error = None;
     for target in &targets {
+        let _there = ctx.plan.enter(target);
         match enchant_one(ctx, target, enchant_id, level, &exclusive) {
             Ok(()) => applied.push(target),
             Err(key) if targets.len() == 1 => single_error = Some(key),
@@ -1187,6 +1219,7 @@ pub(super) fn spreadplayers(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
 }
 
 fn can_place(ctx: &Context<'_>, target: &Target) -> bool {
+    let _there = ctx.plan.enter(target);
     target.game_mode.is_some()
         || ctx
             .plan
@@ -1407,15 +1440,12 @@ fn count_result(
     }
 }
 
-fn player_names(ctx: &Context<'_>, players: &BTreeSet<Uuid>) -> Vec<String> {
+/// Зрители полоски в сети: UUID и имя.
+fn online_players(ctx: &Context<'_>, players: &BTreeSet<Uuid>) -> Vec<(Uuid, String)> {
+    let online = ctx.plan.hub.players.lock().unwrap();
     players
         .iter()
-        .map(|uuid| {
-            ctx.plan
-                .command_target(*uuid)
-                .map(|target| target.name)
-                .unwrap_or_else(|| uuid.to_string())
-        })
+        .filter_map(|uuid| Some((*uuid, online.get(uuid)?.entry.name.clone())))
         .collect()
 }
 
@@ -1435,16 +1465,6 @@ fn location(token: &str) -> Option<String> {
             })
     };
     (ok(namespace) && ok(path)).then_some(name)
-}
-
-fn component_value(raw: &str) -> Value {
-    let raw = raw.trim();
-    if (raw.starts_with('{') || raw.starts_with('[') || raw.starts_with('"'))
-        && let Ok(value) = serde_json::from_str(raw)
-    {
-        return value;
-    }
-    json!({"text": raw})
 }
 
 fn parse_bool(token: &str) -> Option<bool> {

@@ -286,6 +286,8 @@ pub struct ItemInfo {
     /// `minecraft:attack_animation`: вид (`none` 0, `whack` 1, `stab` 2) и
     /// длительность в тиках; без компонента — `SwingAnimation.DEFAULT`.
     pub swing: (u8, u8),
+    /// `minecraft:rarity` по порядку: `common`, `uncommon`, `rare`, `epic`.
+    pub rarity: u8,
     /// `minecraft:attack_range`; `None` — `AttackRange.defaultFor`.
     pub attack_range: Option<AttackRangeInfo>,
     /// `minecraft:kinetic_weapon`: урон копья по скорости.
@@ -320,6 +322,7 @@ impl Default for ItemInfo {
             attack: 0.0,
             attack_speed: 0.0,
             swing: DEFAULT_SWING,
+            rarity: 0,
             attack_range: None,
             kinetic: None,
             piercing: None,
@@ -561,6 +564,18 @@ fn parse_swing(text: &str) -> (u8, u8) {
     (kind, duration)
 }
 
+fn parse_rarity(text: &str) -> u8 {
+    let name = text
+        .split_once("\"minecraft:rarity\":")
+        .and_then(|(_, rest)| rest.split('"').nth(1));
+    match name {
+        Some("uncommon") => 1,
+        Some("rare") => 2,
+        Some("epic") => 3,
+        _ => 0,
+    }
+}
+
 /// Время поедания по умолчанию (`Consumable.DEFAULT_CONSUME_SECONDS`).
 const DEFAULT_CONSUME_SECONDS: f32 = 1.6;
 
@@ -604,6 +619,7 @@ pub fn load_items(root: &Path, items: &HashMap<String, i32>) -> Result<Vec<ItemI
             out[id as usize].max_damage = n;
         }
         out[id as usize].swing = parse_swing(&text);
+        out[id as usize].rarity = parse_rarity(&text);
         out[id as usize].compost = parse_compost(&text);
         // Еды, зелий и копий немного: такие файлы разбираем целиком.
         if text.contains("\"minecraft:food\"")
@@ -1643,12 +1659,12 @@ impl Drop for MarkReady {
     }
 }
 
-/// `load_items` через сводку `items.v11.tsv`: имя, стопка, питьё, броня, урон, копья, щит, тотем, оружие, эффекты поедания, перезарядка и для еды — сытость.
+/// `load_items` через сводку `items.v12.tsv`: имя, стопка, питьё, броня, урон, копья, щит, тотем, оружие, эффекты поедания, перезарядка и для еды — сытость.
 pub fn load_items_cached(
     root: &Path,
     items: &HashMap<String, i32>,
 ) -> Result<Vec<ItemInfo>, DataError> {
-    let path = derived(root, "items.v11.tsv");
+    let path = derived(root, "items.v12.tsv");
     let len = items.values().max().map_or(0, |&m| m as usize + 1);
     if let Ok(text) = std::fs::read_to_string(&path) {
         let mut out = vec![ItemInfo::default(); len];
@@ -1798,7 +1814,7 @@ fn item_line(name: &str, i: &ItemInfo) -> String {
         Some(group) => format!("{},{group}", c.seconds),
     });
     let head = format!(
-        "{name}\t{}\t{}\t{}\t{fuel}\t{drink}\t{}\t{}\t{}\t{}\t{},{}",
+        "{name}\t{}\t{}\t{}\t{fuel}\t{drink}\t{}\t{}\t{}\t{}\t{},{},{}",
         i.max_stack,
         format_args!(
             "{};{}",
@@ -1811,7 +1827,8 @@ fn item_line(name: &str, i: &ItemInfo) -> String {
         i.attack,
         i.attack_speed,
         i.swing.0,
-        i.swing.1
+        i.swing.1,
+        i.rarity
     );
     let head = format!(
         "{head}\t{range}\t{kinetic}\t{piercing}\t{blocks}\t{death}\t{weapon}\t{}\t{cooldown}\t{}",
@@ -1974,7 +1991,9 @@ fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, I
     let attack = f.next()?.parse().ok()?;
     let attack_speed = f.next()?.parse().ok()?;
     let (kind, duration) = f.next()?.split_once(',')?;
+    let (duration, rarity) = duration.split_once(',')?;
     let swing = (kind.parse().ok()?, duration.parse().ok()?);
+    let rarity = rarity.parse().ok()?;
     let attack_range = match f.next()? {
         "-" => None,
         s => {
@@ -2168,6 +2187,7 @@ fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, I
             attack,
             attack_speed,
             swing,
+            rarity,
             attack_range,
             kinetic,
             piercing,
@@ -2475,6 +2495,7 @@ mod loot_tests {
                 attack: 5.0,
                 attack_speed: -2.4,
                 swing: (2, 13),
+                rarity: 3,
                 attack_range: None,
                 kinetic: None,
                 piercing: None,
@@ -2556,7 +2577,7 @@ mod loot_tests {
         let report = r#"{"components": {"minecraft:max_damage": 1561}}"#;
         std::fs::write(reports.join("diamond_pickaxe.json"), report).unwrap();
         let items = HashMap::from([("minecraft:diamond_pickaxe".to_owned(), 0)]);
-        let cache = derived(&root, "items.v11.tsv");
+        let cache = derived(&root, "items.v12.tsv");
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
         std::fs::write(&cache, "minecraft:diamond_pickaxe\t1\t-\t1561\n").unwrap();
         let loaded = load_items_cached(&root, &items).unwrap();
@@ -2576,6 +2597,7 @@ mod loot_tests {
             attack: 2.0,
             attack_speed: -2.947_368_4,
             swing: (2, 19),
+            rarity: 0,
             attack_range: Some(AttackRangeInfo {
                 min_reach: 2.0,
                 max_reach: 4.5,

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Версия формата. Меняется вместе с любым полем образа.
-const SCHEMA: u32 = 18;
+const SCHEMA: u32 = 19;
 const MAGIC: u32 = 0x434B_424F; // "CKBO"
 const FILE: &str = "boot.v13.bin";
 
@@ -435,6 +435,7 @@ fn w_items(w: &mut W, items: &[ItemInfo]) {
         w.f32(i.attack_speed);
         w.u8(i.swing.0);
         w.u8(i.swing.1);
+        w.u8(i.rarity);
         w.u8(i.compost);
         w.opt(i.attack_range, |w, a| {
             w.f32(a.min_reach);
@@ -1097,6 +1098,7 @@ fn r_items(r: &mut R<'_>) -> Result<Vec<ItemInfo>, DataError> {
             attack: r.f32()?,
             attack_speed: r.f32()?,
             swing: (r.u8()?, r.u8()?),
+            rarity: r.u8()?,
             compost: r.u8()?,
             attack_range: r.opt(|r| {
                 Ok(AttackRangeInfo {
@@ -1623,6 +1625,7 @@ mod tests {
                 attack_speed: -2.4,
                 compost: 65,
                 swing: (2, 13),
+                rarity: 2,
                 attack_range: Some(AttackRangeInfo {
                     min_reach: 2.0,
                     max_reach: 4.5,

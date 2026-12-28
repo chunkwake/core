@@ -3,7 +3,7 @@
 //! Ключ — (`stat_type`, значение): для `minecraft:custom` это
 //! `custom_stat` (например `minecraft:traded_with_villager`), для
 //! `minecraft:used` — id предмета. Пакет передаёт только изменившуюся
-//! запись; полный набор отправляется при входе.
+//! записи, и только по запросу клиента (экран статистики).
 
 use chunkwake_protocol::Writer;
 
@@ -23,7 +23,7 @@ impl PlayPlan {
         Some((stat, value))
     }
 
-    /// `Player.awardStat`: увеличить счётчик и отправить `award_stats`.
+    /// `Player.awardStat`: увеличить счётчик; клиент узнает по запросу.
     pub(crate) fn award_stat(&self, uuid: Uuid, kind: &str, value: &str, amount: i32) {
         let Some((stat, id)) = self.stat_id(kind, value) else {
             return;
@@ -40,22 +40,19 @@ impl PlayPlan {
                 return;
             }
         }
-        let total = {
-            let mut all = self.stats.lock().unwrap();
-            let entry = all
-                .entry(uuid)
-                .or_default()
-                .entry((kind.to_owned(), value.to_owned()))
-                .or_insert(0);
-            *entry += amount;
-            *entry
-        };
-        let packet = award_stats(self.ids.award_stats, &[(stat, id, total)]);
-        self.send_to(uuid, packet);
+        *self
+            .stats
+            .lock()
+            .unwrap()
+            .entry(uuid)
+            .or_default()
+            .entry((kind.to_owned(), value.to_owned()))
+            .or_insert(0) += amount;
+        self.stat_changed(uuid, (stat, id));
     }
 
     /// `ServerStatsCounter.setValue`: сбросить счётчик (например
-    /// `time_since_death`) и отправить новое значение.
+    /// `time_since_death`).
     pub(crate) fn reset_stat(&self, uuid: Uuid, kind: &str, value: &str) {
         let Some((stat, id)) = self.stat_id(kind, value) else {
             return;
@@ -66,8 +63,14 @@ impl PlayPlan {
                 .or_default()
                 .insert((kind.to_owned(), value.to_owned()), 0);
         }
-        let packet = award_stats(self.ids.award_stats, &[(stat, id, 0)]);
-        self.send_to(uuid, packet);
+        self.stat_changed(uuid, (stat, id));
+    }
+
+    fn stat_changed(&self, uuid: Uuid, stat: (i32, i32)) {
+        // Пока клиент ничего не спрашивал, записи нет: первым ответом уйдёт всё.
+        if let Some(dirty) = self.stats_dirty.lock().unwrap().get_mut(&uuid) {
+            dirty.insert(stat);
+        }
     }
 
     /// `ServerPlayer.checkMovementStatistics`: шаг, спринт, вода, подъём,
@@ -201,21 +204,31 @@ impl PlayPlan {
             .unwrap_or_default()
     }
 
-    /// Полный набор при входе (`ServerPlayer.sendStats`).
-    pub(crate) fn stats_packet(&self, uuid: Uuid) -> Option<Vec<u8>> {
+    /// `ServerStatsCounter.sendStats`: ответ на `REQUEST_STATS` — всё, что
+    /// изменилось с прошлого запроса, а в первый раз и загруженное с диска.
+    pub(crate) fn stats_packet(&self, uuid: Uuid) -> Vec<u8> {
+        let dirty = self
+            .stats_dirty
+            .lock()
+            .unwrap()
+            .insert(uuid, Default::default());
         let all = self.stats.lock().unwrap();
-        let stats = all.get(&uuid)?;
-        let mut rows = Vec::new();
-        for ((kind, value), &count) in stats {
-            if let Some((stat, id)) = self.stat_id(kind, value) {
-                rows.push((stat, id, count));
-            }
-        }
-        (!rows.is_empty()).then(|| award_stats(self.ids.award_stats, &rows))
+        let rows: Vec<_> = all
+            .get(&uuid)
+            .into_iter()
+            .flatten()
+            .filter_map(|((kind, value), &count)| {
+                let (stat, id) = self.stat_id(kind, value)?;
+                let send = dirty.as_ref().is_none_or(|d| d.contains(&(stat, id)));
+                send.then_some((stat, id, count))
+            })
+            .collect();
+        award_stats(self.ids.award_stats, &rows)
     }
 
     pub(crate) fn forget_stats(&self, uuid: Uuid) {
         self.stats.lock().unwrap().remove(&uuid);
+        self.stats_dirty.lock().unwrap().remove(&uuid);
     }
 }
 

@@ -26,7 +26,8 @@ impl Team {
         Self {
             name: name.to_owned(),
             display,
-            color: "white".into(),
+            // `PlayerTeam.color`: у новой команды цвета нет.
+            color: "reset".into(),
             prefix: json!({"text": ""}),
             suffix: json!({"text": ""}),
             friendly_fire: true,
@@ -105,7 +106,7 @@ impl Board {
             team.color = entry
                 .get("color")
                 .and_then(Value::as_str)
-                .unwrap_or("white")
+                .unwrap_or("reset")
                 .to_owned();
             team.prefix = entry
                 .get("prefix")

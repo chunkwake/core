@@ -10,11 +10,11 @@ pub mod ops;
 pub mod play;
 
 pub use chunkwake_mechanics::{
-    abilities, anvil, arrows, attributes, border, brewing, campfire, cause, click, dimension,
-    dispense, enchanting, environment, fire, fluids, furnace, grindstone, hoppers, items, leash,
-    live, loot, maps, minecart, orbs, par, payload, pistons, placement, potions, redstone,
-    smithing, snbt, sounds, stack_nbt, support, survival, swing, tags, team, ticks, tnt, transform,
-    weather, xp,
+    abilities, anvil, arrows, attributes, border, brewing, campfire, cause, click, component_wire,
+    dimension, dispense, enchanting, environment, fire, fluids, furnace, grindstone, hoppers,
+    items, leash, live, loot, maps, minecart, orbs, par, payload, pistons, placement, potions,
+    redstone, smithing, snbt, sounds, stack_nbt, support, survival, swing, tags, team, ticks, tnt,
+    transform, weather, xp,
 };
 use chunkwake_mechanics::{plants, soil};
 pub use chunkwake_mobs as mobs;

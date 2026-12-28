@@ -4,8 +4,10 @@
 //! отправителя.
 
 use super::Context;
+use super::args::ArgError;
 use super::dispatch::{Call, Outcome, failed, report, success, translate};
 use super::entity::usage;
+use super::text::{self, Holder};
 use crate::play::PlayPlan;
 pub use crate::team::{Board, Team};
 use chunkwake_units::own_unit;
@@ -36,15 +38,17 @@ const COLORS: &[&str] = &[
 const VISIBILITY: &[&str] = &["always", "never", "hideForOtherTeams", "hideForOwnTeam"];
 const COLLISION: &[&str] = &["always", "never", "pushOtherTeams", "pushOwnTeam"];
 
-fn team_color_id(color: &str) -> i32 {
+/// `TeamColor.id`; у команды без цвета (`reset`) его нет.
+fn team_color_id(color: &str) -> Option<i32> {
     let name = color.strip_prefix("minecraft:").unwrap_or(color);
     if name == "reset" {
-        return 21;
+        return None;
     }
-    COLORS
-        .iter()
-        .position(|candidate| *candidate == name)
-        .map_or(15, |index| index as i32)
+    index(COLORS, name)
+}
+
+fn index(names: &[&str], name: &str) -> Option<i32> {
+    names.iter().position(|n| *n == name).map(|i| i as i32)
 }
 
 #[own_unit]
@@ -245,12 +249,12 @@ pub(crate) fn team_packet(id: i32, team: &Team, mode: u8, players: &[String]) ->
         &team.name,
         mode,
         &team.display,
-        flags,
-        &team.nametag,
-        &team.collision,
-        team_color_id(&team.color),
         &team.prefix,
         &team.suffix,
+        index(VISIBILITY, &team.nametag).unwrap_or(0),
+        index(COLLISION, &team.collision).unwrap_or(0),
+        team_color_id(&team.color),
+        flags,
         players,
     )
 }
@@ -366,19 +370,19 @@ fn team(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     }
     let before = ctx.plan.team_board();
     let outcome = match sub {
-        "add" => add(ctx, &mut input),
+        "add" => add(ctx, call, &mut input),
         "remove" => remove(ctx, &mut input),
         "empty" => empty(ctx, &mut input),
         "join" => join(ctx, call, &mut input),
         "leave" => leave(ctx, call, &mut input),
-        "modify" => modify(ctx, &mut input),
+        "modify" => modify(ctx, call, &mut input),
         _ => usage("/team <add|remove|empty|join|leave|list|modify>"),
     };
     ctx.plan.send_team_changes(&before);
     outcome
 }
 
-fn add(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
+fn add(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) -> Outcome {
     let Some(name) = input.word() else {
         return usage("/team add <team> [<displayName>]");
     };
@@ -386,12 +390,12 @@ fn add(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
         // `StringArgumentType.word` обрывается на лишнем символе.
         return failed("command.unknown.argument", Vec::new());
     }
-    let display = input
-        .rest()
-        .trim()
-        .is_empty()
-        .then(|| json!({"text": name}))
-        .or_else(|| component(input.greedy()));
+    let raw = input.rest().trim();
+    let display = if raw.is_empty() {
+        Some(json!({"text": name}))
+    } else {
+        text::parse(raw).map(|value| ctx.resolved(call, None, &value))
+    };
     let Some(display) = display else {
         return Outcome::Feedback(translate("argument.component.invalid", Vec::new()));
     };
@@ -399,28 +403,14 @@ fn add(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
     if board.teams.contains_key(name) {
         return failed("commands.team.add.duplicate", Vec::new());
     }
-    let shown = team_name(name, &display);
-    board
-        .teams
-        .insert(name.to_owned(), Team::new(name, display));
+    let team = Team::new(name, display);
+    let shown = text::team(&team);
+    board.teams.insert(name.to_owned(), team);
     success(
         "commands.team.add.success",
         vec![shown],
         board.teams.len() as i32,
     )
-}
-
-/// `PlayerTeam.getFormattedDisplayName`: название в скобках с id в подсказке.
-fn team_name(name: &str, display: &Value) -> Value {
-    json!({
-        "translate": "chat.square_brackets",
-        "with": [{
-            "text": "",
-            "extra": [display],
-            "insertion": name,
-            "hover_event": {"action": "show_text", "value": {"text": name}},
-        }],
-    })
 }
 
 fn remove(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
@@ -433,7 +423,7 @@ fn remove(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
     };
     success(
         "commands.team.remove.success",
-        vec![team_name(name, &team.display)],
+        vec![text::team(&team)],
         board.teams.len() as i32,
     )
 }
@@ -453,7 +443,7 @@ fn empty(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
     team.members.clear();
     success(
         "commands.team.empty.success",
-        vec![Value::from(count as i32), team_name(name, &team.display)],
+        vec![Value::from(count as i32), text::team(team)],
         count as i32,
     )
 }
@@ -462,46 +452,37 @@ fn join(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) 
     let Some(name) = input.word() else {
         return usage("/team join <team> [<members>]");
     };
-    let Ok(members) = member_names(ctx, call, input.rest().trim()) else {
-        return failed("argument.entity.notfound.entity", Vec::new());
+    let members = match members(ctx, call, input.rest().trim()) {
+        Ok(members) => members,
+        Err(error) => return Outcome::Feedback(error.component()),
     };
     if members.is_empty() {
         return usage("/team join <team> [<members>]");
     }
     let mut board = ctx.plan.teams.lock().unwrap();
-    let Some(display) = board.teams.get(name).map(|team| team.display.clone()) else {
+    let Some(shown) = board.teams.get(name).map(text::team) else {
         return missing(name);
     };
     for member in &members {
         for team in board.teams.values_mut() {
-            team.members.remove(member);
+            team.members.remove(&member.name);
         }
         if let Some(team) = board.teams.get_mut(name) {
-            team.members.insert(member.clone());
+            team.members.insert(member.name.clone());
         }
     }
-    let single = members.len() == 1;
-    let (key, who) = if single {
-        (
-            "commands.team.join.success.single",
-            json!({"text": &members[0]}),
-        )
-    } else {
-        (
-            "commands.team.join.success.multiple",
-            Value::from(members.len()),
-        )
-    };
+    let (many, who) = text::who(&members);
     success(
-        key,
-        vec![who, team_name(name, &display)],
+        &format!("commands.team.join.success.{many}"),
+        vec![who, shown],
         members.len() as i32,
     )
 }
 
 fn leave(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) -> Outcome {
-    let Ok(members) = member_names(ctx, call, input.rest().trim()) else {
-        return failed("argument.entity.notfound.entity", Vec::new());
+    let members = match members(ctx, call, input.rest().trim()) {
+        Ok(members) => members,
+        Err(error) => return Outcome::Feedback(error.component()),
     };
     if members.is_empty() {
         return usage("/team leave [<members>]");
@@ -509,23 +490,13 @@ fn leave(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>)
     let mut board = ctx.plan.teams.lock().unwrap();
     for member in &members {
         for team in board.teams.values_mut() {
-            team.members.remove(member);
+            team.members.remove(&member.name);
         }
     }
     // `TeamCommand.leaveTeam`: успех и для тех, кто не был ни в какой команде.
-    let single = members.len() == 1;
-    let (key, who) = if single {
-        (
-            "commands.team.leave.success.single",
-            json!({"text": &members[0]}),
-        )
-    } else {
-        (
-            "commands.team.leave.success.multiple",
-            Value::from(members.len()),
-        )
-    };
-    success(key, vec![who], members.len() as i32)
+    let (many, who) = text::who(&members);
+    let key = format!("commands.team.leave.success.{many}");
+    success(&key, vec![who], members.len() as i32)
 }
 
 fn list(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
@@ -534,51 +505,51 @@ fn list(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
         let Some(team) = board.teams.get(name) else {
             return missing(name);
         };
-        let names: Vec<&str> = team.members.iter().map(String::as_str).collect();
+        let names: Vec<String> = team.members.iter().cloned().collect();
+        let count = names.len() as i32;
         if names.is_empty() {
             return report(
                 "commands.team.list.members.empty",
-                vec![json!({"text": name})],
+                vec![text::team(team)],
                 0,
             );
         }
         return report(
             "commands.team.list.members.success",
             vec![
-                json!({"text": name}),
-                Value::from(names.len() as i32),
-                json!({"text": names.join(", ")}),
+                text::team(team),
+                Value::from(count),
+                text::green_list(names),
             ],
-            names.len() as i32,
+            count,
         );
     }
-    let names: Vec<&str> = board.teams.keys().map(String::as_str).collect();
+    let names: Vec<Value> = board.teams.values().map(text::team).collect();
+    let count = names.len() as i32;
     if names.is_empty() {
         return report("commands.team.list.teams.empty", Vec::new(), 0);
     }
     report(
         "commands.team.list.teams.success",
-        vec![
-            Value::from(names.len() as i32),
-            json!({"text": names.join(", ")}),
-        ],
-        names.len() as i32,
+        vec![Value::from(count), text::list(names)],
+        count,
     )
 }
 
-fn modify(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
+fn modify(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) -> Outcome {
     let Some(name) = input.word() else {
         return usage("/team modify <team> <option> <value>");
     };
     let Some(option) = input.word() else {
         return usage("/team modify <team> <option> <value>");
     };
-    let value = input.greedy();
+    let value = input.rest().trim();
+    let parsed = text::parse(value).map(|value| ctx.resolved(call, None, &value));
     let mut board = ctx.plan.teams.lock().unwrap();
     let Some(team) = board.teams.get_mut(name) else {
         return missing(name);
     };
-    let label = team_name(name, &team.display);
+    let label = text::team(team);
     let changed = |key: &str, with: Vec<Value>| success(key, with, 0);
     let same = |key: &str| failed(key, Vec::new());
     match option {
@@ -591,6 +562,7 @@ fn modify(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
                 return same("commands.team.option.color.unchanged");
             }
             team.color = color.to_owned();
+            let label = text::team(team);
             if color == "reset" {
                 changed("commands.team.option.color.clear.success", vec![label])
             } else {
@@ -601,27 +573,27 @@ fn modify(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
             }
         }
         "displayName" => {
-            let Some(text) = component(value) else {
+            let Some(value) = parsed else {
                 return failed("argument.component.invalid", Vec::new());
             };
-            if team.display == text {
+            if team.display == value {
                 return same("commands.team.option.name.unchanged");
             }
-            team.display = text;
-            let label = team_name(name, &team.display);
+            team.display = value;
+            let label = text::team(team);
             changed("commands.team.option.name.success", vec![label])
         }
         "prefix" | "suffix" => {
-            let Some(text) = component(value) else {
+            let Some(value) = parsed else {
                 return failed("argument.component.invalid", Vec::new());
             };
-            let shown = text.clone();
+            let shown = value.clone();
             if option == "prefix" {
-                team.prefix = text;
-                changed("commands.team.option.prefix.success", vec![shown])
+                team.prefix = value;
+                report("commands.team.option.prefix.success", vec![shown], 1)
             } else {
-                team.suffix = text;
-                changed("commands.team.option.suffix.success", vec![shown])
+                team.suffix = value;
+                report("commands.team.option.suffix.success", vec![shown], 1)
             }
         }
         "friendlyFire" | "seeFriendlyInvisibles" => {
@@ -632,6 +604,11 @@ fn modify(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
                 &mut team.friendly_fire
             } else {
                 &mut team.see_friendly_invisibles
+            };
+            // В переводах `friendlyfire` — строчными.
+            let option = match option {
+                "friendlyFire" => "friendlyfire",
+                other => other,
             };
             if *current == flag {
                 return same(&format!(
@@ -695,21 +672,21 @@ fn modify(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
 }
 
 /// Селектор, список имён или сам отправитель, если аргумента нет.
-fn member_names(ctx: &Context<'_>, call: &Call<'_>, token: &str) -> Result<Vec<String>, ()> {
-    if token.is_empty() {
-        return if call.source.uuid.is_some() {
-            Ok(vec![call.source.name.clone()])
-        } else {
-            Ok(Vec::new())
+fn members(ctx: &Context<'_>, call: &Call<'_>, tokens: &str) -> Result<Vec<Holder>, ArgError> {
+    if tokens.is_empty() {
+        // `getEntityOrException`: у консоли участника нет.
+        let source = call.source;
+        return match source.uuid {
+            Some(_) => ctx.holders(source, &source.name),
+            None => Ok(Vec::new()),
         };
     }
-    if token.starts_with('@') {
-        return ctx
-            .select(call.source, token, true)
-            .map(|list| list.iter().map(|t| ctx.plan.holder_of(t)).collect())
-            .map_err(|_| ());
+    let mut input = super::args::Input::new(tokens);
+    let mut out = Vec::new();
+    while let Some(token) = input.word() {
+        out.extend(ctx.holders(call.source, token)?);
     }
-    Ok(token.split_whitespace().map(str::to_owned).collect())
+    Ok(out)
 }
 
 fn missing(name: &str) -> Outcome {
@@ -730,17 +707,6 @@ fn parse_bool(token: &str) -> Option<bool> {
         "false" => Some(false),
         _ => None,
     }
-}
-
-fn component(raw: &str) -> Option<Value> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if raw.starts_with('{') || raw.starts_with('[') || raw.starts_with('"') {
-        return serde_json::from_str(raw).ok();
-    }
-    Some(json!({"text": raw}))
 }
 
 #[cfg(test)]

@@ -149,8 +149,8 @@ pub struct BorderState {
     /// Диаметр в начале анимации. Без анимации равен `new_size`.
     pub old_size: f64,
     pub new_size: f64,
-    /// Оставшееся время сдвига, миллисекунды. 0 — граница уже стоит.
-    pub lerp_millis: i64,
+    /// Оставшееся время сдвига в тиках. 0 — граница уже стоит.
+    pub lerp_ticks: i64,
     pub warning_blocks: i32,
     pub warning_time: i32,
 }
@@ -164,9 +164,9 @@ impl BorderState {
             center_z: 0.0,
             old_size: SIZE,
             new_size: SIZE,
-            lerp_millis: 0,
+            lerp_ticks: 0,
             warning_blocks: 5,
-            warning_time: 15,
+            warning_time: 300,
         }
     }
 }
@@ -185,7 +185,7 @@ pub fn initialize_border_state(id: i32, border: BorderState) -> Vec<u8> {
         .f64(border.center_z)
         .f64(border.old_size)
         .f64(border.new_size)
-        .var_long(border.lerp_millis.max(0))
+        .var_long(border.lerp_ticks.max(0))
         .var_int(29999984)
         .var_int(border.warning_blocks)
         .var_int(border.warning_time);
@@ -381,6 +381,26 @@ pub fn chunk_batch_finished(id: i32, batch_size: i32) -> Vec<u8> {
 
 /// Абсолютный телепорт (`relatives` = 0), скорость нулевая.
 pub fn player_position(id: i32, teleport_id: i32, pos: [f64; 3], yaw: f32, pitch: f32) -> Vec<u8> {
+    player_position_relative(id, teleport_id, pos, yaw, pitch, 0)
+}
+
+/// `Relative`: какие поля `player_position` — прибавка к тому, что у клиента.
+pub mod relative {
+    pub const X: i32 = 1;
+    pub const Y_ROT: i32 = 1 << 3;
+    pub const X_ROT: i32 = 1 << 4;
+    pub const DELTA_X: i32 = 1 << 5;
+}
+
+/// `player_position` с набором `Relative` (`relatives`, см. [`relative`]).
+pub fn player_position_relative(
+    id: i32,
+    teleport_id: i32,
+    pos: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    relatives: i32,
+) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).var_int(teleport_id);
     for v in pos {
@@ -389,7 +409,22 @@ pub fn player_position(id: i32, teleport_id: i32, pos: [f64; 3], yaw: f32, pitch
     for _ in 0..3 {
         w.f64(0.0);
     }
-    w.f32(yaw).f32(pitch).i32(0);
+    w.f32(yaw).f32(pitch).i32(relatives);
+    w.buf
+}
+
+/// `player_look_at`: клиент сам поворачивается к точке. `eyes` — считать от
+/// глаз; `entity` — номер сущности и смотреть ли ей в глаза.
+pub fn player_look_at(id: i32, eyes: bool, at: [f64; 3], entity: Option<(i32, bool)>) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(i32::from(eyes));
+    for v in at {
+        w.f64(v);
+    }
+    w.bool(entity.is_some());
+    if let Some((entity, eyes)) = entity {
+        w.var_int(entity).var_int(i32::from(eyes));
+    }
     w.buf
 }
 
@@ -403,6 +438,36 @@ pub fn keep_alive(id: i32, payload: i64) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::Reader;
+
+    /// `PositionMoveRotation` и маска `Relative` в конце.
+    #[test]
+    fn relative_position_ends_with_its_mask() {
+        let mask = relative::X | relative::Y_ROT;
+        let p = player_position_relative(0x46, 1, [2.0, -60.0, 8.5], 10.0, 0.0, mask);
+        assert_eq!(p[p.len() - 4..], mask.to_be_bytes());
+        let whole = player_position_relative(0x46, 1, [8.5, -60.0, 8.5], 90.0, 0.0, 0);
+        assert_eq!(
+            whole,
+            player_position(0x46, 1, [8.5, -60.0, 8.5], 90.0, 0.0)
+        );
+    }
+
+    /// `ClientboundPlayerLookAtPacket`: якорь, точка, признак сущности.
+    #[test]
+    fn look_at_layout() {
+        let at = player_look_at(1, false, [0.0; 3], None);
+        assert_eq!((at.len(), at[1], at[26]), (27, 0, 0));
+        let entity = player_look_at(1, false, [0.0; 3], Some((7, true)));
+        assert_eq!(entity[26..], [1, 7, 1]);
+    }
+
+    /// Звук вне реестра: 0, имя и «своей дальности нет».
+    #[test]
+    fn unknown_sound_travels_by_name() {
+        let p = sound_named(9, "a:b", 3, [1.0, 0.0, 0.0], 1.0, 1.0, 0);
+        assert_eq!(p[..8], [9, 0, 3, b'a', b':', b'b', 0, 3]);
+        assert_eq!(p[8..12], 8i32.to_be_bytes());
+    }
 
     #[test]
     fn player_position_layout() {
@@ -512,7 +577,7 @@ mod tests {
         assert_eq!(r.var_long().unwrap(), 0);
         assert_eq!(r.var_int().unwrap(), 29999984);
         assert_eq!(r.var_int().unwrap(), 5);
-        assert_eq!(r.var_int().unwrap(), 15);
+        assert_eq!(r.var_int().unwrap(), 300);
         assert!(r.remaining().is_empty());
     }
 
@@ -1363,7 +1428,7 @@ mod chat_tests {
                 timestamp: 1_700_000_000_000,
                 salt: 0,
                 unsigned: &unsigned,
-                chat_type: 0,
+                chat_type: ChatKind::Registered(0),
                 name: &name,
                 target: None,
             },
@@ -1380,7 +1445,8 @@ mod chat_tests {
         assert!(r.bool().unwrap());
         assert_eq!(crate::text::read_component(&mut r).unwrap(), unsigned);
         assert_eq!(r.var_int().unwrap(), 0);
-        assert_eq!(r.var_int().unwrap(), 0);
+        // `ByteBufCodecs.holder`: 0 — вписанное значение, номер сдвинут на 1.
+        assert_eq!(r.var_int().unwrap(), 1);
         assert_eq!(crate::text::read_component(&mut r).unwrap(), name);
         assert!(!r.bool().unwrap());
         assert!(r.remaining().is_empty());
@@ -1402,7 +1468,7 @@ mod chat_tests {
                 timestamp: 0,
                 salt: 0,
                 unsigned: &unsigned,
-                chat_type: 0,
+                chat_type: ChatKind::Registered(0),
                 name: &name,
                 target: None,
             },
@@ -1562,8 +1628,14 @@ pub fn explode(id: i32, e: &Explode<'_>) -> Vec<u8> {
     w.buf
 }
 
-/// `teleport_entity`: абсолютная позиция (PositionMoveRotation), без относительных флагов.
-pub fn teleport_entity(
+/// `entity_position_sync`: точная позиция сущности; голова смотрит туда же,
+/// куда тело.
+///
+/// Именно этот пакет, а не `teleport_entity`: клиент считает дельты
+/// `move_entity_*` от своей базы (`VecDeltaCodec.base`), и сдвигают её только
+/// они, `add_entity` и `entity_position_sync`. После `teleport_entity` база
+/// остаётся прежней, и следующая дельта навсегда уводит сущность в сторону.
+pub fn entity_position_sync(
     id: i32,
     entity_id: i32,
     pos: [f64; 3],
@@ -1571,15 +1643,36 @@ pub fn teleport_entity(
     pitch: f32,
     on_ground: bool,
 ) -> Vec<u8> {
+    entity_position_sync_head(id, entity_id, pos, (yaw, pitch, yaw), on_ground)
+}
+
+/// То же с отдельным поворотом головы: `(тело, наклон, голова)`.
+pub fn entity_position_sync_head(
+    id: i32,
+    entity_id: i32,
+    pos: [f64; 3],
+    (yaw, pitch, head): (f32, f32, f32),
+    on_ground: bool,
+) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id).var_int(entity_id);
+    // `PositionPath.Type.LINEAR`: одна точка без шагов.
+    w.var_int(id).var_int(entity_id).var_int(0);
     for v in pos {
         w.f64(v);
     }
-    for _ in 0..3 {
-        w.f64(0.0);
+    w.f32(yaw).f32(pitch).f32(head).bool(on_ground);
+    w.buf
+}
+
+/// `ClientboundMoveVehiclePacket`: сервер ставит транспорт, который ведёт
+/// сам клиент (его `entity_position_sync` водитель не слушает).
+pub fn move_vehicle(id: i32, pos: [f64; 3], yaw: f32, pitch: f32) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id);
+    for v in pos {
+        w.f64(v);
     }
-    w.f32(yaw).f32(pitch).i32(0).bool(on_ground);
+    w.f32(yaw).f32(pitch);
     w.buf
 }
 
@@ -1677,9 +1770,15 @@ pub fn move_entity_rot(id: i32, entity_id: i32, yaw: f32, pitch: f32, on_ground:
     w.buf
 }
 
-/// Позиция в единицах дельты (`VecDeltaCodec.encode`: round(v * 4096)).
+/// База, от которой дельту не посчитать: следующий пакет о движении будет
+/// `entity_position_sync`. Ставится, когда кто-то из зрителей мог получить
+/// сущность не с той точки, что разослана остальным.
+pub const UNSENT: [i64; 3] = [i64::MAX / 2; 3];
+
+/// Позиция в единицах дельты (`VecDeltaCodec.encode`: `Math.round(v * 4096)`,
+/// половина округляется вверх и у отрицательных).
 pub fn quantize(pos: [f64; 3]) -> [i64; 3] {
-    pos.map(|v| (v * 4096.0).round() as i64)
+    pos.map(|v| (v * 4096.0 + 0.5).floor() as i64)
 }
 
 /// Дельта между квантованными позициями, если каждая компонента влезает в short.
@@ -1721,7 +1820,7 @@ mod move_tests {
             r.var_int().unwrap()
         };
         assert_eq!(ids(Meta::Bool(true)), 8);
-        assert_eq!(ids(Meta::Particle(1, 1.0)), 16);
+        assert_eq!(ids(Meta::Particle(vec![1])), 16);
         assert_eq!(ids(Meta::Particles(vec![])), 17);
         assert_eq!(ids(Meta::Pose(1)), 20);
         assert_eq!(ids(Meta::CatVariant(1)), 21);
@@ -1773,6 +1872,10 @@ mod move_tests {
             None,
             "8 блоков не влезает"
         );
+        assert_eq!(delta(UNSENT, a), None, "неизвестная база — точная позиция");
+        assert_eq!(delta(UNSENT, quantize([-3.0e7, 0.0, 0.0])), None);
+        // `Math.round`: половина — вверх, иначе база разойдётся с клиентом.
+        assert_eq!(quantize([-0.5 / 4096.0, 0.5 / 4096.0, 0.0]), [0, 1, 0]);
         let p = move_entity_pos_rot(0x33, 7, [1, -1, 0], 90.0, 0.0, true);
         assert_eq!(p, [0x33, 7, 1, 0, 1, 0xff, 0xff, 0, 0, 64, 0]);
         assert_eq!(
@@ -1953,6 +2056,27 @@ pub fn sound(
     w.buf
 }
 
+/// То же по имени: звука может не быть в реестре.
+pub fn sound_named(
+    id: i32,
+    name: &str,
+    source: i32,
+    pos: [f64; 3],
+    volume: f32,
+    pitch: f32,
+    seed: i64,
+) -> Vec<u8> {
+    let mut w = Writer::new();
+    // `ByteBufCodecs.holder`: 0 — звук целиком: имя и необязательная дальность.
+    w.var_int(id).var_int(0).string(name).bool(false);
+    w.var_int(source);
+    for v in pos {
+        w.i32((v * 8.0) as i32);
+    }
+    w.f32(volume).f32(pitch).i64(seed);
+    w.buf
+}
+
 /// `ClientboundSoundEntityPacket`: звук из реестра, привязанный к сущности;
 /// клиент ведёт его за сущностью, координаты не передаются.
 pub fn sound_entity(
@@ -2013,7 +2137,7 @@ pub struct PlayerChatBody<'a> {
     pub timestamp: i64,
     pub salt: i64,
     pub unsigned: &'a serde_json::Value,
-    pub chat_type: i32,
+    pub chat_type: ChatKind,
     pub name: &'a serde_json::Value,
     pub target: Option<&'a serde_json::Value>,
 }
@@ -2036,17 +2160,67 @@ pub fn player_chat(id: i32, sender: Uuid, index: i32, body: &PlayerChatBody<'_>)
         .var_int(0)
         .bool(true);
     crate::text::write_component(&mut w, body.unsigned);
-    w.var_int(0).var_int(body.chat_type);
-    crate::text::write_component(&mut w, body.name);
-    match body.target {
-        Some(component) => {
-            w.bool(true);
-            crate::text::write_component(&mut w, component);
+    w.var_int(0);
+    write_bound_chat(&mut w, body.chat_type, body.name, body.target);
+    w.buf
+}
+
+/// `Holder<ChatType>` в пакете.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatKind {
+    /// Запись реестра `chat_type` по сетевому номеру.
+    Registered(i32),
+    /// Вид без обвязки: показать только текст сообщения.
+    Raw,
+}
+
+/// `ChatType.Bound`: вид, имя отправителя и имя адресата.
+fn write_bound_chat(
+    w: &mut Writer,
+    kind: ChatKind,
+    name: &serde_json::Value,
+    target: Option<&serde_json::Value>,
+) {
+    match kind {
+        ChatKind::Registered(id) => {
+            w.var_int(id + 1);
         }
-        None => {
-            w.bool(false);
+        ChatKind::Raw => {
+            // Вписанный вид: строка и озвучка — `%s` с параметром CONTENT,
+            // пустой стиль.
+            w.var_int(0);
+            for _ in 0..2 {
+                w.string("%s").var_int(1).var_int(2).u8(10).u8(0);
+            }
         }
     }
+    crate::text::write_component(w, name);
+    w.bool(target.is_some());
+    if let Some(target) = target {
+        crate::text::write_component(w, target);
+    }
+}
+
+/// `ClientboundDisguisedChatPacket`: сообщение без подписи игрока.
+pub fn disguised_chat(
+    id: i32,
+    message: &serde_json::Value,
+    kind: ChatKind,
+    name: &serde_json::Value,
+    target: Option<&serde_json::Value>,
+) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id);
+    crate::text::write_component(&mut w, message);
+    write_bound_chat(&mut w, kind, name, target);
+    w.buf
+}
+
+/// `ClientboundPlayerCombatKillPacket`: экран смерти и его текст.
+pub fn player_combat_kill(id: i32, player: i32, message: &serde_json::Value) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(player);
+    crate::text::write_component(&mut w, message);
     w.buf
 }
 
@@ -2099,24 +2273,25 @@ pub fn set_player_team(
     name: &str,
     mode: u8,
     display: &serde_json::Value,
-    flags: u8,
-    nametag: &str,
-    collision: &str,
-    color: i32,
     prefix: &serde_json::Value,
     suffix: &serde_json::Value,
+    nametag: i32,
+    collision: i32,
+    color: Option<i32>,
+    flags: u8,
     players: &[String],
 ) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).string(name).u8(mode);
     if mode == 0 || mode == 2 {
         crate::text::write_component(&mut w, display);
-        w.u8(flags);
-        w.string(nametag);
-        w.string(collision);
-        w.var_int(color);
         crate::text::write_component(&mut w, prefix);
         crate::text::write_component(&mut w, suffix);
+        w.var_int(nametag).var_int(collision).bool(color.is_some());
+        if let Some(color) = color {
+            w.var_int(color);
+        }
+        w.u8(flags);
     }
     if mode == 0 || mode == 3 || mode == 4 {
         w.var_int(players.len() as i32);
@@ -2664,8 +2839,8 @@ pub enum Meta {
     Rotations([f32; 3]),
     /// `EntityDataSerializers.PARTICLES` (id 17): частицы и их цвет, если есть.
     Particles(Vec<(i32, Option<i32>)>),
-    /// `EntityDataSerializers.PARTICLES` (id 17): одна частица без данных.
-    Particle(i32, f32),
+    /// `EntityDataSerializers.PARTICLE` (id 16): номер вида и его параметры.
+    Particle(Vec<u8>),
     VillagerData {
         kind: i32,
         profession: i32,
@@ -2731,7 +2906,8 @@ pub enum Meta {
 /// `ClientboundShowDialogPacket`: `Holder<Dialog>` как ID записи реестра.
 pub fn show_dialog(id: i32, dialog: i32) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id).var_int(dialog);
+    // `ByteBufCodecs.holder`: номер записи плюс один, 0 — диалог целиком.
+    w.var_int(id).var_int(dialog + 1);
     w.buf
 }
 
@@ -2785,8 +2961,9 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                     }
                 }
             }
-            Meta::Particle(particle, power) => {
-                w.u8(*i).var_int(16).var_int(*particle).f32(*power);
+            Meta::Particle(body) => {
+                w.u8(*i).var_int(16);
+                w.buf.extend_from_slice(body);
             }
             Meta::VillagerData {
                 kind,
@@ -2926,6 +3103,21 @@ pub fn set_equipment(id: i32, entity_id: i32, slots: &[(u8, crate::inventory::Sl
     w.buf
 }
 
+/// `show_dialog` с диалогом целиком (`nbt` — сетевой тег).
+pub fn show_inline_dialog(id: i32, nbt: &[u8]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(0);
+    w.buf.extend_from_slice(nbt);
+    w.buf
+}
+
+/// `player_rotation`: взгляд игрока, оба угла абсолютные.
+pub fn player_rotation(id: i32, yaw: f32, pitch: f32) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).f32(yaw).bool(false).f32(pitch).bool(false);
+    w.buf
+}
+
 /// `hurt_animation`: покраснение и наклон от удара с направления `yaw`.
 pub fn hurt_animation(id: i32, entity_id: i32, yaw: f32) -> Vec<u8> {
     let mut w = Writer::new();
@@ -2962,7 +3154,7 @@ mod lp_tests {
     #[test]
     fn dragon_breath_particle_carries_its_power() {
         let ids = |m| entity_meta(1, 2, &[(10, m)]);
-        let body = ids(Meta::Particle(8, 1.0));
+        let body = ids(Meta::Particle(vec![8, 0x3F, 0x80, 0, 0]));
         assert_eq!(body, [1, 2, 10, 16, 8, 0x3F, 0x80, 0, 0, 0xFF]);
     }
 
@@ -3021,7 +3213,7 @@ mod lp_tests {
         let p = show_dialog(90, 7);
         let mut r = Reader::new(&p);
         assert_eq!(r.var_int().unwrap(), 90);
-        assert_eq!(r.var_int().unwrap(), 7);
+        assert_eq!(r.var_int().unwrap(), 8);
         assert!(r.remaining().is_empty());
     }
 

@@ -146,6 +146,20 @@ impl PlayPlan {
         }
     }
 
+    /// `ServerPlayer.forceSetRotation`: только взгляд.
+    pub(super) fn rotate_player(&self, uuid: Uuid, yaw: f32, pitch: f32) {
+        if let Some(live) = self.live.lock().unwrap().get_mut(&uuid) {
+            (live.yaw, live.pitch) = (yaw, pitch);
+        }
+        if let Some(player) = self.hub.players.lock().unwrap().get_mut(&uuid) {
+            (player.yaw, player.pitch) = (yaw, pitch);
+        }
+        self.send_to(
+            uuid,
+            play::player_rotation(self.ids.player_rotation, yaw, pitch),
+        );
+    }
+
     /// Телепорт игрока (`Player.teleport`).
     pub(super) fn teleport_player(&self, uuid: Uuid, pos: [f64; 3], yaw: f32, pitch: f32) -> bool {
         self.push_control(uuid, Control::Teleport(pos, yaw, pitch))
@@ -276,16 +290,68 @@ impl PlayPlan {
         teleport_id: i32,
         stream: &mut stream::ChunkStream,
     ) -> Result<(i32, i32), NetError> {
+        self.teleport_by(
+            conn,
+            uuid,
+            pos,
+            yaw,
+            pitch,
+            0,
+            None,
+            false,
+            teleport_id,
+            stream,
+        )
+        .await
+    }
+
+    /// То же, но `relatives` полей клиент прибавляет к своим.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn teleport_by(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        pos: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        relatives: i32,
+        from: Option<([f64; 3], f32, f32)>,
+        facing: bool,
+        teleport_id: i32,
+        stream: &mut stream::ChunkStream,
+    ) -> Result<(i32, i32), NetError> {
         let now = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
         if now != stream.center() {
             self.stream_move(conn, stream, now).await?;
         }
-        conn.send(&play::player_position(
+        // `TeleportCommand.performTeleport`: относительным полям — прибавка.
+        let (mut at, mut turn) = (pos, (yaw, pitch));
+        if relatives != 0
+            && let Some((was, was_yaw, was_pitch)) = from
+        {
+            for axis in 0..3 {
+                if relatives & (play::relative::X << axis) != 0 {
+                    at[axis] -= was[axis];
+                }
+            }
+            if relatives & play::relative::Y_ROT != 0 {
+                turn.0 -= was_yaw;
+            }
+            if relatives & play::relative::X_ROT != 0 {
+                turn.1 -= was_pitch;
+            }
+        }
+        if facing {
+            // Поворот придёт следом отдельным `player_look_at`.
+            turn = (0.0, 0.0);
+        }
+        conn.send(&play::player_position_relative(
             self.ids.player_position,
             teleport_id,
-            pos,
-            yaw,
-            pitch,
+            at,
+            turn.0,
+            turn.1,
+            relatives,
         ))
         .await?;
         self.moved(

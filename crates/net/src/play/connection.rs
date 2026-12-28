@@ -256,6 +256,8 @@ impl PlayPlan {
             text_filtering: player.client.text_filtering,
             locale: player.locale.clone(),
             brand: player.brand.clone(),
+            gear: Default::default(),
+            riding: false,
             collects: true,
             dimension: start_dim,
         };
@@ -276,9 +278,10 @@ impl PlayPlan {
         // Игрок — работа для тика: без этого мир без плагинов и сущностей
         // оставался в простое, и не тикали ни порталы, ни огонь, ни мобы.
         self.mark_work();
-        self.hub.send(
+        self.hub.send_entity(
             Some(uuid),
             play::player_info_add(ids.player_info_update, std::slice::from_ref(&me.entry)),
+            Some(EntityEvent::Info(me.entity_id)),
         );
         // Спавн каждый получатель строит сам, если новичок в его зоне видимости.
         if self.hooks().is_none() {

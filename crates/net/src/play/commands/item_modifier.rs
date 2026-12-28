@@ -2958,6 +2958,7 @@ fn attribute_modifiers(
             amount_bits: amount.to_bits(),
             operation: operation.to_owned(),
             slot,
+            display: components::ModifierDisplay::Default,
         });
     }
     Ok(out)
@@ -3797,6 +3798,7 @@ mod tests {
     #[test]
     fn copy_components_keeps_hive_bees() {
         use chunkwake_world::nbt::{Compound, Tag};
+        components::set_entity_types(vec!["minecraft:bee".into()]);
         let entity = Compound::from([("id".into(), Tag::String("minecraft:bee".into()))]);
         let occupant = Compound::from([
             ("entity_data".into(), Tag::Compound(entity)),

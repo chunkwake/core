@@ -416,6 +416,16 @@ pub enum FillMode {
     Strict,
 }
 
+/// Ответ `/summon`: имя сущности с подсказкой, как в остальных командах.
+fn summoned(ctx: &Context<'_>, id: i32, kind: &str) -> Outcome {
+    let target = ctx.plan.command_target(crate::play::entity_uuid(id));
+    let shown = match target {
+        Some(target) => ctx.plan.target_component(&target),
+        None => ctx.plan.summoned_name(id, kind),
+    };
+    Outcome::Feedback(translate("commands.summon.success", vec![shown]))
+}
+
 /// `/summon <entity> [pos] [nbt]`.
 pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
@@ -458,10 +468,7 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         ctx.plan.keep_summoned_nbt(&target, nbt);
     }
     if let Some(id) = spawned {
-        return Outcome::Feedback(translate(
-            "commands.summon.success",
-            vec![ctx.plan.summoned_name(id, &name), Value::from(id)],
-        ));
+        return summoned(ctx, id, &name);
     }
     let Some(species) = crate::mobs::Species::from_name(&name) else {
         // Тип известен, но здесь не ставится (рамка без опоры).
@@ -479,10 +486,7 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         None => ctx.plan.summon_mob(species, coords),
     };
     match spawned {
-        Some(id) => Outcome::Feedback(translate(
-            "commands.summon.success",
-            vec![ctx.plan.summoned_name(id, &name), Value::from(id)],
-        )),
+        Some(id) => summoned(ctx, id, &name),
         None => Outcome::Feedback(translate("commands.summon.failed", Vec::new())),
     }
 }
@@ -529,10 +533,9 @@ pub(super) fn weather(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         _ => return usage("/weather <clear|rain|thunder> [duration]"),
     };
     ctx.vars().set_weather(weather);
-    ctx.plan.broadcast_weather(weather);
     Outcome::Feedback(translate(
         &format!("commands.weather.set.{}", kind),
-        vec![Value::from(ticks / 20)],
+        Vec::new(),
     ))
 }
 
@@ -771,7 +774,7 @@ pub(super) fn worldborder(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 .size_at(now);
             Outcome::Feedback(translate(
                 "commands.worldborder.get",
-                vec![size_value(size)],
+                vec![json!(format!("{size:.0}"))],
             ))
         }
         ["set"] => resize_border(ctx, &mut input, now, false),
@@ -783,6 +786,13 @@ pub(super) fn worldborder(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             let Some((x, z)) = column_xz(x, z, call, ctx) else {
                 return Outcome::Feedback(translate("argument.pos2d.incomplete", Vec::new()));
             };
+            // `Math.abs(x) > 2.9999984E7`: центр за краем мира.
+            if x.abs().max(z.abs()) > 29_999_984.0 {
+                return failed(
+                    "commands.worldborder.set.failed.far",
+                    vec![json!("2.9999984E7")],
+                );
+            }
             let dim = ctx.plan.active_dimension();
             let Some((x, z)) = ctx.plan.border_center_event(dim, x, z) else {
                 return Outcome::Feedback(translate(
@@ -799,7 +809,7 @@ pub(super) fn worldborder(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             ctx.plan.broadcast_border_center(x, z);
             Outcome::Feedback(translate(
                 "commands.worldborder.center.success",
-                vec![json!(x), json!(z)],
+                vec![json!(format!("{x:.2}")), json!(format!("{z:.2}"))],
             ))
         }
         ["damage", "amount"] => border_damage(ctx, &mut input, true),
@@ -842,21 +852,21 @@ fn resize_border(
             ctx.plan.broadcast_border_size(size);
             Outcome::Feedback(translate(
                 "commands.worldborder.set.immediate",
-                vec![size_value(size)],
+                vec![json!(format!("{size:.1}"))],
             ))
         }
         super::state::BorderResize::Grow { size, ticks } => {
             ctx.plan.broadcast_border_lerp(before, size, ticks);
             Outcome::Feedback(translate(
                 "commands.worldborder.set.grow",
-                vec![size_value(size), Value::from(ticks / 20)],
+                vec![json!(format!("{size:.1}")), seconds(ticks)],
             ))
         }
         super::state::BorderResize::Shrink { size, ticks } => {
             ctx.plan.broadcast_border_lerp(before, size, ticks);
             Outcome::Feedback(translate(
                 "commands.worldborder.set.shrink",
-                vec![size_value(size), Value::from(ticks / 20)],
+                vec![json!(format!("{size:.1}")), seconds(ticks)],
             ))
         }
         super::state::BorderResize::NoChange => Outcome::Feedback(translate(
@@ -901,7 +911,7 @@ fn border_damage(ctx: &Context<'_>, input: &mut args::Input<'_>, amount: bool) -
     } else {
         "commands.worldborder.damage.buffer.success"
     };
-    Outcome::Feedback(translate(key, vec![json!(value)]))
+    success(key, vec![json!(format!("{value:.2}"))], value as i32)
 }
 
 fn border_warning(ctx: &Context<'_>, input: &mut args::Input<'_>, distance: bool) -> Outcome {
@@ -942,17 +952,20 @@ fn border_warning(ctx: &Context<'_>, input: &mut args::Input<'_>, distance: bool
     } else {
         "commands.worldborder.warning.time.success"
     };
-    Outcome::Feedback(translate(key, vec![Value::from(value)]))
-}
-
-fn size_value(size: f64) -> Value {
-    if (size - size.round()).abs() < 1e-4 && size.abs() < i64::MAX as f64 {
-        Value::from(size.round() as i64)
+    let shown = if distance {
+        Value::from(value)
     } else {
-        json!(size)
-    }
+        seconds(i64::from(value))
+    };
+    success(key, vec![shown], value)
 }
 
+/// `formatTicksToSeconds`.
+fn seconds(ticks: i64) -> Value {
+    json!(format!("{:.2}", ticks as f64 / 20.0))
+}
+
+/// `Vec2Argument` с выравниванием: целое число — центр блока.
 fn column_xz(x: &str, z: &str, call: &Call<'_>, ctx: &Context<'_>) -> Option<(f64, f64)> {
     let coords = [args::Coord::parse(x)?, args::Coord::parse(z)?];
     let base = call.position(ctx);
@@ -964,7 +977,12 @@ fn column_xz(x: &str, z: &str, call: &Call<'_>, ctx: &Context<'_>) -> Option<(f6
         .unwrap_or((0.0, 0.0));
     let world = args::Basis::from_rotation(yaw, pitch)
         .resolve([coords[0], args::Coord::Abs(base[1]), coords[1]], base);
-    Some((world[0], world[2]))
+    let centre = |token: &str, value: f64| {
+        let whole = !token.starts_with(['~', '^']) && !token.contains('.');
+        // `Vec2` хранит float.
+        f64::from((if whole { value + 0.5 } else { value }) as f32)
+    };
+    Some((centre(x, world[0]), centre(z, world[2])))
 }
 
 fn fillbiome_spec() -> super::dispatch::Spec {
@@ -1400,7 +1418,7 @@ fn gamerule_nodes() -> Vec<super::dispatch::Spec> {
         .collect()
 }
 
-/// `/setworldspawn [pos]`.
+/// `/setworldspawn [<pos> [<rotation>]]`.
 fn setworldspawn(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
     let pos = match (input.word(), input.word(), input.word()) {
@@ -1412,18 +1430,57 @@ fn setworldspawn(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         }
         _ => call.position(ctx),
     };
+    let look = match (input.word(), input.word()) {
+        (None, _) => (0.0, 0.0),
+        (Some(yaw), None) => {
+            return call.syntax(
+                "setworldspawn",
+                yaw,
+                false,
+                "argument.rotation.incomplete",
+                Vec::new(),
+            );
+        }
+        (Some(yaw), Some(pitch)) => {
+            let own = call
+                .source
+                .uuid
+                .and_then(|uuid| ctx.pose(uuid))
+                .map_or((0.0, 0.0), |(_, yaw, pitch)| (yaw, pitch));
+            let axis = |token: &str, base: f32| match token.strip_prefix('~') {
+                Some("") => Some(base),
+                Some(rest) => rest.parse::<f32>().ok().map(|v| base + v),
+                None => token.parse().ok(),
+            };
+            let (Some(yaw), Some(pitch)) = (axis(yaw, own.0), axis(pitch, own.1)) else {
+                return usage("/setworldspawn [<pos>] [<rotation>]");
+            };
+            // `RespawnData.of`.
+            let mut yaw = yaw.rem_euclid(360.0);
+            if yaw >= 180.0 {
+                yaw -= 360.0;
+            }
+            (yaw, pitch.clamp(-90.0, 90.0))
+        }
+    };
+    let pos = pos.map(f64::floor);
+    let dim = ctx.plan.active_dimension();
     ctx.plan.spawn_change_event();
-    ctx.vars()
-        .set_world_spawn(ctx.plan.active_dimension().key(), pos);
-    ctx.plan.broadcast_world_spawn();
-    Outcome::Feedback(translate(
+    if ctx.vars().set_world_spawn(dim.key(), pos, look) {
+        ctx.plan.broadcast_world_spawn();
+    }
+    success(
         "commands.setworldspawn.success",
         vec![
-            Value::from(pos[0]),
-            Value::from(pos[1]),
-            Value::from(pos[2]),
+            Value::from(pos[0] as i64),
+            Value::from(pos[1] as i64),
+            Value::from(pos[2] as i64),
+            json!(look.0),
+            json!(look.1),
+            json!(dim.key()),
         ],
-    ))
+        1,
+    )
 }
 
 /// `/locate biome` ищет по климату. `structure` — по сиду среди поставленных

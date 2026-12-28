@@ -21,6 +21,7 @@ pub struct WorldBorder {
     pub damage: f32,
     pub buffer: f32,
     pub warning_blocks: i32,
+    /// В тиках (с 26.x), 15 секунд.
     pub warning_time: i32,
 }
 
@@ -36,7 +37,7 @@ impl Default for WorldBorder {
             damage: 0.2,
             buffer: 5.0,
             warning_blocks: 5,
-            warning_time: 15,
+            warning_time: 300,
         }
     }
 }
@@ -186,9 +187,9 @@ impl WorldBorder {
         chunkwake_protocol::play::BorderState {
             center_x: self.center_x,
             center_z: self.center_z,
-            old_size: if settled { self.to } else { self.from },
+            old_size: if settled { self.to } else { self.size_at(now) },
             new_size: self.to,
-            lerp_millis: left.saturating_mul(50),
+            lerp_ticks: left,
             warning_blocks: self.warning_blocks,
             warning_time: self.warning_time,
         }

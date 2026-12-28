@@ -42,6 +42,9 @@ pub(super) enum EntityEvent {
     /// Новая сущность (`ChunkMap.addEntity` → `updatePlayers`): `packet` —
     /// кадры спавна, получатель берёт их, если она в его дальности.
     Spawn(Tracked),
+    /// Запись таб-листа игрока с этим ID сущности: после неё его можно
+    /// показывать (`stream::ChunkStream::introduced`).
+    Info(i32),
     /// Звук у точки: игрокам ближе стольких блоков (`PlayerList.broadcast`).
     Near([f64; 3], f32),
 }
@@ -87,6 +90,17 @@ pub(super) struct EntityRef {
     pub(super) dim: Dimension,
 }
 
+/// Что игрок держит, носит и использует — это видят остальные.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Outfit {
+    /// По номерам слотов `set_equipment`: рука, ноги, поножи, грудь, голова,
+    /// левая рука.
+    pub(super) slots: [chunkwake_protocol::inventory::Slot; 6],
+    /// `DATA_LIVING_ENTITY_FLAGS`: 1 — использует предмет, 2 — левой рукой,
+    /// 4 — вращается с трезубцем.
+    pub(super) using: u8,
+}
+
 /// Игрок онлайн: запись таб-листа и его сущность в мире.
 #[derive(Clone)]
 pub(super) struct Online {
@@ -127,6 +141,10 @@ pub(super) struct Online {
     /// Язык и `minecraft:brand` клиента (`Player.locale`, `getClientBrandName`).
     pub(super) locale: String,
     pub(super) brand: String,
+    /// Снаряжение, каким его видят остальные; обновляет тик сессии.
+    pub(super) gear: Outfit,
+    /// Едет в лодке, вагонетке или верхом: место ему считает клиент.
+    pub(super) riding: bool,
     /// Живой и не наблюдатель: к нему тянутся сферы опыта.
     pub(super) collects: bool,
     /// Измерение игрока: у каждого своё, как `ServerPlayer.level()` в ванили.
@@ -135,6 +153,13 @@ pub(super) struct Online {
 
 #[chunkwake_units::own_unit]
 impl Online {
+    /// Кто-то получил игрока со снимка, а не из рассылки: следующий тик
+    /// скажет всем точное место, иначе дельты из очереди легли бы дважды.
+    pub(super) fn resync(&mut self) {
+        self.base = play::UNSENT;
+        self.dirty = true;
+    }
+
     pub(super) fn at(&self) -> EntityRef {
         EntityRef {
             entity_id: self.entity_id,

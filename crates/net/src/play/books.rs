@@ -185,9 +185,10 @@ fn nbt_matches(
 
 /// `ComponentUtils.resolve`: заменить `selector`, `score` и `nbt` на готовый
 /// текст/компонент, включая `extra` и аргументы `translate` (`with`).
+#[cfg(test)]
 pub(super) fn resolve_page(
     json: &str,
-    selector: &dyn Fn(&str, Option<&str>) -> String,
+    selector: &dyn Fn(&str, Option<&serde_json::Value>) -> serde_json::Value,
     score: &dyn Fn(&str, &str) -> Option<String>,
     nbt: &dyn Fn(&NbtQuery) -> Option<serde_json::Value>,
 ) -> String {
@@ -200,7 +201,7 @@ pub(super) fn resolve_page(
 
 fn resolve_component(
     value: &mut serde_json::Value,
-    selector: &dyn Fn(&str, Option<&str>) -> String,
+    selector: &dyn Fn(&str, Option<&serde_json::Value>) -> serde_json::Value,
     score: &dyn Fn(&str, &str) -> Option<String>,
     nbt: &dyn Fn(&NbtQuery) -> Option<serde_json::Value>,
 ) {
@@ -208,11 +209,10 @@ fn resolve_component(
         serde_json::Value::Object(map) => {
             if let Some(serde_json::Value::String(sel)) = map.get("selector") {
                 let sel = sel.clone();
-                let separator = map.get("separator").map(plain_text);
-                let text = selector(&sel, separator.as_deref());
                 map.remove("selector");
-                map.remove("separator");
-                map.insert("text".into(), serde_json::Value::String(text));
+                let separator = map.remove("separator");
+                let found = selector(&sel, separator.as_ref());
+                graft(map, found);
             } else if let Some(serde_json::Value::Object(contents)) = map.get("score") {
                 let name = contents
                     .get("name")
@@ -295,6 +295,92 @@ fn resolve_component(
         }
         _ => {}
     }
+}
+
+/// `Component.resolve`: содержимое заменено готовым компонентом, свой стиль
+/// остаётся поверх, а свои `extra` идут после чужих.
+fn graft(map: &mut serde_json::Map<String, serde_json::Value>, found: serde_json::Value) {
+    let serde_json::Value::Object(found) = found else {
+        map.insert("text".into(), found);
+        return;
+    };
+    let own = map.remove("extra");
+    for (key, value) in found {
+        map.entry(key).or_insert(value);
+    }
+    if let Some(serde_json::Value::Array(own)) = own {
+        match map
+            .get_mut("extra")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            Some(extra) => extra.extend(own),
+            None => {
+                map.insert("extra".into(), serde_json::Value::Array(own));
+            }
+        }
+    }
+}
+
+/// `ComponentUtils.resolve` для источника команды или страницы книги.
+/// `viewer` — кто увидит текст: его счёт подставляется вместо `*`.
+pub(super) fn resolve_for(
+    ctx: &crate::play::commands::Context<'_>,
+    source: &crate::play::commands::dispatch::Source,
+    origin: Option<[f64; 3]>,
+    viewer: Option<&str>,
+    value: &mut serde_json::Value,
+) {
+    let selector = |sel: &str, separator: Option<&serde_json::Value>| {
+        let found = ctx.select_any(source, sel, true).unwrap_or_default();
+        crate::play::commands::selected_names(ctx.plan, &found, separator)
+    };
+    // `ScoreContents.resolve`: селектор — первая цель, иначе имя как есть;
+    // нет цели или счёта — пустой компонент.
+    let score = |holder: &str, objective: &str| {
+        let holder = match holder {
+            "*" => viewer.unwrap_or(holder).to_owned(),
+            _ if holder.starts_with('@') => ctx
+                .select_any(source, holder, true)
+                .ok()
+                .and_then(|list| list.into_iter().next())
+                .map_or_else(|| holder.to_owned(), |target| ctx.plan.holder_of(&target)),
+            _ => holder.to_owned(),
+        };
+        ctx.plan
+            .score(&holder, objective)
+            .map(|value| value.to_string())
+    };
+    // `NbtContents.resolve`: данные сущностей/блока по NBT-пути; каждое
+    // совпадение — отдельное значение, склеенное `separator`. `interpret`
+    // разбирает строку как JSON-компонент, иначе — SNBT-текст.
+    let nbt = |query: &NbtQuery| -> Option<serde_json::Value> {
+        use chunkwake_world::nbt::Tag;
+        let roots: Vec<Tag> = match &query.source {
+            NbtSource::Entity(entity) => ctx
+                .select_any(source, entity, true)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|target| Tag::Compound(ctx.plan.entity_nbt(&target)))
+                .collect(),
+            NbtSource::Block(pos) => {
+                let at = block_coords(pos, origin?)?;
+                vec![Tag::Compound(ctx.plan.block_nbt(at)?)]
+            }
+            NbtSource::Storage(storage) => {
+                let id = crate::play::command_storage::storage_id(storage)?;
+                vec![Tag::Compound(
+                    crate::play::command_storage::command_storage_get(ctx.plan, &id),
+                )]
+            }
+        };
+        let steps = crate::play::commands::snbt::parse_path(&query.path)?;
+        let found: Vec<Tag> = roots
+            .iter()
+            .flat_map(|root| nbt_matches(root, &steps))
+            .collect();
+        nbt_result(query, found)
+    };
+    resolve_component(value, &selector, &score, &nbt);
 }
 
 #[own_unit]
@@ -426,67 +512,20 @@ impl PlayPlan {
         }
         let source = crate::play::commands::dispatch::Source::player(uuid, name, 0);
         let ctx = crate::play::commands::Context::new(self);
-        // `SelectorContents.resolve`: список имён через `separator` (по умолчанию ", ").
-        let selector = |sel: &str, separator: Option<&str>| {
-            let list = ctx.select_any(&source, sel, true).unwrap_or_default();
-            let separator = separator.unwrap_or(", ");
-            list.iter()
-                .map(|target| target.name.as_str())
-                .collect::<Vec<_>>()
-                .join(separator)
-        };
-        // `ScoreContents.resolve`: селектор — первая цель, иначе имя как есть;
-        // нет цели или счёта — пустой компонент.
-        let score = |holder: &str, objective: &str| {
-            let holder = if holder.starts_with('@') {
-                ctx.select_any(&source, holder, true)
-                    .ok()
-                    .and_then(|list| list.into_iter().next())
-                    .map_or_else(|| holder.to_owned(), |target| target.name)
-            } else {
-                holder.to_owned()
-            };
-            self.score(&holder, objective)
-                .map(|value| value.to_string())
-        };
-        // `NbtContents.resolve`: данные сущностей/блока по NBT-пути; каждое
-        // совпадение — отдельное значение, склеенное `separator`. `interpret`
-        // разбирает строку как JSON-компонент, иначе — SNBT-текст.
-        let nbt = |query: &NbtQuery| -> Option<serde_json::Value> {
-            let roots: Vec<chunkwake_world::nbt::Tag> = match &query.source {
-                NbtSource::Entity(entity) => ctx
-                    .select_any(&source, entity, true)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|target| chunkwake_world::nbt::Tag::Compound(ctx.plan.entity_nbt(&target)))
-                    .collect(),
-                NbtSource::Block(pos) => {
-                    let origin = self.hub.players.lock().unwrap().get(&uuid).map(|p| p.pos)?;
-                    let at = block_coords(pos, origin)?;
-                    vec![chunkwake_world::nbt::Tag::Compound(ctx.plan.block_nbt(at)?)]
-                }
-                NbtSource::Storage(storage) => {
-                    let id = crate::play::command_storage::storage_id(storage)?;
-                    vec![chunkwake_world::nbt::Tag::Compound(
-                        crate::play::command_storage::command_storage_get(ctx.plan, &id),
-                    )]
-                }
-            };
-            let steps = crate::play::commands::snbt::parse_path(&query.path)?;
-            let found: Vec<chunkwake_world::nbt::Tag> = roots
-                .iter()
-                .flat_map(|root| nbt_matches(root, &steps))
-                .collect();
-            nbt_result(query, found)
+        let origin = self.hub.players.lock().unwrap().get(&uuid).map(|p| p.pos);
+        let resolve = |page: &str| match serde_json::from_str(page) {
+            Ok(mut value) => {
+                resolve_for(&ctx, &source, origin, Some(name), &mut value);
+                value.to_string()
+            }
+            Err(_) => page.to_owned(),
         };
         let mut e = (*extra).clone();
         if let Some(book) = e.book.as_mut() {
             for (page, filtered) in &mut book.pages {
-                let resolved = resolve_page(page, &selector, &score, &nbt);
-                *page = resolved;
+                *page = resolve(page);
                 if let Some(filtered) = filtered {
-                    let resolved = resolve_page(filtered, &selector, &score, &nbt);
-                    *filtered = resolved;
+                    *filtered = resolve(filtered);
                 }
             }
             book.resolved = true;
@@ -528,9 +567,13 @@ mod tests {
     #[test]
     fn page_resolves_selectors_and_scores() {
         let json = r#"{"text":"","extra":[{"selector":"@p","separator":" | "},{"score":{"name":"@a","objective":"kills"}},{"text":"!"}]}"#;
-        let selector = |sel: &str, separator: Option<&str>| match sel {
-            "@p" => ["Steve", "Alex"].join(separator.unwrap_or(", ")),
-            _ => String::new(),
+        let selector = |sel: &str, separator: Option<&serde_json::Value>| match sel {
+            "@p" => {
+                let separator = separator.and_then(|s| s.as_str()).unwrap_or(", ");
+                let names = ["Steve", "Alex"].join(separator);
+                serde_json::json!({ "text": names })
+            }
+            _ => serde_json::json!({"text": ""}),
         };
         let score = |name: &str, objective: &str| match (name, objective) {
             ("@a", "kills") => Some("7".to_owned()),
@@ -548,7 +591,8 @@ mod tests {
     #[test]
     fn page_resolves_translate_arguments() {
         let json = r#"{"translate":"chat.type.text","with":[{"selector":"@p"},{"score":{"name":"Steve","objective":"deaths"}}]}"#;
-        let selector = |_: &str, _: Option<&str>| "Steve".to_owned();
+        let selector =
+            |_: &str, _: Option<&serde_json::Value>| serde_json::json!({"text": "Steve"});
         let score = |name: &str, objective: &str| {
             (name == "Steve" && objective == "deaths").then(|| "0".to_owned())
         };
@@ -561,7 +605,8 @@ mod tests {
     #[test]
     fn page_missing_score_and_plain_text_stay_usable() {
         let json = r#"{"score":{"name":"@p","objective":"missing"}}"#;
-        let selector = |_: &str, _: Option<&str>| "Steve".to_owned();
+        let selector =
+            |_: &str, _: Option<&serde_json::Value>| serde_json::json!({"text": "Steve"});
         let score = |_: &str, _: &str| None;
         let value: serde_json::Value =
             serde_json::from_str(&resolve_page(json, &selector, &score, &|_| None)).unwrap();
@@ -587,7 +632,8 @@ mod tests {
             }
             _ => None,
         };
-        let selector = |_: &str, _: Option<&str>| "Steve".to_owned();
+        let selector =
+            |_: &str, _: Option<&serde_json::Value>| serde_json::json!({"text": "Steve"});
         let score = |_: &str, _: &str| None;
         let value: serde_json::Value =
             serde_json::from_str(&resolve_page(json, &selector, &score, &nbt)).unwrap();
@@ -602,7 +648,7 @@ mod tests {
     fn page_nbt_missing_value_is_empty_text() {
         let json = r#"{"nbt":"Absent","entity":"@p"}"#;
         let nbt = |_: &NbtQuery| None;
-        let selector = |_: &str, _: Option<&str>| String::new();
+        let selector = |_: &str, _: Option<&serde_json::Value>| serde_json::json!({"text": ""});
         let score = |_: &str, _: &str| None;
         let value: serde_json::Value =
             serde_json::from_str(&resolve_page(json, &selector, &score, &nbt)).unwrap();
@@ -618,7 +664,7 @@ mod tests {
             }
             _ => None,
         };
-        let selector = |_: &str, _: Option<&str>| String::new();
+        let selector = |_: &str, _: Option<&serde_json::Value>| serde_json::json!({"text": ""});
         let score = |_: &str, _: &str| None;
         let value: serde_json::Value =
             serde_json::from_str(&resolve_page(json, &selector, &score, &nbt)).unwrap();

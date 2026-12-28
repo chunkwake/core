@@ -430,7 +430,7 @@ impl PlayPlan {
             if let [x, y, z] = pos[..] {
                 self.spawn_change_event();
                 self.vars
-                    .set_world_spawn(self.active_dim().key(), [x, y, z]);
+                    .set_world_spawn(self.active_dim().key(), [x, y, z], (0.0, 0.0));
                 self.broadcast_world_spawn();
             }
             return String::new();

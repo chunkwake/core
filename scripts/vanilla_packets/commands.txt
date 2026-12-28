@@ -1,0 +1,248 @@
+# Команды сверки пакетов. `wait N` — пауза в мс; `{C}` — все компоненты предметов
+# с готовыми значениями из отчёта игры (их вставляет vanilla_packets.py).
+gamemode creative
+# --- частицы с параметрами
+particle block{block_state:"stone"} 0.5 -58 0.5
+particle block{block_state:{id:"oak_log",properties:{axis:"x"}}} 0.5 -58 0.5 0.1 0.2 0.3 0.4 5
+particle block_crumble{block_state:"dirt"} 0.5 -58 0.5
+particle block_marker{block_state:"barrier"} 0.5 -58 0.5
+particle dust_pillar{block_state:"stone"} 0.5 -58 0.5
+particle falling_dust{block_state:"sand"} 0.5 -58 0.5
+particle dust{color:[1.0,0.5,0.25],scale:2.0} 0.5 -58 0.5
+particle dust_color_transition{from_color:[1.0,0.0,0.0],to_color:[0.0,0.0,1.0],scale:1.5} 0.5 -58 0.5
+particle effect 0.5 -58 0.5
+particle effect{color:[1.0,0.0,0.0],power:0.5} 0.5 -58 0.5
+particle instant_effect{color:16711680,power:2.0} 0.5 -58 0.5
+particle entity_effect{color:[1.0,0.5,0.25,1.0]} 0.5 -58 0.5
+particle flash{color:[1.0,0.5,0.25,0.5]} 0.5 -58 0.5
+particle tinted_leaves{color:-8388608} 0.5 -58 0.5
+particle dragon_breath 0.5 -58 0.5
+particle dragon_breath{power:0.3} 0.5 -58 0.5
+particle item{item:"diamond"} 0.5 -58 0.5
+particle item{item:{id:"stick",components:{custom_name:"x"}}} 0.5 -58 0.5
+particle sculk_charge{roll:1.5} 0.5 -58 0.5
+particle shriek{delay:7} 0.5 -58 0.5
+particle vibration{destination:{type:"block",pos:[1,-59,1]},arrival_in_ticks:20} 0.5 -58 0.5
+particle trail{target:[1.0,-59.0,1.0],color:[1.0,0.0,1.0],duration:30} 0.5 -58 0.5
+particle bubble_column_up 0.5 -58 0.5
+particle current_down{radius:0.7} 0.5 -58 0.5
+particle geyser{water_blocks:2} 0.5 -58 0.5
+particle geyser_plume{water_blocks:2} 0.5 -58 0.5
+particle geyser_base{water_blocks:2,burst_impulse_base:0.5} 0.5 -58 0.5
+particle geyser_poof{water_blocks:2,burst_impulse_base:0.5} 0.5 -58 0.5
+particle flame 0.5 -58 0.5 0 0 0 1 10 force
+# --- заголовки, звуки, чат
+title @s times 5 20 5
+title @s title {"text":"T","color":"red"}
+title @s subtitle {"translate":"block.minecraft.stone"}
+title @s actionbar {"keybind":"key.jump"}
+title @s clear
+title @s reset
+playsound minecraft:block.stone.break master @s 0.5 -60 0.5 1 1 0
+playsound minecraft:custom.none ambient @s ~ ~ ~ 0.5 0.7
+stopsound @s
+stopsound @s master
+stopsound @s * minecraft:block.stone.break
+stopsound @s voice minecraft:block.stone.break
+tellraw @s [{"text":"a","bold":true,"click_event":{"action":"run_command","command":"/help"},"hover_event":{"action":"show_text","value":"h"}},{"selector":"@s"},{"score":{"name":"@s","objective":"none"}},{"nbt":"Pos","entity":"@s"}]
+tellraw @s {"text":"i","hover_event":{"action":"show_item","id":"minecraft:stone","count":3}}
+tellraw @s {"text":"f","font":"minecraft:uniform","shadow_color":[1.0,0.0,0.0,0.5],"insertion":"ins"}
+tellraw @s {"object":"atlas","sprite":"block/stone"}
+tellraw @s {"object":"player","player":{"name":"Notch"}}
+say hello
+me waves
+msg @s hi
+teammsg hi
+# --- счёт и команды
+scoreboard objectives add a dummy {"text":"A","color":"gold"}
+scoreboard objectives setdisplay sidebar a
+scoreboard players set @s a 5
+scoreboard players set Fake a 7
+scoreboard players display name Fake a {"text":"Fancy"}
+scoreboard players display numberformat Fake a blank
+scoreboard players display numberformat Fake a fixed {"text":"F"}
+scoreboard players display numberformat Fake a styled {"color":"red"}
+scoreboard objectives modify a displayname "B"
+scoreboard objectives modify a rendertype hearts
+scoreboard objectives modify a numberformat blank
+scoreboard players reset Fake a
+scoreboard objectives setdisplay list a
+scoreboard objectives setdisplay below_name a
+scoreboard objectives setdisplay sidebar.team.red a
+scoreboard objectives setdisplay sidebar
+scoreboard objectives remove a
+team add t {"text":"Team"}
+team modify t color red
+team modify t prefix "["
+team modify t suffix {"text":"]","color":"blue"}
+team modify t friendlyFire false
+team modify t seeFriendlyInvisibles false
+team modify t nametagVisibility never
+team modify t collisionRule pushOwnTeam
+team join t @s
+team join t Fake
+teammsg hello team
+team leave @s
+team empty t
+team remove t
+# --- боссбар
+bossbar add test:b {"text":"Boss"}
+bossbar set test:b players @s
+bossbar set test:b color red
+bossbar set test:b style notched_6
+bossbar set test:b value 40
+bossbar set test:b max 50
+bossbar set test:b name "New"
+bossbar set test:b visible false
+bossbar set test:b visible true
+bossbar remove test:b
+# --- мир
+worldborder set 1000
+worldborder set 900 10
+worldborder center 5 6
+worldborder warning distance 9
+worldborder warning time 7
+worldborder set 59999968
+worldborder center 0 0
+weather rain
+weather thunder
+weather clear
+time set noon
+gamerule reduced_debug_info true
+gamerule reduced_debug_info false
+gamerule limited_crafting true
+gamerule limited_crafting false
+gamerule immediate_respawn true
+gamerule immediate_respawn false
+difficulty hard
+difficulty normal
+setworldspawn 3 -60 3 90
+setworldspawn 0 -60 0
+spawnpoint @s 1 -60 1
+tick rate 25
+tick rate 20
+tick freeze
+tick step 5
+tick unfreeze
+setblock 3 -60 3 chest{CustomName:"C"}
+setblock 3 -60 3 oak_sign{front_text:{messages:["a",{"text":"b","color":"red"},"",""],color:"blue",has_glowing_text:1b}}
+setblock 3 -60 3 white_banner{patterns:[{pattern:"minecraft:cross",color:"red"}]}
+setblock 3 -60 3 player_head{profile:{name:"Notch"}}
+setblock 3 -60 3 spawner{SpawnData:{entity:{id:"minecraft:pig"}}}
+setblock 3 -60 3 decorated_pot{sherds:["angler_pottery_sherd","brick","brick","brick"]}
+setblock 3 -60 3 campfire{Items:[{Slot:0b,id:"beef",count:1}]}
+setblock 3 -60 3 air
+fill 3 -60 3 5 -58 5 glass
+fill 3 -60 3 5 -58 5 air
+fillbiome 0 -60 0 3 -57 3 desert
+# --- игрок
+xp add @s 5 levels
+xp set @s 10 points
+effect give @s speed 30 1 true
+effect give @s night_vision infinite
+effect clear @s speed
+effect clear @s
+attribute @s max_health base set 30
+attribute @s scale modifier add test:m 0.5 add_multiplied_base
+attribute @s scale modifier remove test:m
+attribute @s max_health base reset
+gamemode survival
+damage @s 1 generic
+damage @s 1 cactus
+gamemode adventure
+gamemode spectator
+gamemode creative
+tp @s 2.5 -60 2.5 45 30
+tp @s ~ ~ ~ ~10 ~
+rotate @s 90 0
+tp @s 0.5 -60 0.5 facing 5 -60 5
+tp @s 0.5 -60 0.5 0 0
+recipe give @s minecraft:stick
+recipe give @s minecraft:torch
+recipe take @s minecraft:stick
+advancement grant @s only minecraft:story/root
+advancement revoke @s only minecraft:story/root
+dialog show @s {type:"minecraft:notice",title:"N",body:{type:"minecraft:plain_message",contents:"b"}}
+dialog show @s minecraft:server_links
+dialog clear @s
+transfer 127.0.0.1 1 nobody
+# --- слоты и предметы
+item replace entity @s hotbar.0 with diamond_sword[enchantments={sharpness:5,looting:2}] 1
+item replace entity @s armor.head with leather_helmet[dyed_color=255]
+item replace entity @s weapon.offhand with shield
+item replace entity @s inventory.3 with stone 64
+clear @s
+{C}
+# --- компоненты без значения по умолчанию в отчёте
+item replace entity @s hotbar.0 with axolotl_bucket[axolotl/variant=blue]
+item replace entity @s hotbar.0 with shield[base_color=red]
+item replace entity @s hotbar.0 with shield[banner_patterns=[{pattern:"minecraft:cross",color:"red"},{pattern:"minecraft:border",color:"blue"}]]
+item replace entity @s hotbar.0 with chest[block_entity_data={id:"minecraft:chest",CustomName:"q"}]
+item replace entity @s hotbar.0 with stone[can_break={blocks:"stone"}]
+item replace entity @s hotbar.0 with stone[can_place_on=[{blocks:"#logs",state:{axis:"x"}},{blocks:["stone","dirt"]}]]
+item replace entity @s hotbar.0 with stick[cat/collar=red,cat/variant=tabby,cat/sound_variant=royal]
+item replace entity @s hotbar.0 with stick[chicken/sound_variant=classic,cow/sound_variant=moody,cow/variant=cold]
+item replace entity @s hotbar.0 with stick[wolf/collar=blue,wolf/sound_variant=angry,wolf/variant=ashen]
+item replace entity @s hotbar.0 with stick[pig/variant=warm,pig/sound_variant=classic,frog/variant=cold]
+item replace entity @s hotbar.0 with stick[fox/variant=snow,horse/variant=black,llama/variant=gray,mooshroom/variant=brown]
+item replace entity @s hotbar.0 with stick[rabbit/variant=evil,parrot/variant=green,salmon/size=large,sheep/color=pink]
+item replace entity @s hotbar.0 with stick[shulker/color=lime,villager/variant=desert,zombie_nautilus/variant=warm]
+item replace entity @s hotbar.0 with stick[tropical_fish/base_color=red,tropical_fish/pattern=kob,tropical_fish/pattern_color=blue]
+item replace entity @s hotbar.0 with painting[painting/variant=kebab]
+item replace entity @s hotbar.0 with chest[container_loot={loot_table:"minecraft:chests/simple_dungeon",seed:5L}]
+item replace entity @s hotbar.0 with chest[container=[{slot:0,item:{id:"stone",count:3}},{slot:26,item:{id:"stick"}}]]
+item replace entity @s hotbar.0 with bundle[bundle_contents=[{id:"stone",count:3},{id:"stick"}]]
+item replace entity @s hotbar.0 with crossbow[charged_projectiles=[{id:"arrow"}]]
+item replace entity @s hotbar.0 with stick[custom_data={a:1b,b:{c:[I;1,2]}}]
+item replace entity @s hotbar.0 with stick[custom_model_data={floats:[1.5],flags:[true,false],strings:["s"],colors:[255,[1.0,0.0,0.0]]}]
+item replace entity @s hotbar.0 with stick[custom_name={"text":"N","italic":false},lore=["a",{"text":"b","color":"red"}]]
+item replace entity @s hotbar.0 with leather_boots[dyed_color=16711680]
+item replace entity @s hotbar.0 with firework_star[firework_explosion={shape:"star",colors:[I;255,1],fade_colors:[I;2],has_trail:true,has_twinkle:true}]
+item replace entity @s hotbar.0 with firework_rocket[fireworks={flight_duration:3,explosions:[{shape:"creeper",colors:[I;5]}]}]
+item replace entity @s hotbar.0 with arrow[intangible_projectile={}]
+item replace entity @s hotbar.0 with chest[lock={items:"stick",count:{min:2}}]
+item replace entity @s hotbar.0 with compass[lodestone_tracker={target:{dimension:"minecraft:overworld",pos:[I;1,2,3]},tracked:false}]
+item replace entity @s hotbar.0 with compass[lodestone_tracker={}]
+item replace entity @s hotbar.0 with filled_map[map_id=5,map_decorations={x:{type:"red_x",x:1.0,z:2.0,rotation:90.0f}}]
+item replace entity @s hotbar.0 with player_head[note_block_sound="block.note_block.bell",profile={id:[I;1,2,3,4],name:"Abc",properties:[{name:"textures",value:"dmFs"}]}]
+item replace entity @s hotbar.0 with player_head[profile="Notch"]
+item replace entity @s hotbar.0 with stick[sulfur_cube_content={id:"stone"}]
+item replace entity @s hotbar.0 with stick[tooltip_style="test:x",tooltip_display={hide_tooltip:true,hidden_components:["lore"]}]
+item replace entity @s hotbar.0 with iron_chestplate[trim={material:"gold",pattern:"coast"}]
+item replace entity @s hotbar.0 with stick[unbreakable={}]
+item replace entity @s hotbar.0 with oak_sign[waxed={},sign_text_front={messages:["a","b","",""],color:"red",has_glowing_text:true}]
+item replace entity @s hotbar.0 with written_book[written_book_content={title:"T",author:"A",generation:1,resolved:true,pages:["p",{"text":"q","color":"red"}]}]
+item replace entity @s hotbar.0 with writable_book[writable_book_content={pages:["x",{raw:"y",filtered:"z"}]}]
+item replace entity @s hotbar.0 with bee_nest[bees=[{entity_data:{id:"bee"},ticks_in_hive:1,min_ticks_in_hive:2}],block_state={honey_level:"3"}]
+item replace entity @s hotbar.0 with potion[potion_contents={potion:"swiftness",custom_color:255,custom_effects:[{id:"speed",amplifier:1b,duration:50}],custom_name:"n"}]
+item replace entity @s hotbar.0 with enchanted_book[stored_enchantments={mending:1}]
+item replace entity @s hotbar.0 with knowledge_book[recipes=["minecraft:stick"]]
+item replace entity @s hotbar.0 with suspicious_stew[suspicious_stew_effects=[{id:"speed",duration:33}]]
+item replace entity @s hotbar.0 with diamond_sword[!attribute_modifiers,damage=5,repair_cost=3]
+item replace entity @s hotbar.0 with stick[debug_stick_state={"minecraft:oak_log":"axis"}]
+item replace entity @s hotbar.0 with pufferfish_bucket[bucket_entity_data={NoAI:1b,Health:2.0f}]
+clear @s
+# --- сущности: поля, которые видит клиент
+{E}
+ride @s mount @e[type=pig,limit=1]
+kill @e[type=!player]
+summon item_display 2.5 -58 2.5 {item:{id:"stone"},transformation:{translation:[1f,2f,3f],left_rotation:[0f,0f,0f,1f],scale:[2f,2f,2f],right_rotation:[0f,1f,0f,0f]},brightness:{sky:3,block:4},billboard:"center",interpolation_duration:5}
+summon block_display 2.5 -58 2.5 {block_state:{id:"oak_log",properties:{axis:"x"}},view_range:2f,shadow_radius:1f,glow_color_override:255}
+summon text_display 2.5 -58 2.5 {text:{"text":"T","color":"red"},line_width:50,background:255,text_opacity:100b,shadow:1b,alignment:"left"}
+summon interaction 2.5 -60 2.5 {width:2f,height:3f,response:1b}
+summon armor_stand 2.5 -60 2.5 {Pose:{Head:[10f,20f,30f]},ShowArms:1b,NoGravity:1b,equipment:{head:{id:"stone"}}}
+summon item 2.5 -60 2.5 {Item:{id:"diamond",count:5},NoGravity:1b,PickupDelay:32767}
+summon falling_block 2.5 -50 2.5 {BlockState:{Name:"sand"},NoGravity:1b}
+summon area_effect_cloud 2.5 -60 2.5 {Radius:2f,Duration:200,potion_contents:{potion:"swiftness"}}
+summon area_effect_cloud 2.5 -60 2.5 {Radius:2f,Duration:200,custom_particle:{type:"dragon_breath",power:0.5}}
+summon area_effect_cloud 2.5 -60 2.5 {Radius:2f,Duration:200,custom_particle:{type:"flame"}}
+summon wolf 2.5 -60 2.5 {NoAI:1b,CollarColor:3b,variant:"minecraft:ashen",sound_variant:"minecraft:cute",Owner:[I;1,2,3,4]}
+summon cat 2.5 -60 2.5 {NoAI:1b,CollarColor:3b,variant:"minecraft:tabby",Owner:[I;1,2,3,4]}
+summon villager 2.5 -60 2.5 {NoAI:1b,VillagerData:{type:"minecraft:desert",profession:"minecraft:farmer",level:3}}
+summon creeper 2.5 -60 2.5 {NoAI:1b,powered:1b,CustomName:{"text":"C"},CustomNameVisible:1b,Glowing:1b,active_effects:[{id:"speed",duration:100}]}
+summon enderman 2.5 -60 2.5 {NoAI:1b,carriedBlockState:{Name:"dirt"}}
+summon mannequin 2.5 -60 2.5 {profile:{name:"Notch"},description:"D"}
+kill @e[type=!player]
+# --- смерть последней: дальше бот мёртв
+gamemode survival
+damage @s 1000 lava

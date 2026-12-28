@@ -64,8 +64,9 @@ pub(super) struct Cloud {
     pub owner_dragon: bool,
     /// Кто бросил зелье: виновник урона облака.
     pub owner: Option<u128>,
-    /// `DATA_PARTICLE`: своя частица облака (`dragon_breath`).
-    pub particle: Option<i32>,
+    /// `DATA_PARTICLE`: своя частица облака — номер вида и параметры; без неё
+    /// облако цвета своих эффектов.
+    pub particle: Option<Vec<u8>>,
 }
 
 #[chunkwake_units::own_unit]
@@ -111,7 +112,7 @@ impl Cloud {
     }
 
     /// `DragonSittingFlamingPhase`: облако дыхания дракона.
-    fn dragon_breath(pos: [f64; 3], effect: Option<i32>, particle: Option<i32>) -> Self {
+    fn dragon_breath(pos: [f64; 3], effect: Option<i32>, particle: Option<Vec<u8>>) -> Self {
         Self {
             pos,
             effects: effect
@@ -134,7 +135,7 @@ impl Cloud {
     }
 
     /// `DragonFireball.onHit`: радиус 3 → 7 за 600 тиков, урон II.
-    fn fireball(pos: [f64; 3], effect: Option<i32>, particle: Option<i32>) -> Self {
+    fn fireball(pos: [f64; 3], effect: Option<i32>, particle: Option<Vec<u8>>) -> Self {
         Self {
             effects: effect
                 .map(|id| survival::Effect::plain(id, 1, 1))
@@ -250,15 +251,18 @@ impl PlayPlan {
             .effects
             .get("minecraft:instant_damage")
             .copied();
-        let particle = self
-            .particle_types
-            .lock()
-            .unwrap()
-            .get("minecraft:dragon_breath")
-            .copied();
+        let particle = self.breath_particle();
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.spawn_cloud(id, Cloud::dragon_breath(at, effect, particle));
         id
+    }
+
+    /// `PowerParticleOption(DRAGON_BREATH, 1.0)`.
+    fn breath_particle(&self) -> Option<Vec<u8>> {
+        let mut w = chunkwake_protocol::Writer::new();
+        w.var_int(self.particle_id("minecraft:dragon_breath")?)
+            .f32(1.0);
+        Some(w.buf)
     }
 
     /// `DragonFireball.onHit`: радиус 3 → 7 за 600 тиков, урон II.
@@ -268,12 +272,7 @@ impl PlayPlan {
             .effects
             .get("minecraft:instant_damage")
             .copied();
-        let particle = self
-            .particle_types
-            .lock()
-            .unwrap()
-            .get("minecraft:dragon_breath")
-            .copied();
+        let particle = self.breath_particle();
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.spawn_cloud(id, Cloud::fireball(pos, effect, particle));
         id
@@ -338,6 +337,9 @@ impl PlayPlan {
             }
             if let Some(contents) = nbt.get("potion_contents") {
                 cloud.effects = self.cloud_effects(contents);
+            }
+            if let Some(Tag::Compound(own)) = nbt.get("custom_particle") {
+                cloud.particle = crate::play::commands::particle::plain_particle(self, own);
             }
         }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
@@ -448,6 +450,13 @@ impl PlayPlan {
         let pos = cloud.pos;
         let radius = cloud.radius;
         let waiting = cloud.age < cloud.wait;
+        // `AreaEffectCloud.updateParticle`: своя частица либо цвет эффектов.
+        let particle = cloud.particle.clone().or_else(|| {
+            let id = self.particle_id("minecraft:entity_effect")?;
+            let mut w = chunkwake_protocol::Writer::new();
+            w.var_int(id).i32(self.effects_color(&cloud.effects));
+            Some(w.buf)
+        });
         self.sim().clouds.lock().unwrap().insert(id, cloud);
         self.mark_work();
         self.hub.send(
@@ -468,16 +477,7 @@ impl PlayPlan {
             (META_RADIUS, Meta::Float(radius)),
             (META_WAITING, Meta::Bool(waiting)),
         ];
-        if let Some(particle) = self
-            .sim()
-            .clouds
-            .lock()
-            .unwrap()
-            .get(&id)
-            .and_then(|c| c.particle)
-        {
-            fields.push((META_PARTICLE, Meta::Particle(particle, 1.0)));
-        }
+        fields.extend(particle.map(|body| (META_PARTICLE, Meta::Particle(body))));
         self.hub.send(
             None,
             play::entity_meta(self.ids.set_entity_data, id, &fields),
@@ -762,11 +762,11 @@ mod tests {
 
     #[test]
     fn dragon_breath_cloud_matches_vanilla() {
-        let cloud = Cloud::dragon_breath([0.0, 64.0, 0.0], Some(7), Some(35));
+        let cloud = Cloud::dragon_breath([0.0, 64.0, 0.0], Some(7), Some(vec![35]));
         assert_eq!((cloud.radius, cloud.duration, cloud.wait), (5.0, 200, 10));
         assert!((cloud.radius_per_tick + 0.025).abs() < 1e-6);
         assert!(cloud.owner_dragon);
-        assert_eq!(cloud.particle, Some(35));
+        assert_eq!(cloud.particle, Some(vec![35]));
         assert_eq!(cloud.effects.len(), 1);
         assert_eq!((cloud.effects[0].id, cloud.effects[0].amplifier), (7, 0));
         assert!(cloud.alive());

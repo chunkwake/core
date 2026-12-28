@@ -302,15 +302,37 @@ impl Live {
     }
 }
 
+/// `facing`: точка и, если смотрим на сущность, её номер и «в глаза».
+pub type Look = ([f64; 3], Option<(i32, bool)>);
+
+/// Перенос командой `/tp`: итоговая точка и то, что клиенту надо прибавить,
+/// а не присвоить (`Relative`), чтобы не сбить ему бег и взгляд.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shift {
+    pub pos: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Биты `Relative`.
+    pub relatives: i32,
+    /// Где и как стоял игрок до переноса: от этого считается прибавка.
+    pub from: Option<([f64; 3], f32, f32)>,
+    /// Куда повернуть взгляд после переноса.
+    pub look: Option<Look>,
+}
+
 /// Команда сессии игрока от плагина.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Control {
     /// Внутреннее: штатно завершить сессию при остановке сервера.
     Shutdown,
+    /// `/tp`: перенос с относительными полями и взглядом на точку.
+    Shift(Shift),
     /// Пустое поручение: сессия делает виток и забирает у переводчика и канала
     /// плагинов то, что они отправили сами.
     Wake,
     Health(f32),
+    /// `/kill`: смерть от `generic_kill` в обход брони и неуязвимости.
+    Kill,
     Food(i32),
     Saturation(f32),
     Exhaustion(f32),
@@ -745,6 +767,7 @@ impl Control {
     pub fn apply(&self, live: &mut Live) {
         match *self {
             Control::Health(h) => live.health = h,
+            Control::Kill => live.health = 0.0,
             Control::Heal(amount) => {
                 live.health = (live.health + amount).min(live.extra.max_health)
             }
@@ -778,7 +801,10 @@ impl Control {
             | Control::Visibility { .. }
             | Control::BreakBlock(_)
             | Control::ViewDistance(_) => {}
-            Control::Teleport(p, yaw, pitch) => {
+            Control::Teleport(p, yaw, pitch)
+            | Control::Shift(Shift {
+                pos: p, yaw, pitch, ..
+            }) => {
                 live.pos = p;
                 live.yaw = yaw;
                 live.pitch = pitch;

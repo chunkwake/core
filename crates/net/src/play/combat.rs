@@ -112,7 +112,7 @@ impl PlayPlan {
                                 status.id,
                                 status.amplifier as i32,
                                 status.duration,
-                                status.flags(),
+                                status.flags() | (u8::from(fresh) * player_state::BLEND),
                             ))
                             .await?;
                         }
@@ -252,7 +252,7 @@ impl PlayPlan {
                         id,
                         effect.amplifier as i32,
                         effect.duration,
-                        effect.flags(),
+                        effect.flags() | (u8::from(fresh) * player_state::BLEND),
                     ))
                     .await?;
                 }
@@ -473,7 +473,8 @@ impl PlayPlan {
             return Ok(());
         };
         // Добор разницы не толкает (`tookFullDamage`).
-        let flight = blame.flight.filter(|_| amount == full);
+        let whole = amount == full;
+        let flight = blame.flight.filter(|_| whole);
         // Слагаемые урона (`EntityDamageEvent.DamageModifier`).
         let raw = amount + blocked;
         let hit = amount;
@@ -585,15 +586,14 @@ impl PlayPlan {
         }
         if amount <= 0.0 {
             // `KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE`: снежок виден как удар.
-            if flight.is_some()
-                && let Some(&t) = self.survival.damage_ids.get(cause.damage_type())
-            {
+            if flight.is_some() {
                 self.hub.send(
                     None,
-                    chunkwake_protocol::inventory::damage_event(
-                        self.ids.damage_event,
+                    self.damage_packet(
                         me.entity_id,
-                        t,
+                        cause.damage_type(),
+                        self.blamed_entity(blame),
+                        blame.direct.map(|d| d.0),
                     ),
                 );
             }
@@ -630,18 +630,55 @@ impl PlayPlan {
             blocked > 0.0,
         );
         self.send_health(conn, v).await?;
-        let damage_type = self.survival.damage_ids.get(cause.damage_type()).copied();
-        if let Some(t) = damage_type {
+        // `hurtServer`: добор разницы в тике неуязвимости клиенту не показывают.
+        if whole {
             self.hub.send(
                 None,
-                chunkwake_protocol::inventory::damage_event(self.ids.damage_event, me.entity_id, t),
+                self.damage_packet(
+                    me.entity_id,
+                    cause.damage_type(),
+                    self.blamed_entity(blame),
+                    blame.direct.map(|d| d.0),
+                ),
             );
+            self.tilt_view(conn, me, cause, blocked > 0.0, origin, blame)
+                .await?;
         }
         if died && !saved {
             let fall = v.fallen;
             self.die(conn, me, inv, xp, cause, blame, fall).await?;
         }
         Ok(())
+    }
+
+    /// `ServerPlayer.indicateDamage`: камера кренится от удара.
+    async fn tilt_view(
+        &self,
+        conn: &mut Connection,
+        me: &Online,
+        cause: Cause,
+        blocked: bool,
+        origin: Option<[f64; 3]>,
+        blame: survival::Blame,
+    ) -> Result<(), NetError> {
+        if blocked || survival::no_knockback(cause.damage_type()) {
+            return Ok(());
+        }
+        let (pos, yaw, _) = self
+            .player_at(me.entry.uuid)
+            .unwrap_or(([0.0; 3], 0.0, 0.0));
+        let [x, z] = match (blame.flight, origin) {
+            (Some(flight), _) => flight.dir.map(|v| -v),
+            (None, Some(from)) => [from[0] - pos[0], from[2] - pos[2]],
+            (None, None) => [0.0; 2],
+        };
+        let yaw = z.atan2(x).to_degrees() as f32 - yaw;
+        conn.send(&play::hurt_animation(
+            self.ids.hurt_animation,
+            me.entity_id,
+            yaw,
+        ))
+        .await
     }
 
     /// `LivingEntity.dealDefaultKnockback` от снаряда.
@@ -801,7 +838,7 @@ impl PlayPlan {
                 .unwrap()
                 .get(&id)
                 .and_then(|l| l.slots[36 + l.selected]);
-            return Some((serde_json::json!(name), held));
+            return Some((self.player_component(id, &name), held));
         }
         let sim = self.sim();
         let mobs = sim.mobs.lock().unwrap();
@@ -825,7 +862,7 @@ impl PlayPlan {
         fallen: f64,
     ) -> serde_json::Value {
         use serde_json::json;
-        let victim = json!(me.entry.name);
+        let victim = self.player_component(me.entry.uuid, &me.entry.name);
         let key = cause.death_key();
         if cause == Cause::BadRespawnPoint {
             return json!({
@@ -864,6 +901,10 @@ impl PlayPlan {
             (_, Cause::MobExplosion(kind)) => Some(kind),
             (_, Cause::Arrow) => Some("minecraft:arrow"),
             (_, Cause::Player(name) | Cause::Fireworks(Some(name))) => {
+                let name = match self.player_uuid_by_name(name) {
+                    Some(id) => self.player_component(id, name),
+                    None => json!(name),
+                };
                 return json!({"translate": key, "with": [victim, name]});
             }
             _ => None,

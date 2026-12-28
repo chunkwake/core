@@ -157,16 +157,88 @@ impl PlayPlan {
         serde_json::json!({"translate": key})
     }
 
-    /// `ItemStack.getDisplayName`: `[Название]` с предметом под курсором.
-    pub(crate) fn item_shown(&self, id: i32) -> serde_json::Value {
+    /// `ItemStack.getHoverName`: своё имя, заголовок книги или название вида.
+    pub(crate) fn stack_title(&self, stack: Stack) -> serde_json::Value {
+        let extra = chunkwake_protocol::components::get(stack.extra);
+        let text = |json: &str| serde_json::from_str(json).ok();
+        if let Some(name) = extra.custom_name.as_deref().and_then(text) {
+            return name;
+        }
+        let title = extra.book.as_ref().filter(|book| book.written);
+        if let Some(book) = title.filter(|book| !book.title.0.trim().is_empty()) {
+            return serde_json::json!({ "text": book.title.0 });
+        }
+        let kind = self.item_name_of(stack.item);
+        let path = kind.strip_prefix("minecraft:").unwrap_or(kind);
+        let special = match path {
+            "potion" | "splash_potion" | "lingering_potion" | "tipped_arrow" => {
+                let potion = extra.potion;
+                let name = potion.and_then(chunkwake_protocol::components::potion_name);
+                let name = name.map(|n| n.trim_start_matches("minecraft:"));
+                // `Potion.name`: у долгих и сильных зелий имя общее.
+                let name = name.map(|n| {
+                    let long = n.strip_prefix("long_");
+                    long.or_else(|| n.strip_prefix("strong_")).unwrap_or(n)
+                });
+                let name = extra.potion_name.as_deref().or(name).unwrap_or("empty");
+                Some(format!("effect.{name}"))
+            }
+            "shield" => extra.base_color.and_then(|color| {
+                let colors = chunkwake_protocol::components::DYE_COLORS;
+                colors.get(color as usize).map(|c| (*c).to_string())
+            }),
+            "compass" if extra.lodestone.is_some() => {
+                return serde_json::json!({"translate": "item.minecraft.lodestone_compass"});
+            }
+            _ => None,
+        };
+        if let Some(special) = special {
+            return serde_json::json!({"translate": format!("item.minecraft.{path}.{special}")});
+        }
+        let name = extra.item_name.as_deref().and_then(text);
+        name.unwrap_or_else(|| self.item_description(stack.item))
+    }
+
+    /// `ItemStack.getRarity`: зачарованный предмет на ступень ценнее.
+    fn stack_rarity(&self, stack: Stack) -> u8 {
+        let extra = chunkwake_protocol::components::get(stack.extra);
+        let born = self.survival.items.get(stack.item as usize);
+        let base = extra.rarity.unwrap_or(born.map_or(0, |info| info.rarity));
+        match base {
+            _ if extra.enchantments.is_empty() => base,
+            0 | 1 => 2,
+            2 => 3,
+            other => other,
+        }
+    }
+
+    /// `ItemStack.getDisplayName`: `[Название]` цвета редкости с предметом
+    /// под курсором.
+    pub(crate) fn item_shown(&self, stack: Stack) -> serde_json::Value {
+        let kind = self.item_name_of(stack.item);
+        let mut hover = serde_json::json!({
+            "action": "show_item",
+            "id": kind,
+            "count": stack.count.clamp(1, 99),
+        });
+        let nbt =
+            crate::stack_nbt::named_nbt(stack, kind, &|id| Some(self.item_name_of(id).to_owned()));
+        if let Some(parts) = nbt.as_ref().and_then(|nbt| nbt.get("components")) {
+            hover["components"] = crate::stack_nbt::tag_to_json(parts);
+        }
+        let mut name = serde_json::json!({"text": "", "extra": [self.stack_title(stack)]});
+        if chunkwake_protocol::components::get(stack.extra)
+            .custom_name
+            .is_some()
+        {
+            name["italic"] = true.into();
+        }
+        let color = ["white", "yellow", "aqua", "light_purple"];
         serde_json::json!({
             "translate": "chat.square_brackets",
-            "with": [self.item_description(id)],
-            "hover_event": {
-                "action": "show_item",
-                "id": self.item_name_of(id),
-                "count": 1,
-            },
+            "with": [name],
+            "color": color[usize::from(self.stack_rarity(stack).min(3))],
+            "hover_event": hover,
         })
     }
 

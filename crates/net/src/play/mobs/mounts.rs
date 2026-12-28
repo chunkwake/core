@@ -205,8 +205,8 @@ impl PlayPlan {
 
     /// `Entity.stopRiding`: снять игрока и вернуть точку высадки.
     /// У верблюда задний пассажир после схода переднего становится управляющим.
-    pub(in crate::play) fn leave_horse(&self, uuid: Uuid, yaw: f32) -> Option<[f64; 3]> {
-        let (id, pos, top, passengers) = {
+    pub(in crate::play) fn leave_horse(&self, uuid: Uuid) -> Option<[f64; 3]> {
+        let (id, (pos, size, turn), top, passengers) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let (&id, e) = mobs
                 .iter_mut()
@@ -219,12 +219,13 @@ impl PlayPlan {
             if e.mob.species.is_nautilus() {
                 nautilus::clear_input(&mut e.mob);
             }
-            (id, e.mob.pos, top, reseat(&mut mobs, id))
+            let spot = (e.mob.pos, e.mob.size(), e.mob.yaw);
+            (id, spot, top, reseat(&mut mobs, id))
         };
         self.unlink_rider(uuid);
         self.send_passengers(id, &passengers);
         self.emit_vibration_from(pos, "minecraft:entity_dismount", uuid);
-        Some(top.unwrap_or_else(|| self.dismount_spot(pos, yaw)))
+        Some(top.unwrap_or_else(|| self.horse_dismount_spot(pos, size, turn, dismount::PLAYER)))
     }
 
     /// `ServerGamePacketListenerImpl.handleMoveVehicle` для лошади.
@@ -272,6 +273,9 @@ impl PlayPlan {
             e.mob.pos = clipped;
             e.mob.yaw = yaw;
             e.mob.head_yaw = yaw;
+            // Точное место уходит ниже: тик мобов не должен слать его дельтой.
+            e.sent = play::quantize(clipped);
+            e.sent_rot = (yaw, e.mob.pitch, yaw);
             let mut seat = clipped;
             if e.mob.species == Species::HappyGhast {
                 seat = mb::riding::seat_pos(&e.mob, 0);
@@ -284,10 +288,16 @@ impl PlayPlan {
             self.play_sound(None, &name, source, pos, volume, pitch);
         }
         self.emit_treads(tread.as_slice());
+        if corrected {
+            self.send_to(
+                uuid,
+                play::move_vehicle(self.ids.move_vehicle, pos, yaw, pitch),
+            );
+        }
         self.hub.send_about_except(
-            if corrected { None } else { Some(uuid) },
+            Some(uuid),
             id,
-            play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, pitch, false),
+            play::entity_position_sync(self.ids.entity_position_sync, id, pos, yaw, pitch, false),
         );
         Some(seat)
     }
