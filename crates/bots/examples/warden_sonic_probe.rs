@@ -125,11 +125,11 @@ impl Probe {
                 if Some(entity_id) != self.warden_id {
                     continue;
                 }
-                let Ok(n) = r.var_int() else { continue };
-                for _ in 0..n {
-                    let (Ok(idx), Ok(ty)) = (r.var_int(), r.var_int()) else {
-                        break;
-                    };
+                // Список без счётчика: кончается индексом 255.
+                while let Ok(idx) = r.u8()
+                    && idx != 255
+                {
+                    let Ok(ty) = r.var_int() else { break };
                     match ty {
                         0 => {
                             if r.u8().is_err() {

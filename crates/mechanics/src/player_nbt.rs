@@ -15,6 +15,13 @@ pub const EQUIPMENT: [(usize, &str); 5] = [
 /// Окно: основной инвентарь 9..36, хотбар 36..45. У ванилы хотбар 0..9.
 pub const HOTBAR: usize = 36;
 
+/// Поля `WardenSpawnTracker` в порядке [`PlayerSave::warden_tracker`].
+pub const WARDEN_TRACKER: [&str; 3] = [
+    "ticks_since_last_warning",
+    "warning_level",
+    "cooldown_ticks",
+];
+
 /// Стопка в NBT по таблице имён предметов.
 pub fn stack_nbt(s: Stack, names: &[String]) -> Option<Compound> {
     crate::stack_nbt::named_nbt(s, names.get(s.item as usize)?, &|id| {
@@ -118,6 +125,11 @@ pub fn to_nbt<'a>(
     if let Some(pos) = s.raid_omen_position {
         root.insert("raid_omen_position".into(), Tag::IntArray(pos.to_vec()));
     }
+    let warned = WARDEN_TRACKER.iter().zip(s.warden_tracker);
+    root.insert(
+        "warden_spawn_tracker".into(),
+        Tag::Compound(warned.map(|(&k, v)| (k.into(), Tag::Int(v))).collect()),
+    );
     root.insert(
         "seenCredits".into(),
         Tag::Byte(u8::from(s.seen_credits) as i8),

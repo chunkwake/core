@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Вернуть системе страницы кучи, которыми владеет текущий поток.
+///
+/// Аллокатор у каждого потока свой, и страницы, освобождённые другими,
+/// возвращает только их владелец. Выбирает аллокатор сборка сервера, поэтому
+/// поток тика получает от неё готовую функцию.
+pub static THREAD_TRIM: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
 /// Приёмник профиля по фазам: секунда и замеры.
 ///
 /// Функция, а не ссылка на `Live`: `net` не должен знать про `chunkwake-metrics`
@@ -557,6 +564,13 @@ impl PlayPlan {
             let mut next = Instant::now();
             let mut rate = 20.0;
             loop {
+                // Без игроков тик ничего не ждёт: можно отдать память.
+                if let Some(trim) = THREAD_TRIM.get()
+                    && let Some(plan) = plan.upgrade()
+                    && plan.hub.players.lock().unwrap().is_empty()
+                {
+                    trim();
+                }
                 std::thread::sleep(next.saturating_duration_since(Instant::now()));
                 // Опоздавшие тики догоняем, но не все: после подвисания мир
                 // иначе нёсся бы ускоренно, пока не отыграет каждый.

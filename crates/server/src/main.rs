@@ -63,6 +63,7 @@ fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(budget.tokio_workers)
         .max_blocking_threads(budget.blocking_threads)
+        .on_thread_park(chunkwake_server::trim_thread)
         .enable_all()
         .build()
         .expect("build Tokio runtime");
@@ -374,7 +375,12 @@ async fn serve(dir: &Path) -> Result<(), String> {
                 tracing::info!(
                     "memstats heap: {}{}",
                     chunkwake_server::alloc_count::report(),
-                    chunkwake_server::alloc_count::trace_report()
+                    // Разбор имён держит замок выборки: только без игроков.
+                    if plan.online_names().is_empty() {
+                        chunkwake_server::alloc_count::trace_report()
+                    } else {
+                        String::new()
+                    }
                 );
                 if std::env::var_os("CHUNKWAKE_MEMSTATS_MI").is_some() {
                     #[cfg(feature = "alloc-count")]

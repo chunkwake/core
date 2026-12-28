@@ -113,7 +113,8 @@ impl PlayPlan {
                 m.vel,
                 m.yaw,
                 m.pitch,
-                0,
+                // `Warden.getAddEntityPacket`: 1 — выбирается из земли.
+                i32::from(m.warden_emerge > 0),
             ),
             play::rotate_head(self.ids.rotate_head, id, m.head_yaw),
             play::mob_data(

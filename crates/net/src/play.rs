@@ -168,6 +168,7 @@ mod section_order;
 mod session;
 mod shared;
 mod shots;
+mod shrieker;
 mod signs;
 mod simulation;
 mod sleep;

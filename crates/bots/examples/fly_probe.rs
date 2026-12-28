@@ -33,10 +33,16 @@ async fn main() {
             break p;
         }
     };
-    let mut w = Writer::new();
-    w.var_int(cmd).string("gamemode creative");
-    c.send_raw(&w.buf).await.unwrap();
-    pos[1] = 150.0;
+    for line in ["gamemode creative", "tp @s ~ 200 ~"] {
+        let mut w = Writer::new();
+        w.var_int(cmd).string(line);
+        c.send_raw(&w.buf).await.unwrap();
+    }
+    while pos[1] < 199.0 {
+        if let Event::Position(p) = c.next_event().await.unwrap() {
+            pos = p;
+        }
+    }
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     let start = Instant::now();
     let mut last = Instant::now();

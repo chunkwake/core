@@ -7572,3 +7572,90 @@ fn a_broken_portal_goes_out_whole() {
     plan.tick_once();
     assert_eq!(count(), 0, "дыра в рамке гасит портал");
 }
+
+/// `BellBlock.neighborChanged`, `SculkShriekerBlockEntity.tryShriek`: колокол
+/// звонит от сигнала, крикун кричит от предмета, выброшенного игроком, и
+/// отвечает предупреждением, только если умеет звать хранителя.
+#[test]
+fn a_bell_hears_redstone_and_a_shrieker_hears_a_player() {
+    let plan = world!();
+    let is = |what: &str| {
+        let line = format!("execute if block 6 101 8 {what}");
+        run(&plan, &line).contains("conditional.pass")
+    };
+    let ticks = |n: usize| (0..n).for_each(|_| plan.tick_once());
+    run(&plan, "fill 4 100 6 9 100 10 stone");
+    run(&plan, "fill 4 101 6 9 105 10 air");
+
+    run(&plan, "setblock 6 101 8 bell");
+    assert!(is("bell[powered=false]"));
+    run(&plan, "setblock 6 101 9 redstone_block");
+    ticks(1);
+    assert!(is("bell[powered=true]"), "сигнал не дошёл до колокола");
+    run(&plan, "setblock 6 101 9 air");
+    ticks(1);
+    assert!(is("bell[powered=false]"));
+
+    let ada = chunkwake_net::Uuid::from_u128(7);
+    plan.present_player(ada, "Ada");
+    let shriek = |state: &str, thrower: &str| {
+        run(&plan, &format!("setblock 6 101 8 {state}"));
+        let item = r#"Item:{id:"stone",count:1},PickupDelay:32767"#;
+        run(
+            &plan,
+            &format!("summon item 6.5 101.6 8.5 {{{item}{thrower}}}"),
+        );
+        ticks(20);
+    };
+    let warning = || run(&plan, "data get block 6 101 8 warning_level");
+    let call = "sculk_shrieker[can_summon=true]";
+    run(&plan, "difficulty easy");
+
+    shriek(call, "");
+    assert!(is("sculk_shrieker[shrieking=false]"), "крикнул без игрока");
+    run(&plan, "kill @e[type=item]");
+
+    shriek(call, ",Thrower:[I;0,0,0,7]");
+    assert!(is("sculk_shrieker[shrieking=true]"), "не услышал игрока");
+    assert!(warning().contains('1'), "{}", warning());
+    ticks(90);
+    // Предупреждение остывает 200 тиков: лежащий предмет пока не будит.
+    assert!(is("sculk_shrieker[shrieking=false]"), "крик не кончился");
+    run(&plan, "kill @e[type=item]");
+
+    // Поставленный игроком кричит всё время, пока на нём стоят.
+    shriek("sculk_shrieker", ",Thrower:[I;0,0,0,7]");
+    ticks(90);
+    assert!(is("sculk_shrieker[shrieking=true]"));
+    run(&plan, "kill @e[type=item]");
+
+    // `/data` пишет хозяина теми же четырьмя числами.
+    shriek("sculk_shrieker", "");
+    assert!(is("sculk_shrieker[shrieking=false]"));
+    run(
+        &plan,
+        "data modify entity @e[type=item,limit=1] Thrower set value [I;0,0,0,7]",
+    );
+    ticks(5);
+    assert!(
+        is("sculk_shrieker[shrieking=true]"),
+        "хозяин из /data не дошёл"
+    );
+}
+
+/// Лежащий предмет, перенесённый в воздух над низким блоком, падает на него:
+/// опорой служит только блок с целой верхней гранью.
+#[test]
+fn a_teleported_item_falls_onto_a_low_block() {
+    let plan = world!();
+    run(&plan, "fill 4 100 6 9 100 10 stone");
+    run(&plan, "fill 4 101 6 9 105 10 air");
+    run(&plan, "setblock 6 101 8 sculk_shrieker");
+    let item = r#"{Item:{id:"stone",count:1},PickupDelay:32767}"#;
+    run(&plan, &format!("summon item 8.5 101 8.5 {item}"));
+    (0..20).for_each(|_| plan.tick_once());
+    run(&plan, "tp @e[type=item] 6.5 102 8.5");
+    (0..30).for_each(|_| plan.tick_once());
+    let pos = run(&plan, "data get entity @e[type=item,limit=1] Pos[1]");
+    assert!(pos.contains("101.5"), "{pos}");
+}

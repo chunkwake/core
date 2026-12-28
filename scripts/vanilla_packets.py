@@ -147,6 +147,8 @@ NOISE = [
     (r'(ClientboundPlayerPositionPacket\()id=\d+, ', r'\1'),
     # `LivingEntity.getVoicePitch`: высота голоса случайна.
     (r'(sound=minecraft:entity\.[\w.]+\.(hurt|death),.*, pitch=)[\d.]+', r'\1'),
+    # Хранитель отвечает крикуну из случайной точки в 10 блоках.
+    (r'(sound=minecraft:entity\.warden\.nearby_\w+,.*?), x=[-\d.]+, y=[-\d.]+, z=[-\d.]+', r'\1'),
     (r'(?<=[\d.])[dfLbs](?=[,\]} ])', ''),
     (r'(\d)\.0(?=[,\]} )])', r'\1'),
 ]

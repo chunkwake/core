@@ -158,10 +158,10 @@ impl Generator {
     /// Освобождает вычисляемые заново биомы и выбор карверов после ухода игроков.
     pub fn trim_idle(&self) {
         for shard in &self.source_biomes {
-            shard.lock().unwrap().clear();
+            *shard.lock().unwrap() = Default::default();
         }
         for shard in &self.biome_cache {
-            shard.lock().unwrap().clear();
+            *shard.lock().unwrap() = Default::default();
         }
     }
 }

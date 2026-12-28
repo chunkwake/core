@@ -298,6 +298,8 @@ pub struct PlayPlan {
     pub(super) raid_clocks: Mutex<FastMap<Dimension, raids::RaidClock>>,
     /// `ServerPlayer.raidOmenPosition`.
     pub(super) raid_omen_pos: Mutex<FastMap<Uuid, [i32; 3]>>,
+    /// `ServerPlayer.wardenSpawnTracker`.
+    pub(super) warden_trackers: Mutex<FastMap<Uuid, shrieker::WardenTracker>>,
     /// `VillageSiege`: ночная осада деревни.
     pub(super) siege: Mutex<raids::SiegeState>,
     /// `PatrolSpawner`: таймер патрулей пиллагеров.
@@ -732,6 +734,7 @@ impl PlayPlan {
             raids: Mutex::new(Vec::new()),
             raid_clocks: Mutex::default(),
             raid_omen_pos: Mutex::default(),
+            warden_trackers: Mutex::default(),
             siege: Mutex::new(raids::SiegeState::default()),
             patrol: Mutex::new(raids::PatrolState::default()),
             trees,

@@ -59,4 +59,58 @@ pub fn tune_allocator() {
         libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, 0);
         libmimalloc_sys::mi_option_set(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
     }
+    let _ = chunkwake_net::play::THREAD_TRIM.set(trim_thread);
+}
+
+/// Номер последней просьбы отдать память.
+static TRIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    /// Просьба, которую этот поток уже выполнил.
+    static TRIMMED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Собирает страницы кучи текущего потока, если его об этом просили.
+///
+/// Страницу, опустевшую от чужих `free`, mimalloc возвращает только из
+/// потока-владельца. Простаивающий поток сам этого не сделает, и после ухода
+/// игроков сервер держал память всех чанков, которые этот поток раздавал.
+pub fn trim_thread() {
+    trim_due();
+}
+
+/// То же с ответом, была ли работа.
+fn trim_due() -> bool {
+    let asked = TRIM.load(std::sync::atomic::Ordering::Acquire);
+    if TRIMMED.replace(asked) == asked {
+        return false;
+    }
+    // SAFETY: собирается только куча своего потока, указателей нет.
+    unsafe { libmimalloc_sys::mi_collect(true) };
+    true
+}
+
+/// Просит все потоки отдать память; `idle` — игроков нет, и спящих рабочих
+/// рантайма можно разбудить ради этого сразу. С игроками каждый соберётся
+/// сам, когда уснёт.
+pub async fn trim_threads(idle: bool) {
+    TRIM.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    if !idle {
+        return;
+    }
+    let workers = tokio::runtime::Handle::current().metrics().num_workers();
+    let tasks: Vec<_> = (0..workers * 2)
+        .map(|_| {
+            tokio::spawn(async {
+                // Поток, который уже собрался, придерживает задачу, чтобы
+                // следующую взял ещё спящий.
+                if !trim_due() {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            })
+        })
+        .collect();
+    for task in tasks {
+        let _ = task.await;
+    }
 }

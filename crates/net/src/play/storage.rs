@@ -713,10 +713,6 @@ impl PlayPlan {
         } else {
             0.0
         };
-        let zero = |keys: &[&str]| {
-            let zeros = keys.iter().map(|&key| (key.into(), Tag::Int(0)));
-            Tag::Compound(zeros.collect())
-        };
         let empty = root.get("equipment").and_then(Tag::as_compound);
         if empty.is_some_and(|gear| gear.is_empty()) {
             root.remove("equipment");
@@ -762,14 +758,6 @@ impl PlayPlan {
                 "attributes",
                 Tag::List(crate::attributes::to_nbt(attributes)),
             ),
-            (
-                "warden_spawn_tracker",
-                zero(&[
-                    "ticks_since_last_warning",
-                    "warning_level",
-                    "cooldown_ticks",
-                ]),
-            ),
             ("spawn_extra_particles_on_fall", flag(false)),
             ("current_impulse_context_reset_grace_time", Tag::Int(0)),
             ("Air", Tag::Short(x.air as i16)),
@@ -804,6 +792,8 @@ impl PlayPlan {
     fn complete_save(&self, uuid: Uuid, save: &mut PlayerSave) {
         save.last_death = self.last_deaths.lock().unwrap().get(&uuid).cloned();
         save.raid_omen_position = self.raid_omen_pos.lock().unwrap().get(&uuid).copied();
+        let tracker = self.warden_trackers.lock().unwrap().get(&uuid).copied();
+        save.warden_tracker = tracker.unwrap_or_default().save();
         save.seen_credits = self.seen_credits.lock().unwrap().contains(&uuid);
         save.bukkit_values = self
             .bukkit_values

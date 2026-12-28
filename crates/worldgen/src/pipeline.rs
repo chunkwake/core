@@ -476,8 +476,12 @@ impl Overworld {
     pub fn trim_idle(&self) {
         self.area.lock().unwrap().trim_idle();
         self.plugin_area.lock().unwrap().trim_idle();
-        self.base_columns.lock().unwrap().clear();
-        self.base_heights.lock().unwrap().clear();
+        // Новый словарь, а не `clear`: тот оставил бы таблицу прежнего размера.
+        *self.base_columns.lock().unwrap() = Default::default();
+        *self.base_heights.lock().unwrap() = Default::default();
+        if let Some(structures) = self.features.as_ref().and_then(|f| f.structures_loaded()) {
+            structures.trim_idle();
+        }
         self.noise.trim_idle();
     }
 

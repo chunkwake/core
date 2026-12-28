@@ -1719,6 +1719,9 @@ pub struct PlayerSave {
     pub seen_credits: bool,
     /// `raid_omen_position`: где игрок принёс знамение в деревню.
     pub raid_omen_position: Option<[i32; 3]>,
+    /// `warden_spawn_tracker`: тики с последнего предупреждения, уровень и
+    /// остывание.
+    pub warden_tracker: [i32; 3],
     /// `Dimension`: ключ измерения игрока; `None` — оверворлд.
     pub dimension: Option<String>,
     /// `BukkitValues`: PDC плагинов, как у CraftBukkit.
@@ -1807,6 +1810,7 @@ impl PlayerState {
             last_death: None,
             seen_credits: false,
             raid_omen_position: None,
+            warden_tracker: [0; 3],
             bukkit_values: None,
             root_vehicle: None,
             abilities: None,

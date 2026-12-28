@@ -12,6 +12,13 @@ pub const POSE_DYING: u8 = 7;
 
 /// `Pose.ROARING` (индекс 11): страж во время рыка.
 pub const POSE_ROARING: u8 = 11;
+/// `Pose.EMERGING` и `Pose.DIGGING`: страж выбирается из земли и уходит в неё.
+pub const POSE_EMERGING: u8 = 13;
+pub const POSE_DIGGING: u8 = 14;
+/// `WardenAi`: через столько спокойных тиков страж закапывается, и сколько
+/// это длится.
+pub const WARDEN_DIG_COOLDOWN: u32 = 1200;
+pub const WARDEN_DIG_TICKS: u32 = 100;
 /// `Pose.USING_TONGUE`: лягушка ловит добычу языком.
 pub const POSE_USING_TONGUE: u8 = 9;
 

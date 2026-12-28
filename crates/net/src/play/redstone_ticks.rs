@@ -178,6 +178,8 @@ pub(super) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
 pub(super) struct TargetHit {
     /// Снаряд (для отмены `ProjectileHitEvent`).
     pub(super) arrow: i32,
+    /// Блок, в который попал снаряд.
+    pub(super) cell: Option<[i32; 3]>,
     pub(super) pos: [f64; 3],
     pub(super) vel: [f64; 3],
     pub(super) owner: Option<Uuid>,
@@ -519,7 +521,9 @@ impl PlayPlan {
                                     | chunkwake_world::rare::SCULK_SENSOR,
                             )
                         } else {
-                            crate::redstone::is_sculk_sensor(self.state_name(s))
+                            let name = self.state_name(s);
+                            crate::redstone::is_sculk_sensor(name)
+                                || crate::redstone::is_sculk_shrieker(name)
                         }
                     })
                 })
@@ -585,14 +589,7 @@ impl PlayPlan {
                     self.tripwire_check(p);
                 }
             }
-            // `SculkSensorBlock.stepOn`: наступили на сенсор — вибрация шага,
-            // частота 1, источник — позиция шагнувшего.
-            if let Some(state) = self.block(p)
-                && crate::redstone::is_sculk_sensor(self.state_name(state))
-            {
-                let at = [p[0] as f64 + 0.5, p[1] as f64, p[2] as f64 + 0.5];
-                self.sculk_step_on(p, at);
-            }
+            self.sculk_step_on(p);
         }
     }
 
@@ -1093,6 +1090,8 @@ impl PlayPlan {
             if pl.prop(state, "powered") == Some("true") {
                 self.tripwire_check(pos);
             }
+        } else if rs::is_sculk_shrieker(&name) {
+            self.shrieker_tick(pos, state);
         } else if rs::is_sculk_sensor(&name) {
             // `SculkSensorBlock.tick`: активный гаснет, отдохнувший — в покой.
             let phase =
@@ -1434,6 +1433,12 @@ impl PlayPlan {
                 if rs::openable(self.state_name(s)) {
                     self.refresh_openable(p, true);
                     cache.borrow_mut().clear();
+                    continue;
+                }
+                // `BellBlock.neighborChanged`: сигнал звонит в колокол.
+                if self.state_name(s) == "minecraft:bell" {
+                    self.bell_signal(p, s, w.powered(p));
+                    cache.borrow_mut().remove(&p);
                     continue;
                 }
                 // `neighborChanged` нотного блока играет ноту на фронте.

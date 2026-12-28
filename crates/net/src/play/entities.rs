@@ -969,14 +969,17 @@ impl Field for String {
     }
 }
 
-/// Пустая строка — нет ссылки.
+/// Пустая строка — нет ссылки. `/data` и сохранение пишут UUID четырьмя
+/// числами (`UUIDUtil.CODEC`).
 impl Field for Option<u128> {
     fn tag(&self) -> Tag {
         Tag::String(self.map_or_else(String::new, |u| Uuid::from_u128(u).to_string()))
     }
     fn read(&mut self, t: &Tag) {
-        if let Tag::String(s) = t {
-            *self = Uuid::parse_str(s).ok().map(|u| u.as_u128());
+        match t {
+            Tag::String(s) => *self = Uuid::parse_str(s).ok().map(|u| u.as_u128()),
+            Tag::IntArray(_) => *self = nbt_uuid(Some(t)).map(|u| u.as_u128()),
+            _ => {}
         }
     }
 }

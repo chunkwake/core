@@ -320,7 +320,9 @@ impl PlayPlan {
                     return None;
                 }
                 match arg.split_once(' ') {
-                    Some(("ring", face)) => yes(self.ring_bell(None, pos, face.parse().ok()?)),
+                    Some(("ring", face)) => {
+                        yes(self.ring_bell(None, pos, Some(face.parse().ok()?)))
+                    }
                     _ => self.bell_status(pos),
                 }
             }
@@ -365,14 +367,13 @@ impl PlayPlan {
                     .map_or(0, |(_, at)| at.saturating_sub(now))
                     .to_string()
             }
-            // `shrieker [уровень|shriek]`: уровень предупреждения.
+            // `shrieker [уровень|shriek [игрок]]`: уровень предупреждения.
             "shrieker" => {
                 if name != "minecraft:sculk_shrieker" {
                     return None;
                 }
-                if arg == "shriek" {
-                    let center = pos.map(|v| f64::from(v) + 0.5);
-                    self.sculk_shrieker_hear(pos, center);
+                if let Some(player) = arg.strip_prefix("shriek") {
+                    self.try_shriek(pos, player.trim().parse().ok());
                 } else if let Ok(level) = arg.parse() {
                     self.set_shrieker_warning(pos, level);
                 }

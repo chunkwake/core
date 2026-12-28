@@ -773,6 +773,9 @@ impl PlayPlan {
                             self.block_sound(None, "minecraft:block.lever.click", pos, 0.3, pitch);
                             self.update_power(next, pos);
                         }
+                    } else if name == "minecraft:bell" {
+                        // `BellBlock.onExplosionHit`.
+                        self.ring_bell(None, pos, None);
                     } else if name.contains("candle")
                         && pl.prop(state, "lit") == Some("true")
                         && let Some(out) = pl.with_prop(state, "lit", "false")

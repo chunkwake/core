@@ -24,8 +24,14 @@ fn class(size: usize) -> usize {
 /// его доля живой кучи, без перекоса в мелкие или крупные блоки.
 static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-const STEP: usize = 32 * 1024;
-type Traces = std::collections::HashMap<usize, (String, usize)>;
+const STEP: usize = 128 * 1024;
+/// Стек места: сырой до первого отчёта — разбор имён дороже самого стека в
+/// сотни раз и на полёте останавливал генерацию.
+enum Site {
+    Raw(std::backtrace::Backtrace),
+    Named(String),
+}
+type Traces = std::collections::HashMap<usize, (Site, usize)>;
 static LIVE: std::sync::Mutex<Option<Traces>> = std::sync::Mutex::new(None);
 /// Грубый фильтр адресов: освобождение невыбранного блока не берёт замок.
 static MAYBE: [std::sync::atomic::AtomicBool; 1 << 16] =
@@ -60,20 +66,12 @@ fn traced(ptr: *mut u8, size: usize, alloc: bool) {
         return;
     }
     if alloc {
-        let bt = std::backtrace::Backtrace::force_capture().to_string();
-        // Только кадры нашего кода: короче и группируется лучше.
-        let frames: Vec<&str> = bt
-            .lines()
-            .filter(|l| l.contains("chunkwake") && !l.contains("rust_alloc"))
-            .filter(|l| !l.contains("alloc_count"))
-            .take(5)
-            .map(|l| l.trim().split_once(": ").map_or(l, |(_, name)| name))
-            .collect();
+        let site = Site::Raw(std::backtrace::Backtrace::force_capture());
         if let Ok(mut live) = LIVE.lock()
             && let Some(map) = live.as_mut()
         {
             maybe.store(true, Ordering::Relaxed);
-            map.insert(ptr as usize, (frames.join(" <- "), size.max(STEP)));
+            map.insert(ptr as usize, (site, size.max(STEP)));
         }
     } else if let Ok(mut live) = LIVE.lock()
         && let Some(map) = live.as_mut()
@@ -92,16 +90,36 @@ pub fn trace_report() -> String {
     report
 }
 
+/// Кадры нашего кода без обёрток `alloc`/`core`: короче и группируется лучше.
+fn frames(bt: &std::backtrace::Backtrace) -> String {
+    let text = bt.to_string();
+    let ours: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim().split_once(": ").map_or(l, |(_, name)| name))
+        .filter(|name| name.starts_with("chunkwake") && !name.contains("alloc_count"))
+        .filter(|name| !name.contains("__rust"))
+        .take(5)
+        .collect();
+    ours.join(" <- ")
+}
+
 fn heaviest() -> String {
-    let Ok(live) = LIVE.lock() else {
+    let Ok(mut live) = LIVE.lock() else {
         return String::new();
     };
-    let Some(map) = live.as_ref() else {
+    let Some(map) = live.as_mut() else {
         return String::new();
     };
     let mut by: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (site, _) in map.values_mut() {
+        if let Site::Raw(bt) = site {
+            *site = Site::Named(frames(bt));
+        }
+    }
     for (site, weight) in map.values() {
-        *by.entry(site.as_str()).or_default() += weight;
+        if let Site::Named(name) = site {
+            *by.entry(name.as_str()).or_default() += weight;
+        }
     }
     let mut v: Vec<_> = by.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1));

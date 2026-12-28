@@ -232,8 +232,9 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     if !m.alive() {
         return None;
     }
-    // `Entity.isInvulnerableToBase` (`#bypasses_invulnerability`).
-    if m.immune
+    // `Entity.isInvulnerableToBase` (`#bypasses_invulnerability`) и страж,
+    // наполовину ушедший в землю.
+    if (m.immune || m.warden_burrowed())
         && !matches!(
             src.kind,
             "minecraft:out_of_world" | "minecraft:generic_kill"

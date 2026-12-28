@@ -630,6 +630,31 @@ execute if block 6 -59 6 nether_portal
 execute if block 6 -57 6 nether_portal
 fill 4 -60 5 7 -55 7 air
 wait 200
+# --- колокол и крикун
+gamemode survival
+fill 3 -60 3 9 -56 9 air
+setblock 5 -60 5 bell
+wait 200
+setblock 5 -60 6 redstone_block
+wait 400
+execute if block 5 -60 5 bell[powered=true]
+setblock 5 -60 6 air
+setblock 5 -60 5 air
+setblock 7 -60 7 sculk_shrieker
+summon item 7.5 -60 3.5 {Item:{id:"stone",count:1},PickupDelay:32767,Tags:["heard"]}
+data modify entity @e[tag=heard,limit=1] Thrower set from entity @s UUID
+tp @e[tag=heard] 7.5 -59 7.5
+wait 5500
+execute if block 7 -60 7 sculk_shrieker[shrieking=true]
+setblock 7 -60 7 sculk_shrieker[can_summon=true]
+tp @e[tag=heard] 7.5 -59 7.5
+wait 6000
+execute if block 7 -60 7 sculk_shrieker[shrieking=false]
+data get entity @s warden_spawn_tracker.warning_level
+kill @e[tag=heard]
+setblock 7 -60 7 air
+effect clear @s
+gamemode creative
 # --- смерть последней: дальше бот мёртв
 gamemode survival
 damage @s 1000 lava

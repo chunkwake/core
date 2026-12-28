@@ -11,6 +11,17 @@ pub(super) fn lectern_page_request(button: i32, current: i32) -> Option<i32> {
     }
 }
 
+/// Боковая грань колокола, в которую пришёлся удар: точка `hit` (в долях
+/// клетки) лежит на одной из вертикальных плоскостей его формы.
+fn bell_side(hit: [f64; 3], vel: [f64; 3]) -> Option<u8> {
+    const PLANES: [f64; 8] = [0.0, 3.0, 4.0, 5.0, 11.0, 12.0, 13.0, 16.0];
+    let on_plane = |v: f64| PLANES.iter().any(|p| (v - p / 16.0).abs() < 1.0e-4);
+    [(0, 4, 5), (2, 2, 3)]
+        .into_iter()
+        .find(|&(axis, ..)| vel[axis] != 0.0 && on_plane(hit[axis]))
+        .map(|(axis, low, high)| if vel[axis] > 0.0 { low } else { high })
+}
+
 #[own_unit]
 impl PlayPlan {
     /// `NoteBlock.setInstrument`: инструмент от блока над, иначе от блока под.
@@ -39,15 +50,17 @@ impl PlayPlan {
             .unwrap_or(state)
     }
 
-    /// `NoteBlock.playNote`: сыграть ноту, если инструмент «над блоком» или
-    /// сверху воздух. Возвращает `true`, если звук отправлен.
-    ///
-    /// Звук — `playSeededSound(…, SoundSource.RECORDS, NOTE_VOLUME, pitch, seed)`,
-    /// где pitch для настраиваемых инструментов считается из `note`, а у
-    /// голов всегда 1. Сверху летит частица ноты (`ParticleTypes.NOTE`).
-    /// `BellBlock.attemptToRing`: звук `block.bell.hit`, blockEvent 1 и
-    /// статистика `bell_ring`.
-    pub(super) fn ring_bell(&self, by: Option<Uuid>, pos: [i32; 3], face: u8) -> bool {
+    /// `BellBlock.attemptToRing`: звук `block.bell.use` слышат все, и сам
+    /// звонивший, — клиент удар не предсказывает. Без стороны колокол
+    /// качается вдоль `facing`.
+    pub(super) fn ring_bell(&self, by: Option<Uuid>, pos: [i32; 3], face: Option<u8>) -> bool {
+        let face = face.unwrap_or_else(|| {
+            let facing = self
+                .block(pos)
+                .and_then(|s| self.survival.placement.prop(s, "facing"))
+                .and_then(crate::redstone::dir_index);
+            facing.unwrap_or(2) as u8
+        });
         let uuid = by.unwrap_or_default();
         if self.wants(Event::BellRing)
             && self
@@ -65,7 +78,7 @@ impl PlayPlan {
             pos[2] as f64 + 0.5,
         ];
         self.play_sound(
-            by,
+            None,
             "minecraft:block.bell.use",
             crate::sounds::BLOCKS,
             at,
@@ -93,11 +106,59 @@ impl PlayPlan {
             Some(uuid) => self.emit_vibration_from(at, "minecraft:block_change", uuid),
             None => self.emit_vibration(at, "minecraft:block_change"),
         }
-        self.alert_villagers_bell(pos);
         self.start_bell(pos);
         true
     }
 
+    /// `BellBlock.neighborChanged`: колокол звонит, когда сигнал появился.
+    pub(super) fn bell_signal(&self, pos: [i32; 3], state: u32, signal: bool) {
+        let pl = &self.survival.placement;
+        if (pl.prop(state, "powered") == Some("true")) == signal {
+            return;
+        }
+        if signal {
+            self.ring_bell(None, pos, None);
+        }
+        let powered = if signal { "true" } else { "false" };
+        if let Some(next) = pl.with_prop(state, "powered", powered) {
+            self.set_block(pos, next);
+        }
+    }
+
+    /// `BellBlock.onProjectileHit`: снаряд звонит, если попал в нужный бок.
+    pub(super) fn bell_shot(
+        &self,
+        pos: [i32; 3],
+        hit: [f64; 3],
+        vel: [f64; 3],
+        owner: Option<Uuid>,
+    ) {
+        let Some(state) = self.block(pos) else { return };
+        if self.state_name(state) != "minecraft:bell" {
+            return;
+        }
+        let pl = &self.survival.placement;
+        let local: [f64; 3] = std::array::from_fn(|i| hit[i] - f64::from(pos[i]));
+        let rings = bell_side(local, vel).filter(|&face| {
+            super::block_use::bell_hit(
+                face.into(),
+                pl.prop(state, "facing").unwrap_or("north"),
+                pl.prop(state, "attachment").unwrap_or("floor"),
+                local[1] as f32,
+            )
+        });
+        if let Some(face) = rings {
+            let owner = owner.filter(|u| self.hub.players.lock().unwrap().contains_key(u));
+            self.ring_bell(owner, pos, Some(face));
+        }
+    }
+
+    /// `NoteBlock.playNote`: сыграть ноту, если инструмент «над блоком» или
+    /// сверху воздух. Возвращает `true`, если звук отправлен.
+    ///
+    /// Звук — `playSeededSound(…, SoundSource.RECORDS, NOTE_VOLUME, pitch, seed)`,
+    /// где pitch для настраиваемых инструментов считается из `note`, а у
+    /// голов всегда 1. Сверху летит частица ноты (`ParticleTypes.NOTE`).
     pub(super) fn play_note(&self, pos: [i32; 3]) -> bool {
         let pl = &self.survival.placement;
         let Some(mut state) = self.block(pos) else {
@@ -474,5 +535,20 @@ impl PlayPlan {
             .and_then(|t| t.as_compound())
             .map_or(0, crate::redstone::book_pages);
         (has_book, page, pages)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bell_side;
+
+    #[test]
+    fn a_shot_strikes_the_side_it_came_from() {
+        let east = [1.0, -0.1, 0.2];
+        assert_eq!(bell_side([5.0 / 16.0, 0.5, 0.5], east), Some(4));
+        let north = [0.1, -0.1, -1.0];
+        assert_eq!(bell_side([0.45, 0.5, 11.0 / 16.0], north), Some(3));
+        // Сверху — ни одна боковая плоскость не задета.
+        assert_eq!(bell_side([0.45, 13.0 / 16.0, 0.52], [0.0, -1.0, 0.0]), None);
     }
 }

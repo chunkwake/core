@@ -347,7 +347,6 @@ impl PlayPlan {
             .then(|| self.survival.effects.get("minecraft:wither").copied())
             .flatten();
         let jump_boost_id = self.survival.effects.get("minecraft:jump_boost").copied();
-        let darkness_id = self.survival.effects.get("minecraft:darkness").copied();
         let fireproof_id = self
             .survival
             .effects
@@ -2455,7 +2454,23 @@ impl PlayPlan {
                                     e.mob.warden_decay_anger();
                                 }
                                 e.mob.warden_sort_anger(|u| warden_players.contains(&u));
-                                if e.mob.warden_roar_remaining > 0 {
+                                if !e.mob.no_ai && e.mob.warden_burrow_tick() {
+                                    let sound = if e.mob.warden_burrowed() {
+                                        "minecraft:entity.warden.dig"
+                                    } else {
+                                        "minecraft:entity.warden.agitated"
+                                    };
+                                    exact_sounds.push((
+                                        sound.to_owned(),
+                                        e.mob.pos,
+                                        5.0,
+                                        1.0,
+                                        sound_source(species),
+                                    ));
+                                }
+                                if e.mob.warden_burrowed() || e.mob.discard {
+                                    // Под землёй ни злости, ни рыка.
+                                } else if e.mob.warden_roar_remaining > 0 {
                                     e.mob.warden_roar_remaining -= 1;
                                     if e.mob.warden_roar_remaining == 84 - 25 {
                                         exact_sounds.push((
@@ -3109,10 +3124,7 @@ impl PlayPlan {
                                 if prev_target != e.mob.target && e.mob.target.is_some() {
                                     e.mob.sonic_cooldown = 200;
                                 }
-                                if let Some(id) = darkness_id
-                                    && (e.mob.tick_count.wrapping_add(id as u32))
-                                        .is_multiple_of(120)
-                                {
+                                if e.mob.tick_count.wrapping_add(id as u32).is_multiple_of(120) {
                                     for p in &watchers {
                                         if mb::dist2(e.mob.pos, p.pos) <= 20.0 * 20.0 {
                                             darkness.push(Uuid::from_u128(p.uuid));
@@ -4020,7 +4032,8 @@ impl PlayPlan {
                                         (!m.in_water && m.on_ground && !m.is_baby())
                                             .then(|| m.sound("ambient"))
                                     } else if species == Species::Warden
-                                        && m.pose == crate::mobs::POSE_ROARING
+                                        && (m.pose == crate::mobs::POSE_ROARING
+                                            || m.warden_burrowed())
                                     {
                                         // `Warden.getAmbientSound` в рыке — null.
                                         None
@@ -4525,39 +4538,7 @@ impl PlayPlan {
                 );
             }
         }
-        // `MobEffectUtil.addEffectToPlayersAround`: только выжившие и без
-        // достаточно долгой тьмы (эффект короче 200 тиков — обновляем).
-        if !darkness.is_empty()
-            && let Some(&effect_id) = self.survival.effects.get("minecraft:darkness")
-        {
-            let targets: Vec<Uuid> = {
-                let live = self.live.lock().unwrap();
-                darkness
-                    .into_iter()
-                    .filter(|uuid| {
-                        live.get(uuid).is_some_and(|l| {
-                            matches!(l.game_mode, 0 | 2)
-                                && !l
-                                    .effects
-                                    .iter()
-                                    .any(|e| e.id == effect_id && e.duration > 199)
-                        })
-                    })
-                    .collect()
-            };
-            for uuid in targets {
-                let mut effect = survival::Effect::plain(effect_id, 0, 260);
-                effect.particles = false;
-                self.push_control(
-                    uuid,
-                    Control::Effect {
-                        effect,
-                        force: false,
-                        command: false,
-                    },
-                );
-            }
-        }
+        self.darken(darkness);
         // `EvokerSummonSpellGoal.performSpellCasting`: 3 vexes.
         for pos in vex_summons {
             if let Some(id) = self.spawn_mob(Species::Vex, pos, 0.0, false, None) {

@@ -258,6 +258,16 @@ impl PlayPlan {
         self.dispatch_vibration(origin, event, None, None);
     }
 
+    /// `canReceiveVibration` сенсора и крикуна: занятый не слышит, крикун
+    /// отзывается только на щелчок сенсора, до которого дошёл игрок.
+    fn sculk_listens(&self, state: u32, clicking: bool, player: bool) -> bool {
+        let pl = &self.survival.placement;
+        if crate::redstone::is_sculk_shrieker(self.state_name(state)) {
+            return clicking && player && pl.prop(state, "shrieking") != Some("true");
+        }
+        !clicking && pl.prop(state, "sculk_sensor_phase") == Some("inactive")
+    }
+
     /// `GameEventDispatcher.post`: разложить вибрацию по секциям-регистраторам.
     pub(super) fn dispatch_vibration(
         &self,
@@ -281,7 +291,11 @@ impl PlayPlan {
             return;
         }
         let frequency = crate::redstone::vibration_frequency(event);
-        if frequency == 0 {
+        // Щелчок сенсора и крик слышат не все: первый — крикуны и хранитель,
+        // второй — только хранитель.
+        let clicking = event == "minecraft:sculk_sensor_tendrils_clicking";
+        let shriek = event == "minecraft:shriek";
+        if frequency == 0 && !clicking && !shriek {
             return;
         }
         let range = crate::redstone::SCULK_LISTENER_RANGE;
@@ -298,7 +312,12 @@ impl PlayPlan {
                 return;
             }
             if sneaking && quiet_when_sneaking(event) {
-                let heard = |s: &[i32; 3]| in_range(origin, center(*s), range);
+                let heard = |s: &[i32; 3]| {
+                    in_range(origin, center(*s), range)
+                        && self
+                            .block(*s)
+                            .is_some_and(|s| crate::redstone::is_sculk_sensor(self.state_name(s)))
+                };
                 if self.sensors_around(origin, range).iter().any(heard) {
                     self.advancement_trigger(who, "minecraft:avoid_vibration", None);
                 }
@@ -318,6 +337,7 @@ impl PlayPlan {
                     (m.species == Species::Warden
                         && m.alive()
                         && !m.no_ai
+                        && !m.warden_burrowed()
                         && m.warden_vibration_cooldown == 0)
                         .then(|| (id, m.eye(), m.eye_height() as f32))
                 })
@@ -332,7 +352,21 @@ impl PlayPlan {
         {
             wardens.clear();
         }
-        let sensors = self.sensors_around(origin, range);
+        let mut sensors = if shriek {
+            Vec::new()
+        } else {
+            self.sensors_around(origin, range)
+        };
+        if !sensors.is_empty() {
+            let player = clicking && self.noise_player(source, projectile_owner).is_some();
+            let own = matches!(event, "minecraft:block_destroy" | "minecraft:block_place");
+            let own = own.then(|| origin.map(|v| v.floor() as i32));
+            sensors.retain(|&at| {
+                self.block(at)
+                    .is_some_and(|s| self.sculk_listens(s, clicking, player))
+                    && own != Some(at)
+            });
+        }
         let mut add = Vec::new();
         {
             let queue = self.sim().vibrations.lock().unwrap();
@@ -438,6 +472,7 @@ impl PlayPlan {
                 return;
             }
             m.warden_vibration_cooldown = 40;
+            m.warden_stay();
             let pos = m.pos;
             let mut play_listening = false;
             if let Some(owner) = projectile_owner
@@ -542,9 +577,11 @@ impl PlayPlan {
                         crate::redstone::is_sculk_shrieker(self.state_name(state))
                     });
                     if shrieker {
-                        self.sculk_shrieker_hear(sensor, v.origin);
+                        let player = self.noise_player(v.source, v.projectile_owner);
+                        self.try_shriek(sensor, player);
                     } else {
-                        self.sculk_hears(sensor, v.origin, v.frequency);
+                        let noise = (v.source, v.projectile_owner);
+                        self.sculk_hears(sensor, v.origin, v.frequency, noise);
                     }
                 }
                 VibrationSensor::Entity(id) => {

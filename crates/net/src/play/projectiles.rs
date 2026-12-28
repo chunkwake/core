@@ -581,6 +581,7 @@ impl PlayPlan {
                                 }
                                 target_hits.push(TargetHit {
                                     arrow: id,
+                                    cell,
                                     // Точка удара: стрела отступила от неё на 0.05.
                                     pos: std::array::from_fn(|i| {
                                         let v = vel_before[i];
@@ -1146,6 +1147,9 @@ impl PlayPlan {
             self.special_projectile_hit(id, kind, owner, pos, direct, blast, vel, blue);
         }
         for hit in target_hits {
+            if let Some(cell) = hit.cell {
+                self.bell_shot(cell, hit.pos, hit.vel, hit.owner);
+            }
             self.target_hit(hit.arrow, hit.pos, hit.vel, hit.owner, &hit.direct);
         }
         for hit in fixture_hits {

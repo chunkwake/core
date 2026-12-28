@@ -413,6 +413,13 @@ pub fn from_nbt(root: &Compound, ids: &HashMap<String, i32>) -> Option<PlayerSav
             Some(Tag::IntArray(pos)) => pos[..].try_into().ok(),
             _ => None,
         },
+        warden_tracker: root
+            .get("warden_spawn_tracker")
+            .and_then(Tag::as_compound)
+            .map_or([0; 3], |t| {
+                player_nbt::WARDEN_TRACKER
+                    .map(|key| t.get(key).and_then(Tag::as_i64).unwrap_or(0) as i32)
+            }),
         seen_credits: root
             .get("seenCredits")
             .and_then(Tag::as_i64)
@@ -500,6 +507,7 @@ mod tests {
             last_death: Some(("minecraft:the_end".into(), [-3, 60, 9])),
             seen_credits: true,
             raid_omen_position: Some([10, 64, -20]),
+            warden_tracker: [120, 2, 80],
             bukkit_values: Some(Compound::from([("myplugin:coins".into(), Tag::Int(42))])),
             root_vehicle: Some(Compound::from([(
                 "Attach".into(),

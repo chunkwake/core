@@ -24,6 +24,9 @@ pub(super) struct Bell {
     resonation: u32,
     resonating: bool,
     shaking: bool,
+    /// Ударили только что: жители услышат в ближайший тик. Сразу нельзя —
+    /// колокол звонит и от сигнала, который подал сам житель.
+    struck: bool,
 }
 
 /// Что сделал колокол за тик.
@@ -43,6 +46,7 @@ impl Bell {
             resonation: 0,
             resonating: false,
             shaking: true,
+            struck: true,
         }
     }
 
@@ -51,6 +55,7 @@ impl Bell {
         self.ticks = 0;
         self.resonation = 0;
         self.shaking = true;
+        self.struck = true;
     }
 
     /// `BellBlockEntity.tick`; `raiders` — есть ли рейдер ближе 32 блоков.
@@ -135,6 +140,7 @@ impl PlayPlan {
     pub(super) fn tick_bells(&self) {
         let mut hums = Vec::new();
         let mut reveals = Vec::new();
+        let mut struck = Vec::new();
         {
             let mut bells = self.sim().bells.lock().unwrap();
             if bells.is_empty() {
@@ -142,6 +148,9 @@ impl PlayPlan {
             }
             bells.retain_mut(|b| {
                 let pos = b.pos;
+                if std::mem::take(&mut b.struck) {
+                    struck.push(pos);
+                }
                 match b.tick(|| !self.raiders_near(pos, HEAR_RANGE).is_empty()) {
                     Toll::Hum => hums.push(pos),
                     Toll::Reveal => reveals.push(pos),
@@ -149,6 +158,9 @@ impl PlayPlan {
                 }
                 !b.idle()
             });
+        }
+        for pos in struck {
+            self.alert_villagers_bell(pos);
         }
         for pos in hums {
             self.block_sound(None, "minecraft:block.bell.resonate", pos, 1.0, 1.0);

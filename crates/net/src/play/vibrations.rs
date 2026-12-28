@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Кто шумел: источник вибрации и хозяин снаряда.
+pub(super) type Noise = (Option<u128>, Option<u128>);
+
+fn block_center(pos: [i32; 3]) -> [f64; 3] {
+    pos.map(|v| f64::from(v) + 0.5)
+}
+
 #[own_unit]
 impl PlayPlan {
     /// `SculkSensorBlock.activate`: сенсор включается, держит сигнал
@@ -11,7 +18,14 @@ impl PlayPlan {
     /// `getRedstoneStrengthForDistance`. Звук `sculk_clicking` (кроме
     /// затопленного), событие `sculk_sensor_tendrils_clicking` и резонанс
     /// аметиста вокруг — всё как в ванили.
-    pub(super) fn activate_sculk(&self, pos: [i32; 3], state: u32, distance: f32, frequency: i32) {
+    pub(super) fn activate_sculk(
+        &self,
+        pos: [i32; 3],
+        state: u32,
+        distance: f32,
+        frequency: i32,
+        (source, owner): Noise,
+    ) {
         let pl = &self.survival.placement;
         let power =
             crate::redstone::vibration_power(distance, crate::redstone::SCULK_LISTENER_RANGE);
@@ -33,7 +47,14 @@ impl PlayPlan {
         // `updateNeighbours`: сам сенсор и блок под ним.
         self.wake_near(pos);
         self.wake_near(pos);
-        self.resonate(pos, frequency);
+        self.resonate(pos, frequency, (source, owner));
+        // Щелчок усиков слышат крикуны и хранитель, но не другие сенсоры.
+        self.dispatch_vibration(
+            block_center(pos),
+            "minecraft:sculk_sensor_tendrils_clicking",
+            source,
+            owner,
+        );
         // `sculk_clicking` с дрожащей высотой `random * 0.2 + 0.8`; в воде
         // звука нет.
         if !waterlogged {
@@ -64,7 +85,7 @@ impl PlayPlan {
     }
 
     /// `tryResonateVibration`: аметист вокруг сенсора откликается на частоту.
-    pub(super) fn resonate(&self, pos: [i32; 3], frequency: i32) {
+    pub(super) fn resonate(&self, pos: [i32; 3], frequency: i32, (source, owner): Noise) {
         if frequency <= 0 {
             return;
         }
@@ -77,7 +98,9 @@ impl PlayPlan {
             if !crate::redstone::is_resonator(self.state_name(state)) {
                 continue;
             }
-            let _ = crate::redstone::resonance_event(frequency);
+            // Резонанс — тоже вибрация: так сигнал идёт дальше по аметистам.
+            let event = crate::redstone::resonance_event(frequency);
+            self.dispatch_vibration(block_center(at), &event, source, owner);
             self.block_sound(
                 None,
                 "minecraft:block.amethyst_block.resonate",
@@ -92,7 +115,13 @@ impl PlayPlan {
     ///
     /// Слышно только из фазы `inactive`; калиброванный дополнительно требует,
     /// чтобы частота совпала с сигналом сзади, если он ненулевой.
-    pub(crate) fn sculk_hears(&self, pos: [i32; 3], origin: [f64; 3], frequency: i32) -> bool {
+    pub(super) fn sculk_hears(
+        &self,
+        pos: [i32; 3],
+        origin: [f64; 3],
+        frequency: i32,
+        noise: Noise,
+    ) -> bool {
         let pl = &self.survival.placement;
         let Some(state) = self.block(pos) else {
             return false;
@@ -140,7 +169,7 @@ impl PlayPlan {
         if dist > crate::redstone::SCULK_LISTENER_RANGE as f32 {
             return false;
         }
-        self.activate_sculk(pos, state, dist, frequency);
+        self.activate_sculk(pos, state, dist, frequency, noise);
         true
     }
 
@@ -171,18 +200,56 @@ impl PlayPlan {
         self.dispatch_vibration(origin, event, Some(source.as_u128()), Some(owner.as_u128()));
     }
 
-    /// Наступили на скалк-сенсор (`SculkSensorBlock.stepOn`): вибрация шага.
-    pub(super) fn sculk_step_on(&self, pos: [i32; 3], entity: [f64; 3]) {
+    /// `SculkSensorBlock.stepOn` и `SculkShriekerBlock.stepOn`: шаг стоящих
+    /// на блоке. Крикуну нужен игрок, хранителя сенсор не замечает.
+    pub(super) fn sculk_step_on(&self, pos: [i32; 3]) {
         let Some(state) = self.block(pos) else { return };
-        let origin = [entity[0], entity[1], entity[2]];
-        if crate::redstone::is_sculk_shrieker(self.state_name(state)) {
-            self.sculk_shrieker_hear(pos, origin);
-            return;
-        }
-        if !crate::redstone::is_sculk_sensor(self.state_name(state)) {
+        let shrieker = crate::redstone::is_sculk_shrieker(self.state_name(state));
+        if !shrieker && !crate::redstone::is_sculk_sensor(self.state_name(state)) {
             return;
         }
         let frequency = crate::redstone::vibration_frequency("minecraft:step");
-        self.sculk_hears(pos, origin, frequency);
+        for (at, noise) in self.steppers(pos) {
+            if shrieker {
+                self.try_shriek(pos, self.noise_player(noise.0, noise.1));
+            } else if self.sculk_hears(pos, at, frequency, noise) {
+                return;
+            }
+        }
+    }
+
+    /// Кто опирается на блок (`Entity.getOnPosLegacy`): точка и чей это шум.
+    fn steppers(&self, pos: [i32; 3]) -> Vec<([f64; 3], Noise)> {
+        let on =
+            |p: [f64; 3]| [p[0], p[1] - f64::from(0.2f32), p[2]].map(|v| v.floor() as i32) == pos;
+        let dim = self.active_dim();
+        let mut out: Vec<([f64; 3], Noise)> = {
+            let players = self.hub.players.lock().unwrap();
+            let here = players
+                .values()
+                .filter(|p| p.dimension == dim && p.collects && p.on_ground && !p.riding);
+            here.filter(|p| on(p.pos))
+                .map(|p| (p.pos, (Some(p.entry.uuid.as_u128()), None)))
+                .collect()
+        };
+        let mobs = self.sim().mobs.lock().unwrap();
+        out.extend(
+            mobs.values()
+                .filter(|e| e.mob.alive() && e.mob.on_ground && on(e.mob.pos))
+                .filter(|e| e.mob.species != crate::mobs::Species::Warden)
+                .map(|e| (e.mob.pos, (Some(e.mob.uuid), None))),
+        );
+        drop(mobs);
+        let items = self.sim().dropped.lock().unwrap();
+        out.extend(
+            items
+                .values()
+                .filter(|i| i.on_ground && on(i.pos))
+                // `ItemEntity.tick`: лежащий двигается, а значит и наступает,
+                // раз в 4 тика.
+                .filter(|i| !i.resting() || i.age.is_multiple_of(4))
+                .map(|i| (i.pos, (None, i.owner))),
+        );
+        out
     }
 }

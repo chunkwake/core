@@ -404,6 +404,9 @@ impl PlayPlan {
 
     /// Блок-сущности, чей порядок или срок тика ведёт сам мир.
     fn track_ticker(&self, p: [i32; 3], old: u32, state: u32) {
+        if crate::redstone::is_sculk_shrieker(self.state_name(old)) {
+            self.shrieker_removed(p, old);
+        }
         let ticks = |s: u32| {
             chunkwake_world::has_extra(s, chunkwake_world::extra::HOPPER)
                 || furnace_kind(self.state_name(s)).is_some()

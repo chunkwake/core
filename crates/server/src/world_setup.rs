@@ -2785,7 +2785,10 @@ fn rare_flags(states: &[Option<chunkwake_data::world::BlockState>]) -> Vec<u8> {
             if path == "tripwire_hook" {
                 bits |= rf::TRIPWIRE_HOOK;
             }
-            if path == "sculk_sensor" || path == "calibrated_sculk_sensor" {
+            if matches!(
+                path,
+                "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker"
+            ) {
                 bits |= rf::SCULK_SENSOR;
             }
             bits

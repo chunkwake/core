@@ -584,11 +584,16 @@ pub(crate) struct Layout {
     seed_index: i32,
 }
 
-/// Два набора: деревни и аванпосты. Раскладка кэшируется на сид и чанк старта.
-/// Рамка куска структуры: имя, минимум и максимум по осям.
-type PieceBox = (String, [i32; 3], [i32; 3]);
-/// Кэш рамок кусков по чанку для `getStructureAt`.
-type AtCache = Mutex<HashMap<(i32, i32), Arc<Vec<PieceBox>>>>;
+/// Рамка куска структуры: набор и вид в нём, минимум и максимум по осям.
+type PieceBox = ((u16, u16), [i32; 3], [i32; 3]);
+/// Рамки кусков, задевающих чанк, для `getStructureAt`. Куски соседних чанков
+/// сюда не попадают: список на чанк короткий, а обычно пустой.
+type AtCache = Mutex<HashMap<(i32, i32), Arc<[PieceBox]>>>;
+
+/// Задевает ли рамка столбец чанка.
+fn touches_chunk(min: &[i32; 3], max: &[i32; 3], cx: i32, cz: i32) -> bool {
+    min[0] >> 4 <= cx && max[0] >> 4 >= cx && min[2] >> 4 <= cz && max[2] >> 4 >= cz
+}
 
 /// `StructureStart.getBoundingBox`: объединение рамок всех кусков.
 fn union_bounds<'a>(
@@ -604,6 +609,7 @@ fn union_bounds<'a>(
     Some((min, max))
 }
 
+/// Наборы структур мира. Раскладка кэшируется на сид и чанк старта.
 pub(crate) struct Structures {
     sets: Vec<Set>,
     pools: HashMap<String, Pool>,
@@ -1039,13 +1045,15 @@ impl Structures {
         let boxes = boxes.unwrap_or_else(|| {
             let mut out = Vec::new();
             for (si, _, _, layout) in self.nearby(cx, cz, REACH, columns) {
-                for kind in &self.sets[si].kinds {
+                for ki in 0..self.sets[si].kinds.len() {
                     for p in &layout.pieces {
-                        out.push((kind.name.clone(), p.min, p.max));
+                        if touches_chunk(&p.min, &p.max, cx, cz) {
+                            out.push(((si as u16, ki as u16), p.min, p.max));
+                        }
                     }
                 }
             }
-            let boxes = Arc::new(out);
+            let boxes: Arc<[PieceBox]> = out.into();
             let mut cache = self.at_cache.lock().unwrap();
             if cache.len() >= 4096 && !cache.contains_key(&(cx, cz)) {
                 cache.clear();
@@ -1053,11 +1061,7 @@ impl Structures {
             cache.insert((cx, cz), boxes.clone());
             boxes
         });
-        boxes
-            .iter()
-            .filter(|(_, min, max)| (0..3).all(|i| pos[i] >= min[i] && pos[i] <= max[i]))
-            .map(|(name, _, _)| name.clone())
-            .collect()
+        self.names_at(&boxes, pos)
     }
 
     /// `StructureManager.getStructureAt`: старт структуры, в рамку куска
@@ -1105,11 +1109,12 @@ impl Structures {
                 else {
                     continue;
                 };
-                for kind in &self.sets[si].kinds {
-                    out.push((kind.name.clone(), min, max));
+                if touches_chunk(&min, &max, cx, cz) {
+                    let kinds = 0..self.sets[si].kinds.len();
+                    out.extend(kinds.map(|ki| ((si as u16, ki as u16), min, max)));
                 }
             }
-            let boxes = Arc::new(out);
+            let boxes: Arc<[PieceBox]> = out.into();
             let mut cache = self.full_at_cache.lock().unwrap();
             if cache.len() >= 4096 && !cache.contains_key(&(cx, cz)) {
                 cache.clear();
@@ -1117,11 +1122,7 @@ impl Structures {
             cache.insert((cx, cz), boxes.clone());
             boxes
         });
-        boxes
-            .iter()
-            .filter(|(_, min, max)| (0..3).all(|i| pos[i] >= min[i] && pos[i] <= max[i]))
-            .map(|(name, _, _)| name.clone())
-            .collect()
+        self.names_at(&boxes, pos)
     }
     /// `StructureManager.startsForStructure`: старты, чья рамка задевает чанк.
     /// Строка на старт: `ключ;x0,y0,z0,x1,y1,z1;…` — рамки кусков (Bukkit API).
@@ -1423,6 +1424,21 @@ impl Structures {
             .iter()
             .flat_map(|set| set.kinds.iter())
             .find_map(|kind| (kind.name == name).then_some((kind.step, kind.seed_index)))
+    }
+
+    /// Имена структур, чья рамка содержит точку.
+    fn names_at(&self, boxes: &[PieceBox], pos: [i32; 3]) -> HashSet<String> {
+        boxes
+            .iter()
+            .filter(|(_, min, max)| (0..3).all(|i| pos[i] >= min[i] && pos[i] <= max[i]))
+            .map(|&((si, ki), _, _)| self.sets[si as usize].kinds[ki as usize].name.clone())
+            .collect()
+    }
+
+    /// Забывает рамки кусков по чанкам: их считают заново из раскладок.
+    pub(crate) fn trim_idle(&self) {
+        *self.at_cache.lock().unwrap() = HashMap::new();
+        *self.full_at_cache.lock().unwrap() = HashMap::new();
     }
 
     pub(crate) fn layout_count(&self) -> usize {

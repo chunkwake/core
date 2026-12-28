@@ -29,8 +29,9 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         m.xxa = 0.0;
         return;
     }
-    // `Warden` в рыке (`Pose.ROARING`) стоит на месте весь `ROAR_DURATION`.
-    if m.species == Species::Warden && m.warden_roar_remaining > 0 {
+    // `Warden` в рыке (`Pose.ROARING`) стоит на месте весь `ROAR_DURATION`,
+    // как и пока выбирается из земли или закапывается.
+    if m.species == Species::Warden && (m.warden_roar_remaining > 0 || m.warden_burrowed()) {
         m.nav.stop();
         m.move_ctl.op = path::MoveOp::Wait;
         m.move_ctl.speed = 0.0;

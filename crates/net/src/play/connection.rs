@@ -120,6 +120,11 @@ impl PlayPlan {
         if let Some(at) = loaded.as_ref().and_then(|s| s.raid_omen_position) {
             self.raid_omen_pos.lock().unwrap().insert(player.uuid, at);
         }
+        let warned = loaded.as_ref().map(|s| s.warden_tracker);
+        self.warden_trackers.lock().unwrap().insert(
+            player.uuid,
+            shrieker::WardenTracker::load(warned.unwrap_or_default()),
+        );
         if loaded.as_ref().is_some_and(|s| s.seen_credits) {
             self.seen_credits.lock().unwrap().insert(player.uuid);
         }

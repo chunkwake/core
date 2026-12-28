@@ -638,6 +638,12 @@ pub struct Mob {
     /// `ROAR_TARGET` и оставшиеся тики рыка (`ROAR_DURATION = 84`).
     pub warden_roar_target: Option<u128>,
     pub warden_roar_remaining: u32,
+    /// `Emerging` и `Digging`: сколько тиков стражу ещё выбираться из земли и
+    /// уходить в неё.
+    pub warden_emerge: u32,
+    pub warden_dig: u32,
+    /// `DIG_COOLDOWN`: на нуле спокойный страж закапывается.
+    pub warden_dig_cooldown: u32,
     /// `SpellcasterIllager`: оставшиеся тики каста (Evoker/Illusioner).
     pub spell_cast: u32,
     /// `Evoker`: кулдаун призыва vexes (340 тиков).
@@ -1133,6 +1139,9 @@ impl Mob {
             warden_recent_projectile: 0,
             warden_roar_target: None,
             warden_roar_remaining: 0,
+            warden_emerge: 0,
+            warden_dig: 0,
+            warden_dig_cooldown: WARDEN_DIG_COOLDOWN,
             spell_cast: 0,
             spell_cooldown: 0,
             evoker_spell: 0,
@@ -1581,7 +1590,58 @@ impl Mob {
     /// `Warden.VibrationUser.getListenableEvents` (`#minecraft:warden_can_listen`):
     /// все события с ненулевой частотой, кроме взмаха крыльев (`flap`).
     pub fn warden_can_listen(event: &str) -> bool {
-        chunkwake_mechanics::redstone::vibration_frequency(event) > 0 && event != "minecraft:flap"
+        matches!(
+            event,
+            "minecraft:shriek" | "minecraft:sculk_sensor_tendrils_clicking"
+        ) || chunkwake_mechanics::redstone::vibration_frequency(event) > 0
+            && event != "minecraft:flap"
+    }
+
+    /// `Warden.isDiggingOrEmerging`: неуязвим, глух и неподвижен.
+    pub fn warden_burrowed(&self) -> bool {
+        self.warden_emerge > 0 || self.warden_dig > 0
+    }
+
+    /// `WardenAi.setDigCooldown`: потревоженный страж остаётся наверху.
+    pub fn warden_stay(&mut self) {
+        if self.warden_dig_cooldown > 0 {
+            self.warden_dig_cooldown = WARDEN_DIG_COOLDOWN;
+        }
+    }
+
+    /// `Emerging` и `Digging` за тик; `true` — страж начал закапываться.
+    pub fn warden_burrow_tick(&mut self) -> bool {
+        if self.warden_emerge > 0 {
+            self.warden_emerge -= 1;
+            if self.warden_emerge == 0 {
+                self.pose = POSE_STANDING;
+            }
+            return false;
+        }
+        if self.warden_dig > 0 {
+            self.warden_dig -= 1;
+            self.discard |= self.warden_dig == 0;
+            return false;
+        }
+        if self.target.is_some() || self.persistent || self.custom_name.is_some() {
+            self.warden_stay();
+        }
+        self.warden_dig_cooldown = self.warden_dig_cooldown.saturating_sub(1);
+        if self.warden_dig_cooldown > 0
+            || self.target.is_some()
+            || self.warden_roar_remaining > 0
+            || !self.nav.is_done()
+            || !self.on_ground && !self.in_water
+        {
+            return false;
+        }
+        if self.on_ground {
+            self.pose = POSE_DIGGING;
+            self.warden_dig = WARDEN_DIG_TICKS;
+        } else {
+            self.discard = true;
+        }
+        true
     }
 
     /// `Turtle.canFallInLove`: черепаха с яйцом (`has_egg`) больше не идёт в любовь.
@@ -1625,6 +1685,7 @@ impl Mob {
 
     /// `AngerManagement.increaseAnger`: новый уровень, не выше 150.
     pub fn warden_increase_anger(&mut self, uuid: u128, amount: u32) -> u32 {
+        self.warden_stay();
         let amount = amount.min(150);
         let now = match self.warden_anger.iter_mut().find(|(u, _)| *u == uuid) {
             Some((_, a)) => {
@@ -1858,6 +1919,9 @@ impl Mob {
             return (w, h);
         }
         let (w, h) = self.species.size();
+        if self.warden_burrowed() {
+            return (w, 1.0);
+        }
         if self.species == Species::Phantom {
             let k = self.phantom_scale();
             return (w * k, h * k);

@@ -265,7 +265,9 @@ final class BlockStatesMore {
 
         public int getWarningLevel() { return numbers(ask(this, "shrieker", ""), 1)[0]; }
         public void setWarningLevel(int level) { ask(this, "shrieker", Integer.toString(level)); }
-        public void tryShriek(org.bukkit.entity.Player player) { ask(this, "shrieker", "shriek"); }
+        public void tryShriek(org.bukkit.entity.Player player) {
+            ask(this, "shrieker", player == null ? "shriek" : "shriek " + player.getUniqueId());
+        }
     }
 
     /** Частота последней вибрации — поле NBT; радиус слуха задан блоком. */

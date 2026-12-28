@@ -1,5 +1,6 @@
-//! Скалк-визгун и страж: 4 предупреждения от вибраций у визгуна с
-//! `can_summon=true` поднимают стража (`minecraft:warden`).
+//! Скалк-крикун и страж: крикун с `can_summon=true` глух к самим вибрациям,
+//! кричит от сенсора рядом и от шага игрока, отвечает тьмой, а с четвёртого
+//! предупреждения поднимает стража (`minecraft:warden`) из земли.
 //!
 //! `warden_probe <addr> <packets.json> <registries.json>`
 use chunkwake_bots::{Client, Ids};
@@ -18,8 +19,14 @@ struct Probe {
     sb_use_on: i32,
     cb_add: i32,
     cb_chat: i32,
+    cb_level_event: i32,
+    cb_effect: i32,
     warden_type: i32,
     warden_seen: bool,
+    /// Страж появился, выбираясь из земли (`data` = 1).
+    emerging: bool,
+    shrieks: u32,
+    effects: u32,
     seq: i32,
     chat: String,
 }
@@ -31,7 +38,8 @@ fn flatten(v: &serde_json::Value) -> String {
     if let Some(s) = v.get("text").and_then(serde_json::Value::as_str) {
         return s.to_owned();
     }
-    let mut out = String::new();
+    let key = v.get("translate").and_then(serde_json::Value::as_str);
+    let mut out = key.unwrap_or_default().to_owned();
     if let Some(args) = v.get("with").and_then(serde_json::Value::as_array) {
         for arg in args {
             out.push_str(&flatten(arg));
@@ -59,7 +67,15 @@ impl Probe {
                 let Ok(ty) = r.var_int() else { continue };
                 if ty == self.warden_type {
                     self.warden_seen = true;
+                    // Позиция, скорость (сжатая) и три угла, затем `data`.
+                    self.emerging = body.last() == Some(&1);
                 }
+            } else if id == self.cb_level_event {
+                if matches!(Reader::new(&body).i32(), Ok(3007)) {
+                    self.shrieks += 1;
+                }
+            } else if id == self.cb_effect {
+                self.effects += 1;
             } else if id == self.cb_chat {
                 let mut r = Reader::new(&body);
                 if let Ok(component) = text::read_component(&mut r) {
@@ -119,10 +135,10 @@ impl Probe {
     async fn shrieking(&mut self) -> bool {
         self.chat.clear();
         self.cmd(&format!(
-            "execute if block {X} {Y} {Z} minecraft:sculk_shrieker[shrieking=true] run say SHRIEK"
+            "execute if block {X} {Y} {Z} minecraft:sculk_shrieker[shrieking=true]"
         ))
         .await;
-        self.chat.contains("SHRIEK")
+        self.chat.contains("conditional.pass")
     }
 }
 
@@ -152,7 +168,8 @@ async fn main() {
     .unwrap();
     let cb_add = cb("add_entity");
     let cb_chat = cb("system_chat");
-    c.capture_also = vec![cb_add, cb_chat];
+    let (cb_level_event, cb_effect) = (cb("level_event"), cb("update_mob_effect"));
+    c.capture_also = vec![cb_add, cb_chat, cb_level_event, cb_effect];
     let mut p = Probe {
         c,
         sb_command: sb("chat_command"),
@@ -160,8 +177,13 @@ async fn main() {
         sb_use_on: sb("use_item_on"),
         cb_add,
         cb_chat,
+        cb_level_event,
+        cb_effect,
         warden_type,
         warden_seen: false,
+        emerging: false,
+        shrieks: 0,
+        effects: 0,
         seq: 0,
         chat: String::new(),
     };
@@ -169,7 +191,7 @@ async fn main() {
 
     for line in [
         "difficulty easy".to_string(),
-        "gamemode creative".to_string(),
+        "gamemode survival".to_string(),
         "effect clear @s".to_string(),
         "kill @e[type=!minecraft:player,distance=..96]".to_string(),
         format!("execute in minecraft:overworld run tp @s {X}.5 {Y} {Z}.5 180 20"),
@@ -199,28 +221,49 @@ async fn main() {
     p.c.confirm_loaded().await.unwrap();
     p.pump(300).await;
 
-    for i in 0..4 {
-        // Каждый поставленный блок даёт вибрацию block_place у визгуна.
-        p.c.confirm_loaded().await.unwrap();
-        p.pump(150).await;
-        p.use_on([X + 4, 99, Z + i]).await;
-        p.pump(600).await;
-        if i == 0 {
-            assert!(p.shrieking().await, "визгун не перешёл в shrieking");
+    // Без сенсора крикун вибраций не слышит.
+    p.use_on([X + 4, 99, Z]).await;
+    p.pump(1000).await;
+    assert_eq!(p.shrieks, 0, "крикун отозвался на вибрацию без сенсора");
+
+    p.cmd(&format!(
+        "setblock {} {Y} {Z} minecraft:sculk_sensor",
+        X + 2
+    ))
+    .await;
+    p.effects = 0;
+    for i in 1..=4 {
+        if i == 2 {
+            // Шаг на самого крикуна, без сенсора.
+            let top = [f64::from(X) + 0.5, f64::from(Y) + 0.5, f64::from(Z) + 0.5];
+            p.cmd(&format!("tp @s {} {} {}", top[0], top[1], top[2]))
+                .await;
+            p.c.move_to(top).await.unwrap();
+        } else {
+            p.use_on([X + 4, 99, Z + i]).await;
         }
-        // Ждём окончания 90-тикового крика перед следующей вибрацией.
-        p.pump(5000).await;
-    }
-    for _ in 0..20 {
-        if p.warden_seen {
-            break;
+        p.pump(1500).await;
+        assert_eq!(p.shrieks, i as u32, "крик {i} не прозвучал один раз");
+        assert!(p.shrieking().await, "крикун не перешёл в shrieking");
+        if i == 1 {
+            assert_eq!(p.effects, 0, "тьма пришла раньше ответа");
         }
-        p.pump(200).await;
+        if i == 2 {
+            p.cmd(&format!("tp @s {X}.5 {Y} {}.5", Z + 2)).await;
+        }
+        // 90 тиков крика, а предупреждение остывает 200.
+        p.pump(3600).await;
+        assert!(p.effects >= 1, "после крика не наступила тьма");
+        assert!(!p.shrieking().await, "крик не кончился");
+        if i < 4 {
+            assert!(!p.warden_seen, "страж вышел раньше четвёртого крика");
+            p.pump(5500).await;
+        }
     }
     assert!(p.warden_seen, "страж не появился после 4 предупреждений");
+    assert!(p.emerging, "страж не выбирается из земли");
     p.chat.clear();
-    p.cmd("execute if entity @e[type=minecraft:warden] run say WARDEN_ALIVE")
-        .await;
-    assert!(p.chat.contains("WARDEN_ALIVE"), "страж не найден");
+    p.cmd("execute if entity @e[type=minecraft:warden]").await;
+    assert!(p.chat.contains("conditional.pass"), "страж не найден");
     println!("warden_probe: ok");
 }

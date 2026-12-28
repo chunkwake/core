@@ -451,17 +451,27 @@ impl WorldStorage {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(UNLOAD_EVERY);
             tick.tick().await;
+            // Сколько проходов ещё просить потоки отдать память: генератор и
+            // очереди отправки отпускают своё позже самой выгрузки.
+            let mut trims = 0u8;
             loop {
                 tick.tick().await;
-                let (storage, plan) = (storage.clone(), plan.clone());
                 let started = std::time::Instant::now();
-                match tokio::task::spawn_blocking(move || storage.unload(&plan)).await {
+                let (storage, world) = (storage.clone(), plan.clone());
+                match tokio::task::spawn_blocking(move || storage.unload(&world)).await {
                     Ok((0, _)) => {}
-                    Ok((n, by)) => tracing::debug!(
-                        "unloaded {n} chunks ({} ms) [{by}]",
-                        started.elapsed().as_millis()
-                    ),
+                    Ok((n, by)) => {
+                        trims = 3;
+                        tracing::debug!(
+                            "unloaded {n} chunks ({} ms) [{by}]",
+                            started.elapsed().as_millis()
+                        );
+                    }
                     Err(e) => tracing::error!("unload task: {e}"),
+                }
+                if trims != 0 {
+                    trims -= 1;
+                    chunkwake_server::trim_threads(plan.online_names().is_empty()).await;
                 }
             }
         })

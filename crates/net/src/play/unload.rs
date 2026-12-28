@@ -227,6 +227,15 @@ impl PlayPlan {
                 announced.remove(&pos);
                 n += 1;
             }
+            // Таблицы после дальнего полёта не держат место под все его чанки.
+            if world.capacity() > 1024 && world.len() < world.capacity() / 8 {
+                world.shrink_to_fit();
+                frames.shrink_to_fit();
+                saved.shrink_to_fit();
+                dirty.shrink_to_fit();
+                pois.shrink_to_fit();
+                announced.shrink_to_fit();
+            }
             (n, skipped)
         };
         self.finish_unloaded_mobs(&state.sim, taken, &skipped);

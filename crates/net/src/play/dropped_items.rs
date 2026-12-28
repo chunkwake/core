@@ -1040,7 +1040,7 @@ impl PlayPlan {
         // предмет своей формой.
         let held = |w: &WorldView<'_>, pos: [f64; 3]| {
             let below = [pos[0], pos[1] - 0.01, pos[2]].map(|c| c.floor() as i32);
-            let full = |s: u32| self.survival.placement.solid(s);
+            let full = |s: u32| self.survival.placement.sturdy(s, 1);
             (below[1] >= min_y && w.block(below).is_none_or(full))
                 || self.sweep_box(pos, 0.25, 0.25, [0.0, -items::GRAVITY, 0.0], w)[1]
                     > -items::GRAVITY / 2.0

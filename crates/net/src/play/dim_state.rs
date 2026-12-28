@@ -20,10 +20,11 @@ pub(crate) struct DimSim {
     pub(super) vibrations: Mutex<Vec<game_events::PendingVibration>>,
     /// Босс-бары визеров (`WitherBoss.bossEvent`).
     pub(super) wither_bars: Mutex<FastMap<u128, wither::WitherBar>>,
-    /// Скалк-визгуны: состояние предупреждений.
-    pub(super) shriekers: Mutex<FastMap<[i32; 3], sculk::Shrieker>>,
-    /// Ожидающие появления стражи: точка и тик.
-    pub(super) warden_spawns: Mutex<Vec<([f64; 3], i64)>>,
+    /// Скалк-крикуны, которые уже кричали: уровень предупреждения последнего
+    /// крика (`SculkShriekerBlockEntity.warningLevel`).
+    pub(super) shriekers: Mutex<FastMap<[i32; 3], i32>>,
+    /// Сломанные посреди крика: место, состояние и уровень.
+    pub(super) shriek_replies: Mutex<Vec<([i32; 3], u32, i32)>>,
     /// Босс-бары дракона Края (`EnderDragon.bossEvent`).
     pub(super) dragon_bars: Mutex<FastMap<u128, wither::WitherBar>>,
     /// Индекс предметов по чанкам: `(cx, cz)` → ID предметов в нём.

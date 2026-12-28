@@ -50,7 +50,7 @@ fn plant_in_pot(name: &str) -> Option<String> {
 }
 
 /// `BellBlock.isProperHit`: по какой грани колокол звонит.
-fn bell_hit(face: i32, facing: &str, attachment: &str, y: f32) -> bool {
+pub(super) fn bell_hit(face: i32, facing: &str, attachment: &str, y: f32) -> bool {
     if face < 2 || y > 0.8124 {
         return false;
     }
@@ -155,7 +155,7 @@ impl PlayPlan {
                 if !bare || !hit {
                     return Ok(false);
                 }
-                self.ring_bell(Some(click.uuid), pos, click.at.face as u8);
+                self.ring_bell(Some(click.uuid), pos, Some(click.at.face as u8));
                 Ok(true)
             }
             "minecraft:dragon_egg" => {
