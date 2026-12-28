@@ -401,3 +401,55 @@ jobs:
           name: chunkwake-${{ env.MC_VERSION }}-${{ matrix.artifact }}
           path: dist/chunkwake-*
           if-no-files-found: error
+
+      # Тестовый сервер обновляется сразу после того, как готов Linux-бинарник,
+      # не дожидаясь тестов и сборки под Windows. Секреты и устройство машины —
+      # в docs/running.md, раздел «Тестовый сервер».
+      - name: Deploy to test server
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          BIN: dist/chunkwake-${{ env.MC_VERSION }}-${{ matrix.artifact }}/chunkwake
+          SSH_HOST: ${{ secrets.TEST_SERVER_HOST }}
+          SSH_PORT: ${{ secrets.TEST_SERVER_PORT }}
+          SSH_USER: ${{ secrets.TEST_SERVER_USER }}
+          SSH_KEY: ${{ secrets.TEST_SERVER_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.TEST_SERVER_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [ -n "$SSH_HOST" ] || { echo "::error::Не задан секрет TEST_SERVER_HOST" >&2; exit 1; }
+          [ -n "$SSH_PORT" ] || { echo "::error::Не задан секрет TEST_SERVER_PORT" >&2; exit 1; }
+          [ -n "$SSH_USER" ] || { echo "::error::Не задан секрет TEST_SERVER_USER" >&2; exit 1; }
+          [ -n "$SSH_KEY" ] || { echo "::error::Не задан секрет TEST_SERVER_SSH_KEY" >&2; exit 1; }
+          [ -n "$SSH_KNOWN_HOSTS" ] || { echo "::error::Не задан секрет TEST_SERVER_KNOWN_HOSTS" >&2; exit 1; }
+
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "${SSH_KEY%$'\n'}" | tr -d '\r' > "$HOME/.ssh/test_server_key"
+          printf '%s\n' "${SSH_KNOWN_HOSTS%$'\n'}" | tr -d '\r' > "$HOME/.ssh/test_server_known_hosts"
+          chmod 600 "$HOME/.ssh/test_server_key" "$HOME/.ssh/test_server_known_hosts"
+
+          opts=(
+            -i "$HOME/.ssh/test_server_key"
+            -p "$SSH_PORT"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$HOME/.ssh/test_server_known_hosts"
+            -o ConnectTimeout=20
+          )
+
+          # Бинарник уходит по stdin в /tmp на машине, затем его ставит
+          # root-скрипт chunkwake-deploy: атомарная замена, перезапуск службы,
+          # проверка порта и откат на предыдущий бинарник при неудаче.
+          remote_tmp="/tmp/chunkwake-deploy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ssh "${opts[@]}" "$SSH_USER@$SSH_HOST" \
+            "set -euo pipefail; trap 'rm -f ${remote_tmp}' EXIT; cat > ${remote_tmp}; chmod 600 ${remote_tmp}; sudo -n /usr/local/sbin/chunkwake-deploy ${remote_tmp}" \
+            < "$BIN"
+
+          {
+            echo "### Тестовый сервер обновлён"
+            echo ""
+            echo "- ветка: \`${GITHUB_REF_NAME}\`"
+            echo "- коммит: \`${GITHUB_SHA}\`"
+            echo "- запуск CI: [${GITHUB_RUN_ID}](https://github.com/${{ github.repository }}/actions/runs/${GITHUB_RUN_ID})"
+          } >> "$GITHUB_STEP_SUMMARY"
