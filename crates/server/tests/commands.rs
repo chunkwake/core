@@ -4056,8 +4056,14 @@ fn loot_sources_cover_tables_kills_mining_and_fishing() {
     );
 
     let before = plan.mob_count();
+    // С NBT `/summon` не зовёт `finalizeSpawn`: иначе зомби изредка
+    // оказывается детёнышем на новой курице, и мобов прибавляется двое.
     assert!(
-        run(&plan, &format!("summon minecraft:zombie 8 {y} 8")).contains("commands.summon.success")
+        run(
+            &plan,
+            &format!("summon minecraft:zombie 8 {y} 8 {{IsBaby:0b}}")
+        )
+        .contains("commands.summon.success")
     );
     assert_eq!(plan.mob_count(), before + 1);
     let mut flesh = false;
