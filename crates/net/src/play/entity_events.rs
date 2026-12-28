@@ -1732,6 +1732,7 @@ impl PlayPlan {
             .boat_of_rider(uuid)
             .map(|b| b.1)
             .or_else(|| self.cart_of_rider(uuid).map(|c| c.0))
+            .or_else(|| self.cushion_of_rider(uuid))
             .or_else(|| {
                 self.sim()
                     .mobs

@@ -503,6 +503,9 @@ impl PlayPlan {
         if let Some(s) = self.sim().armor_stands.lock().unwrap().get(&target) {
             return Some(s.pos);
         }
+        if let Some((_, pos, _, _)) = self.plugin_prop(target) {
+            return Some(pos);
+        }
         self.sim().knots.lock().unwrap().get(&target).map(|k| k.pos)
     }
 
@@ -551,7 +554,8 @@ impl PlayPlan {
             })
             .or_else(|| self.pick_item_frame(target))
             .or_else(|| self.pick_painting(target))
-            .or_else(|| self.pick_armor_stand(target))?;
+            .or_else(|| self.pick_armor_stand(target))
+            .or_else(|| self.pick_attached(target))?;
         within_pick_range(eye, bounds, range).then_some(item)
     }
 

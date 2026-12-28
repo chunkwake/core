@@ -2,10 +2,10 @@
 
 use super::*;
 
-/// `Mob.DATA_MOB_FLAGS_ID`: без ИИ, левша, в атаке. Кристалл Края — не `Mob`,
-/// поля 15 у него нет: клиент отключился бы.
+/// `Mob.DATA_MOB_FLAGS_ID`: без ИИ, левша, в атаке. Кристалл Края и манекен —
+/// не `Mob`: у одного поля 15 нет, у другого там рука, и клиент отключился бы.
 pub(super) fn mob_flags(m: &Mob, aggressive: bool) -> u8 {
-    if m.species == Species::EndCrystal {
+    if matches!(m.species, Species::EndCrystal | Species::Mannequin) {
         return 0;
     }
     u8::from(m.no_ai) | (u8::from(m.left_handed) * 2) | (u8::from(aggressive) * 4)
@@ -38,6 +38,19 @@ impl PlayPlan {
             (src, cause)
         };
         self.hub.send_about(id, self.hurt_event(id, &src, cause));
+    }
+
+    /// `LivingEntity.makeSound`: голос с высотой по возрасту.
+    pub(in crate::play) fn play_mob_voice(
+        &self,
+        sound: &str,
+        species: Species,
+        pos: [f64; 3],
+        volume: f32,
+        baby: bool,
+    ) {
+        let source = sound_source(species);
+        self.play_sound(None, sound, source, pos, volume, mob_pitch(sound, baby));
     }
 
     /// То же под замком мобов: виновник ищется только среди игроков.
@@ -120,6 +133,7 @@ impl PlayPlan {
             }),
         );
         meta.extend(self.villager_data_fields(m));
+        meta.extend(mb::mannequin_fields(m));
         if !meta.is_empty() {
             out.push(play::entity_meta(self.ids.set_entity_data, id, &meta));
         }

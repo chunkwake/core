@@ -131,7 +131,10 @@ impl PlayPlan {
         let killed_by_player = killer.is_some();
         let looting = level("minecraft:looting");
         for (slot, _) in mb::EQUIPMENT_SLOTS.iter().enumerate() {
-            let Some(stack) = m.item(slot) else { continue };
+            // Своё снаряжение роняет `Mob`; манекен — нет.
+            let Some(stack) = m.item(slot).filter(|_| m.mannequin.is_none()) else {
+                continue;
+            };
             let mut chance = m.drop_chance(slot);
             if !drops_on || chance == 0.0 || self.vanishes(&stack) {
                 continue;

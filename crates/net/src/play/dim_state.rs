@@ -134,6 +134,8 @@ pub(crate) struct DimSim {
     pub(super) falling_blocks: Mutex<FastMap<i32, falling::FallingBlock>>,
     /// Статические display/interaction-сущности.
     pub(super) displays: Mutex<FastMap<i32, display::DisplayEntity>>,
+    /// Маркеры, подушки и спавнеры предмета.
+    pub(super) props: Mutex<FastMap<i32, props::Prop>>,
     /// Маяки (`BeaconBlockEntity`).
     pub(super) beacons: Mutex<FastMap<[i32; 3], beacons::Beacon>>,
     /// Маяки в загруженных чанках, ещё не разобранные тиком.
@@ -495,6 +497,8 @@ impl DimSim {
             || !self.structure_entities.lock().unwrap().is_empty()
             || !self.falling_blocks.lock().unwrap().is_empty()
             || !self.displays.lock().unwrap().is_empty()
+            || !self.knots.lock().unwrap().is_empty()
+            || self.props.lock().unwrap().values().any(|p| !p.is_marker())
             || !self.dropped.lock().unwrap().is_empty()
             || !self.arrows.lock().unwrap().is_empty()
             || !self.clouds.lock().unwrap().is_empty()

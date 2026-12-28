@@ -377,7 +377,7 @@ pub struct ProfileProperty {
 }
 
 /// `ResolvableProfile`: полное имя+uuid либо неполный профиль, плюс заплатка скина.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ItemProfile {
     pub name: Option<String>,
     pub id: Option<uuid::Uuid>,

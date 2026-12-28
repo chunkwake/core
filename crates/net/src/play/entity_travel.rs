@@ -619,6 +619,12 @@ impl PlayPlan {
                 (d.yaw, d.pitch) = (yaw, pitch);
             }
         });
+        carry!(props, |p| {
+            p.pos = shifted(p.pos);
+            if let Some((yaw, pitch)) = look {
+                (p.yaw, p.pitch) = (yaw, pitch);
+            }
+        });
         carry!(eyes, |e| {
             e.pos = shifted(e.pos);
         });
@@ -656,6 +662,8 @@ impl PlayPlan {
             minecarts,
             armor_stands,
             displays,
+            props,
+            knots,
             eyes,
             clouds,
             item_frames,

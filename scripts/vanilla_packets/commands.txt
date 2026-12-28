@@ -242,6 +242,37 @@ summon villager 2.5 -60 2.5 {NoAI:1b,VillagerData:{type:"minecraft:desert",profe
 summon creeper 2.5 -60 2.5 {NoAI:1b,powered:1b,CustomName:{"text":"C"},CustomNameVisible:1b,Glowing:1b,active_effects:[{id:"speed",duration:100}]}
 summon enderman 2.5 -60 2.5 {NoAI:1b,carriedBlockState:{Name:"dirt"}}
 summon mannequin 2.5 -60 2.5 {profile:{name:"Notch"},description:"D"}
+tp @e[type=mannequin] 3.5 -60 2.5 90 10
+damage @e[type=mannequin,limit=1] 3
+data merge entity @e[type=mannequin,limit=1] {pose:"crouching",hidden_layers:["cape","hat"],main_hand:"left",immovable:1b,hide_description:1b}
+wait 1000
+kill @e[type=mannequin]
+wait 1500
+summon mannequin 2.5 -60 2.5 {profile:"Notch",pose:"swimming",CustomName:"M",equipment:{head:{id:"stone"}}}
+kill @e[type=mannequin]
+wait 1500
+summon mannequin 2.5 -60 2.5 {profile:{texture:"minecraft:entity/player/wide/alex",model:"slim"},pose:"sleeping",Health:5f}
+kill @e[type=mannequin]
+wait 1500
+summon cushion 2.5 -60 2.5 {color:"red",CustomName:"P"}
+data merge entity @e[type=cushion,limit=1] {color:"blue"}
+tp @e[type=cushion] 3.5 -60 2.5
+kill @e[type=cushion]
+summon cushion 2.5 -60 2.5
+damage @e[type=cushion,limit=1] 1
+kill @e[type=!player]
+summon ominous_item_spawner 2.5 -58 2.5 {item:{id:"diamond",count:2},spawn_item_after_ticks:100000L}
+data merge entity @e[type=ominous_item_spawner,limit=1] {item:{id:"stick"}}
+kill @e[type=ominous_item_spawner]
+summon leash_knot 2.5 -60 2.5
+damage @e[type=leash_knot,limit=1] 1
+kill @e[type=!player]
+summon breeze_wind_charge 2.5 -50 2.5 {acceleration_power:0d,NoGravity:1b}
+tp @e[type=breeze_wind_charge] 3.5 -50 2.5
+kill @e[type=breeze_wind_charge]
+summon marker 2.5 -60 2.5 {data:{a:1}}
+tp @e[type=marker] 3.5 -60 2.5
+kill @e[type=marker]
 kill @e[type=!player]
 # --- смерть последней: дальше бот мёртв
 gamemode survival

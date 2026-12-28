@@ -463,6 +463,7 @@ impl PlayPlan {
             if hits {
                 self.lightning_players(pos);
                 self.lightning_mobs(pos, id);
+                self.lightning_cushions(pos);
             }
         }
         if !gone.is_empty() {

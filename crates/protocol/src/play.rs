@@ -1841,6 +1841,9 @@ mod move_tests {
         assert_eq!(ids(Meta::WeatheringState(1)), 38);
         assert_eq!(ids(Meta::Vector3([0.0; 3])), 39);
         assert_eq!(ids(Meta::Quaternion([0.0; 4])), 40);
+        assert_eq!(ids(Meta::Profile(Box::default())), 41);
+        assert_eq!(ids(Meta::HumanoidArm(true)), 42);
+        assert_eq!(ids(Meta::DyeColor(3)), 43);
         // `mob_data`: BOOLEAN для детёныша; видимость имени шлют общие поля.
         let data = mob_data(
             0,
@@ -2900,6 +2903,12 @@ pub enum Meta {
     Vector3([f32; 3]),
     /// `EntityDataSerializers.QUATERNION` (id 40): четыре `FLOAT` (x, y, z, w).
     Quaternion([f32; 4]),
+    /// `EntityDataSerializers.RESOLVABLE_PROFILE` (id 41).
+    Profile(Box<crate::components::ItemProfile>),
+    /// `EntityDataSerializers.HUMANOID_ARM` (id 42): `true` — правая.
+    HumanoidArm(bool),
+    /// `EntityDataSerializers.DYE_COLOR` (id 43): VarInt.
+    DyeColor(u8),
 }
 
 /// `set_entity_data` с произвольными полями `(индекс, значение)`.
@@ -3079,6 +3088,16 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                 for n in q {
                     w.f32(*n);
                 }
+            }
+            Meta::Profile(profile) => {
+                w.u8(*i).var_int(41);
+                crate::inventory::write_profile(&mut w, profile);
+            }
+            Meta::HumanoidArm(right) => {
+                w.u8(*i).var_int(42).var_int(i32::from(*right));
+            }
+            Meta::DyeColor(color) => {
+                w.u8(*i).var_int(43).var_int(i32::from(*color));
             }
         };
     }

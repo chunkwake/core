@@ -1126,6 +1126,15 @@ impl PlayPlan {
         self.explode_minecarts(center, power);
         self.explode_item_frames(center, power);
         self.explode_paintings(center, power);
+        // `Explosion.shouldAffectBlocklikeEntities`: без `mob_griefing` взрывы
+        // мобов подушек и узлов не трогают, как и всё, что рвётся в воде.
+        let wet = self
+            .block(center.map(|v| v.floor() as i32))
+            .and_then(|s| crate::fluids::state_fluid(&self.survival.placement, s))
+            .is_some_and(|f| f.kind == crate::fluids::Kind::Water);
+        if !wet && (creeper.is_none() || self.vars.flag("mob_griefing")) {
+            self.explode_attached(center, power);
+        }
         self.explode_armor_stands(center, power);
     }
 

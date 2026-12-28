@@ -383,6 +383,7 @@ impl PlayPlan {
             with_dim(dim, || {
                 self.leave_boat(uuid, 0.0);
                 self.leave_minecart(uuid);
+                self.leave_cushion(uuid);
             });
         }
         if let Some(dim) = self

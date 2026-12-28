@@ -6637,3 +6637,337 @@ fn teleport_leaves_no_turn_without_targets() {
     let refused = run_as(&plan, &me, "tp ~ ~ ~ 5 5");
     assert!(!refused.contains("success"), "{refused}");
 }
+
+/// Виды, которые ваниль ставит по `/summon`, а сервер раньше не умел.
+const PLAIN_KINDS: [&str; 6] = [
+    "marker",
+    "cushion",
+    "mannequin",
+    "leash_knot",
+    "breeze_wind_charge",
+    "ominous_item_spawner",
+];
+
+#[test]
+fn plain_entities_answer_to_summon_selectors_tp_and_kill() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    // Точка маркера должна лежать строго внутри куба выборки.
+    let y = f64::from(y) + 0.5;
+    for kind in PLAIN_KINDS {
+        let one = format!("@e[type=minecraft:{kind},limit=1]");
+        let alive = |plan: &PlayPlan| {
+            run(plan, &format!("execute if entity {one} run say here")).contains("here")
+        };
+        let made = run(
+            &plan,
+            &format!("summon minecraft:{kind} 8.5 {y} 8.5 {{Tags:[\"cw\"],NoGravity:1b}}"),
+        );
+        assert!(made.contains("commands.summon.success"), "{kind}: {made}");
+        assert!(alive(&plan), "{kind}");
+        let tagged = run(
+            &plan,
+            &format!("execute if entity {one} run tag {one} list"),
+        );
+        assert!(tagged.contains("cw"), "{kind}: {tagged}");
+        let moved = run(&plan, &format!("tp {one} 10.5 {y} 8.5"));
+        assert!(
+            moved.contains("commands.teleport.success"),
+            "{kind}: {moved}"
+        );
+        let x = run(&plan, &format!("data get entity {one} Pos[0]"));
+        assert!(x.contains("10.5"), "{kind}: {x}");
+        let near = format!(
+            "execute if entity @e[type={kind},x=10,y={},z=8,dx=1,dy=1,dz=1] run say near",
+            y - 0.5
+        );
+        assert!(run(&plan, &near).contains("near"), "{kind}");
+        let killed = run(&plan, &format!("kill {one}"));
+        assert!(killed.contains("commands.kill.success"), "{kind}: {killed}");
+        // Манекен — живой: его тело лежит ещё секунду.
+        for _ in 0..25 {
+            if alive(&plan) {
+                plan.tick_once();
+            }
+        }
+        assert!(!alive(&plan), "{kind}");
+    }
+}
+
+#[test]
+fn summon_without_nbt_makes_every_plain_entity() {
+    let plan = world!();
+    for kind in PLAIN_KINDS {
+        let made = run(&plan, &format!("summon minecraft:{kind} 8.5 70 8.5"));
+        assert!(made.contains("commands.summon.success"), "{kind}: {made}");
+        let then = run(
+            &plan,
+            &format!("execute summon minecraft:{kind} run say made"),
+        );
+        assert!(then.contains("made"), "{kind}: {then}");
+    }
+}
+
+#[test]
+fn data_merge_edits_plain_entities_like_vanilla() {
+    let plan = world!();
+    let get = |kind: &str, path: &str| {
+        let line = format!("data get entity @e[type=minecraft:{kind},limit=1] {path}");
+        run(&plan, &line)
+    };
+    let merge = |kind: &str, nbt: &str| {
+        let line = format!("data merge entity @e[type=minecraft:{kind},limit=1] {nbt}");
+        let out = run(&plan, &line);
+        assert!(
+            out.contains("commands.data.entity.modified"),
+            "{kind}: {out}"
+        );
+    };
+    run(
+        &plan,
+        "summon cushion 8.5 70.5 8.5 {color:\"red\",block_pos:[I;1,2,3]}",
+    );
+    assert!(get("cushion", "color").contains("red"));
+    // `/summon` переставляет сущность, и блок считается заново.
+    let block = get("cushion", "block_pos");
+    assert!(block.contains("[I;8,70,8]"), "{block}");
+    merge("cushion", "{color:\"blue\"}");
+    assert!(get("cushion", "color").contains("blue"));
+    // Неизвестный цвет ваниль читает как белый.
+    merge("cushion", "{color:\"plaid\"}");
+    assert!(get("cushion", "color").contains("white"));
+
+    run(
+        &plan,
+        "summon ominous_item_spawner 8.5 70 8.5 {spawn_item_after_ticks:100L}",
+    );
+    merge(
+        "ominous_item_spawner",
+        "{item:{id:\"minecraft:stone\",count:2}}",
+    );
+    assert!(get("ominous_item_spawner", "item.count").contains('2'));
+    assert!(get("ominous_item_spawner", "spawn_item_after_ticks").contains("100"));
+
+    run(&plan, "summon marker 8.5 70 8.5 {data:{a:1}}");
+    assert!(get("marker", "data.a").contains('1'));
+    merge("marker", "{data:{a:5}}");
+    assert!(get("marker", "data.a").contains('5'));
+
+    run(
+        &plan,
+        "summon mannequin 8.5 70 8.5 {profile:\"Notch\",pose:\"crouching\",NoAI:1b,immovable:1b}",
+    );
+    assert!(get("mannequin", "profile.name").contains("Notch"));
+    assert!(get("mannequin", "pose").contains("crouching"));
+    // Манекен не `Mob`: `NoAI`, возраста и шансов выпадения у него нет.
+    for key in ["NoAI", "PersistenceRequired", "Age", "InLove"] {
+        assert!(
+            get("mannequin", key).contains("arguments.nbtpath.nothing_found"),
+            "{key}"
+        );
+    }
+    merge("mannequin", "{pose:\"sleeping\",main_hand:\"left\"}");
+    assert!(get("mannequin", "main_hand").contains("left"));
+    assert!(get("mannequin", "immovable").contains('1'));
+
+    run(
+        &plan,
+        "summon breeze_wind_charge 8.5 90 8.5 {acceleration_power:0.0d}",
+    );
+    assert!(get("breeze_wind_charge", "acceleration_power").contains("0.0"));
+    assert!(
+        get("breeze_wind_charge", "ExplosionPower").contains("arguments.nbtpath.nothing_found")
+    );
+}
+
+#[test]
+fn ominous_item_spawner_drops_its_item_on_time() {
+    let plan = world!();
+    let count = |kind: &str| {
+        let line = format!("execute if entity @e[type=minecraft:{kind}]");
+        let out = run(&plan, &line);
+        out.contains("commands.execute.conditional.pass")
+    };
+    run(&plan, "summon ominous_item_spawner 8.5 70 8.5");
+    plan.tick_once();
+    assert!(!count("ominous_item_spawner") && !count("item"));
+    run(
+        &plan,
+        "summon ominous_item_spawner 8.5 70 8.5 \
+         {item:{id:\"minecraft:stone\"},spawn_item_after_ticks:3L}",
+    );
+    plan.tick_once();
+    plan.tick_once();
+    assert!(count("ominous_item_spawner") && !count("item"));
+    plan.tick_once();
+    assert!(!count("ominous_item_spawner") && count("item"));
+}
+
+#[test]
+fn cushion_stands_on_a_block_and_breaks_from_any_hit() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 20;
+    let count = |kind: &str| {
+        let line = format!("execute if entity @e[type=minecraft:{kind}]");
+        run(&plan, &line).contains("commands.execute.conditional.pass")
+    };
+    run(&plan, &format!("setblock 8 {} 8 minecraft:stone", y - 1));
+    run(&plan, &format!("summon cushion 8.5 {y} 8.5"));
+    for _ in 0..101 {
+        plan.tick_once();
+    }
+    assert!(count("cushion") && !count("item"));
+    // Опоры не стало: проверка раз в 100 тиков роняет подушку предметом.
+    run(&plan, &format!("setblock 8 {} 8 minecraft:air", y - 1));
+    for _ in 0..101 {
+        plan.tick_once();
+    }
+    assert!(!count("cushion") && count("item"));
+    run(&plan, "kill @e[type=item]");
+    run(
+        &plan,
+        &format!("summon cushion 8.5 {y} 8.5 {{Invulnerable:1b}}"),
+    );
+    let hit = run(&plan, "damage @e[type=cushion,limit=1] 1");
+    assert!(hit.contains("commands.damage.invulnerable"), "{hit}");
+    run(
+        &plan,
+        "data merge entity @e[type=cushion,limit=1] {Invulnerable:0b}",
+    );
+    let hit = run(&plan, "damage @e[type=cushion,limit=1] 1");
+    assert!(hit.contains("commands.damage.success"), "{hit}");
+    assert!(!count("cushion") && count("item"));
+}
+
+#[test]
+fn summoned_leash_knot_waits_for_its_fence() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 20;
+    let knots = || {
+        run(&plan, "execute if entity @e[type=leash_knot]")
+            .contains("commands.execute.conditional.pass")
+    };
+    run(&plan, &format!("setblock 8 {y} 8 minecraft:oak_fence"));
+    run(
+        &plan,
+        &format!("summon leash_knot 8.9 {} 8.1", f64::from(y) + 0.9),
+    );
+    let at = run(&plan, "data get entity @e[type=leash_knot,limit=1] Pos[1]");
+    assert!(at.contains(&format!("{}", f64::from(y) + 0.375)), "{at}");
+    for _ in 0..101 {
+        plan.tick_once();
+    }
+    assert!(knots());
+    run(&plan, &format!("setblock 8 {y} 8 minecraft:air"));
+    for _ in 0..101 {
+        plan.tick_once();
+    }
+    assert!(!knots());
+}
+
+#[test]
+fn plain_entities_survive_a_restart() {
+    let Some(data) = data_dir() else { return };
+    let dir = std::env::temp_dir().join(format!("chunkwake-plain-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = || {
+        let boot = chunkwake_data::boot::load_or_build(&data).unwrap();
+        let props = Properties::parse("").unwrap();
+        let (plan, storage) = build_play_plan(&data, boot, &props, &dir).unwrap();
+        let storage = Arc::new(storage);
+        for (dim, template, min_y) in plan.dimension_layouts() {
+            storage.enable_dimension_with(dim.key(), template, min_y);
+        }
+        plan.set_source(storage.clone());
+        (plan, storage)
+    };
+    let (plan, storage) = open();
+    for (kind, nbt) in [
+        ("marker", "{data:{a:7},Tags:[\"kept\"]}"),
+        ("cushion", "{color:\"lime\"}"),
+        (
+            "mannequin",
+            "{profile:\"Notch\",pose:\"swimming\",hidden_layers:[\"hat\"],immovable:1b}",
+        ),
+        ("leash_knot", "{}"),
+        ("breeze_wind_charge", "{acceleration_power:0.0d}"),
+        (
+            "ominous_item_spawner",
+            "{item:{id:\"minecraft:stone\"},spawn_item_after_ticks:500L}",
+        ),
+    ] {
+        let made = run(&plan, &format!("summon {kind} 8.5 70 8.5 {nbt}"));
+        assert!(made.contains("commands.summon.success"), "{kind}: {made}");
+    }
+    let uuid = |plan: &PlayPlan| run(plan, "data get entity @e[type=cushion,limit=1] UUID");
+    let before = uuid(&plan);
+    storage.save(&plan).unwrap();
+    drop((plan, storage));
+
+    let (plan, _storage) = open();
+    run(&plan, "forceload add 8 8");
+    for _ in 0..200 {
+        plan.tick_once();
+        if uuid(&plan) == before {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    plan.tick_once();
+    assert_eq!(uuid(&plan), before);
+    for (kind, path, value) in [
+        ("marker", "data.a", "7"),
+        ("marker", "Tags[0]", "kept"),
+        ("cushion", "color", "lime"),
+        ("mannequin", "profile.name", "Notch"),
+        ("mannequin", "pose", "swimming"),
+        ("mannequin", "hidden_layers[0]", "hat"),
+        ("mannequin", "immovable", "1"),
+        ("breeze_wind_charge", "acceleration_power", "0.0"),
+        ("ominous_item_spawner", "item.id", "minecraft:stone"),
+        ("ominous_item_spawner", "spawn_item_after_ticks", "500"),
+    ] {
+        let line = format!("data get entity @e[type=minecraft:{kind},limit=1] {path}");
+        let got = run(&plan, &line);
+        assert!(got.contains(value), "{kind} {path}: {got}");
+    }
+    // `EntityType.LEASH_KNOT` помечен `noSave`.
+    let knot = run(&plan, "execute if entity @e[type=leash_knot]");
+    assert!(knot.contains("commands.execute.conditional.fail"), "{knot}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn cushion_and_knot_break_from_a_dry_explosion_only() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 20;
+    let left = |kind: &str| {
+        let line = format!("execute if entity @e[type=minecraft:{kind}]");
+        run(&plan, &line).contains("commands.execute.conditional.pass")
+    };
+    run(&plan, &format!("setblock 8 {} 8 minecraft:obsidian", y - 1));
+    run(&plan, &format!("summon cushion 8.5 {y} 8.5"));
+    run(&plan, &format!("summon leash_knot 8.5 {y} 8.5"));
+    // Взрыв в воде их не задевает (`BlockAttachedEntity.ignoreExplosion`).
+    run(&plan, &format!("setblock 10 {y} 8 minecraft:water"));
+    run(
+        &plan,
+        &format!("summon tnt 10.5 {y} 8.5 {{fuse:1,NoGravity:1b}}"),
+    );
+    plan.tick_once();
+    plan.tick_once();
+    assert!(!left("tnt") && left("cushion") && left("leash_knot"));
+    run(
+        &plan,
+        &format!("fill 4 {y} 4 14 {} 14 minecraft:air", y + 3),
+    );
+    run(
+        &plan,
+        &format!("summon tnt 10.5 {y} 8.5 {{fuse:1,NoGravity:1b}}"),
+    );
+    plan.tick_once();
+    plan.tick_once();
+    assert!(!left("tnt") && !left("cushion") && !left("leash_knot"));
+    // Предмет подушки взрыв не уничтожает: он появляется после него.
+    assert!(left("item"));
+}

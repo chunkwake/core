@@ -150,6 +150,7 @@ mod poi;
 mod portals;
 mod poses;
 mod projectiles;
+mod props;
 mod raids;
 mod random_ticks;
 mod ranged;

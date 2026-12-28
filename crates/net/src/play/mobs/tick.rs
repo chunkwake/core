@@ -3957,6 +3957,15 @@ impl PlayPlan {
                                     ));
                                 }
                             }
+                            if let Some(own) = &mut e.mob.mannequin
+                                && !own.changed.is_empty()
+                            {
+                                let fields = std::mem::take(&mut own.changed);
+                                packets.push((
+                                    id,
+                                    play::entity_meta(self.ids.set_entity_data, id, &fields),
+                                ));
+                            }
                             let aggressive = e.mob.aggressive;
                             if aggressive != e.aggressive {
                                 e.aggressive = aggressive;

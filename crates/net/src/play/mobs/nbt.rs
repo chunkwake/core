@@ -279,7 +279,7 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
     // Возраст есть у `AgeableMob`; у зомби и пиглинов — флаг `IsBaby`.
     if m.species.has_baby_flag() {
         c.insert("IsBaby".into(), Tag::Byte(i8::from(m.is_baby())));
-    } else {
+    } else if m.mannequin.is_none() {
         c.insert("Age".into(), Tag::Int(m.age));
         c.insert("AgeLocked".into(), Tag::Byte(i8::from(m.age_locked)));
         c.insert("InLove".into(), Tag::Int(m.love));
@@ -287,10 +287,14 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
     if let Some(name) = &m.custom_name {
         c.insert("CustomName".into(), Tag::String(name.clone()));
     }
-    c.insert(
-        "PersistenceRequired".into(),
-        Tag::Byte(i8::from(m.persistent)),
-    );
+    // Манекен — `LivingEntity`, а не `Mob`: ключей `Mob` в его записи нет.
+    if m.mannequin.is_none() {
+        c.insert(
+            "PersistenceRequired".into(),
+            Tag::Byte(i8::from(m.persistent)),
+        );
+    }
+    mb::write_mannequin(m, &mut c);
     if m.can_pick_up_loot {
         c.insert("CanPickUpLoot".into(), Tag::Byte(1));
     }
@@ -298,7 +302,7 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         c.insert("LeftHanded".into(), Tag::Byte(1));
     }
     // `Mob.addAdditionalSaveData` пишет флаг только когда он включён.
-    if m.no_ai {
+    if m.no_ai && m.mannequin.is_none() {
         c.insert("NoAI".into(), Tag::Byte(1));
     }
     if m.no_gravity {
@@ -921,7 +925,7 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         c.insert("equipment".into(), tag);
     }
     save_mob_attributes(m, &mut c);
-    if let Some(tag) = drop_chances_to_nbt(m) {
+    if let Some(tag) = drop_chances_to_nbt(m).filter(|_| m.mannequin.is_none()) {
         c.insert("drop_chances".into(), tag);
     }
     // `Enderman.addAdditionalSaveData`: `carriedBlockState` как
@@ -1351,7 +1355,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         m.chicken_jockey = byte("IsChickenJockey").is_some_and(|b| b != 0);
     }
     m.persistent = byte("PersistenceRequired").is_some_and(|b| b != 0);
-    m.no_ai = byte("NoAI").is_some_and(|b| b != 0);
+    m.no_ai = species != Species::Mannequin && byte("NoAI").is_some_and(|b| b != 0);
     if species.is_raider() {
         if let Some(Tag::IntArray(t)) = c.get("patrol_target")
             && let [x, y, z] = t[..]
@@ -1609,6 +1613,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         m.carried_block = blocks.get(name).map(|state| *state as i32);
     }
     equipment_from_nbt(&mut m, c, items);
+    mb::read_mannequin(&mut m, c);
     (m.health > 0.0).then_some(m)
 }
 

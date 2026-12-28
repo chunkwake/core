@@ -137,6 +137,19 @@ impl PlayPlan {
             c.insert("Pos".into(), Tag::List(pos.map(Tag::Double).to_vec()));
             return self.load_loose_id(&c);
         }
+        if matches!(kind, props::MARKER | props::CUSHION | props::ITEM_SPAWNER) {
+            let mut c = nbt.cloned().unwrap_or_else(|| {
+                let turn = vec![Tag::Float(yaw), Tag::Float(0.0)];
+                Compound::from([("Rotation".into(), Tag::List(turn))])
+            });
+            // `/summon` ставит на место уже прочитанную сущность: `setPos`.
+            c.remove("block_pos");
+            return self.load_prop(kind, pos, &c);
+        }
+        if kind == "minecraft:leash_knot" {
+            let uuid = nbt.and_then(|c| nbt_uuid(c.get("UUID")));
+            return Some(self.add_knot(pos.map(|v| v.floor() as i32), uuid));
+        }
         let vel = nbt.map_or([0.0; 3], nbt_motion);
         if let Some(shot) = self.build_shot(kind, pos, vel, nbt) {
             return Some(self.summon_shot(shot));
@@ -620,7 +633,17 @@ impl PlayPlan {
                 });
             }
         }
-        for (id, kind, pos, yaw, pitch) in self.plugin_displays() {
+        for (id, pos) in self.plugin_knots() {
+            out.push(PluginEntity {
+                id,
+                kind: "minecraft:leash_knot".into(),
+                pos,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        let props = self.plugin_props();
+        for (id, kind, pos, yaw, pitch) in self.plugin_displays().into_iter().chain(props) {
             out.push(PluginEntity {
                 id,
                 kind: kind.to_owned(),
@@ -867,7 +890,18 @@ impl PlayPlan {
                 pitch: 0.0,
             });
         }
-        if let Some((kind, pos, yaw, pitch)) = self.plugin_display(id) {
+        let knot = self.sim().knots.lock().unwrap().get(&id).map(|k| k.pos);
+        if let Some(pos) = knot {
+            return Some(PluginEntity {
+                id,
+                kind: "minecraft:leash_knot".into(),
+                pos,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        let still = self.plugin_display(id).or_else(|| self.plugin_prop(id));
+        if let Some((kind, pos, yaw, pitch)) = still {
             return Some(PluginEntity {
                 id,
                 kind: kind.to_owned(),

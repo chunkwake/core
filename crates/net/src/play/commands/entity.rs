@@ -909,7 +909,11 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 damage_type.as_deref().unwrap_or("minecraft:generic"),
             ))
             .via(blame.direct),
-        );
+        )
+        || ctx
+            .plan
+            .hurt_attached(first.entity_id, attacker.map(|a| a.as_u128()).or(blame.by))
+            == Some(true);
     if hit {
         success(
             "commands.damage.success",

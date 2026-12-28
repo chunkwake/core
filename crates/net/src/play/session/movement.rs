@@ -49,7 +49,8 @@ impl PlayPlan {
         }
         // Лодку могли разбить, а из вагонетки — высадить: сверяемся с миром.
         sess.in_boat = sess.in_boat && self.boat_of_rider(uuid).is_some();
-        sess.in_cart = sess.in_cart && self.cart_of_rider(uuid).is_some();
+        sess.in_cart = sess.in_cart
+            && (self.cart_of_rider(uuid).is_some() || self.cushion_of_rider(uuid).is_some());
         // `handlePlayerPositionChange`, пассажир: только поворот. Позицию
         // клиент шлёт, пока не узнал о посадке, и она ничего не значит:
         // место пассажира задаёт транспорт, а сходит он по шифту.
@@ -553,7 +554,8 @@ impl PlayPlan {
             sess.in_cart = false;
             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
             let vehicle = self.vehicle_id(uuid);
-            if let Some(spot) = self.leave_minecart(uuid) {
+            let spot = self.leave_minecart(uuid);
+            if let Some(spot) = spot.or_else(|| self.leave_cushion(uuid)) {
                 self.send_step_off(conn, vehicle).await?;
                 sess.teleport_id += 1;
                 sess.center = self

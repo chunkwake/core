@@ -1,21 +1,12 @@
 //! `OminousItemSpawner`: предмет над игроком или мобом во время зловещего
-//! испытания. Сущность живёт до 6 секунд и на диск не пишется.
+//! испытания. Сама сущность и её отсчёт — в [`props`](super::props).
 
 use super::trial_blocks::ominous_seed;
 use super::trial_config::weighted;
 use super::*;
-use chunkwake_protocol::inventory as protocol_inv;
 
 /// Тиков между звуком-предупреждением и появлением предмета.
-const WARNING: u32 = 36;
-
-pub(super) struct ItemSpawner {
-    id: i32,
-    pos: [f64; 3],
-    stack: Stack,
-    age: u32,
-    after: u32,
-}
+pub(super) const WARNING: i64 = 36;
 
 #[own_unit]
 impl PlayPlan {
@@ -40,35 +31,21 @@ impl PlayPlan {
         let Some(at) = self.ominous_point(pos, range, players, mobs) else {
             return false;
         };
-        let Some(&kind) = self
-            .survival
-            .entity_types
-            .get("minecraft:ominous_item_spawner")
-        else {
-            return false;
-        };
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        self.hub.spawn_tracked(
-            crate::play::hub::Tracked {
-                id,
-                pos: at,
-                range: self.tracking_range(kind),
+        let spawner = props::Prop {
+            uuid: Uuid::from_u128(rand::random()),
+            pos: at,
+            vel: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            kind: props::PropKind::Spawner {
+                item: Some(stack),
+                after: 60 + i64::from(rand::random::<u8>() % 61),
+                age: 0,
             },
-            [
-                play::add_entity_moving(
-                    self.ids.add_entity,
-                    id,
-                    crate::play::hub::entity_uuid(id),
-                    kind,
-                    at,
-                    [0.0; 3],
-                    0.0,
-                    0.0,
-                    0,
-                ),
-                protocol_inv::set_entity_item(self.ids.set_entity_data, id, Some(stack)),
-            ],
-        );
+        };
+        if self.add_prop(spawner).is_none() {
+            return false;
+        }
         let pitch = (rand::random::<f32>() - rand::random::<f32>()) * 0.2 + 1.0;
         self.block_sound(
             None,
@@ -77,13 +54,6 @@ impl PlayPlan {
             1.0,
             pitch,
         );
-        self.sim().trials.lock().unwrap().items.push(ItemSpawner {
-            id,
-            pos: at,
-            stack,
-            age: 0,
-            after: 60 + u32::from(rand::random::<u8>() % 61),
-        });
         true
     }
 
@@ -143,55 +113,25 @@ impl PlayPlan {
             .then_some(point)
     }
 
-    pub(super) fn tick_ominous_items(&self, items: Vec<ItemSpawner>) {
-        let simulated = self.block_ticking_set();
-        let mut left = Vec::with_capacity(items.len());
-        for mut item in items {
-            let cell = item.pos.map(|v| v.floor() as i32);
-            if !simulated.is_empty() && !simulated.contains(&(cell[0] >> 4, cell[2] >> 4)) {
-                left.push(item);
-                continue;
-            }
-            item.age += 1;
-            if item.age + WARNING == item.after {
-                self.play_sound(
-                    None,
-                    "minecraft:block.trial_spawner.about_to_spawn_item",
-                    crate::sounds::NEUTRAL,
-                    cell.map(|v| f64::from(v) + 0.5),
-                    1.0,
-                    1.0,
-                );
-            }
-            if item.age < item.after {
-                left.push(item);
-                continue;
-            }
-            self.release_ominous_item(&item);
-        }
-        self.sim().trials.lock().unwrap().items.append(&mut left);
-    }
-
     /// `OminousItemSpawner.spawnItem`: снаряд вниз или просто предмет.
-    fn release_ominous_item(&self, item: &ItemSpawner) {
-        let cell = item.pos.map(|v| v.floor() as i32);
-        if !self.launch_ominous(item) {
-            self.drop_item(item.pos, [0.0, 0.0, 0.0], item.stack, Duration::ZERO);
+    pub(super) fn release_ominous_item(&self, pos: [f64; 3], stack: Stack) {
+        let cell = pos.map(|v| v.floor() as i32);
+        if !self.launch_ominous(pos, stack) {
+            self.drop_item(pos, [0.0, 0.0, 0.0], stack, Duration::ZERO);
         }
         self.hub.send(
             None,
             play::level_event(self.ids.level_event, 3021, cell, 1, false),
         );
-        self.emit_game_event(item.pos, "entity_place");
-        self.hub.remove_tracked(&[item.id]);
+        self.emit_game_event(pos, "entity_place");
     }
 
     /// `OminousItemSpawner.spawnProjectile`: сила, разброс и звук — из
     /// `shoot_projectile` поведения раздатчика. `false` — это не снаряд.
-    fn launch_ominous(&self, item: &ItemSpawner) -> bool {
+    fn launch_ominous(&self, pos: [f64; 3], stack: Stack) -> bool {
         use crate::dispense::Behavior;
-        let name = self.item_name(item.stack.item);
-        let list = self.survival.dispense.for_stack(name, item.stack.extra);
+        let name = self.item_name(stack.item);
+        let list = self.survival.dispense.for_stack(name, stack.extra);
         let config = list.iter().find_map(|b| match b {
             Behavior::ShootProjectile(shoot) => Some(shoot),
             _ => None,
@@ -199,7 +139,7 @@ impl PlayPlan {
         // `ShootProjectileDispenseBehavior.DEFAULT`.
         let (power, spread) = config.map_or((1.1, 6.0), |c| (c.power, c.uncertainty));
         let velocity = crate::arrows::shoot([0.0, -1.0, 0.0], power, spread, rand::random());
-        let Some(shot) = self.item_shot(item.stack, item.pos, velocity) else {
+        let Some(shot) = self.item_shot(stack, pos, velocity) else {
             return false;
         };
         if let Some(c) = config.filter(|c| c.own_sound) {
@@ -207,7 +147,7 @@ impl PlayPlan {
                 None,
                 &c.sound,
                 crate::sounds::NEUTRAL,
-                item.pos,
+                pos,
                 c.volume.sample(rand::random()),
                 c.pitch.sample(rand::random()),
             );

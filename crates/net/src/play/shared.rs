@@ -205,6 +205,9 @@ fn known_key(key: &str) -> bool {
                 | "Fuel"
                 | "PushX"
                 | "PushZ"
+                | "color"
+                | "block_pos"
+                | "spawn_item_after_ticks"
         )
 }
 
@@ -657,6 +660,8 @@ impl PlayPlan {
                 paintings,
                 armor_stands,
                 displays,
+                props,
+                knots,
                 dropped,
                 arrows,
                 orbs,
@@ -693,11 +698,14 @@ impl PlayPlan {
     }
 
     /// NBT немобовых видов без собственного модуля сохранения: дисплеи,
-    /// лежащие предметы, сферы опыта, стрелы и трезубцы.
+    /// маркеры, подушки, лежащие предметы, сферы опыта, стрелы и трезубцы.
     pub(super) fn loose_nbt(&self) -> Vec<((i32, i32), Compound)> {
         let mut out = Vec::new();
         for (&id, d) in self.sim().displays.lock().unwrap().iter() {
             out.push((chunk_of(d.pos), self.display_nbt(id, d)));
+        }
+        for p in self.sim().props.lock().unwrap().values() {
+            out.push((chunk_of(p.pos), self.prop_nbt(p)));
         }
         for (&id, d) in self.sim().dropped.lock().unwrap().iter() {
             if let Some(c) = self.dropped_nbt(id, d) {
@@ -755,6 +763,13 @@ impl PlayPlan {
         if let Some(d) = sim.displays.lock().unwrap().get(&id) {
             return Some(self.display_nbt(id, d));
         }
+        if let Some(p) = sim.props.lock().unwrap().get(&id) {
+            return Some(self.prop_nbt(p));
+        }
+        if let Some(k) = sim.knots.lock().unwrap().get(&id) {
+            let kind = "minecraft:leash_knot";
+            return Some(entity_head(kind, k.uuid, k.pos, [0.0; 3], (0.0, 0.0)));
+        }
         if let Some(d) = sim.dropped.lock().unwrap().get(&id) {
             return self.dropped_nbt(id, d);
         }
@@ -777,7 +792,13 @@ impl PlayPlan {
     /// `/data merge` для видов из [`Self::fixture_nbt`]: `false` — другой вид.
     pub(crate) fn patch_fixture(&self, id: i32, nbt: &Compound) -> bool {
         self.apply_data_pose(id, nbt);
-        if self.patch_display(id, nbt) {
+        if self.patch_display(id, nbt) || self.patch_prop(id, nbt) {
+            return true;
+        }
+        if self.knot_block(id).is_some() {
+            if let Ok(pos) = <[f64; 3]>::try_from(mobs::list_f64(nbt.get("Pos"))) {
+                self.place_knot(id, pos);
+            }
             return true;
         }
         let sim = self.sim();
@@ -904,7 +925,10 @@ impl PlayPlan {
                 c.insert("Item".into(), Tag::Compound(stack));
             }
         }
-        if let Some((power, _)) = a.blast {
+        // У заряда вихря радиус свой, ключа в записи нет.
+        if let Some((power, _)) = a.blast
+            && a.thrown_kind != Some(crate::arrows::ThrownKind::WindCharge)
+        {
             c.insert("ExplosionPower".into(), Tag::Byte(power as i8));
         }
         if a.accelerates() {
@@ -1017,7 +1041,9 @@ impl PlayPlan {
                     }
                     self.add_shot(a)
                 }
-                None => self.load_display(kind, pos, c)?,
+                None => self
+                    .load_prop(kind, pos, c)
+                    .or_else(|| self.load_display(kind, pos, c))?,
             },
         };
         self.restore_extras(id, c);

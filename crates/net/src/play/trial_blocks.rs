@@ -6,7 +6,6 @@
 //! под ним идут события плагинов, замок `mobs` при этом не держится.
 
 use super::entity_events::mob_token;
-use super::ominous_items::ItemSpawner;
 use super::trial_config::{FullConfig, weighted};
 use super::trial_spawners::{Spawner, SpawnerData, State, TrialEnv, block_key};
 use super::vaults::{self, Vault, VaultConfig, VaultData, VaultEnv};
@@ -42,7 +41,6 @@ pub(super) struct TrialBlocks {
     /// Обычные спавнеры ([`spawners`](super::spawners)).
     pub(super) mob_spawners: FxHashMap<[i32; 3], super::spawners::SpawnerState>,
     pending: Vec<[i32; 3]>,
-    pub(super) items: Vec<ItemSpawner>,
 }
 
 impl TrialBlocks {
@@ -51,7 +49,6 @@ impl TrialBlocks {
             && self.vaults.is_empty()
             && self.mob_spawners.is_empty()
             && self.pending.is_empty()
-            && self.items.is_empty()
     }
 
     /// Забыть копию блока и прочитать его заново в ближайший тик.
@@ -152,7 +149,7 @@ impl PlayPlan {
     }
 
     pub(super) fn tick_trial_blocks(&self) {
-        let (spawners, vaults, items) = {
+        let (spawners, vaults) = {
             let mut index = self.sim().trials.lock().unwrap();
             if index.is_empty() {
                 return;
@@ -162,7 +159,7 @@ impl PlayPlan {
             for pos in pending {
                 self.load_trial_block(pos);
             }
-            let mut index = self.sim().trials.lock().unwrap();
+            let index = self.sim().trials.lock().unwrap();
             let spawners: Vec<_> = index
                 .spawners
                 .iter()
@@ -173,7 +170,7 @@ impl PlayPlan {
                 .iter()
                 .map(|(p, e)| (*p, Arc::clone(e)))
                 .collect();
-            (spawners, vaults, std::mem::take(&mut index.items))
+            (spawners, vaults)
         };
         let simulated = self.block_ticking_set();
         let active =
@@ -200,9 +197,6 @@ impl PlayPlan {
                     self.sim().trials.lock().unwrap().vaults.remove(&pos);
                 }
             }
-        }
-        if !items.is_empty() {
-            self.tick_ominous_items(items);
         }
     }
 

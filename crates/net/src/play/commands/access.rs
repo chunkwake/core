@@ -375,6 +375,12 @@ impl PlayPlan {
         for (&id, d) in sim.displays.lock().unwrap().iter() {
             add(id, d.pos, d.yaw, d.pitch, d.kind);
         }
+        for (id, kind, pos, yaw, pitch) in self.plugin_props() {
+            add(id, pos, yaw, pitch, kind);
+        }
+        for (id, pos) in self.plugin_knots() {
+            add(id, pos, 0.0, 0.0, "minecraft:leash_knot");
+        }
         for (&id, f) in sim.item_frames.lock().unwrap().iter() {
             let name = if f.glow {
                 "minecraft:glow_item_frame"
@@ -629,11 +635,25 @@ impl PlayPlan {
                     0.0,
                 )
                 .and_then(|died| died.then_some(entry.mob.pos))
+                .map(|pos| {
+                    // Звук — вместе с `broadcastDamageEvent`: не в пределах
+                    // `damageCooldownTime` прошлого удара.
+                    let m = &entry.mob;
+                    let loud = m.impact.is_some() && !m.silent;
+                    let voice = (m.sound("death"), m.volume(), m.is_baby(), m.species);
+                    (pos, loud.then_some(voice))
+                })
             })
         };
         // Уже мёртвое тело долёживает своё: второй `/kill` его не трогает.
         if let Some(killed) = killed {
-            let Some(pos) = killed else { return true };
+            let Some((pos, voice)) = killed else {
+                return true;
+            };
+            self.show_hurt(target.entity_id);
+            if let Some((sound, volume, baby, species)) = voice {
+                self.play_mob_voice(&sound, species, pos, volume, baby);
+            }
             self.emit_vibration(pos, "minecraft:entity_damage");
             self.emit_vibration(pos, "minecraft:entity_die");
             self.hub.send_about(
@@ -1411,8 +1431,11 @@ impl PlayPlan {
                 $(removed |= self.sim().$kind.lock().unwrap().remove(&entity_id).is_some();)*
             };
         }
+        self.free_knot(entity_id);
+        // Клиентам обе ветки шлют исчезновение сами.
+        let prop = self.remove_prop(entity_id).is_some();
         take!(
-            dropped arrows minecarts tnt orbs clouds eyes
+            dropped arrows minecarts tnt orbs clouds eyes knots
             armor_stands falling_blocks item_frames paintings displays fish
         );
         if let Some(b) = boat {
@@ -1428,7 +1451,7 @@ impl PlayPlan {
                 Some(crate::play::EntityEvent::Gone(entity_id)),
             );
         }
-        removed
+        removed | prop
     }
 
     /// `ops.json`: выдать или снять права (`/op`, `/deop`).
@@ -3976,6 +3999,13 @@ fn is_live_key(key: &str) -> bool {
             | "Wave"
             | "CanJoinRaid"
             | "RaidId"
+            | "profile"
+            | "hidden_layers"
+            | "main_hand"
+            | "pose"
+            | "immovable"
+            | "hide_description"
+            | "description"
     )
 }
 

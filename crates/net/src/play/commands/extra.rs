@@ -83,6 +83,9 @@ impl PlayPlan {
     /// Не-живые сущности: стрела, лодка, вагонетка (`TeleportCommand`).
     fn place_non_mob(&self, target: &Target, pos: [f64; 3], yaw: f32, rotation: bool) -> bool {
         let id = target.entity_id;
+        if self.place_prop(id, pos, yaw, target.pitch) || self.place_knot(id, pos) {
+            return true;
+        }
         let (pos, yaw, pitch) = {
             if let Some(a) = self.sim().arrows.lock().unwrap().get_mut(&id) {
                 a.pos = pos;
@@ -314,7 +317,8 @@ impl PlayPlan {
             );
             return true;
         }
-        self.place_non_mob(target, pos, yaw, true)
+        self.place_prop(target.entity_id, pos, yaw, pitch)
+            || self.place_non_mob(target, pos, yaw, true)
     }
 }
 

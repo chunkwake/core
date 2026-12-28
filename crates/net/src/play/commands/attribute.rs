@@ -860,7 +860,7 @@ fn entity_has(profile: &Profile, name: &str) -> bool {
     match profile {
         Profile::Player => player_only(name),
         Profile::Mob(species) => {
-            name == "minecraft:follow_range"
+            (name == "minecraft:follow_range" && *species != Species::Mannequin)
                 || (name == "minecraft:attack_damage"
                     && (species.is_monster()
                         || species.is_nautilus()
