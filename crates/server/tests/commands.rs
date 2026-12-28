@@ -1174,6 +1174,37 @@ fn give_components_clear_matches_them_and_item_tags() {
     assert!(!state.contains("minecraft:dirt"), "{state}");
 }
 
+/// `FillCommand`: каждый поставленный блок обновляет форму соседей, поэтому
+/// кусты на камне ломают друг друга, а одинокий остаётся. `strict` ставит
+/// как есть. Поймано ботом на полосе `stuck`.
+#[test]
+fn fill_breaks_unsupported_plants_through_their_neighbours() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 8;
+    run(&plan, &format!("fill 0 {y} 0 8 {y} 8 minecraft:stone"));
+    let up = y + 1;
+    let bush = |x: i32, z: i32| {
+        plan.block_name_at([x, up, z]).as_deref() == Some("minecraft:sweet_berry_bush")
+    };
+    run(
+        &plan,
+        &format!("fill 1 {up} 1 3 {up} 2 minecraft:sweet_berry_bush"),
+    );
+    for (x, z) in [(1, 1), (2, 1), (3, 1), (1, 2), (2, 2), (3, 2)] {
+        assert!(!bush(x, z), "{x} {z}");
+    }
+    run(
+        &plan,
+        &format!("fill 6 {up} 6 6 {up} 6 minecraft:sweet_berry_bush"),
+    );
+    assert!(bush(6, 6), "одинокий куст никто не обновлял");
+    run(
+        &plan,
+        &format!("fill 1 {up} 1 3 {up} 2 minecraft:sweet_berry_bush strict"),
+    );
+    assert!(bush(2, 1), "strict соседей не обновляет");
+}
+
 #[test]
 fn fill_replace_accepts_a_block_tag() {
     let plan = world!();

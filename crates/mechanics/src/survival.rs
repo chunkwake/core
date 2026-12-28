@@ -930,16 +930,6 @@ pub fn safe_fall_modifiers(jump: Option<u8>) -> Vec<(String, f64, i32)> {
         .unwrap_or_default()
 }
 
-/// Плавное падение: `gravity` −0.07, от уровня не зависит (в 1.20.5+ клиент
-/// всё равно ограничивает падение 0.01).
-pub fn gravity_modifiers(slow_falling: bool) -> Vec<(String, f64, i32)> {
-    if slow_falling {
-        vec![("minecraft:effect.slow_falling".to_owned(), -0.07, 0)]
-    } else {
-        Vec::new()
-    }
-}
-
 /// `MobEffect.getColor` для `minecraft:entity_effect`.
 pub fn effect_color(name: &str) -> Option<i32> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -2400,11 +2390,6 @@ mod tests {
             safe_fall_modifiers(Some(1)),
             vec![("minecraft:effect.jump_boost".to_owned(), 2.0, 0)]
         );
-        assert_eq!(
-            gravity_modifiers(true),
-            vec![("minecraft:effect.slow_falling".to_owned(), -0.07, 0)]
-        );
-        assert!(gravity_modifiers(false).is_empty());
         assert_eq!(Effect::plain(1, 0, 20).flags(), 2 | 4);
         let mut beacon = Effect::plain(1, 0, 20);
         beacon.ambient = true;

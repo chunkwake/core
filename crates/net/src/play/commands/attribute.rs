@@ -700,9 +700,6 @@ pub(crate) fn effect_modifiers(
         "minecraft:safe_fall_distance" => {
             return survival::safe_fall_modifiers(amp("minecraft:jump_boost"));
         }
-        "minecraft:gravity" => {
-            return survival::gravity_modifiers(amp("minecraft:slow_falling").is_some());
-        }
         "minecraft:attack_damage" => &[("strength", 3.0, 0), ("weakness", -4.0, 0)],
         "minecraft:attack_speed" => &[
             ("haste", 0.1f32 as f64, 2),

@@ -2108,12 +2108,6 @@ fn survival_data(
             "minecraft:jump_strength",
         )
         .map_err(s)?,
-        attribute_gravity: chunkwake_data::registries::builtin_id_of(
-            builtin,
-            "attribute",
-            "minecraft:gravity",
-        )
-        .map_err(s)?,
         placement: chunkwake_net::placement::Placement::with_states(
             blocks.states(),
             loaded.sturdy,

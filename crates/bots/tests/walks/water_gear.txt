@@ -1,0 +1,817 @@
+# water_gear: записано с клиента 26.4.1
+build fill 4 -62 5 20 -62 36 stone
+build fill 4 -61 5 20 -56 36 stone
+build fill 5 -61 6 19 -56 35 water
+build effect give Ada dolphins_grace infinite 0 true
+build item replace entity Ada armor.feet with diamond_boots[enchantments={depth_strider:3}]
+start 12.5 -55 8.5
+route 10 - 0 0;40 up 0 10;30 up,sprint 0 15;25 up 180 0;10 - 0 0
+area 0 -63 0 24 -46 44
+cell 2405 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 10 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 230 minecraft:stone
+cell 129 minecraft:air
+cell 17 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 17 minecraft:stone
+cell 333 minecraft:air
+cell 17 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 17 minecraft:stone
+cell 333 minecraft:air
+cell 17 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 17 minecraft:stone
+cell 333 minecraft:air
+cell 17 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 17 minecraft:stone
+cell 333 minecraft:air
+cell 17 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 1 minecraft:stone
+cell 15 minecraft:water[level=0]
+cell 1 minecraft:stone
+cell 8 minecraft:air
+cell 17 minecraft:stone
+cell 11454 minecraft:air
+attribute minecraft:block_interaction_range 4.5
+attribute minecraft:entity_interaction_range 3.0
+attribute minecraft:water_movement_efficiency 1.0
+attribute minecraft:armor 3.0
+attribute minecraft:armor_toughness 2.0
+attribute minecraft:oxygen_bonus 0.0
+attribute minecraft:below_name_distance 10.0
+attribute minecraft:name_tag_distance 64.0
+attribute minecraft:movement_speed 0.10000000149011612
+effect minecraft:dolphins_grace 0
+at 12.5 -56.663128598115954 8.5 0.0 -0.029628067539196418 0.0 000000 STANDING
+at 12.5 -56.69275666565515 8.5 0.0 -0.028702454384551223 0.0 000000 STANDING
+at 12.5 -56.721459120039704 8.5 0.0 -0.0279619638498009 0.0 000000 STANDING
+at 12.5 -56.7494210838895 8.5 0.0 -0.027369571413173303 0.0 000000 STANDING
+at 12.5 -56.776790655302676 8.5 0.0 -0.02689565745680936 0.0 000000 STANDING
+at 12.5 -56.80368631275949 8.5 0.0 -0.026516526286068712 0.0 000000 STANDING
+at 12.5 -56.830202839045555 8.5 0.0 -0.026213221344956596 0.0 000000 STANDING
+at 12.5 -56.85641606039051 8.5 0.0 -0.025970577388451228 0.0 000000 STANDING
+at 12.5 -56.88238663777896 8.5 0.0 -0.02577646222035439 0.0 000000 STANDING
+at 12.5 -56.908163099999314 8.5 0.0 -0.025621170083562888 0.0 000000 STANDING
+at 12.5 -56.933784270082874 8.5 0.0 -0.02549693637227846 0.0 000000 STANDING
+at 12.5 -56.95928120645515 8.558799999830127 0.0 -0.025397549401769935 0.05644799857521055 000000 STANDING
+at 12.5 -56.98467875585692 8.674047998235464 0.0 -0.02531803982417833 0.11063807599617002 000000 STANDING
+at 12.5 -57.0099967956811 8.843486074061762 0.0 -0.02525443216115722 0.16266054915749822 000000 STANDING
+at 12.5 -57.03525122784225 9.064946623049387 0.0 -0.02520354602998207 0.21260212227609213 000000 STANDING
+at 12.5 -57.06045477387224 9.336348745155606 0.0 -0.025162837124435337 0.26054603139831234 000000 STANDING
+at 12.5 -57.08561761099667 9.655694776384045 0.0 -0.025130269999512664 0.30657218312687906 000000 STANDING
+at 12.5 -57.110747880996186 10.021066959341052 0.0 -0.025104216299186296 0.3507572877986891 000000 STANDING
+at 12.5 -57.13585209729537 10.430624246969868 0.0 -0.025083373338614618 0.3931749873355172 000000 STANDING
+at 12.5 -57.16093547063399 10.882599234135512 0.0 -0.025066698969908808 0.4338959779806871 000000 STANDING
+at 12.5 -57.186002169603896 11.375295211946325 0.0 -0.025053359474745386 0.4729881281262725 000000 STANDING
+at 12.5 -57.21105552907864 11.907083339902725 0.0 -0.02504268787845563 0.510516591427208 000000 STANDING
+at 12.5 -57.236098216957096 12.47639993116006 0.0 -0.025034150601296608 0.5465439153908326 000000 STANDING
+at 12.5 -57.261132367558396 13.08174384638102 0.0 -0.025027320779467618 0.5811301456228497 000000 STANDING
+at 12.5 -57.28615968833786 13.721673991833995 0.0 -0.02502185692192301 0.6143329259034461 000000 STANDING
+at 12.5 -57.311181545259785 14.394806917567568 0.0 -0.02501748583582219 0.6462075942603643 000000 STANDING
+at 12.5 -57.33619903109561 15.099814511658058 0.0 -0.025013988966889424 0.6768072751990496 000000 STANDING
+at 12.5 -57.3612130200625 15.835421786687235 0.0 -0.025011191471701524 0.7061829682435896 000000 STANDING
+at 12.5 -57.3862242115342 16.60040475476095 0.0 -0.025008953475517858 0.7343836329360139 000000 STANDING
+at 12.5 -57.41123316500972 17.393588387527092 0.0 -0.025007163078544246 0.7614562704356207 000000 STANDING
+at 12.5 -57.43624032808826 18.21384465779284 0.0 -0.025005730760944013 0.7874460018543274 000000 STANDING
+at 12.5 -57.461246058849206 19.060090659477297 0.0 -0.02500458490684675 0.8123961434586068 000000 STANDING
+at 12.5 -57.48625064375605 19.93128680276603 0.0 -0.02500366822355528 0.836348278863343 000000 STANDING
+at 12.5 -57.511254311979606 20.8264350814595 0.0 -0.02500293487691118 0.8593423283379327 000000 STANDING
+at 12.5 -57.536257246856515 21.74457740962756 0.0 -0.025002348199587156 0.88141661534014 000000 STANDING
+at 12.5 -57.5612595950561 22.684794024797828 0.0 -0.02500187885772094 0.9026079303885962 000000 STANDING
+at 12.5 -57.58626147391382 23.64620195501655 0.0 -0.025001503384222374 0.9229515923803979 000000 STANDING
+at 12.5 -57.61126297729805 24.627953547227076 0.0 -0.025001203005419047 0.9424815074559999 000000 STANDING
+at 12.5 -57.63626418030346 25.629235054513202 0.0 -0.025000962702372804 0.9612302255095112 000000 STANDING
+at 12.5 -57.661265143005835 26.64926527985284 0.0 -0.025000770459932944 0.9792289944385781 000000 STANDING
+at 12.5 -57.68626591346577 27.687294274121545 0.0 -0.025000616665978765 0.9965078122242709 000000 STANDING
+at 12.5 -57.711266530131745 28.742602086175943 0.0 -0.025000493630813587 1.0130954769277727 000000 STANDING
+at 12.5 -57.73626702376256 29.81449756293384 0.0 -0.02500039520267998 1.0290196346872018 000000 STANDING
+at 12.5 -57.76126741896524 30.90231719745117 0.0 -0.02500031646017192 1.0443068257945585 000000 STANDING
+at 12.5 -57.78626773542541 32.005424023075854 0.0 -0.025000253466164534 1.0589825289295933 000000 STANDING
+at 12.5 -57.81126798889158 33.12320655183557 0.0 -0.025000203070957874 1.0730712036243202 000000 STANDING
+at 12.5 -57.83626819196254 34.25507775529002 0.0 -0.025000162754791944 1.086596331028948 000000 STANDING
+at 12.5 -57.86126835471733 35.40047408614909 0.0 -0.02500013050185872 1.0995804530471727 000000 STANDING
+at 12.5 -57.88626848521919 35.69999998807907 0.0 -0.025000104699511756 0.0 010000 STANDING
+at 12.5 -57.911268589918706 35.69999998807907 0.0 -0.02500008405763388 0.0 010000 STANDING
+at 12.5 -57.936268673976336 35.69999998807907 0.0 -0.02500006754413133 0.0 010000 STANDING
+at 12.5 -57.96126874152047 35.69999998807907 0.0 -0.025000054333329094 0.0 010000 STANDING
+at 12.5 -57.986268795853796 35.69999998807907 0.0 -0.025000043764687147 0.0 010000 STANDING
+at 12.5 -58.01126883961848 35.69999998807907 0.0 -0.025000035309773464 0.0 010000 STANDING
+at 12.5 -58.036268874928254 35.69999998807907 0.0 -0.025000028545842417 0.0 010000 STANDING
+at 12.5 -58.061268903474094 35.69999998807907 0.0 -0.0250000231346975 0.0 010000 STANDING
+at 12.5 -58.08626892660879 35.69999998807907 0.0 -0.0250000188057815 0.0 010000 STANDING
+at 12.5 -58.11126894541457 35.69999998807907 0.0 -0.02500001534264865 0.0 010000 STANDING
+at 12.5 -58.13626896075722 35.69999998807907 0.0 -0.02500001257214233 0.0 010000 STANDING
+at 12.5 -58.16126897332936 35.69999998807907 0.0 -0.025000010355737238 0.0 010000 STANDING
+at 12.5 -58.1862689836851 35.69999998807907 0.0 -0.02500000858261314 0.0 010000 STANDING
+at 12.5 -58.21126899226772 35.69999998807907 0.0 -0.02500000716411384 0.0 010000 STANDING
+at 12.5 -58.236268999431836 35.69999998807907 0.0 -0.025000006029314382 0.0 010000 STANDING
+at 12.5 -58.26126900546115 35.69999998807907 0.0 -0.0250000051214748 0.0 010000 STANDING
+at 12.5 -58.28626901058263 35.69999998807907 0.0 -0.025000004395203126 0.0 010000 STANDING
+at 12.5 -58.31126901497783 35.69999998807907 0.0 -0.025000003814185778 0.0 010000 STANDING
+at 12.5 -58.33626901879202 35.69999998807907 0.0 -0.025000003349371892 0.0 010000 STANDING
+at 12.5 -58.361269022141386 35.69999998807907 0.0 -0.02500000297752078 0.0 010000 STANDING
+at 12.5 -58.38626902511891 35.69999998807907 0.0 -0.025000002680039886 0.0 010000 STANDING
+at 12.5 -58.411269027798944 35.69999998807907 0.0 -0.025000002442055167 0.0 010000 STANDING
+at 12.5 -58.436269030241 35.69999998807907 0.0 -0.02500000225166739 0.0 010000 STANDING
+at 12.5 -58.461269032492666 35.69999998807907 0.0 -0.02500000209935716 0.0 010000 STANDING
+at 12.5 -58.48626903459202 35.69999998807907 0.0 -0.02500000197750898 0.0 010000 STANDING
+at 12.5 -58.51126903656953 35.69999998807907 0.0 -0.025000001880030435 0.0 010000 STANDING
+at 12.5 -58.53626903844956 35.69999998807907 0.0 -0.025000001802047596 0.0 010000 STANDING
+at 12.5 -58.56126904025161 35.69999998807907 0.0 -0.025000001739661323 0.0 010000 STANDING
+at 12.5 -58.58626904199127 35.69999998807907 0.0 -0.025000001689752305 0.0 010000 STANDING
+at 12.5 -58.61126904368103 35.69999998807907 0.0 -0.02500000164982509 0.0 010000 STANDING
+at 12.5 -58.63626904533085 35.69999998807907 0.0 -0.02500000161788332 0.0 010000 STANDING
+at 12.5 -58.66126904694873 35.69999998807907 0.0 -0.025000001592329898 0.0 010000 STANDING
+at 12.5 -58.686269048541064 35.69999998807907 0.0 -0.025000001571887163 0.0 010000 STANDING
+at 12.5 -58.71126905011295 35.64119998824894 0.0 -0.025000001555532975 -0.05644799857521055 000000 STANDING
+at 12.5 -58.736269051668486 35.525951989843605 0.0 -0.025000001542449624 -0.11063807599617002 000000 STANDING
+at 12.5 -58.76126905321094 35.356513914017306 0.0 -0.02500000153198294 -0.16266054915749822 000000 STANDING
+at 12.5 -58.786269054742924 35.135053365029684 0.0 -0.025000001523609598 -0.21260212227609213 000000 STANDING
+at 12.5 -58.81126905626653 34.86365124292347 0.0 -0.02500000151691092 -0.26054603139831234 000000 STANDING
+at 12.5 -58.83626905778344 34.544305211695026 0.0 -0.02500000151155198 -0.30657218312687906 000000 STANDING
+at 12.5 -58.86126905929499 34.17893302873802 0.0 -0.025000001507264825 -0.3507572877986891 000000 STANDING
+at 12.5 -58.886269060802256 33.76937574110921 0.0 -0.025000001503835103 -0.3931749873355172 000000 STANDING
+at 12.5 -58.91126906230609 33.317400753943566 0.0 -0.025000001501091326 -0.4338959779806871 000000 STANDING
+at 12.5 -58.93626906380718 32.824704776132755 0.0 -0.025000001498896304 -0.4729881281262725 000000 STANDING
+at 12.5 -58.96126906530608 32.29291664817636 0.0 -0.025000001497140285 -0.510516591427208 000000 STANDING
+at 12.5 -58.98626906680322 31.723600056919025 0.0 -0.02500000149573547 -0.5465439153908326 000000 STANDING
+at 12.5 -59.01126906829895 31.118256141698065 0.0 -0.02500000149461162 -0.5811301456228497 000000 STANDING
+at 12.5 -59.03626906979356 30.47832599624509 0.0 -0.025000001493712537 -0.6143329259034461 000000 STANDING
+at 12.5 -59.06126907128728 29.805193070511518 0.0 -0.025000001492993272 -0.6462075942603643 000000 STANDING
+at 12.5 -59.08626907278027 29.100185476421025 0.0 -0.02500000149241786 -0.6768072751990496 000000 STANDING
+at 12.5 -59.111269074272684 28.364578201391847 0.0 -0.02500000149195753 -0.7061829682435896 000000 STANDING
+at 12.5 -59.136269075764645 27.59959523331813 0.0 -0.025000001491589267 -0.7343836329360139 000000 STANDING
+at 12.5 -59.161269077256236 26.80641160055199 0.0 -0.025000001491294655 -0.7614562704356207 000000 STANDING
+at 12.5 -59.18626907874753 25.98615533028624 0.0 -0.025000001491058965 -0.7874460018543274 000000 STANDING
+at 12.5 -59.21126908023859 25.13990932860179 0.0 -0.025000001490870415 -0.8123961434586068 000000 STANDING
+at 12.5 -59.23626908172946 24.268713185313054 0.0 -0.025000001490719573 -0.836348278863343 000000 STANDING
+at 12.5 -59.26126908322018 23.373564906619585 0.0 -0.025000001490598903 -0.8593423283379327 000000 STANDING
+at 12.5 -59.286269084710774 22.455422578451525 0.0 -0.025000001490502365 -0.88141661534014 000000 STANDING
+at 12.5 -59.31126908620128 21.515205963281257 0.0 -0.025000001490425135 -0.9026079303885962 000000 STANDING
+at 12.5 -59.336269087691704 20.61259803289266 0.0 -0.02500000149036335 -0.8665035938051874 000000 STANDING
+at 12.5 -59.361269089182066 19.74609443908747 0.0 -0.025000001490313922 -0.8318434314598299 000000 STANDING
+at 12.5 -59.38626909067238 18.91425100762764 0.0 -0.02500000149027438 -0.798569676352013 000000 STANDING
+at 12.5 -59.411269092162655 18.115681331275628 0.0 -0.025000001490242747 -0.7666268721624863 000000 STANDING
+at 12.5 -59.436269093652896 17.34905445911314 0.0 -0.02500000149021744 -0.7359617808259588 000000 STANDING
+at 12.5 -59.461269095143116 16.61309267828718 0.0 -0.025000001490197196 -0.7065232938008938 000000 STANDING
+at 12.5 -59.486269096633315 15.906569384486287 0.0 -0.025000001490181 -0.678262346888513 000000 STANDING
+at 12.5 -59.5112690981235 15.228307037597775 0.0 -0.025000001490168042 -0.6511318384590413 000000 STANDING
+at 12.5 -59.53626909961367 14.577175199138733 0.0 -0.025000001490157676 -0.6250865509489062 000000 STANDING
+at 12.5 -59.561269101103825 13.952088648189827 0.0 -0.025000001490149384 -0.6000830754980477 000000 STANDING

@@ -288,7 +288,8 @@ impl PlayPlan {
         Ok(())
     }
 
-    /// Биты атрибутов, которые надо переслать: 1 скорость, 2 прыжок, 4 гравитация.
+    /// Биты атрибутов, которые надо переслать: 1 скорость, 2 прыжок. Медленное
+    /// падение атрибутов не меняет: гравитацию при спуске клиент ограничивает сам.
     pub(super) fn motion_mask(&self, id: i32) -> u8 {
         let mut m = 0;
         if self.moves_speed(id) {
@@ -296,9 +297,6 @@ impl PlayPlan {
         }
         if self.survival.effects.get("minecraft:jump_boost") == Some(&id) {
             m |= 2;
-        }
-        if self.survival.effects.get("minecraft:slow_falling") == Some(&id) {
-            m |= 4;
         }
         m
     }
@@ -316,9 +314,6 @@ impl PlayPlan {
         }
         if mask & 2 != 0 {
             self.send_jump(conn, uuid, entity, v).await?;
-        }
-        if mask & 4 != 0 {
-            self.send_gravity(conn, uuid, entity, v).await?;
         }
         Ok(())
     }
@@ -346,28 +341,7 @@ impl PlayPlan {
         .await
     }
 
-    pub(super) async fn send_gravity(
-        &self,
-        conn: &mut Connection,
-        uuid: Uuid,
-        entity: i32,
-        v: &Vitals,
-    ) -> Result<(), NetError> {
-        let slow = self.effect_amp(v, "minecraft:slow_falling").is_some();
-        let mods = survival::gravity_modifiers(slow);
-        let mods = self.merge_attribute_modifiers(uuid, "minecraft:gravity", &mods);
-        let base = self.attribute_base(uuid, "minecraft:gravity", survival::BASE_GRAVITY);
-        conn.send(&chunkwake_protocol::inventory::update_attribute(
-            self.ids.update_attributes,
-            entity,
-            self.survival.attribute_gravity,
-            base,
-            &mods,
-        ))
-        .await
-    }
-
-    /// Эффекты скорости, прыжка и гравитации из зеркала игрока.
+    /// Эффекты скорости и прыжка из зеркала игрока.
     pub(super) fn live_motion_modifiers(&self, uuid: Uuid, name: &str) -> Vec<(String, f64, i32)> {
         if commands::attribute::EFFECT_ATTRIBUTES.contains(&name) {
             return Vec::new();

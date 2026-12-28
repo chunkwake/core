@@ -163,9 +163,8 @@ pub struct SurvivalData {
     pub game_rules: Vec<String>,
     /// ID `minecraft:movement_speed` в реестре `attribute`.
     pub attribute_speed: i32,
-    /// ID `minecraft:jump_strength` и `minecraft:gravity`.
+    /// ID `minecraft:jump_strength`.
     pub attribute_jump: i32,
-    pub attribute_gravity: i32,
     /// Ориентация ставимых блоков.
     pub placement: crate::placement::Placement,
     /// Инструмент нотного блока по состоянию (`reports/instruments.csv`).

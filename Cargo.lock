@@ -254,6 +254,7 @@ name = "chunkwake-bots"
 version = "0.1.0"
 dependencies = [
  "chunkwake-data",
+ "chunkwake-mechanics",
  "chunkwake-net",
  "chunkwake-protocol",
  "serde_json",

@@ -3033,15 +3033,19 @@ impl PlayPlan {
         // `onPlace` всех клеток идёт раньше обновлений соседей: от этого
         // зависит очередь тиков жидкости.
         for (&(position, target), old) in list.iter().zip(&olds) {
-            if old.is_some_and(|old| old != target) {
+            if mode != FillMode::Strict && old.is_some_and(|old| old != target) {
                 self.wake_fluid(position, 6);
             }
         }
         for (&(position, target), old) in list.iter().zip(olds) {
             if old.is_some_and(|old| old != target) {
                 changed += 1;
+                // `strict` ставит блоки как есть: ни `onPlace`, ни соседей.
+                if mode == FillMode::Strict {
+                    continue;
+                }
                 self.wake_into(&mut origins, position, old.unwrap_or(target));
-                if mode != FillMode::Strict && self.settles(target) {
+                if self.settles(target) {
                     origins.extend(self.settle_block(position));
                 }
             }

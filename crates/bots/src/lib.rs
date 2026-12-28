@@ -8,7 +8,10 @@ use chunkwake_protocol::{Reader, Writer};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
+pub mod body;
 pub mod entity_fields;
+pub mod player;
+pub mod terrain;
 
 #[derive(Clone, Copy)]
 pub struct Ids {
@@ -137,6 +140,9 @@ pub struct Client {
     /// Отправлять `player_loaded` сразу после первого `player_position`.
     /// Проверки загрузки клиента выключают это, чтобы самим выбрать момент.
     pub auto_player_loaded: bool,
+    /// Отвечать на `player_position` самому. [`player::Player`] отвечает за
+    /// клиента: относительный телепорт зависит от того, где он стоит.
+    accept_teleports: bool,
     sent_player_loaded: bool,
 }
 
@@ -460,16 +466,27 @@ impl Client {
             bytes_out: 0,
             keep_alives: 0,
             auto_player_loaded: true,
+            accept_teleports: true,
             sent_player_loaded: false,
         })
     }
 
     pub async fn next_event(&mut self) -> Result<Event, String> {
-        let p = self.conn.read_packet().await.map_err(err)?;
-        self.dump.write(1, &p);
+        let p = self.read().await?;
+        self.receive(&p).await
+    }
+
+    /// Следующий пакет как есть. Ожидание можно бросить: пакет не пропадёт.
+    async fn read(&mut self) -> Result<Vec<u8>, String> {
+        self.conn.read_packet().await.map_err(err)
+    }
+
+    /// Разбирает пакет и отвечает на него, если клиент обязан ответить.
+    async fn receive(&mut self, p: &[u8]) -> Result<Event, String> {
+        self.dump.write(1, p);
         self.packets_in += 1;
         self.bytes_in += p.len() as u64;
-        let mut r = Reader::new(&p);
+        let mut r = Reader::new(p);
         let id = r.var_int().map_err(err)?;
         if id == self.ids.login {
             self.entity_id = r.i32().map_err(err)?;
@@ -544,6 +561,9 @@ impl Client {
             }
             let yaw = r.f32().map_err(err)?;
             let pitch = r.f32().map_err(err)?;
+            if !self.accept_teleports {
+                return Ok(Event::Position(pos));
+            }
             let mut w = Writer::new();
             w.var_int(self.ids.sb_accept_teleportation)
                 .var_int(teleport_id);

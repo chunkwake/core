@@ -15,6 +15,8 @@ const OWN: u8 = 4;
 const WIRE: u8 = 8;
 /// Сосед — источник сигнала: он переключает развилки рельсов.
 const SOURCE: u8 = 16;
+/// Рядом сменился другой блок: даже только что поставленный проверяет опору.
+const NEAR: u8 = 32;
 
 /// Клетки одного шага волны в порядке обхода, без повторов.
 #[derive(Default)]
@@ -38,14 +40,14 @@ impl Wave {
     /// Правка с флагом 1: сам блок и шесть соседей.
     fn full(&mut self, p: [i32; 3]) {
         for (i, q) in crate::redstone::near(p).into_iter().enumerate() {
-            self.push(q, SHAPE | if i == 0 { OWN } else { POWER });
+            self.push(q, SHAPE | if i == 0 { OWN } else { POWER | NEAR });
         }
     }
 
     /// Правка с флагом 2: соседи меняют только форму.
     fn shape(&mut self, p: [i32; 3]) {
         for q in &crate::redstone::near(p)[1..] {
-            self.push(*q, SHAPE);
+            self.push(*q, SHAPE | NEAR);
         }
     }
 
@@ -59,7 +61,7 @@ impl Wave {
                 for (i, q) in far.into_iter().enumerate() {
                     let why = match i {
                         0 => SHAPE | OWN,
-                        1..7 => SHAPE | POWER | SOURCE,
+                        1..7 => SHAPE | POWER | SOURCE | NEAR,
                         _ => POWER | WIRE | SOURCE,
                     };
                     self.push(q, why);
@@ -1303,7 +1305,7 @@ impl PlayPlan {
                     && pl.support.reacts(s)
                     && (2..6).all(|d| get(rs::step(p, d)).is_some())
                 {
-                    match self.neighbour_reaction(p, s, why & OWN != 0, &at) {
+                    match self.neighbour_reaction(p, s, why & (OWN | NEAR) == OWN, &at) {
                         block_updates::Reaction::Keep => {}
                         block_updates::Reaction::Put(n) => {
                             put(p, n);
