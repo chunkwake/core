@@ -17,6 +17,10 @@ const CUSHION_SIZE: (f64, f64) = (1.0, 0.25);
 const SEAT_SINK: f64 = 0.6;
 /// `Cushion.hasAnchorBelow`: толщина слоя под подушкой, где ищется опора.
 const ANCHOR: f64 = 1.0 / 64.0;
+/// `Shapes.EPSILON`: щели тоньше не считаются.
+const EPSILON: f64 = 1.0e-7;
+/// `CushionItem.COLLISION_SHAPE_RAYCAST_EPSILON`.
+const CLICK_DEPTH: f64 = 0.001;
 
 pub(super) const MARKER: &str = "minecraft:marker";
 pub(super) const CUSHION: &str = "minecraft:cushion";
@@ -133,6 +137,78 @@ fn anchors(shape: &[[f64; 6]], cell: [i32; 3], lo: [f64; 3], hi: [f64; 3]) -> bo
         let max = shape.iter().map(|b| b[i + 3]).fold(0.0, f64::max);
         base + min < hi[i] && base + max > lo[i]
     })
+}
+
+/// Контур состояния (`getShape`) из строки `reports/block_traits.csv`.
+fn outline(traits: &str) -> Vec<[f64; 6]> {
+    let boxes = traits.split(';').nth(6).unwrap_or("").split('|');
+    boxes
+        .filter_map(|b| {
+            let v: Vec<f64> = b.split(' ').filter_map(|v| v.parse().ok()).collect();
+            v.try_into().ok()
+        })
+        .collect()
+}
+
+/// Закрыта ли рамка коробками целиком (`Shapes.join(..., ONLY_FIRST)` пуст).
+fn covered(lo: [f64; 3], hi: [f64; 3], boxes: &[[f64; 6]]) -> bool {
+    let cuts: [Vec<f64>; 3] = std::array::from_fn(|i| {
+        let mut c = vec![lo[i], hi[i]];
+        let edges = boxes.iter().flat_map(|b| [b[i], b[i + 3]]);
+        c.extend(edges.filter(|v| (lo[i]..hi[i]).contains(v)));
+        c.sort_by(f64::total_cmp);
+        c
+    });
+    let mids = |i: usize| {
+        let pairs = cuts[i].windows(2).filter(|w| w[1] - w[0] > EPSILON);
+        pairs.map(|w| (w[0] + w[1]) / 2.0)
+    };
+    mids(0).all(|x| {
+        mids(1).all(|y| {
+            mids(2).all(|z| {
+                let at = [x, y, z];
+                let holds = |b: &[f64; 6]| (0..3).all(|i| b[i] < at[i] && at[i] < b[i + 3]);
+                boxes.iter().any(holds)
+            })
+        })
+    })
+}
+
+/// `AABB.clip` по коробкам блока: грань входа луча (номер `Direction`) и точка.
+fn clip(
+    boxes: &[[f64; 6]],
+    cell: [i32; 3],
+    from: [f64; 3],
+    to: [f64; 3],
+) -> Option<(i32, [f64; 3])> {
+    let d: [f64; 3] = std::array::from_fn(|i| to[i] - from[i]);
+    let (mut best, mut face) = (1.0, None);
+    for b in boxes {
+        for axis in 0..3 {
+            if d[axis].abs() <= EPSILON {
+                continue;
+            }
+            let back = d[axis] < 0.0;
+            let base = |i: usize| f64::from(cell[i]);
+            let t = (base(axis) + b[axis + 3 * usize::from(back)] - from[axis]) / d[axis];
+            let inside = (0..3).filter(|&i| i != axis).all(|i| {
+                let v = from[i] + d[i] * t;
+                base(i) + b[i] - EPSILON < v && v < base(i) + b[i + 3] + EPSILON
+            });
+            if t > 0.0 && t < best && inside {
+                best = t;
+                // `Direction`: вниз, вверх, север, юг, запад, восток.
+                face = Some([4, 0, 2][axis] + i32::from(back));
+            }
+        }
+    }
+    face.map(|f| (f, std::array::from_fn(|i| from[i] + d[i] * best)))
+}
+
+/// `Direction.fromYRot(yaw).toYRot()`.
+fn quarter_turn(yaw: f32) -> f32 {
+    let quarter = (f64::from(yaw) / 90.0 + 0.5).floor() as i32 & 3;
+    quarter as f32 * 90.0
 }
 
 #[own_unit]
@@ -455,6 +531,11 @@ impl PlayPlan {
         if feet.is_some_and(|s| self.state_name(s) == "minecraft:lava") {
             return true;
         }
+        self.in_fire(pos)
+    }
+
+    /// Блок `#fire` в рамке подушки (`Cushion.destroyIfInFire`).
+    fn in_fire(&self, pos: [f64; 3]) -> bool {
         let fire = self.survival.block_tags.get("minecraft:fire");
         let [lo, hi] = cushion_box(pos);
         cells(lo, hi).into_iter().any(|cell| {
@@ -472,20 +553,136 @@ impl PlayPlan {
             let Some(state) = self.block(cell) else {
                 return true;
             };
-            let shape = self.shape_at(Some(state), cell);
-            if !shape.is_empty() {
-                return anchors(shape, cell, from, to);
+            // Опора — контур, а не столкновения: цветок, рельс, верх песка душ.
+            let physics = self.survival.physics.as_deref();
+            match physics.and_then(|p| p.traits.get(state as usize)) {
+                Some(traits) => anchors(&outline(traits), cell, from, to),
+                None => anchors(self.shape_at(Some(state), cell), cell, from, to),
             }
-            // Ваниль смотрит на контур, а в `shapes.csv` только столкновения:
-            // рельсы, цветы и тонкий снег считаем опорой.
-            let name = self.state_name(state);
-            !name.ends_with("air")
-                && crate::fluids::state_fluid(&self.survival.placement, state).is_none()
         });
         let walled = |cell: [i32; 3]| {
             self.environment_kind(self.block(cell)) & crate::environment::WALL != 0
         };
         held && !cells(lo, hi).into_iter().all(walled)
+    }
+
+    /// `Cushion.isAnchorBuried`: низ подушки целиком внутри блоков.
+    fn cushion_buried(&self, pos: [f64; 3]) -> bool {
+        let [lo, hi] = cushion_box(pos);
+        let hi = [hi[0], lo[1] + ANCHOR, hi[2]];
+        // Забор снизу выше своей клетки.
+        let around = cells([lo[0], lo[1] - 1.0, lo[2]], hi);
+        let boxes: Vec<[f64; 6]> = around
+            .into_iter()
+            .flat_map(|cell| {
+                let shape = self.shape_at(self.block(cell), cell);
+                let moved = |b: &[f64; 6]| std::array::from_fn(|i| b[i] + f64::from(cell[i % 3]));
+                shape.iter().map(moved).collect::<Vec<_>>()
+            })
+            .collect();
+        covered(lo, hi, &boxes)
+    }
+
+    /// `CushionItem.useOn`: подушка на верх блока, по которому кликнули.
+    /// `true` — поставлена, предмет надо списать. `eye` и `yaw` — взгляд игрока.
+    pub fn place_cushion(
+        &self,
+        uuid: Uuid,
+        stack: Stack,
+        u: &play::UseItemOn,
+        eye: [f64; 3],
+        yaw: f32,
+    ) -> bool {
+        let Some(state) = self.block(u.pos) else {
+            return false;
+        };
+        let mut face = u.face;
+        let mut hit: [f64; 3] =
+            std::array::from_fn(|i| f64::from(u.pos[i]) + f64::from(u.cursor[i]));
+        // `recalculateContextForSpecialCollisionShapes`: у котла, воронки и
+        // компостера луч из глаз идёт по столкновениям, а не по контуру.
+        let special = self
+            .survival
+            .block_tags
+            .get("minecraft:cushion_uses_collision_shape")
+            .is_some_and(|tag| tag.contains(self.state_name(state)));
+        if special {
+            let len = (0..3)
+                .map(|i| (hit[i] - eye[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let to =
+                std::array::from_fn(|i| hit[i] + (hit[i] - eye[i]) / len.max(1.0e-5) * CLICK_DEPTH);
+            let shape = self.shape_at(Some(state), u.pos);
+            if let Some(found) = clip(shape, u.pos, eye, to) {
+                (face, hit) = found;
+            }
+        }
+        if face != 1 {
+            return false;
+        }
+        let pos = [f64::from(u.pos[0]) + 0.5, hit[1], f64::from(u.pos[2]) + 0.5];
+        if !self.cushion_survives(pos) || self.cushion_buried(pos) {
+            return false;
+        }
+        let [lo, hi] = cushion_box(pos);
+        let taken = self.sim().props.lock().unwrap().values().any(|p| {
+            let [a, b] = cushion_box(p.pos);
+            matches!(p.kind, PropKind::Cushion { .. })
+                && (0..3).all(|i| lo[i] < b[i] && hi[i] > a[i])
+        });
+        // `EntityPlaceEvent`, как в Paper: после проверок, до появления.
+        if taken || self.entity_place_cancelled(uuid, CUSHION, u.pos, u.face) {
+            return false;
+        }
+        let nbt = self.cushion_item_nbt(stack, quarter_turn(yaw));
+        let Some(id) = self.load_prop(CUSHION, pos, &nbt) else {
+            return false;
+        };
+        self.restore_extras(id, &nbt);
+        self.mark_entity_changed(pos);
+        let silent = self.shared_of(id).silent;
+        // `destroyIfInFire`: в огне подушка сразу падает предметом.
+        if self.in_fire(pos) {
+            self.hurt_attached(id, None);
+        }
+        if !silent {
+            let sound = "minecraft:entity.cushion.place";
+            self.play_sound(None, sound, crate::sounds::BLOCKS, pos, 0.75, 0.8);
+        }
+        self.emit_vibration_from(pos, "minecraft:entity_place", uuid);
+        true
+    }
+
+    /// `EntityType.createDefaultStackConfig` подушки: цвет, имя, `custom_data`
+    /// и `entity_data` предмета. Место, поворот и UUID ставит `useOn`.
+    fn cushion_item_nbt(&self, stack: Stack, yaw: f32) -> Compound {
+        const COLOR: &str = "minecraft:cushion/color";
+        let extra = chunkwake_protocol::components::get(stack.extra);
+        let mut nbt = Compound::new();
+        let own = extra.other.iter().find(|(name, _)| name == COLOR);
+        let color = match own.and_then(|(_, value)| crate::snbt::parse_value(value)) {
+            Some(tag) => tag.as_str().map(str::to_owned),
+            // Компонент снят: `Cushion.DEFAULT_COLOR`.
+            None if extra.removed.iter().any(|name| name == COLOR) => None,
+            None => {
+                let name = self.item_name(stack.item).trim_start_matches("minecraft:");
+                name.strip_suffix("_cushion").map(str::to_owned)
+            }
+        };
+        if let Some(color) = color {
+            nbt.insert("color".into(), Tag::String(color));
+        }
+        let data = extra.custom_data.as_deref();
+        if let Some(data) = data.and_then(crate::stack_nbt::net_to_compound) {
+            nbt.insert("data".into(), Tag::Compound(data));
+        }
+        nbt.extend(self.item_entity_nbt(stack, CUSHION));
+        nbt.remove("UUID");
+        nbt.remove("block_pos");
+        let turn = vec![Tag::Float(yaw), Tag::Float(0.0)];
+        nbt.insert("Rotation".into(), Tag::List(turn));
+        nbt
     }
 
     /// `BlockAttachedEntity.hurtServer` подушки и узла поводка: любой удар
@@ -787,6 +984,50 @@ mod tests {
         assert!(!held_by(&[], [0, 63, 0], [0.5, 64.0, 0.5]));
         // Сдвинутая подушка держится и за край соседа.
         assert!(held_by(&[FULL], [1, 63, 0], [0.7, 64.0, 0.5]));
+    }
+
+    #[test]
+    fn outline_is_the_last_field_of_the_traits_row() {
+        assert!(outline("2;0;0.0;0.0;DESTROY;3;").is_empty());
+        let two = outline("2;0;0.0;0.0;NORMAL;3;0.0 0.0 0.0 1.0 0.5 1.0|0.5 0.5 0.0 1.0 1.0 1.0");
+        assert_eq!(two, [SLAB, [0.5, 0.5, 0.0, 1.0, 1.0, 1.0]]);
+    }
+
+    #[test]
+    fn anchor_is_buried_only_when_covered_whole() {
+        let (lo, hi) = ([0.0, 0.5, 0.0], [1.0, 0.5 + ANCHOR, 1.0]);
+        assert!(covered(lo, hi, &[FULL]));
+        assert!(!covered(lo, hi, &[SLAB]));
+        assert!(!covered(lo, hi, &[]));
+        // Две половины вместе закрывают, одна — нет; щели на стыке нет.
+        let west = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0];
+        let east = [0.5, 0.0, 0.0, 1.0, 1.0, 1.0];
+        assert!(covered(lo, hi, &[west, east]));
+        assert!(!covered(lo, hi, &[west]));
+    }
+
+    #[test]
+    fn clip_finds_the_face_the_ray_enters() {
+        // Дно котла: стенка слева, луч сверху проходит мимо неё.
+        let floor = [0.0, 0.0, 0.0, 1.0, 0.25, 1.0];
+        let wall = [0.0, 0.0, 0.0, 0.125, 1.0, 1.0];
+        let (face, at) = clip(
+            &[floor, wall],
+            [0, 64, 0],
+            [0.5, 66.0, 0.5],
+            [0.5, 64.0, 0.5],
+        )
+        .unwrap();
+        assert_eq!((face, at), (1, [0.5, 64.25, 0.5]));
+        let side = clip(&[wall], [0, 64, 0], [1.0, 64.5, 0.5], [0.0, 64.5, 0.5]);
+        assert_eq!(side.unwrap().0, 5);
+        assert!(clip(&[floor], [0, 64, 0], [0.5, 66.0, 0.5], [0.5, 65.0, 0.5]).is_none());
+    }
+
+    #[test]
+    fn cushion_turns_to_the_nearest_side() {
+        let turned = [0.0, 44.0, 46.0, -90.0, 181.0, 359.0].map(quarter_turn);
+        assert_eq!(turned, [0.0, 0.0, 90.0, 270.0, 180.0, 0.0]);
     }
 
     #[test]

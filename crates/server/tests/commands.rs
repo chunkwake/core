@@ -6870,6 +6870,94 @@ fn cushion_stands_on_a_block_and_breaks_from_any_hit() {
     assert!(!count("cushion") && count("item"));
 }
 
+/// Кликает подушкой по верху блока: `true` — встала.
+fn place_cushion(plan: &PlayPlan, item: &str, pos: [i32; 3], cursor: [f32; 3], face: i32) -> bool {
+    use chunkwake_protocol::{inventory::Stack, play::UseItemOn};
+    let registries = data_dir().unwrap().join("reports/registries.json");
+    let registries: Value =
+        serde_json::from_str(&std::fs::read_to_string(registries).unwrap()).unwrap();
+    let id = &registries["minecraft:item"]["entries"][item]["protocol_id"];
+    let click = UseItemOn {
+        hand: 0,
+        pos,
+        face,
+        cursor,
+        sequence: 1,
+    };
+    let eye = [8.5, f64::from(pos[1]) + 3.0, 8.9];
+    let stack = Stack::new(id.as_i64().unwrap() as i32, 1);
+    plan.place_cushion(chunkwake_net::Uuid::nil(), stack, &click, eye, 100.0)
+}
+
+#[test]
+fn cushion_item_lands_on_the_outline_of_the_clicked_block() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 20;
+    let blue = "minecraft:blue_cushion";
+    let place = |top: f32, face: i32| place_cushion(&plan, blue, [8, y, 8], [0.2, top, 0.9], face);
+    let set = |block: &str| {
+        run(&plan, "kill @e[type=cushion]");
+        run(&plan, &format!("setblock 8 {y} 8 minecraft:{block}"));
+    };
+    let alive = || {
+        let line = "execute if entity @e[type=minecraft:cushion]";
+        run(&plan, line).contains("commands.execute.conditional.pass")
+    };
+    run(&plan, &format!("setblock 8 {} 8 minecraft:dirt", y - 1));
+    set("stone");
+    // Бок, низ и точка внутри блока не годятся.
+    assert!(!place(1.0, 3) && !place(0.0, 0) && !place(0.5, 1));
+    assert!(place(1.0, 1));
+    let get = |path: &str| {
+        run(
+            &plan,
+            &format!("data get entity @e[type=cushion,limit=1] {path}"),
+        )
+    };
+    assert!(get("color").contains("blue"));
+    assert!(get("Rotation").contains("90"), "{}", get("Rotation"));
+    assert!(get("Pos").contains("8.5"), "{}", get("Pos"));
+    // Место занято другой подушкой.
+    assert!(!place(1.0, 1));
+    // Контур выше столкновений или их нет вовсе: подушка встаёт и держится.
+    for (block, top) in [
+        ("stone_slab", 0.5),
+        ("soul_sand", 1.0),
+        ("poppy", 0.625),
+        ("snow[layers=3]", 0.375),
+    ] {
+        set(block);
+        assert!(place(top, 1), "{block}");
+        for _ in 0..101 {
+            plan.tick_once();
+        }
+        assert!(alive(), "{block}");
+    }
+    // Котёл считается по столкновениям: взгляд сверху ведёт на дно.
+    set("cauldron");
+    assert!(place_cushion(&plan, blue, [8, y, 8], [0.5, 0.25, 0.5], 1));
+    let bottom = (f64::from(y) + 0.25).to_string();
+    assert!(get("Pos").contains(&bottom), "{}", get("Pos"));
+}
+
+#[test]
+fn cushion_item_in_fire_drops_at_once() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 20;
+    run(
+        &plan,
+        &format!("setblock 8 {} 8 minecraft:netherrack", y - 1),
+    );
+    run(&plan, &format!("setblock 8 {y} 8 minecraft:fire"));
+    let red = "minecraft:red_cushion";
+    assert!(place_cushion(&plan, red, [8, y, 8], [0.5, 0.0625, 0.5], 1));
+    let count = |kind: &str| {
+        let line = format!("execute if entity @e[type=minecraft:{kind}]");
+        run(&plan, &line).contains("commands.execute.conditional.pass")
+    };
+    assert!(!count("cushion") && count("item"));
+}
+
 #[test]
 fn summoned_leash_knot_waits_for_its_fence() {
     let plan = world!();

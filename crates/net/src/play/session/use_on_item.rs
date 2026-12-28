@@ -388,6 +388,38 @@ impl PlayPlan {
                 .await?;
             return Ok(Flow::Done);
         }
+        // `CushionItem.useOn`: подушка на верх блока. Приключение, защита
+        // спавна и граница мира смотрят на блок, по которому кликнули.
+        if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && sess.login.spawn.game_mode != 3)
+            && let Some(s) = state.inv.slots[i]
+            && self.item_name(s.item).ends_with("_cushion")
+            && (sess.login.spawn.game_mode != 2 || self.adventure_can_place(s, u.pos))
+            && !self.item_use_blocked(uuid, s.item, s.extra)
+            && !self.spawn_blocked(uuid, u.pos)
+            && {
+                let now = self.game_time.load(Ordering::Relaxed);
+                self.border_at(now).contains_block(now, u.pos)
+            }
+            && let Some((feet, yaw, _)) = self.player_at(uuid)
+            && {
+                let pose = if sess.sneaking {
+                    poses::POSE_CROUCHING
+                } else {
+                    poses::POSE_STANDING
+                };
+                let eye = [feet[0], feet[1] + poses::pose_size(pose).2, feet[2]];
+                self.place_cushion(uuid, s, u, eye, yaw)
+            }
+        {
+            if sess.login.spawn.game_mode != 1 {
+                state.inv.consume_at(i);
+                self.send_slots(conn, &mut state.inv, &[i]).await?;
+            }
+            self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+            conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
+                .await?;
+            return Ok(Flow::Done);
+        }
         // `PaintingItem.useOn`: картина на стену.
         if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && sess.login.spawn.game_mode != 3)
             && let Some(s) = state.inv.slots[i]
