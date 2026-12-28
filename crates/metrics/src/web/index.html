@@ -4,296 +4,473 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#181818">
+<meta name="theme-color" content="#121312">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='4' fill='%23181918'/%3E%3Cg fill='%23ECECE8' opacity='.75'%3E%3Crect x='4' y='4' width='4.2' height='4.2' rx='.8'/%3E%3Crect x='9.9' y='4' width='4.2' height='4.2' rx='.8'/%3E%3Crect x='15.8' y='4' width='4.2' height='4.2' rx='.8' opacity='.5'/%3E%3Crect x='4' y='9.9' width='4.2' height='4.2' rx='.8'/%3E%3Crect x='15.8' y='9.9' width='4.2' height='4.2' rx='.8' opacity='.3'/%3E%3Crect x='4' y='15.8' width='4.2' height='4.2' rx='.8'/%3E%3Crect x='9.9' y='15.8' width='4.2' height='4.2' rx='.8' opacity='.5'/%3E%3Crect x='15.8' y='15.8' width='4.2' height='4.2' rx='.8' opacity='.65'/%3E%3C/g%3E%3Crect x='9.9' y='9.9' width='4.2' height='4.2' rx='.8' fill='%23B3AC9B'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <title>Chunkwake · Метрики</title>
 <style>
   :root{
-    --bg:#181818;--bg-code:#141414;--panel:#202020;--panel-hover:#262626;--panel-active:#2B2B2B;
-    --border:#303030;--border-strong:#3A3A38;
-    --text:#E7E7E7;--text-muted:#9A9A96;--text-subtle:#7A7A75;
-    --accent:#A6A092;--accent-hover:#B7B1A3;--accent-soft:rgba(166,160,146,.12);
-    --accent-border:rgba(166,160,146,.35);--on-accent:#181818;--selection:rgba(166,160,146,.25);
+    --bg:#121312;--bg-code:#0C0D0C;--panel:#181A18;--panel-hover:#1F211F;--panel-active:#262926;
+    --border:#292C29;--border-soft:#1F221F;--border-strong:#3A3D39;
+    --text:#ECECE8;--text-muted:#969992;--text-subtle:#6C706A;
+    --accent:#B3AC9B;--accent-hover:#C8C1B0;--accent-soft:rgba(179,172,155,.10);
+    --accent-border:rgba(179,172,155,.36);--on-accent:#121312;--selection:rgba(179,172,155,.25);
 
-    --ok:#9DB283;--warn:#C7A96B;--danger:#C77E72;--info:#8FA3B8;--idle:#7A7A75;
-    --ok-soft:rgba(157,178,131,.12);--warn-soft:rgba(199,169,107,.12);
-    --danger-soft:rgba(199,126,114,.12);--info-soft:rgba(143,163,184,.12);
-    --ok-border:rgba(157,178,131,.35);--warn-border:rgba(199,169,107,.35);
-    --danger-border:rgba(199,126,114,.35);--info-border:rgba(143,163,184,.35);
+    --ok:#94B07D;--warn:#C8A964;--danger:#CC7B6E;--info:#87A0B8;--idle:#6C706A;
+    --ok-soft:rgba(148,176,125,.11);--warn-soft:rgba(200,169,100,.11);
+    --danger-soft:rgba(204,123,110,.11);--info-soft:rgba(135,160,184,.11);
+    --ok-border:rgba(148,176,125,.32);--warn-border:rgba(200,169,100,.32);
+    --danger-border:rgba(204,123,110,.32);--info-border:rgba(135,160,184,.32);
 
-    --series-1:#A6A092;--series-2:#8FA3B8;--series-3:#9DB283;--series-4:#B9A9C4;--series-5:#C2A98A;
-    --syn-keyword:#C2A98A;--syn-string:#9DB283;--syn-number:#C7A96B;--syn-function:#A8B6C4;
-    --syn-type:#B9A9C4;--syn-comment:#80807A;--syn-punctuation:#A0A0A0;--syn-variable:#E7E7E7;
+    --series-1:#B3AC9B;--series-2:#87A0B8;--series-3:#94B07D;--series-4:#B4A4BE;--series-5:#C4A981;
+    --syn-keyword:#C4A981;--syn-string:#94B07D;--syn-number:#C8A964;--syn-function:#9DB0C2;
+    --syn-type:#B4A4BE;--syn-comment:#7E827B;--syn-punctuation:#9A9D96;--syn-variable:#ECECE8;
 
-    --shadow-pop:0 8px 24px rgba(0,0,0,.45);
-    --r:6px;--ease:cubic-bezier(.2,.7,.3,1);
+    --shadow-pop:0 10px 28px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.02);
+    --r:5px;--r-sm:3px;--ease:cubic-bezier(.2,.7,.3,1);
+    --sb-h:26px;
   }
   /* Светлая тема заложена токенами, но не включается в v1. */
   :root[data-theme="light"]{
-    --bg:#F4F1EA;--bg-code:#EAE6DE;--panel:#FBFAF7;--panel-hover:#F1EEE7;--panel-active:#E8E4DB;
-    --border:#D9D4C9;--border-strong:#C6BFB2;
-    --text:#1F1E1B;--text-muted:#5F5B53;--text-subtle:#78736A;
-    --accent:#6D685C;--accent-hover:#59554B;--accent-soft:rgba(109,104,92,.10);
+    --bg:#F3F0E8;--bg-code:#E9E5DB;--panel:#FBFAF6;--panel-hover:#F0ECE3;--panel-active:#E6E1D6;
+    --border:#D8D3C7;--border-soft:#E4E0D5;--border-strong:#C3BCAE;
+    --text:#1E1D1A;--text-muted:#5E5A52;--text-subtle:#767168;
+    --accent:#6D685C;--accent-hover:#57534A;--accent-soft:rgba(109,104,92,.10);
     --accent-border:rgba(109,104,92,.32);--on-accent:#FAF8F3;--selection:rgba(109,104,92,.22);
-    --ok:#4F6B3D;--warn:#8A6A2F;--danger:#9C4F45;--info:#4F6378;--idle:#78736A;
+    --ok:#4F6B3D;--warn:#8A6A2F;--danger:#9C4F45;--info:#4F6378;--idle:#767168;
     --series-1:#6D685C;--series-2:#4F6378;--series-3:#4F6B3D;--series-4:#75657E;--series-5:#8A6A2F;
   }
 
-  *{box-sizing:border-box}
+  *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
   html{color-scheme:dark;scroll-behavior:smooth}
   html,body{min-height:100%}
   body{
-    margin:0;background:var(--bg);color:var(--text);
-    font:14px/1.55 Inter,"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Noto Sans",Arial,sans-serif;
+    margin:0;padding-bottom:var(--sb-h);
+    background:radial-gradient(1100px 520px at 78% -12%,rgba(179,172,155,.05),transparent 62%),var(--bg);
+    color:var(--text);
+    font:13px/1.45 Inter,"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Noto Sans",Arial,sans-serif;
+    font-feature-settings:"cv02","cv03","cv04","cv11";
     -webkit-font-smoothing:antialiased;overflow-x:hidden;
   }
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:var(--border-strong);border:2px solid transparent;background-clip:content-box;border-radius:8px}
+  ::-webkit-scrollbar-thumb:hover{background:var(--text-subtle);background-clip:content-box}
+  ::-webkit-scrollbar-track{background:transparent}
   ::selection{background:var(--selection);color:var(--text)}
   a{color:var(--accent);text-decoration:none}
   a:hover{color:var(--accent-hover)}
   button,input{font:inherit;color:inherit}
   b,.kpi b,.core b,.row b,.mono{font-variant-numeric:tabular-nums}
   .mono{font-family:"JetBrains Mono","Cascadia Code","Cascadia Mono",Consolas,ui-monospace,monospace}
-  .shell{width:min(1280px,100%);margin:0 auto}
+  kbd{
+    display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 4px;
+    font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:9px;line-height:1;
+    color:var(--text-muted);background:var(--panel-hover);border:1px solid var(--border);border-radius:3px;
+    box-shadow:0 1px 0 rgba(0,0,0,.35);
+  }
+  .shell{width:min(1360px,100%);margin:0 auto}
 
-  .app{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh}
+  .app{display:grid;grid-template-columns:204px minmax(0,1fr);min-height:calc(100vh - var(--sb-h))}
 
   /* ---------- Сайдбар ---------- */
   .sidebar{
-    position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:18px;
-    padding:18px 14px 14px;background:var(--panel);border-right:1px solid var(--border);
-    overflow:auto;z-index:10;
+    position:sticky;top:0;height:calc(100vh - var(--sb-h));display:flex;flex-direction:column;gap:14px;
+    padding:11px 9px 9px;background:linear-gradient(180deg,#171917 0%,#131513 100%);
+    border-right:1px solid var(--border);overflow:auto;z-index:10;
   }
-  .brand{display:flex;align-items:center;gap:10px;min-width:0;padding:0 6px}
+  .brand{display:flex;align-items:center;gap:9px;min-width:0;padding:1px 5px 3px}
   .titles{min-width:0}
   .logo{
-    width:28px;height:28px;flex:none;display:grid;place-items:center;border-radius:var(--r);
-    background:var(--panel-active);border:1px solid var(--border);color:var(--accent);
+    width:26px;height:26px;flex:none;display:grid;place-items:center;border-radius:var(--r);
+    background:linear-gradient(180deg,var(--panel-active),var(--panel));
+    border:1px solid var(--border-strong);color:var(--accent);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 1px 2px rgba(0,0,0,.35);
   }
-  .logo svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .logo svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
   .brand h1{
-    margin:0;display:flex;align-items:baseline;gap:7px;min-width:0;
-    font-size:14px;font-weight:600;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    margin:0;display:flex;align-items:baseline;gap:6px;min-width:0;
+    font-size:13px;font-weight:600;letter-spacing:-.005em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   }
   .brand h1 .game{
-    color:var(--text-muted);font-size:10px;font-weight:500;letter-spacing:.03em;
-    flex:none;padding-left:7px;border-left:1px solid var(--border);
+    color:var(--text-subtle);font-size:9px;font-weight:500;letter-spacing:.02em;
+    font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;
+    flex:none;padding-left:6px;border-left:1px solid var(--border);
   }
-  .brand small{display:block;color:var(--text-muted);font-size:11px;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .brand small{
+    display:block;color:var(--text-subtle);font-size:9.5px;letter-spacing:.01em;
+    font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .nav{display:grid;gap:1px}
+  .nav-sub{margin-top:-2px}
   .side-label{
-    display:block;padding:0 8px;margin-bottom:6px;color:var(--text-muted);
-    font-size:10px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;
+    display:block;padding:0 7px;margin-bottom:4px;color:var(--text-subtle);
+    font-size:9px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;
   }
-  .nav{display:grid;gap:2px}
-  .nav a{position:relative;display:flex;align-items:center;gap:9px;height:32px;padding:0 10px;border-radius:var(--r);
-    color:var(--text-muted);font-size:13px;font-weight:500;white-space:nowrap;
-    transition:background .14s var(--ease),color .14s var(--ease);
+  .nav a{
+    position:relative;display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:var(--r-sm);
+    color:var(--text-muted);font-size:12px;font-weight:500;letter-spacing:-.005em;white-space:nowrap;
+    transition:background .12s var(--ease),color .12s var(--ease);
   }
   .nav a:hover{background:var(--panel-hover);color:var(--text)}
-  .nav a.on{background:var(--accent-soft);color:var(--accent)}
-  .nav a.on:before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2px;border-radius:2px;background:var(--accent)}
-  .nav a .ic{width:15px;height:15px;color:var(--text-subtle);stroke-width:1.8}
+  .nav a.on{background:linear-gradient(90deg,var(--panel-active),rgba(38,41,38,.55));color:var(--text)}
+  .nav a.on:before{content:"";position:absolute;left:0;top:6px;bottom:6px;width:2px;border-radius:2px;background:var(--accent)}
+  .nav a .ic{width:14px;height:14px;color:var(--text-subtle);stroke-width:1.75}
+  .nav a:hover .ic{color:var(--text-muted)}
   .nav a.on .ic{color:var(--accent)}
+  .nav a.ext:after{content:"↗";margin-left:auto;font-size:10px;line-height:1;color:var(--text-subtle);opacity:.65}
   .side-foot{
-    margin-top:auto;display:grid;gap:6px;padding:12px 8px 0;
-    border-top:1px solid var(--border);color:var(--text-muted);font-size:11px;min-width:0;
+    margin-top:auto;display:grid;gap:3px;padding:9px 7px 2px;min-width:0;
+    border-top:1px solid var(--border);
   }
-  .side-foot>span{display:inline-flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .side-foot .ic{width:12px;height:12px;flex:none;opacity:.8}
+  .side-foot .sf-k{color:var(--text-subtle);font-size:8.5px;font-weight:600;letter-spacing:.1em;text-transform:uppercase}
+  .side-foot #foot-meta{color:var(--text-muted);font-size:9.5px;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
   /* ---------- Контент ---------- */
-  .content{min-width:0;padding:24px 28px 40px}
+  .content{min-width:0;padding:0 20px 14px}
   .bar{
-    display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;
-    padding:0 0 16px;border-bottom:1px solid var(--border);margin-bottom:18px;
+    position:sticky;top:0;z-index:9;
+    display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;
+    margin:0 -20px 10px;padding:10px 20px 9px;
+    background:rgba(18,19,18,.9);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+    border-bottom:1px solid var(--border);
   }
-  .bar h2{margin:0;font-size:18px;line-height:1.3;font-weight:600;letter-spacing:-.01em}
-  .bar p{margin:2px 0 0;color:var(--text-muted);font-size:12px}
-  .badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .head-main{min-width:0}
+  .crumbs{
+    display:flex;align-items:center;gap:5px;margin-bottom:2px;
+    color:var(--text-subtle);font-size:9px;line-height:1.2;letter-spacing:.02em;
+  }
+  .crumbs i{font-style:normal;color:var(--border-strong)}
+  .crumbs b{font-weight:500;color:var(--text-muted)}
+  .bar h2{margin:0;font-size:15px;line-height:1.25;font-weight:600;letter-spacing:-.015em}
+  .bar p{margin:1px 0 0;color:var(--text-muted);font-size:11px;line-height:1.35}
+  .bar-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .badges{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .controls{display:flex;align-items:center;gap:5px}
   .pill{
-    display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:var(--r);
-    padding:4px 9px;background:var(--panel);color:var(--text-muted);font-size:11px;font-weight:500;
-    white-space:nowrap;
+    display:inline-flex;align-items:center;gap:5px;height:24px;border:1px solid var(--border);border-radius:var(--r-sm);
+    padding:0 7px;background:var(--panel);color:var(--text-muted);font-size:10.5px;font-weight:500;line-height:1;
+    white-space:nowrap;box-shadow:inset 0 1px 0 rgba(255,255,255,.02);
   }
-  .pill .ic{width:13px;height:13px;flex:none;stroke-width:1.8;opacity:.9}
+  .pill .ic{width:12px;height:12px;flex:none;stroke-width:1.8;opacity:.9}
   .pill.ok{color:var(--ok);border-color:var(--ok-border);background:var(--ok-soft)}
   .pill.warn{color:var(--warn);border-color:var(--warn-border);background:var(--warn-soft)}
   .pill.bad{color:var(--danger);border-color:var(--danger-border);background:var(--danger-soft)}
   .pill.info{color:var(--info);border-color:var(--info-border);background:var(--info-soft)}
-  .pill i{width:6px;height:6px;border-radius:50%;background:currentColor}
+  .pill.idle{color:var(--text-muted);border-color:var(--border);background:var(--panel-hover)}
+  .pill i{width:5px;height:5px;border-radius:50%;background:currentColor}
+
+  .seg{display:inline-flex;gap:1px;padding:2px;border-radius:var(--r);background:var(--bg-code);border:1px solid var(--border)}
+  .seg button{
+    appearance:none;border:0;background:transparent;color:var(--text-muted);font:inherit;
+    font-size:10.5px;line-height:1.35;letter-spacing:.01em;padding:3px 8px;border-radius:var(--r-sm);cursor:pointer;
+    transition:background .12s var(--ease),color .12s var(--ease);
+  }
+  .seg button:hover{color:var(--text)}
+  .seg button.on{background:var(--panel-active);color:var(--text);box-shadow:0 1px 0 rgba(255,255,255,.04),0 0 0 1px rgba(255,255,255,.03)}
+  .seg-sm button{padding:3px 7px}
+  .icon-btn{
+    display:inline-grid;place-items:center;width:28px;height:28px;padding:0;cursor:pointer;
+    color:var(--text-muted);background:var(--panel);border:1px solid var(--border);border-radius:var(--r);
+    transition:background .12s var(--ease),color .12s var(--ease),border-color .12s var(--ease);
+  }
+  .icon-btn:hover{color:var(--text);border-color:var(--border-strong);background:var(--panel-hover)}
+  .icon-btn.on{color:var(--accent);border-color:var(--accent-border);background:var(--accent-soft)}
+  .icon-btn .ic{width:13px;height:13px;stroke-width:1.9}
 
   /* ---------- KPI ---------- */
-  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:8px;margin-bottom:12px}
+  .kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin-bottom:6px;scroll-margin-top:72px}
   .kpi{
     position:relative;overflow:hidden;border:1px solid var(--border);border-radius:var(--r);
-    background:var(--panel);padding:11px 13px 15px;min-width:0;
+    background:linear-gradient(180deg,var(--panel),#151715);padding:8px 10px 11px;min-width:0;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.02);
+    transition:border-color .12s var(--ease),background .12s var(--ease);
   }
+  .kpi:hover{border-color:var(--border-strong);background:linear-gradient(180deg,var(--panel-hover),#171917)}
   .kpi .k{
-    display:flex;align-items:center;gap:7px;color:var(--text-muted);
-    font-size:10px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;
+    display:flex;align-items:center;gap:6px;color:var(--text-muted);
+    font-size:9px;font-weight:600;letter-spacing:.085em;text-transform:uppercase;line-height:1.3;
   }
-  .kpi .k .ic{width:13px;height:13px;color:var(--text-subtle);opacity:.9;stroke-width:1.8}
-  .kpi b{display:block;font-size:24px;line-height:1.2;font-weight:600;letter-spacing:-.02em;margin:4px 0 2px}
-  .kpi .s{display:block;color:var(--text-muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .kpi .mini{position:absolute;left:13px;right:13px;bottom:7px;height:3px;border-radius:2px;background:var(--bg-code);overflow:hidden}
-  .kpi .mini i{display:block;height:100%;width:0;border-radius:2px;background:var(--accent);transition:width .35s var(--ease),background .2s var(--ease)}
+  .kpi .k .ic{width:12px;height:12px;color:var(--text-subtle);opacity:.9;stroke-width:1.8}
+  .kpi b{
+    display:block;font-family:"JetBrains Mono","Cascadia Code","Cascadia Mono",Consolas,ui-monospace,monospace;
+    font-size:19px;line-height:1.2;font-weight:500;letter-spacing:-.045em;margin:3px 0 1px;
+  }
+  .kpi .s{display:block;color:var(--text-muted);font-size:10px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .kpi .mini{position:absolute;left:10px;right:10px;bottom:5px;height:2px;border-radius:2px;background:var(--bg-code);overflow:hidden}
+  .kpi .mini i{display:block;height:100%;width:0;border-radius:2px;background:var(--accent);transition:width .3s var(--ease),background .2s var(--ease)}
 
   /* ---------- Панели ---------- */
   .panel{
-    position:relative;border:1px solid var(--border);border-radius:var(--r);background:var(--panel);
-    padding:12px 14px 14px;min-width:0;transition:border-color .14s var(--ease);
+    position:relative;border:1px solid var(--border);border-radius:var(--r);
+    background:var(--panel);padding:8px 10px 10px;min-width:0;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.018);
+    transition:border-color .12s var(--ease);
   }
   .panel:hover{border-color:var(--border-strong)}
-  .panel-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+  .panel-head{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;margin-bottom:6px;flex-wrap:wrap;min-height:22px}
   .panel-head h2{
-    display:flex;align-items:center;gap:7px;margin:0;color:var(--text-muted);
-    font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;
+    display:flex;align-items:center;gap:6px;margin:0;color:var(--text-muted);
+    font-size:9.5px;font-weight:600;letter-spacing:.085em;text-transform:uppercase;line-height:1.3;
   }
-  .panel-head h2 .ic{width:14px;height:14px;color:var(--text-subtle);stroke-width:1.8}
-  .panel-head .note{color:var(--text-muted);font-size:11px;letter-spacing:0;text-transform:none}
-  .legend{display:flex;gap:10px;color:var(--text-muted);font-size:11px;flex-wrap:wrap}
-  .legend span{display:inline-flex;align-items:center;gap:5px;color:var(--text-muted)}
-  .legend i{width:8px;height:2px;border-radius:2px;background:var(--c,var(--text-muted));display:inline-block}
+  .panel-head h2 .ic{width:12px;height:12px;color:var(--text-subtle);stroke-width:1.8}
+  .panel-head .note{color:var(--text-subtle);font-size:10px;letter-spacing:0;text-transform:none;font-variant-numeric:tabular-nums}
+  .panel-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .legend{display:flex;gap:8px;color:var(--text-subtle);font-size:10px;flex-wrap:wrap}
+  .legend span{display:inline-flex;align-items:center;gap:4px;color:var(--text-subtle)}
+  .legend i{width:7px;height:2px;border-radius:2px;background:var(--c,var(--text-muted));display:inline-block}
 
   /* ---------- Иконки ---------- */
   .sprite{position:absolute;width:0;height:0;overflow:hidden}
   .ic{width:1em;height:1em;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.13em}
-  .row .row-k{display:inline-flex;align-items:center;gap:7px}
-  .row .row-k .ic{width:12px;height:12px;color:var(--text-subtle);opacity:.9}
+  .row .row-k{display:inline-flex;align-items:center;gap:6px}
+  .row .row-k .ic{width:11px;height:11px;color:var(--text-subtle);opacity:.85}
   .row:hover .row-k .ic{color:var(--text-muted)}
-  footer .ic{width:12px;height:12px;opacity:.8}
 
-  .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:8px;margin-bottom:8px}
-  .cv{position:relative;height:148px}
+  .charts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:6px;scroll-margin-top:72px}
+  .cv{position:relative;height:124px}
   .cv canvas{display:block;width:100%;height:100%;cursor:crosshair}
 
-  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:8px;margin-bottom:8px}
+  .grid2{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:6px;scroll-margin-top:72px}
 
   /* ---------- Профилировщик ---------- */
-  .profile{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,340px);gap:16px;align-items:start}
-  .profile .cv{height:190px;position:relative}
+  .profile{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,320px);gap:12px;align-items:start}
+  .profile .cv{height:154px;position:relative}
   .profile .cv canvas{display:block;width:100%;height:100%}
-  .phases{display:grid;gap:2px;max-height:202px;overflow:auto;padding-right:2px}
-  .phases::-webkit-scrollbar{width:6px}
+  .phases{display:grid;gap:1px;max-height:166px;overflow:auto;padding-right:2px}
+  .phases::-webkit-scrollbar{width:5px}
   .phases::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:4px}
   .ph{
-    display:grid;grid-template-columns:9px minmax(0,1fr) auto auto;align-items:center;gap:8px;
-    padding:4px 5px;border-radius:4px;cursor:default;transition:background .14s var(--ease),opacity .14s var(--ease);
+    display:grid;grid-template-columns:8px minmax(0,1fr) auto auto;align-items:center;gap:7px;
+    padding:3px 5px;border-radius:3px;cursor:default;transition:background .12s var(--ease),opacity .12s var(--ease);
   }
   .ph:hover{background:var(--panel-hover)}
   .ph.off{opacity:.4}
-  .ph .sw{width:9px;height:9px;border-radius:2px;background:var(--c,var(--border-strong))}
-  .ph .nm{font-size:12px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .ph .ms{font-size:11px;color:var(--text);font-variant-numeric:tabular-nums;text-align:right;min-width:54px}
-  .ph .pc{font-size:10px;color:var(--text-muted);font-variant-numeric:tabular-nums;text-align:right;min-width:36px}
-  .prof-note{display:flex;gap:12px;flex-wrap:wrap;color:var(--text-muted);font-size:11px;margin-top:8px}
-  .prof-note b{color:var(--text);font-weight:600}
+  .ph .sw{width:7px;height:7px;border-radius:1.5px;background:var(--c,var(--border-strong))}
+  .ph .nm{font-size:11px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ph .ms{font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:10px;color:var(--text);font-variant-numeric:tabular-nums;text-align:right;min-width:44px}
+  .ph .pc{font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:9.5px;color:var(--text-muted);font-variant-numeric:tabular-nums;text-align:right;min-width:30px}
+  .prof-note{display:flex;gap:10px;flex-wrap:wrap;color:var(--text-muted);font-size:10px;line-height:1.4;margin-top:5px}
+  .prof-note b{color:var(--text);font-weight:500;font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:9.5px}
 
-  .seg{display:inline-flex;gap:2px;padding:2px;border-radius:var(--r);background:var(--bg-code);border:1px solid var(--border)}
-  .seg button{
-    appearance:none;border:0;background:transparent;color:var(--text-muted);font:inherit;
-    font-size:11px;letter-spacing:.02em;padding:4px 9px;border-radius:4px;cursor:pointer;
-    transition:background .14s var(--ease),color .14s var(--ease);
-  }
-  .seg button:hover{color:var(--text)}
-  .seg button.on{background:var(--panel-active);color:var(--text)}
-
-  .prof-details{margin-top:10px;border-top:1px solid var(--border);padding-top:9px}
+  .prof-details{margin-top:7px;border-top:1px solid var(--border);padding-top:6px}
   .prof-details summary{
-    cursor:pointer;color:var(--text-muted);font-size:10px;letter-spacing:.06em;text-transform:uppercase;
-    list-style:none;display:flex;align-items:center;gap:6px;transition:color .14s var(--ease);
+    cursor:pointer;color:var(--text-subtle);font-size:9px;letter-spacing:.07em;text-transform:uppercase;
+    list-style:none;display:flex;align-items:center;gap:5px;transition:color .12s var(--ease);
   }
-  .prof-details summary:hover{color:var(--text)}
+  .prof-details summary:hover{color:var(--text-muted)}
   .prof-details summary::-webkit-details-marker{display:none}
   .prof-details summary:before{
-    content:"";width:5px;height:5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;
-    transform:rotate(-45deg);transition:transform .14s var(--ease);
+    content:"";width:4px;height:4px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;
+    transform:rotate(-45deg);transition:transform .12s var(--ease);
   }
   .prof-details[open] summary:before{transform:rotate(45deg)}
-  .prof-details #prof-glossary{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:5px 18px;margin-top:9px}
-  .gl{display:grid;grid-template-columns:9px auto 1fr;align-items:baseline;gap:7px;font-size:11px}
-  .gl .sw{width:9px;height:9px;border-radius:2px;background:var(--c,var(--border-strong))}
+  .prof-details #prof-glossary{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:4px 16px;margin-top:7px}
+  .gl{display:grid;grid-template-columns:8px auto 1fr;align-items:baseline;gap:6px;font-size:10.5px}
+  .gl .sw{width:7px;height:7px;border-radius:1.5px;background:var(--c,var(--border-strong))}
   .gl b{color:var(--text);font-weight:500}
-  .gl span{color:var(--text-muted);font-size:11px}
+  .gl span{color:var(--text-muted);font-size:10px}
 
   /* ---------- Ядра ---------- */
-  .cores{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:6px 14px}
-  .core{display:grid;grid-template-columns:18px minmax(0,1fr) 34px;align-items:center;gap:7px}
-  .core-id{color:var(--text-muted);font-size:10px;text-align:right;font-variant-numeric:tabular-nums}
-  .core .track{height:4px;border-radius:2px;background:var(--bg-code);overflow:hidden}
-  .core .track i{display:block;height:100%;width:0;border-radius:2px;background:var(--ok);transition:width .35s var(--ease),background .2s var(--ease)}
+  .cores{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:4px 12px}
+  .core{display:grid;grid-template-columns:18px minmax(0,1fr) 30px;align-items:center;gap:6px}
+  .core-id{color:var(--text-subtle);font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:9px;text-align:right;font-variant-numeric:tabular-nums}
+  .core .track{height:3px;border-radius:2px;background:var(--bg-code);overflow:hidden}
+  .core .track i{display:block;height:100%;width:0;border-radius:2px;background:var(--ok);transition:width .3s var(--ease),background .2s var(--ease)}
   .core.warn .track i{background:var(--warn)}
   .core.bad .track i{background:var(--danger)}
-  .core b{font-size:10px;color:var(--text-muted);text-align:right;font-weight:500}
+  .core b{font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:9px;color:var(--text-muted);text-align:right;font-weight:500}
 
   /* ---------- Строки ---------- */
   .rows{display:grid;gap:0}
   .row{
-    display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:5px 2px;
-    border-bottom:1px solid var(--border);transition:background .14s var(--ease);
+    display:flex;justify-content:space-between;align-items:center;gap:10px;padding:4px 2px;min-height:26px;
+    border-bottom:1px solid var(--border-soft);transition:background .12s var(--ease);
   }
   .row:hover{background:var(--panel-hover)}
   .row:last-child{border-bottom:0}
-  .row span{color:var(--text-muted);font-size:12px}
-  .row b{font-size:12px;font-weight:500;color:var(--text)}
+  .row span{color:var(--text-muted);font-size:11px}
+  .row b{
+    font-family:"JetBrains Mono","Cascadia Code","Cascadia Mono",Consolas,ui-monospace,monospace;
+    font-size:10px;font-weight:500;color:var(--text);white-space:nowrap;
+  }
   .row b.good{color:var(--ok)}
   .row b.warn{color:var(--warn)}
   .row b.bad{color:var(--danger)}
   .row b.dim{color:var(--idle);font-weight:400}
 
-  .bar-line{display:flex;align-items:center;gap:9px;margin:2px 0 9px}
-  .bar-line .track{flex:1;height:4px;border-radius:2px;background:var(--bg-code);overflow:hidden}
-  .bar-line .track i{display:block;height:100%;width:0;background:var(--ok);transition:width .35s var(--ease),background .2s var(--ease)}
-  .bar-line b{font-size:11px;color:var(--text);min-width:52px;text-align:right;font-weight:500}
+  .bar-line{display:flex;align-items:center;gap:8px;margin:1px 0 7px}
+  .bar-line .track{flex:1;height:3px;border-radius:2px;background:var(--bg-code);overflow:hidden}
+  .bar-line .track i{display:block;height:100%;width:0;background:var(--ok);transition:width .3s var(--ease),background .2s var(--ease)}
+  .bar-line b{font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:10px;color:var(--text);min-width:38px;text-align:right;font-weight:500}
 
   /* ---------- Тултип ---------- */
   .tip{
-    position:fixed;z-index:20;pointer-events:none;padding:7px 10px;border-radius:var(--r);
+    position:fixed;z-index:40;pointer-events:none;padding:6px 8px;border-radius:var(--r);
     border:1px solid var(--border-strong);background:var(--panel);box-shadow:var(--shadow-pop);
-    color:var(--text);font-size:11px;line-height:1.5;white-space:nowrap;
-    transform:translate3d(0,0,0);opacity:0;transition:opacity .12s var(--ease);
+    color:var(--text);font-size:10.5px;line-height:1.45;white-space:nowrap;
+    transform:translate3d(0,0,0);opacity:0;transition:opacity .1s var(--ease);
   }
   .tip.on{opacity:1}
-  .tip .t{display:block;color:var(--text-muted);font-size:10px;margin-bottom:3px;letter-spacing:.03em}
-  .tip s{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px;vertical-align:0}
-  .tip em{font-style:normal;font-variant-numeric:tabular-nums;font-weight:600;float:right;margin-left:12px}
+  .tip .t{display:block;color:var(--text-subtle);font-size:9px;margin-bottom:2px;letter-spacing:.03em}
+  .tip s{display:inline-block;width:6px;height:6px;border-radius:1.5px;margin-right:5px;vertical-align:0}
+  .tip em{font-style:normal;font-variant-numeric:tabular-nums;font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:10px;font-weight:500;float:right;margin-left:12px}
 
-  footer{
-    display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
-    color:var(--text-muted);font-size:11px;letter-spacing:.02em;margin-top:12px;padding-top:10px;
-    border-top:1px solid var(--border);
+  /* ---------- Вкладка «Логи» ---------- */
+  [hidden]{display:none!important}
+  .side-label.gap{margin-top:10px}
+  .app[data-view="logs"] .view-overview{display:none}
+  .app[data-view="logs"] #range{display:none}
+  .logs-panel{
+    display:flex;flex-direction:column;height:calc(100vh - var(--sb-h) - 96px);min-height:360px;
+    padding:0;overflow:hidden;
   }
-  footer>span{display:inline-flex;align-items:center;gap:6px}
+  .logs-head{
+    display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;
+    padding:9px 11px 8px;border-bottom:1px solid var(--border);
+  }
+  .logs-title{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+  .logs-title h2{
+    display:flex;align-items:center;gap:6px;margin:0;color:var(--text-muted);
+    font-size:9.5px;font-weight:600;letter-spacing:.085em;text-transform:uppercase;line-height:1.3;
+  }
+  .logs-title h2 .ic{width:12px;height:12px;color:var(--text-subtle);stroke-width:1.8}
+  .logs-title .note{color:var(--text-subtle);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .logs-status{display:inline-flex;align-items:center;gap:5px;color:var(--text-subtle);font-size:10px;white-space:nowrap}
+  .logs-toolbar{
+    display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:7px 10px;
+    border-bottom:1px solid var(--border);background:rgba(12,13,12,.35);
+  }
+  .log-search{position:relative;display:flex;align-items:center;flex:1 1 190px;max-width:380px;min-width:150px}
+  .log-search .ic{position:absolute;left:8px;width:12px;height:12px;color:var(--text-subtle);pointer-events:none;stroke-width:1.8}
+  .log-search input{
+    width:100%;height:28px;padding:0 8px 0 26px;border-radius:var(--r-sm);
+    border:1px solid var(--border);background:var(--bg-code);color:var(--text);
+    font:11px/1.4 "JetBrains Mono","Cascadia Code",Consolas,monospace;
+    transition:border-color .12s var(--ease),box-shadow .12s var(--ease);
+  }
+  .log-search input::placeholder{color:var(--text-subtle);font-family:Inter,"Segoe UI",sans-serif;font-size:11px}
+  .log-search input:focus{outline:none;border-color:var(--accent-border);box-shadow:0 0 0 2px var(--accent-soft)}
+  .logs-actions{display:flex;align-items:center;gap:5px;margin-left:auto}
+  .logs-actions .icon-btn{width:28px;height:28px}
+  .log-btn{
+    display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px;cursor:pointer;
+    color:var(--text-muted);background:var(--panel);border:1px solid var(--border);border-radius:var(--r);
+    font-size:10.5px;font-weight:500;line-height:1;white-space:nowrap;
+    transition:background .12s var(--ease),color .12s var(--ease),border-color .12s var(--ease);
+  }
+  .log-btn:hover{color:var(--text);border-color:var(--border-strong);background:var(--panel-hover)}
+  .log-btn.on{color:var(--accent);border-color:var(--accent-border);background:var(--accent-soft)}
+  .log-btn.has-new{color:var(--warn);border-color:var(--warn-border);background:var(--warn-soft)}
+  .log-btn .ic{width:12px;height:12px;stroke-width:1.9}
+  .log-list{
+    flex:1;min-height:0;overflow:auto;padding:5px 0 10px;
+    background:linear-gradient(180deg,#0E100F,#111312);
+    font-family:"JetBrains Mono","Cascadia Code","Cascadia Mono",Consolas,ui-monospace,monospace;
+  }
+  .log-row{
+    display:grid;grid-template-columns:136px 46px minmax(0,1fr);gap:8px;align-items:baseline;
+    padding:1px 12px;border-left:2px solid transparent;min-width:0;
+  }
+  .log-row:hover{background:rgba(255,255,255,.035)}
+  .log-row.lvl-error{background:rgba(204,123,110,.055);border-left-color:var(--danger)}
+  .log-row.lvl-warn{background:rgba(200,169,100,.045);border-left-color:var(--warn)}
+  .log-time{color:var(--text-subtle);font-size:9.5px;line-height:1.55;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+  .log-lvl{font-size:9px;font-weight:600;letter-spacing:.04em;line-height:1.65;color:var(--text-subtle)}
+  .log-row.lvl-info .log-lvl{color:var(--text-muted)}
+  .log-row.lvl-debug .log-lvl{color:var(--info)}
+  .log-row.lvl-warn .log-lvl{color:var(--warn)}
+  .log-row.lvl-error .log-lvl{color:var(--danger)}
+  .log-msg{color:var(--text);font-size:10.5px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+  .log-row.cont .log-time,.log-row.cont .log-lvl{visibility:hidden}
+  .log-row.cont .log-msg{color:var(--text-muted)}
+  .log-msg mark{background:rgba(200,169,100,.26);color:var(--text);border-radius:2px;padding:0 1px}
+  .log-empty{
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+    height:100%;min-height:180px;padding:20px;text-align:center;
+    color:var(--text-subtle);font:11px/1.5 Inter,"Segoe UI",sans-serif;
+  }
+  .log-empty .ic{width:22px;height:22px;opacity:.55;stroke-width:1.6}
+  .log-empty small{display:block;color:var(--text-subtle);font-size:10px;max-width:420px}
+
+  /* ---------- Строка состояния (IDE) ---------- */
+  .statusbar{
+    position:fixed;left:0;right:0;bottom:0;z-index:30;height:var(--sb-h);
+    display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 9px;
+    background:rgba(15,16,15,.97);border-top:1px solid var(--border);backdrop-filter:blur(12px);
+    color:var(--text-muted);font-size:10px;line-height:1;white-space:nowrap;overflow:hidden;
+  }
+  .sb-left,.sb-right{display:flex;align-items:center;gap:10px;min-width:0}
+  .sb-item{display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .sb-sep{width:1px;height:11px;background:var(--border);flex:none}
+  .sb-keys{gap:4px;color:var(--text-subtle)}
+  .sb-keys span{margin-right:3px}
+  .sb-key-range,.sb-key-logs{display:inline-flex;align-items:center;gap:4px}
+  .sb-key-logs{display:none}
+  body.logs-mode .sb-key-range{display:none}
+  body.logs-mode .sb-key-logs{display:inline-flex}
+  .sb-right .sb-opt{color:var(--text-subtle)}
+  .statusbar .dot{width:6px;height:6px;border-radius:50%;background:var(--danger);display:inline-block;flex:none}
+  .statusbar .dot.ok{background:var(--ok)}
+  .statusbar .dot.idle{background:var(--text-subtle)}
+
   .dot{width:6px;height:6px;border-radius:50%;background:var(--danger);display:inline-block;flex:none}
   .dot.ok{background:var(--ok)}
+  .dot.idle{background:var(--text-subtle)}
 
   a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{
     outline:2px solid var(--accent-border);outline-offset:2px;
   }
 
+  @media(max-width:1180px){
+    .kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .charts,.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
   @media(max-width:900px){
-    .app{display:block}
+    .app{display:block;min-height:0}
     .sidebar{
-      position:sticky;top:0;height:auto;display:block;overflow:visible;
-      border-right:0;border-bottom:1px solid var(--border);padding:10px 12px;
+      position:sticky;top:0;height:auto;display:block;overflow:visible;gap:0;
+      border-right:0;border-bottom:1px solid var(--border);padding:7px 12px;
+      background:rgba(20,22,20,.94);backdrop-filter:blur(12px);
     }
-    .sidebar .brand{padding:0 2px}
-    .sidebar .side-label{display:none}
-    .sidebar .nav{display:flex;gap:2px;overflow-x:auto;margin-top:8px;padding-bottom:2px;scrollbar-width:none}
+    .sidebar .brand{padding:0 1px}
+    .sidebar .side-label,.sidebar .side-foot{display:none}
+    .sidebar .nav{display:flex;gap:2px;overflow-x:auto;margin-top:6px;padding-bottom:1px;scrollbar-width:none}
+    .sidebar .nav.nav-sub{display:none}
     .sidebar .nav::-webkit-scrollbar{display:none}
-    .sidebar .nav a{flex:none;height:30px}
-    .sidebar .side-foot{display:none}
-    .content{padding:18px 14px 32px}
+    .sidebar .nav a{flex:none;height:26px;padding:0 8px;font-size:11.5px}
+    .sidebar .nav a.on:before{left:6px;right:6px;top:auto;bottom:0;width:auto;height:2px}
+    .content{padding:0 12px 14px}
+    .bar{position:static;margin:0 0 9px;padding:9px 0 8px;background:none;backdrop-filter:none;border-bottom:1px solid var(--border)}
     .profile{grid-template-columns:minmax(0,1fr)}
     .phases{max-height:none}
-    #overview,#charts,#profile,#cores-section,#details{scroll-margin-top:88px}
+    .logs-panel{height:calc(100vh - var(--sb-h) - 172px);min-height:360px}
+    #overview,#charts,#profile,#cores-section,#details{scroll-margin-top:12px}
   }
-  @media(max-width:640px){
-    .content{padding:14px 10px 28px}
-    .bar h2{font-size:16px}
-    .kpi b{font-size:20px}
-    .charts{grid-template-columns:1fr}
+  @media(max-width:700px){
+    .content{padding:0 9px 12px}
+    .bar h2{font-size:14px}
+    .bar p{display:none}
+    .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .kpi b{font-size:17px}
+    .charts,.grid2{grid-template-columns:1fr}
+    .sb-keys,.sb-right .sb-opt,.sb-sep{display:none}
+    .logs-panel{height:calc(100vh - var(--sb-h) - 196px);min-height:330px}
+    .log-row{
+      grid-template-columns:42px minmax(0,1fr);grid-template-areas:"lvl msg" "time msg";gap:0 6px;align-items:start;
+      padding:3px 9px;
+    }
+    .log-time{grid-area:time;font-size:9px;white-space:normal;line-height:1.3;overflow:visible}
+    .log-date{display:none}
+    .log-lvl{grid-area:lvl}
+    .log-msg{grid-area:msg}
+    .log-row.cont{grid-template-columns:minmax(0,1fr);grid-template-areas:"msg";padding-left:12px}
+    .log-row.cont .log-time,.log-row.cont .log-lvl{display:none}
+    .log-search{max-width:none;flex-basis:100%}
+    .logs-head{padding:8px 9px 7px}
+    .logs-toolbar{padding:7px 8px}
   }
   @media(prefers-reduced-motion:reduce){
     html{scroll-behavior:auto}
@@ -337,6 +514,11 @@
   <symbol id="i-hammer" viewBox="0 0 24 24"><path d="m15 12-8.4 8.4a2.1 2.1 0 1 1-3-3L12 9"/><path d="M17.64 15 22 10.64"/><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"/></symbol>
   <symbol id="i-gauge-circle" viewBox="0 0 24 24"><path d="M12 12 9 9"/><circle cx="12" cy="12" r="9"/><path d="M12 3v2M21 12h-2M12 21v-2M3 12h2"/></symbol>
   <symbol id="i-chart-line" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/></symbol>
+  <symbol id="i-braces" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
 </svg>
 <div class="app">
   <aside class="sidebar">
@@ -355,10 +537,18 @@
       <a href="#profile" data-section="profile"><svg class="ic"><use href="#i-flame"/></svg>Профилировщик</a>
       <a href="#cores-section" data-section="cores-section"><svg class="ic"><use href="#i-layers"/></svg>Ядра</a>
       <a href="#details" data-section="details"><svg class="ic"><use href="#i-server"/></svg>Детали</a>
+      <span class="side-label gap">Сервер</span>
+      <a href="#logs" id="nav-logs" data-tab="logs"><svg class="ic"><use href="#i-terminal"/></svg>Логи</a>
+    </nav>
+
+    <nav class="nav nav-sub" aria-label="Данные сервера">
+      <span class="side-label">Данные</span>
+      <a href="/metrics" target="_blank" rel="noopener" class="ext"><svg class="ic"><use href="#i-chart-line"/></svg>Prometheus</a>
+      <a href="/api/snapshot" target="_blank" rel="noopener" class="ext"><svg class="ic"><use href="#i-braces"/></svg>JSON-снимок</a>
     </nav>
 
     <div class="side-foot">
-      <span><i class="dot" id="foot-dot"></i>SSE</span>
+      <span class="sf-k">машина</span>
       <span class="mono" id="foot-meta">Chunkwake</span>
     </div>
   </aside>
@@ -366,17 +556,29 @@
   <main class="content">
     <div class="shell">
       <header class="bar">
-        <div>
-          <h2>Обзор</h2>
-          <p>Метрики сервера, профиль тика и состояние мира.</p>
+        <div class="head-main">
+          <div class="crumbs mono"><span>chunkwake</span><i>/</i><span id="crumb-mid">мониторинг</span><i>/</i><b id="crumb-last">обзор</b></div>
+          <h2 id="page-title">Обзор</h2>
+          <p id="page-sub">Метрики сервера, профиль тика и состояние мира.</p>
         </div>
-        <div class="badges">
-          <span class="pill" id="state"><svg class="ic"><use href="#i-play"/></svg><span id="state-text">-</span></span>
-          <span class="pill mono" id="uptime"><svg class="ic"><use href="#i-clock"/></svg><span id="uptime-text">-</span></span>
-          <span class="pill" id="conn"><svg class="ic"><use href="#i-radio"/></svg><span id="conn-text">Соединение:</span></span>
+        <div class="bar-right">
+          <div class="badges">
+            <span class="pill" id="state"><svg class="ic"><use href="#i-play"/></svg><span id="state-text">-</span></span>
+            <span class="pill mono" id="uptime"><svg class="ic"><use href="#i-clock"/></svg><span id="uptime-text">-</span></span>
+            <span class="pill" id="conn"><svg class="ic"><use href="#i-radio"/></svg><span id="conn-text">Соединение:</span></span>
+          </div>
+          <div class="controls">
+            <div class="seg seg-sm" id="range" role="group" aria-label="Окно времени">
+              <button type="button" data-range="60" title="Последняя минута · 1">1м</button>
+              <button type="button" data-range="300" title="Последние 5 минут · 2">5м</button>
+              <button type="button" class="on" data-range="900" title="Последние 15 минут · 3">15м</button>
+            </div>
+            <button type="button" class="icon-btn" id="pause-btn" title="Пауза · P" aria-label="Пауза" aria-pressed="false"><svg class="ic"><use href="#i-pause"/></svg></button>
+          </div>
         </div>
       </header>
 
+      <div class="view-overview" id="view-overview">
       <section class="kpis" id="overview">
         <div class="kpi"><span class="k"><svg class="ic"><use href="#i-gauge"/></svg>TPS</span><b id="k-tps">-</b><span class="s" id="k-tps-s">-</span><span class="mini"><i id="m-tps"></i></span></div>
         <div class="kpi"><span class="k"><svg class="ic"><use href="#i-timer"/></svg>MSPT</span><b id="k-mspt">-</b><span class="s" id="k-mspt-s">-</span><span class="mini"><i id="m-mspt"></i></span></div>
@@ -413,12 +615,15 @@
         </div>
       </section>
 
-      <section class="panel" id="profile" style="margin-bottom:8px">
+      <section class="panel" id="profile" style="margin-bottom:6px">
         <div class="panel-head">
           <h2><svg class="ic"><use href="#i-flame"/></svg>Что съедает тик</h2>
-          <div class="seg" id="prof-mode">
-            <button type="button" class="on" data-mode="groups">По группам</button>
-            <button type="button" data-mode="phases">По фазам</button>
+          <div class="panel-tools">
+            <span class="note" id="prof-window">среднее за 15м</span>
+            <div class="seg seg-sm" id="prof-mode">
+              <button type="button" class="on" data-mode="groups">По группам</button>
+              <button type="button" data-mode="phases">По фазам</button>
+            </div>
           </div>
         </div>
         <div class="profile">
@@ -442,7 +647,7 @@
         </details>
       </section>
 
-      <section class="panel" id="cores-section" style="margin-bottom:8px">
+      <section class="panel" id="cores-section" style="margin-bottom:6px">
         <div class="panel-head"><h2><svg class="ic"><use href="#i-layers"/></svg>Ядра</h2><span class="note" id="cores-note">-</span></div>
         <div class="cores" id="cores"></div>
       </section>
@@ -466,9 +671,56 @@
           <div class="rows" id="net-rows"></div>
         </div>
       </section>
+      </div>
+
+      <section class="logs-view" id="view-logs" aria-label="Логи сервера" hidden>
+        <div class="panel logs-panel">
+          <div class="logs-head">
+            <div class="logs-title">
+              <h2><svg class="ic"><use href="#i-terminal"/></svg>Логи сервера</h2>
+              <span class="note mono" id="logs-meta">logs/latest.log</span>
+            </div>
+            <div class="logs-status"><i class="dot idle" id="logs-dot"></i><span id="logs-status">ожидание</span></div>
+          </div>
+          <div class="logs-toolbar">
+            <label class="log-search">
+              <svg class="ic"><use href="#i-search"/></svg>
+              <input type="search" id="logs-search" placeholder="Поиск по строкам…  /" autocomplete="off" spellcheck="false" aria-label="Поиск по логам">
+            </label>
+            <div class="seg seg-sm" id="logs-level" role="group" aria-label="Уровень логов">
+              <button type="button" class="on" data-level="all" title="Все уровни">Все</button>
+              <button type="button" data-level="warn" title="Предупреждения и ошибки">WARN+</button>
+              <button type="button" data-level="error" title="Только ошибки">ERROR</button>
+            </div>
+            <div class="logs-actions">
+              <button type="button" class="icon-btn" id="logs-refresh" title="Обновить логи" aria-label="Обновить логи"><svg class="ic"><use href="#i-refresh-cw"/></svg></button>
+              <button type="button" class="icon-btn" id="logs-download" title="Скачать видимые строки" aria-label="Скачать видимые строки"><svg class="ic"><use href="#i-download"/></svg></button>
+              <button type="button" class="log-btn on" id="logs-follow" title="Следовать за новыми строками" aria-label="Следовать за новыми строками" aria-pressed="true"><svg class="ic"><use href="#i-arrow-down"/></svg><span id="logs-follow-text">Вниз</span></button>
+            </div>
+          </div>
+          <div class="log-list" id="log-list" role="log" aria-label="Строки лога" tabindex="0">
+            <div class="log-empty">
+              <svg class="ic"><use href="#i-terminal"/></svg>
+              <span>Читаем лог…</span>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 </div>
+<footer class="statusbar" aria-label="Строка состояния">
+  <div class="sb-left">
+    <span class="sb-item"><i class="dot" id="foot-dot"></i><span id="foot-status">SSE · подключение…</span></span>
+    <span class="sb-sep"></span>
+    <span class="sb-item sb-keys"><kbd>P</kbd><span>пауза</span><span class="sb-key-range"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><span>окно</span></span><span class="sb-key-logs"><kbd>/</kbd><span>поиск</span></span></span>
+  </div>
+  <div class="sb-right">
+    <span class="sb-item sb-opt" id="sb-cores">—</span>
+    <span class="sb-item sb-opt" id="sb-game">Minecraft</span>
+    <span class="sb-item mono">Chunkwake</span>
+  </div>
+</footer>
 <div class="tip" id="tip" aria-hidden="true"></div>
 
 <script>
@@ -482,23 +734,23 @@
     return value || fallback;
   }
   var C = {
-    series1: token("--series-1", "#A6A092"),
-    series2: token("--series-2", "#8FA3B8"),
-    series3: token("--series-3", "#9DB283"),
-    series4: token("--series-4", "#B9A9C4"),
-    series5: token("--series-5", "#C2A98A"),
-    ok: token("--ok", "#9DB283"),
-    warn: token("--warn", "#C7A96B"),
-    danger: token("--danger", "#C77E72"),
-    info: token("--info", "#8FA3B8"),
-    idle: token("--idle", "#7A7A75"),
-    muted: token("--text-muted", "#9A9A96"),
-    grid: token("--border", "#303030"),
-    target: token("--border-strong", "#3A3A38"),
-    budget: token("--danger", "#C77E72"),
-    panel: token("--panel", "#202020"),
-    hover: token("--panel-hover", "#262626"),
-    text: token("--text", "#E7E7E7")
+    series1: token("--series-1", "#B3AC9B"),
+    series2: token("--series-2", "#87A0B8"),
+    series3: token("--series-3", "#94B07D"),
+    series4: token("--series-4", "#B4A4BE"),
+    series5: token("--series-5", "#C4A981"),
+    ok: token("--ok", "#94B07D"),
+    warn: token("--warn", "#C8A964"),
+    danger: token("--danger", "#CC7B6E"),
+    info: token("--info", "#87A0B8"),
+    idle: token("--idle", "#6C706A"),
+    muted: token("--text-muted", "#969992"),
+    grid: token("--border", "#292C29"),
+    target: token("--border-strong", "#3A3D39"),
+    budget: token("--danger", "#CC7B6E"),
+    panel: token("--panel", "#181A18"),
+    hover: token("--panel-hover", "#1F211F"),
+    text: token("--text", "#ECECE8")
   };
 
   var history = [];
@@ -509,6 +761,23 @@
   var lastPointAt = 0;
   var interval = 1000;
   var connected = false;
+  var rangeSec = 900;
+  var paused = false;
+  var view = "overview";
+  var scrollSpyUpdate = null;
+  var LOG_LIMIT = 600;
+  var LOG_POLL_MS = 1500;
+  var logTail = { enabled: true, exists: false, lines: [], truncated: false, size: 0, modified: 0, error: null };
+  var logsParsed = [];
+  var logsLoaded = false;
+  var logsLoading = false;
+  var logsError = false;
+  var logsTimer = null;
+  var logsFollow = true;
+  var logsUnseen = 0;
+  var logsSig = "";
+  var logSearch = "";
+  var logLevel = "all";
   var smooth = {};
   var hover = {};
   var tipEl = null;
@@ -534,26 +803,26 @@
   // Понятные группы: то, что видит админ. Состав совпадает с GROUPS в Rust.
   var GROUPS = [
     {key:"mobs", label:"Мобы и животные", hint:"ИИ, движение, спавн",
-     phases:[PH_MOBS, PH_ANIMALS], color:"#B9A9C4"},
+     phases:[PH_MOBS, PH_ANIMALS], color:"#B4A4BE"},
     {key:"machines", label:"Хопперы и механизмы", hint:"печи, костры, поршни, редстоун, жидкости",
      phases:[PH_FURNACES, PH_CAMPFIRES, PH_HOPPERS, PH_SCHEDULED, PH_PLATES, PH_DEFERRED,
-             PH_PISTONS, PH_FLUIDS], color:"#C2A98A"},
+             PH_PISTONS, PH_FLUIDS], color:"#C4A981"},
     {key:"items", label:"Предметы и снаряды", hint:"дроп на земле, стрелы, опыт",
-     phases:[PH_ITEMS, PH_ARROWS, PH_ORBS], color:"#8FA3B8"},
+     phases:[PH_ITEMS, PH_ARROWS, PH_ORBS], color:"#87A0B8"},
     {key:"players", label:"Отправка игрокам", hint:"пакеты о блоках и позициях",
-     phases:[PH_BLOCKS, PH_MOVES, PH_TRACKING], color:"#9DB283"},
+     phases:[PH_BLOCKS, PH_MOVES, PH_TRACKING], color:"#94B07D"},
     {key:"chunks", label:"Чанки в симуляции", hint:"набор чанков рядом с игроками, рост растений, осадки",
-     phases:[PH_REFRESH, PH_RANDOM], color:"#A8B6C4"},
+     phases:[PH_REFRESH, PH_RANDOM], color:"#9DB0C2"},
     {key:"plugins", label:"Плагины", hint:"код плагинов в тике",
-     phases:[PH_PLUGINS], color:"#C7A96B"},
+     phases:[PH_PLUGINS], color:"#C8A964"},
     {key:"other", label:"Служебное", hint:"часы мира и прочая мелочь",
-     phases:[PH_TIME, PH_WORLD], color:"#7A7A75"}
+     phases:[PH_TIME, PH_WORLD], color:"#6C706A"}
   ];
   var PHASE_COLORS = [
-    "#8FA3B8", "#A8B6C4", "#B9A9C4", "#C2A98A", "#C7A96B", "#9DB283",
-    "#A6A092", "#9AA7B2", "#8D9FAE", "#A3937A", "#B0A38E", "#8F9E87",
-    "#B8AD9A", "#9C9384", "#A7B3BD", "#C0B4A4", "#8B8B86", "#7A7A75",
-    "#94A08A", "#B89F7E", "#8C97A6"
+    "#87A0B8", "#9DB0C2", "#B4A4BE", "#C4A981", "#C8A964", "#94B07D",
+    "#B3AC9B", "#8FA0B0", "#7F92A2", "#A8936E", "#AFA18A", "#87987E",
+    "#B5A78F", "#8E8576", "#9DAAB6", "#B8AC9A", "#777B74", "#6C706A",
+    "#8C9B82", "#B39872", "#8391A0"
   ];
   var profMode = "groups";
   var profile = [];
@@ -603,16 +872,19 @@
   function eased(name, target, dt){
     var s = smooth[name];
     if (!s) {
-      // Первое значение «набегает» от нуля: так видно, что цифры живые.
-      s = smooth[name] = { v: REDUCED ? target : 0, t: target };
+      // Первое значение сразу точное: без «набегания» от нуля.
+      s = smooth[name] = { v: target, t: target };
       return s.v;
     }
     s.t = target;
     if (REDUCED) { s.v = target; return target; }
-    var k = 1 - Math.exp(-dt / 130);
+    var k = 1 - Math.exp(-dt / 80);
     s.v += (s.t - s.v) * k;
     if (Math.abs(s.t - s.v) < Math.abs(s.t) * 0.0004 + 0.0004) s.v = s.t;
     return s.v;
+  }
+  function rangeLabel(){
+    return rangeSec === 60 ? "1м" : rangeSec === 300 ? "5м" : "15м";
   }
 
   /* ---------- графики ---------- */
@@ -667,16 +939,38 @@
     var cv = el(ch.id);
     if (!cv) return;
     var g = geometry(cv), ctx = g.ctx, w = g.w, h = g.h;
-    var pad = {l: 46, r: 12, t: 12, b: 18};
+    var pad = {l: 40, r: 8, t: 8, b: 16};
     var pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
     if (pw < 12 || ph < 12) return;
 
     var head = cache[ch.series[0].k] || [];
     var n = head.length;
+
+    // Шкала времени: «сейчас» всегда у правого края, окно ограничено
+    // выбранным диапазоном (1м / 5м / 15м) и возрастом истории.
+    var tLast = n ? cache.at[n - 1] : 0;
+    var tNow = tLast + (REDUCED || !n ? 0 : frac * Math.min(interval / 1000, 5));
+    var age = n ? Math.max(0, tNow - cache.at[0]) : 0;
+    var targetSpan = Math.min(rangeSec, Math.max(10, age * 1.02));
+    var pxTarget = pw / targetSpan;
+    if (!ch.px || REDUCED) ch.px = pxTarget;
+    else ch.px += (pxTarget - ch.px) * (1 - Math.exp(-dt / 420));
+    var pxPerSec = ch.px;
+    var stride = pxPerSec < 0.9 ? Math.ceil(0.9 / pxPerSec) : 1;
+
+    // Первая точка видимого окна (плюс одна слева, чтобы линия входила
+    // в кадр без обрыва). Всё, что левее, не влияет на масштаб оси.
+    var from = 0;
+    if (n) {
+      var cutoff = tNow - targetSpan - 2;
+      while (from < n - 1 && cache.at[from] < cutoff) from++;
+      if (from > 0) from--;
+    }
+
     var peak = 0;
     ch.series.forEach(function(sr){
       var arr = cache[sr.k] || [];
-      for (var i = 0; i < arr.length; i++) if (isFinite(arr[i]) && arr[i] > peak) peak = arr[i];
+      for (var i = from; i < arr.length; i++) if (isFinite(arr[i]) && arr[i] > peak) peak = arr[i];
     });
     (ch.targets || []).forEach(function(tg){ var v = tg.t(); if (v > peak) peak = v; });
     var target = niceCeil(Math.max(peak, 1e-6) * 1.12);
@@ -685,13 +979,13 @@
     else ch.scale += (target - ch.scale) * (1 - Math.exp(-dt / 220));
     var max = ch.scale;
 
-    ctx.font = '11px Inter,"Segoe UI",sans-serif';
+    ctx.font = '10px "JetBrains Mono","Cascadia Code",monospace';
     ctx.textBaseline = "middle";
     ctx.textAlign = "right";
     for (var gi = 0; gi <= 4; gi++) {
       var val = max * gi / 4;
       var py = Math.round(pad.t + ph - (val / max) * ph) + 0.5;
-      ctx.globalAlpha = gi === 0 ? 0.85 : 0.38;
+      ctx.globalAlpha = gi === 0 ? 0.8 : 0.34;
       ctx.strokeStyle = C.grid;
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -701,7 +995,7 @@
       ctx.globalAlpha = 1;
       ctx.fillStyle = C.muted;
       ctx.fillText(max >= 1000 ? Math.round(val).toLocaleString("ru-RU")
-        : Number(val.toFixed(ch.dec > 0 && max < 10 ? 1 : 0)), pad.l - 8, py);
+        : Number(val.toFixed(ch.dec > 0 && max < 10 ? 1 : 0)), pad.l - 6, py);
     }
 
     if (n < 2) {
@@ -711,24 +1005,6 @@
       ctx.fillText("собираем данные" + dots, pad.l + pw / 2, pad.t + ph / 2);
       return;
     }
-
-    // Шкала времени: «сейчас» всегда у правого края, а окно сжимается по
-    // мере накопления данных. Пока история короткая, окно небольшое и
-    // линия занимает весь график; потом зум плавно отъезжает.
-    // Раньше сдвиг был пилой `frac` (0→1 и сброс) от числа точек, из-за чего
-    // весь график дёргался влево каждую секунду — это и выглядело странно.
-    var tLast = cache.at[n - 1];
-    var tNow = tLast + (REDUCED ? 0 : frac * Math.min(interval / 1000, 5));
-    var age = Math.max(0, tNow - cache.at[0]);
-    // Окно не длиннее возраста истории: иначе слева остаётся пустая полоса,
-    // а линия сжата в узкий угол. Верхняя граница — ёмкость истории
-    // (15 минут): после неё график перестаёт сжиматься и просто едет влево.
-    var targetSpan = Math.min(CAP, Math.max(10, age * 1.02));
-    var pxTarget = pw / targetSpan;
-    if (!ch.px || REDUCED) ch.px = pxTarget;
-    else ch.px += (pxTarget - ch.px) * (1 - Math.exp(-dt / 420));
-    var pxPerSec = ch.px;
-    var stride = pxPerSec < 0.9 ? Math.ceil(0.9 / pxPerSec) : 1;
 
     function X(i){ return pad.l + pw - (tNow - cache.at[i]) * pxPerSec; }
     function Y(v){ return pad.t + ph - (clamp(v, 0, max) / max) * ph; }
@@ -752,7 +1028,7 @@
       var ty = Math.round(Y(v)) + 0.5;
       ctx.save();
       ctx.strokeStyle = tg.color;
-      ctx.setLineDash([4, 5]);
+      ctx.setLineDash([3, 4]);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(pad.l, ty);
@@ -764,18 +1040,16 @@
     ctx.save();
     ctx.beginPath();
     // Клип по области построения: заливка не выползает на подписи осей.
-    // Правый край чуть шире — «живая» точка на границе должна светиться,
-    // а не обрезаться пополам.
-    ctx.rect(pad.l, pad.t - 3, pw + 14, ph + 6);
+    ctx.rect(pad.l, pad.t - 3, pw + 10, ph + 6);
     ctx.clip();
 
     // заливки и линии
     ch.series.forEach(function(sr, si){
       var arr = cache[sr.k] || [];
       var pts = [];
-      for (var i = 0; i < arr.length; i += stride) pts.push([X(i), Y(arr[i])]);
+      for (var i = from; i < arr.length; i += stride) pts.push([X(i), Y(arr[i])]);
       var lastIdx = arr.length - 1;
-      if (lastIdx > 0 && lastIdx % stride !== 0) pts.push([X(lastIdx), Y(arr[lastIdx])]);
+      if (lastIdx > from && (lastIdx - from) % stride !== 0) pts.push([X(lastIdx), Y(arr[lastIdx])]);
       if (!pts.length) return;
       // Дотягиваем последний отрезок до «сейчас»: иначе линия обрывается
       // на доли секунды раньше правого края, и график выглядит сдвинутым.
@@ -791,32 +1065,31 @@
         ctx.lineTo(pts[pts.length - 1][0], pad.t + ph);
         ctx.lineTo(pts[0][0], pad.t + ph);
         ctx.closePath();
-        ctx.fillStyle = alpha(sr.c, 0.10);
+        ctx.fillStyle = alpha(sr.c, 0.09);
         ctx.fill();
       }
       ctx.beginPath();
       smoothPath(ctx, pts);
       ctx.strokeStyle = sr.c;
-      ctx.lineWidth = si === 0 ? 1.8 : 1.35;
+      ctx.lineWidth = si === 0 ? 1.7 : 1.25;
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
       ctx.stroke();
     });
 
-    // «живая» точка на конце: пульсирующее кольцо и яркое ядро
+    // «живая» точка на конце: на правом краю, где линия встречает «сейчас».
     var headArr = cache[ch.series[0].k];
     if (headArr.length > 1) {
-      // Точка сидит на правом краю — там, где линия встречает «сейчас».
       var hx = Math.min(X(headArr.length - 1), pad.l + pw);
       var hy = Y(headArr[headArr.length - 1]);
       if (hx >= pad.l - 1) {
         ctx.beginPath();
-        ctx.arc(hx, hy, 4, 0, Math.PI * 2);
-        ctx.strokeStyle = alpha(ch.series[0].c, 0.35);
-        ctx.lineWidth = 1.2;
+        ctx.arc(hx, hy, 3.6, 0, Math.PI * 2);
+        ctx.strokeStyle = alpha(ch.series[0].c, 0.3);
+        ctx.lineWidth = 1.1;
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(hx, hy, 2.6, 0, Math.PI * 2);
+        ctx.arc(hx, hy, 2.2, 0, Math.PI * 2);
         ctx.fillStyle = ch.series[0].c;
         ctx.fill();
       }
@@ -826,19 +1099,18 @@
     // наведение: вертикаль, точки и подсказка
     var hv = hover[ch.id];
     if (hv) {
-      // Время под курсором -> ближайшая точка: ось теперь временная, и
-      // индекс по пикселям промахивался бы при переменном шаге точек.
+      // Время под курсором -> ближайшая точка в видимом окне.
       var tAtCursor = tNow - (pad.l + pw - hv.x) / (pxPerSec || 1);
-      var idx = 0, bestDiff = Infinity;
-      for (var hi = 0; hi < n; hi++) {
+      var idx = from, bestDiff = Infinity;
+      for (var hi = from; hi < n; hi++) {
         var diff = Math.abs(cache.at[hi] - tAtCursor);
         if (diff < bestDiff) { bestDiff = diff; idx = hi; }
       }
       var cx = X(idx);
       if (cx >= pad.l - 1 && cx <= pad.l + pw + 1) {
         ctx.save();
-        ctx.strokeStyle = alpha(C.muted, 0.35);
-        ctx.setLineDash([3, 4]);
+        ctx.strokeStyle = alpha(C.muted, 0.32);
+        ctx.setLineDash([2, 3]);
         ctx.beginPath();
         ctx.moveTo(Math.round(cx) + 0.5, pad.t);
         ctx.lineTo(Math.round(cx) + 0.5, pad.t + ph);
@@ -848,10 +1120,10 @@
           var arr = cache[sr.k] || [];
           if (idx >= arr.length) return;
           ctx.beginPath();
-          ctx.arc(cx, Y(arr[idx]), 3.2, 0, Math.PI * 2);
+          ctx.arc(cx, Y(arr[idx]), 2.8, 0, Math.PI * 2);
           ctx.fillStyle = sr.c;
           ctx.strokeStyle = C.panel;
-          ctx.lineWidth = 1.6;
+          ctx.lineWidth = 1.5;
           ctx.fill();
           ctx.stroke();
         });
@@ -954,7 +1226,7 @@
     var cv = el("ch-profile");
     if (!cv) return;
     var g = geometry(cv), ctx = g.ctx, w = g.w, h = g.h;
-    var pad = {l: 46, r: 12, t: 12, b: 18};
+    var pad = {l: 40, r: 8, t: 8, b: 16};
     var pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
     if (pw < 12 || ph < 12) return;
 
@@ -962,20 +1234,22 @@
     // число тиков в ней. Складывать всю секунду нельзя — тогда бюджет это
     // 20 × 50 = 1000 мс, и обычная нагрузка выглядит плоской линией у нуля.
     var budget = last && last.limits && last.limits.target_mspt > 0 ? last.limits.target_mspt : 50;
+    var shown = Math.min(profile.length, rangeSec);
+    var start = profile.length - shown;
     var peak = 0;
-    for (var i = 0; i < profile.length; i++) {
+    for (var i = start; i < profile.length; i++) {
       var sum = profile[i].ticks > 0 ? perTickTotal(profile[i]) / profile[i].ticks : 0;
       if (sum > peak) peak = sum;
     }
     var max = niceCeil(Math.max(budget, peak) * 1.05);
 
-    ctx.font = '11px Inter,"Segoe UI",sans-serif';
+    ctx.font = '10px "JetBrains Mono","Cascadia Code",monospace';
     ctx.textBaseline = "middle";
     ctx.textAlign = "right";
     for (var gi = 0; gi <= 4; gi++) {
       var val = max * gi / 4;
       var py = Math.round(pad.t + ph - (val / max) * ph) + 0.5;
-      ctx.globalAlpha = gi === 0 ? 0.85 : 0.38;
+      ctx.globalAlpha = gi === 0 ? 0.8 : 0.34;
       ctx.strokeStyle = C.grid;
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -984,7 +1258,7 @@
       ctx.stroke();
       ctx.globalAlpha = 1;
       ctx.fillStyle = C.muted;
-      ctx.fillText(max >= 1000 ? (val / 1000).toFixed(1) + "k" : Math.round(val), pad.l - 8, py);
+      ctx.fillText(max >= 1000 ? (val / 1000).toFixed(1) + "k" : Math.round(val), pad.l - 6, py);
     }
 
     if (!profile.length) {
@@ -999,19 +1273,15 @@
     if (peak < budget * 0.02) {
       ctx.fillStyle = C.muted;
       ctx.textAlign = "center";
-      ctx.font = '11px "Inter","Segoe UI",sans-serif';
       ctx.fillText(
         "тик почти пустой — на сервере никого нет",
         pad.l + pw / 2,
         pad.t + ph / 2
       );
-      ctx.font = '11px Inter,"Segoe UI",sans-serif';
     }
 
-    var shown = Math.min(profile.length, 300);
-    var start = profile.length - shown;
     var slot = pw / shown;
-    var barW = Math.max(1, slot * 0.72);
+    var barW = Math.max(0.5, Math.min(slot * 0.76, slot - 0.12));
 
     // Порядок стопки — по средней стоимости за окно: тяжёлое сверху,
     // чтобы линия бюджета пересекалась именно тем, что её превысило.
@@ -1048,8 +1318,8 @@
         var barH = (item.value / max) * ph;
         y -= barH;
         ctx.fillStyle = item.color;
-        ctx.globalAlpha = k === hovered ? 1 : 0.92;
-        ctx.fillRect(x, y, barW, Math.max(0.6, barH));
+        ctx.globalAlpha = k === hovered ? 1 : 0.9;
+        ctx.fillRect(x, y, barW, Math.max(0.5, barH));
       }
       ctx.globalAlpha = 1;
     }
@@ -1058,7 +1328,7 @@
     var by = Math.round(pad.t + ph - (budget / max) * ph) + 0.5;
     ctx.save();
     ctx.strokeStyle = C.target;
-    ctx.setLineDash([4, 5]);
+    ctx.setLineDash([3, 4]);
     ctx.beginPath();
     ctx.moveTo(pad.l, by);
     ctx.lineTo(pad.l + pw, by);
@@ -1101,18 +1371,19 @@
   }
 
   /**
-   * Таблица справа: за минуту, по убыванию времени на тик.
+   * Таблица справа: среднее за выбранное окно, по убыванию времени на тик.
    *
-   * Считаем среднее за минуту, а не за последнюю секунду: одна секунда
-   * слишком шумная, чтобы по ней решать, «что тормозит», а минута уже
-   * показывает устойчивую картину.
+   * Считаем среднее за окно (1м / 5м / 15м), а не за последнюю секунду:
+   * одна секунда слишком шумная, чтобы по ней решать, «что тормозит».
    */
   function renderPhases(){
     var box = el("phases");
     if (!box) return;
     var n = profile.length;
     if (!n) return;
-    var window = profile.slice(Math.max(0, n - 60));
+    var span = Math.min(n, rangeSec);
+    var window = profile.slice(Math.max(0, n - span));
+    setText("prof-window", "среднее за " + rangeLabel());
 
     // Сумма по каждой строке за окно и общее время — в тех же единицах.
     var sums = {}, total = 0, ticks = 0;
@@ -1280,39 +1551,20 @@
   }
   function setRows(id, rows){
     var box = el(id);
-    var html = "";
-    for (var i = 0; i < rows.length; i++) {
-      html += '<div class="row"><span class="row-k">' + rowIcon(rows[i][0]) + rows[i][0] +
-              '</span><b class="' + (rows[i][2] || "dim") + '"></b></div>';
-    }
     if (box.children.length !== rows.length) {
-      box.innerHTML = html;
-      // появление строк лесенкой
-      for (var j = 0; j < box.children.length; j++) {
-        box.children[j].style.opacity = 0;
-        box.children[j].style.transform = "translateY(4px)";
-        (function(node, k){
-          setTimeout(function(){ node.style.transition = "opacity .35s ease, transform .35s ease";
-            node.style.opacity = 1; node.style.transform = "none"; }, 30 * k);
-        })(box.children[j], j);
+      var html = "";
+      for (var i = 0; i < rows.length; i++) {
+        html += '<div class="row"><span class="row-k">' + rowIcon(rows[i][0]) + rows[i][0] +
+                '</span><b class="' + (rows[i][2] || "dim") + '"></b></div>';
       }
+      box.innerHTML = html;
     }
     for (var r = 0; r < rows.length; r++) {
       var cell = box.children[r].lastChild;
       var next = rows[r][1];
-      if (cell.textContent !== next) {
-        cell.textContent = next;
-        if (!REDUCED) {
-          cell.classList.remove("pop");
-          void cell.offsetWidth;
-          cell.classList.add("pop");
-        }
-      }
+      if (cell.textContent !== next) cell.textContent = next;
       var cls = rows[r][2] || "dim";
-      if (!cell.classList.contains(cls)) {
-        cell.className = "";
-        cell.classList.add(cls);
-      }
+      if (cell.className !== cls) cell.className = cls;
     }
   }
 
@@ -1320,6 +1572,9 @@
     var list = proc.cores || [];
     setText("cores-note", (proc.cpu_brand || "CPU") + (proc.cpu_mhz ? " · " + proc.cpu_mhz + " МГц" : "") +
       " · " + list.length + " ядер");
+    setText("sb-cores", list.length
+      ? list.length + " ядер · " + fmtOne(proc.cpu_total, 0) + "%"
+      : (proc.cpu_brand || "—"));
     var box = el("cores");
     if (coreEls.length !== list.length) {
       var html = "";
@@ -1329,11 +1584,6 @@
       }
       box.innerHTML = html || '<span class="note">нет данных о ядрах</span>';
       coreEls = [].slice.call(box.querySelectorAll(".core"));
-      // первая отрисовка — с задержкой, чтобы полоски «выросли»
-      coreEls.forEach(function(node, k){
-        var bar = node.querySelector("i");
-        bar.style.transitionDelay = (k % 32) * 12 + "ms";
-      });
     }
     for (var c = 0; c < coreEls.length; c++) {
       var usage = clamp(list[c].usage || 0, 0, 100);
@@ -1364,7 +1614,13 @@
     // до того, как рядом появится server.jar.
     setText("motd", snapshot.motd || "Chunkwake");
     setText("game-version", snapshot.version ? "Minecraft " + snapshot.version : "");
-    setText("foot-meta", proc.cpu_brand ? proc.cpu_brand : "Chunkwake");
+    setText("sb-game", snapshot.version ? "Minecraft " + snapshot.version : "Minecraft");
+    var footMeta = el("foot-meta");
+    if (footMeta) {
+      var cpuLabel = proc.cpu_brand ? proc.cpu_brand : "Chunkwake";
+      if (footMeta.textContent !== cpuLabel) footMeta.textContent = cpuLabel;
+      footMeta.title = cpuLabel;
+    }
 
     if (bootAt === null) bootAt = Date.now() / 1000 - (snapshot.uptime || 0);
 
@@ -1482,12 +1738,14 @@
     dirty = true;
     animateFor(320);
   }
-  function setConn(ok, text){
-    connected = ok;
-    el("conn").className = "pill " + (ok ? "ok" : "bad");
+  function setConn(ok, text, tone){
+    connected = ok && !tone;
+    var pill = el("conn");
+    if (pill) pill.className = "pill " + (tone || (ok ? "ok" : "bad"));
     setText("conn-text", text);
     var dot = el("foot-dot");
-    if (dot) dot.className = "dot" + (ok ? " ok" : "");
+    if (dot) dot.className = "dot" + (tone === "idle" ? " idle" : ok ? " ok" : "");
+    setText("foot-status", "SSE · " + text);
   }
 
   /* ---------- поток ---------- */
@@ -1495,25 +1753,33 @@
   // Скрытая вкладка не держит соединение: сервер иначе шлёт кадр в секунду
   // в пустоту. При возврате история тянется заново, чтобы график не был
   // дырявым.
-  function pauseStream(){
+  function closeSource(){
     if (source) { source.close(); source = null; }
-    setConn(false, "пауза");
+  }
+  function pauseStream(){
+    closeSource();
+    if (!paused) setConn(false, "пауза", "idle");
   }
   function resumeStream(){
-    if (source) return;
+    if (paused || source) return;
+    setConn(false, "подключение…", "idle");
     connect();
     watchdog();
   }
   document.addEventListener("visibilitychange", function(){
     if (document.hidden) pauseStream();
-    else resumeStream();
+    else if (!paused) {
+      resumeStream();
+      if (view === "logs") fetchLogs(false);
+    }
   });
 
   function connect(){
-    if (source) source.close();
+    closeSource();
     source = new EventSource("/api/events");
-    source.addEventListener("open", function(){ setConn(true, "поток метрик"); });
+    source.addEventListener("open", function(){ if (!paused) setConn(true, "поток метрик"); });
     source.addEventListener("history", function(ev){
+      if (paused) return;
       try {
         var points = JSON.parse(ev.data);
         if (Array.isArray(points) && points.length) {
@@ -1525,10 +1791,12 @@
       } catch (_) {}
     });
     source.addEventListener("tick", function(ev){
+      if (paused) return;
       try { apply(JSON.parse(ev.data), true); setConn(true, "поток метрик"); } catch (_) {}
     });
     // Профиль приходит отдельным кадром: у него своя секундная сетка.
     source.addEventListener("profile", function(ev){
+      if (paused) return;
       try {
         var buckets = JSON.parse(ev.data);
         if (Array.isArray(buckets)) {
@@ -1539,25 +1807,528 @@
       } catch (_) {}
     });
     source.addEventListener("prof", function(ev){
+      if (paused) return;
       try { pushProfile(JSON.parse(ev.data)); renderPhases(); } catch (_) {}
     });
     source.addEventListener("error", function(){
-      setConn(false, connected ? "переподключение…" : "нет потока");
+      if (!paused) setConn(false, connected ? "переподключение…" : "нет потока");
     });
   }
 
   function watchdog(){
-    if (Date.now() - lastEventAt < 3500) return;
+    if (paused || Date.now() - lastEventAt < 3500) return;
     // `credentials: "same-origin"` — браузер иначе не приложит куку с токеном,
     // и после паузы потока страница получила бы 401 вместо данных.
     fetch("/api/snapshot", {cache: "no-store", credentials: "same-origin"})
       .then(function(r){ return r.ok ? r.json() : null; })
-      .then(function(s){ if (s) apply(s, true); else setConn(false, "нет данных"); })
-      .catch(function(){ setConn(false, "нет данных"); });
+      .then(function(s){ if (paused) return; if (s) apply(s, true); else setConn(false, "нет данных"); })
+      .catch(function(){ if (!paused) setConn(false, "нет данных"); });
     fetch("/api/profile", {cache: "no-store", credentials: "same-origin"})
       .then(function(r){ return r.ok ? r.json() : null; })
-      .then(function(b){ if (Array.isArray(b) && b.length) { profile = b.slice(-PROFILE_CAP); renderPhases(); markDirty(); } })
+      .then(function(b){ if (paused) return; if (Array.isArray(b) && b.length) { profile = b.slice(-PROFILE_CAP); renderPhases(); markDirty(); } })
       .catch(function(){});
+  }
+
+  /* ---------- окно времени, пауза и горячие клавиши ---------- */
+  function setRange(sec){
+    if (sec !== 60 && sec !== 300 && sec !== 900) return;
+    rangeSec = sec;
+    var seg = el("range");
+    if (seg) {
+      var buttons = seg.querySelectorAll("button[data-range]");
+      for (var i = 0; i < buttons.length; i++) {
+        var on = Number(buttons[i].getAttribute("data-range")) === rangeSec;
+        buttons[i].classList.toggle("on", on);
+        buttons[i].setAttribute("aria-pressed", on ? "true" : "false");
+      }
+    }
+    // Смена окна — прыжок без инерции: иначе график застывает на середине
+    // плавного масштабирования, когда анимация уже погашена.
+    charts.forEach(function(ch){ ch.px = undefined; ch.scale = undefined; });
+    renderPhases();
+    markDirty();
+    animateFor(260);
+  }
+  function initRange(){
+    var seg = el("range");
+    if (!seg) return;
+    seg.addEventListener("click", function(ev){
+      var btn = ev.target.closest ? ev.target.closest("button[data-range]") : null;
+      if (!btn) return;
+      setRange(Number(btn.getAttribute("data-range")));
+    });
+  }
+  function setPaused(v){
+    v = !!v;
+    if (paused === v) return;
+    paused = v;
+    var btn = el("pause-btn");
+    if (btn) {
+      btn.classList.toggle("on", paused);
+      btn.setAttribute("aria-pressed", paused ? "true" : "false");
+      btn.setAttribute("aria-label", paused ? "Продолжить" : "Пауза");
+      btn.setAttribute("title", (paused ? "Продолжить" : "Пауза") + " · P");
+      var use = btn.querySelector("use");
+      if (use) use.setAttribute("href", paused ? "#i-play" : "#i-pause");
+    }
+    if (paused) {
+      closeSource();
+      setConn(false, "пауза", "idle");
+      tipEl.classList.remove("on");
+      if (view === "logs") setLogsStatus("пауза", "idle");
+    } else {
+      setConn(false, "подключение…", "idle");
+      lastEventAt = Date.now();
+      connect();
+      watchdog();
+      if (view === "logs") {
+        setLogsStatus("ожидание", "idle");
+        fetchLogs(false);
+      }
+    }
+  }
+  function initPause(){
+    var btn = el("pause-btn");
+    if (!btn) return;
+    btn.addEventListener("click", function(){ setPaused(!paused); });
+  }
+  function initKeys(){
+    // ev.code не зависит от раскладки: P, 1–3 и / работают и в русской.
+    document.addEventListener("keydown", function(ev){
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return;
+      var t = ev.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (ev.code === "KeyP") { ev.preventDefault(); setPaused(!paused); }
+      else if (ev.code === "Slash" && view === "logs") {
+        ev.preventDefault();
+        var search = el("logs-search");
+        if (search) { search.focus(); search.select(); }
+      }
+      else if (view === "overview") {
+        if (ev.code === "Digit1" || ev.code === "Numpad1") setRange(60);
+        else if (ev.code === "Digit2" || ev.code === "Numpad2") setRange(300);
+        else if (ev.code === "Digit3" || ev.code === "Numpad3") setRange(900);
+      }
+    });
+  }
+
+  /* ---------- вкладка «Логи» ---------- */
+  var LOG_TS_RE = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:[.,]\d+)?\s+(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|SEVERE)\s?(.*)$/;
+  var LOG_BRACKET_RE = /^\[(\d{2}:\d{2}:\d{2})\]\s+\[([^\]]*?)\/(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|SEVERE)\]:?\s?(.*)$/;
+  var VIEW_META = {
+    overview: {
+      mid: "мониторинг", last: "обзор", title: "Обзор",
+      sub: "Метрики сервера, профиль тика и состояние мира.", doc: "Chunkwake · Метрики"
+    },
+    logs: {
+      mid: "сервер", last: "логи", title: "Логи",
+      sub: "Живой хвост logs/latest.log: уровни, поиск и следование за концом.",
+      doc: "Chunkwake · Логи"
+    }
+  };
+
+  function escLog(text){
+    return String(text).replace(/[&<>"']/g, function(c){
+      return c === "&" ? "&amp;" : c === "<" ? "&lt;" : c === ">" ? "&gt;" : c === '"' ? "&quot;" : "&#39;";
+    });
+  }
+  function normLevel(level){
+    if (level === "WARNING") return "WARN";
+    if (level === "FATAL" || level === "SEVERE") return "ERROR";
+    return level || "";
+  }
+  function parseLog(line){
+    var m = LOG_TS_RE.exec(line);
+    if (m) return {raw: line, date: m[1], time: m[2], level: normLevel(m[3]), msg: m[4], cont: false};
+    m = LOG_BRACKET_RE.exec(line);
+    if (m) return {raw: line, date: "", time: m[1], level: normLevel(m[3]), msg: m[4], cont: false};
+    return {raw: line, date: "", time: "", level: "", msg: line, cont: true};
+  }
+  function levelPass(item){
+    // Продолжения стектрейсов наследуют уровень предыдущей строки: иначе
+    // фильтр «ERROR» оставил бы ошибку без её строк «at ...».
+    var level = item.cont ? (item.parentLevel || "") : item.level;
+    if (logLevel === "all") return true;
+    if (logLevel === "error") return level === "ERROR";
+    return level === "ERROR" || level === "WARN";
+  }
+  function filterLogs(){
+    var q = logSearch.trim().toLowerCase();
+    var out = [];
+    for (var i = 0; i < logsParsed.length; i++) {
+      var item = logsParsed[i];
+      if (!levelPass(item)) continue;
+      if (q && item.raw.toLowerCase().indexOf(q) < 0) continue;
+      out.push(item);
+    }
+    return out;
+  }
+  function markLog(text, query){
+    if (!query) return escLog(text);
+    var lower = text.toLowerCase(), q = query.toLowerCase();
+    var out = "", from = 0;
+    while (true) {
+      var at = lower.indexOf(q, from);
+      if (at < 0) break;
+      out += escLog(text.slice(from, at)) + "<mark>" + escLog(text.slice(at, at + q.length)) + "</mark>";
+      from = at + q.length;
+    }
+    return out + escLog(text.slice(from));
+  }
+  function logEmptyHtml(title, hint){
+    return '<div class="log-empty"><svg class="ic"><use href="#i-terminal"/></svg><span>' +
+      escLog(title) + "</span>" + (hint ? "<small>" + escLog(hint) + "</small>" : "") + "</div>";
+  }
+  function logsMetaText(){
+    if (!logTail.enabled) return "источник логов не подключён";
+    if (logTail.error) return "logs/latest.log · " + logTail.error;
+    if (!logTail.exists) return "logs/latest.log ещё не создан";
+    var errors = 0, warnings = 0;
+    for (var i = 0; i < logsParsed.length; i++) {
+      if (logsParsed[i].cont) continue;
+      if (logsParsed[i].level === "ERROR") errors++;
+      else if (logsParsed[i].level === "WARN") warnings++;
+    }
+    var text = "logs/latest.log · " + logTail.lines.length + " строк";
+    if (logTail.truncated) text += " (хвост)";
+    if (errors) text += " · " + errors + " ERROR";
+    if (warnings) text += " · " + warnings + " WARN";
+    return text;
+  }
+  function setLogsStatus(text, tone){
+    var dot = el("logs-dot");
+    if (dot) dot.className = "dot" + (tone === "ok" ? " ok" : tone === "idle" ? " idle" : "");
+    setText("logs-status", text);
+  }
+  function updateFollowButton(){
+    var btn = el("logs-follow");
+    if (!btn) return;
+    btn.classList.toggle("on", logsFollow);
+    btn.classList.toggle("has-new", !logsFollow && logsUnseen > 0);
+    btn.setAttribute("aria-pressed", logsFollow ? "true" : "false");
+    setText("logs-follow-text", logsUnseen > 0 ? "Вниз · " + logsUnseen : "Вниз");
+  }
+  function renderLogs(resetTop){
+    var list = el("log-list");
+    if (!list) return;
+    setText("logs-meta", logsMetaText());
+    if (logsError && !logsLoaded) {
+      list.innerHTML = logEmptyHtml("Нет связи с логами", "Сервер не ответил на /api/logs. Повторяем попытку…");
+      updateFollowButton();
+      return;
+    }
+    if (!logTail.enabled) {
+      list.innerHTML = logEmptyHtml("Логи недоступны", "Встроенный HTTP-сервер запущен без файла лога.");
+      updateFollowButton();
+      return;
+    }
+    if (logTail.error) {
+      list.innerHTML = logEmptyHtml("Не удалось прочитать лог", logTail.error);
+      updateFollowButton();
+      return;
+    }
+    if (paused && !logsLoaded) {
+      list.innerHTML = logEmptyHtml("Поток на паузе", "Нажми P или кнопку обновления, чтобы прочитать лог.");
+      updateFollowButton();
+      return;
+    }
+    if (!logTail.exists || !logTail.lines.length) {
+      list.innerHTML = logEmptyHtml("Лог пока пуст", "Файл logs/latest.log ещё не создан или в нём нет записей.");
+      updateFollowButton();
+      return;
+    }
+    var rows = filterLogs();
+    if (!rows.length) {
+      list.innerHTML = logEmptyHtml("Ничего не найдено", "Измени запрос или уровень фильтра.");
+      updateFollowButton();
+      return;
+    }
+    var q = logSearch.trim();
+    var html = [];
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var cls = "log-row" + (row.cont ? " cont" : "") + (row.level ? " lvl-" + row.level.toLowerCase() : "");
+      html.push('<div class="' + cls + '">' +
+        '<span class="log-time">' +
+          (row.date ? '<span class="log-date">' + escLog(row.date) + " </span>" : "") +
+          escLog(row.time) + "</span>" +
+        '<span class="log-lvl">' + escLog(row.level) + "</span>" +
+        '<span class="log-msg">' + markLog(row.msg, q) + "</span>" +
+        "</div>");
+    }
+    var prevTop = list.scrollTop;
+    list.innerHTML = html.join("");
+    if (logsFollow) list.scrollTop = list.scrollHeight;
+    else if (resetTop) list.scrollTop = 0;
+    else list.scrollTop = Math.min(prevTop, Math.max(0, list.scrollHeight - list.clientHeight));
+    updateFollowButton();
+  }
+  function jumpLogsBottom(){
+    logsFollow = true;
+    logsUnseen = 0;
+    var list = el("log-list");
+    if (list) list.scrollTop = list.scrollHeight;
+    updateFollowButton();
+  }
+  function applyLogFilter(){
+    // Поиск и уровень — это просмотр прошлого, а не живой хвост: автоскролл
+    // выключаем, чтобы не улетать от найденных строк к концу файла.
+    logsFollow = false;
+    logsUnseen = 0;
+    renderLogs(true);
+  }
+  /**
+   * Сколько строк дописалось в хвост: ищем, на сколько старый хвост сдвинулся
+   * влево в новом. Длина хвоста обычно постоянна (600 строк), поэтому просто
+   * вычесть длины нельзя. `-1` — общего куска нет, файл перезапущен.
+   */
+  function countAppendedLines(oldLines, newLines){
+    if (!oldLines.length) return newLines.length;
+    var maxK = Math.min(oldLines.length, newLines.length);
+    for (var k = maxK; k >= 1; k--) {
+      var oldStart = oldLines.length - k;
+      var same = true;
+      for (var i = 0; i < k; i++) {
+        if (oldLines[oldStart + i] !== newLines[i]) { same = false; break; }
+      }
+      if (same) return newLines.length - k;
+    }
+    return -1;
+  }
+  function logsSignature(data){
+    var lines = data && Array.isArray(data.lines) ? data.lines : [];
+    var last = lines.length ? String(lines[lines.length - 1]) : "";
+    return [
+      data && data.enabled ? 1 : 0,
+      data && data.exists ? 1 : 0,
+      data && data.error ? data.error : "",
+      Number(data && data.size) || 0,
+      lines.length,
+      last
+    ].join("|");
+  }
+  function applyLogsData(data){
+    if (!data || typeof data !== "object" || !Array.isArray(data.lines)) return false;
+    var sig = logsSignature(data);
+    var oldLines = logTail.lines || [];
+    var prevLen = oldLines.length;
+    var wasLoaded = logsLoaded;
+    var changed = sig !== logsSig;
+    logTail = {
+      enabled: !!data.enabled,
+      exists: !!data.exists,
+      lines: data.lines.map(function(line){ return String(line); }),
+      truncated: !!data.truncated,
+      size: Number(data.size) || 0,
+      modified: Number(data.modified) || 0,
+      error: data.error ? String(data.error) : null
+    };
+    logsParsed = logTail.lines.map(parseLog);
+    var lastLevel = "";
+    for (var pi = 0; pi < logsParsed.length; pi++) {
+      if (logsParsed[pi].cont) logsParsed[pi].parentLevel = lastLevel;
+      else lastLevel = logsParsed[pi].level;
+    }
+    logsError = false;
+    logsLoaded = true;
+    logsSig = sig;
+    if (!changed) {
+      if (view === "logs") setText("logs-meta", logsMetaText());
+      return false;
+    }
+    if (wasLoaded) {
+      var appended = countAppendedLines(oldLines, logTail.lines);
+      if (appended < 0 || logTail.lines.length < prevLen) {
+        // Файл перезапущен или усечён — показываем новый запуск с конца.
+        logsFollow = true;
+        logsUnseen = 0;
+      } else if (!logsFollow && appended > 0) {
+        logsUnseen = Math.min(99, logsUnseen + appended);
+      }
+    }
+    if (view === "logs") renderLogs(false);
+    return true;
+  }
+  function fetchLogs(manual){
+    if (logsLoading) return;
+    if (!manual && (paused || view !== "logs" || document.hidden)) return;
+    logsLoading = true;
+    if (manual && view === "logs") setLogsStatus("обновление…", "idle");
+    fetch("/api/logs?lines=" + LOG_LIMIT, {cache: "no-store", credentials: "same-origin"})
+      .then(function(r){ if (!r.ok) throw new Error("http " + r.status); return r.json(); })
+      .then(function(data){
+        logsLoading = false;
+        applyLogsData(data);
+        if (view === "logs") setLogsStatus(paused ? "пауза" : "автообновление", paused ? "idle" : "ok");
+      })
+      .catch(function(){
+        logsLoading = false;
+        logsError = true;
+        if (view === "logs") {
+          setLogsStatus("нет связи", "bad");
+          if (!logsLoaded) renderLogs(false);
+          else setText("logs-meta", "logs/latest.log · нет связи");
+        }
+      });
+  }
+  function startLogsPolling(){
+    if (logsTimer) return;
+    logsTimer = setInterval(function(){ if (view === "logs") fetchLogs(false); }, LOG_POLL_MS);
+    fetchLogs(false);
+  }
+  function stopLogsPolling(){
+    if (logsTimer) { clearInterval(logsTimer); logsTimer = null; }
+  }
+  function downloadLogs(){
+    var rows = filterLogs();
+    var text = rows.map(function(row){ return row.raw; }).join("\n") + (rows.length ? "\n" : "");
+    var blob = new Blob([text], {type: "text/plain;charset=utf-8"});
+    var url = URL.createObjectURL(blob);
+    var d = new Date();
+    function p(n){ return (n < 10 ? "0" : "") + n; }
+    var name = "chunkwake-latest-" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) +
+      "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + ".log";
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+  }
+  function initLogs(){
+    var search = el("logs-search");
+    if (search) {
+      search.addEventListener("input", function(){
+        logSearch = search.value || "";
+        applyLogFilter();
+      });
+      search.addEventListener("keydown", function(ev){
+        if (ev.key === "Escape") {
+          search.value = "";
+          logSearch = "";
+          applyLogFilter();
+          search.blur();
+        }
+      });
+    }
+    var level = el("logs-level");
+    if (level) {
+      level.addEventListener("click", function(ev){
+        var btn = ev.target.closest ? ev.target.closest("button[data-level]") : null;
+        if (!btn) return;
+        logLevel = btn.getAttribute("data-level") || "all";
+        var buttons = level.querySelectorAll("button[data-level]");
+        for (var i = 0; i < buttons.length; i++) {
+          buttons[i].classList.toggle("on", buttons[i] === btn);
+        }
+        applyLogFilter();
+      });
+    }
+    var list = el("log-list");
+    if (list) {
+      list.addEventListener("scroll", function(){
+        var nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
+        if (nearBottom !== logsFollow) {
+          logsFollow = nearBottom;
+          if (nearBottom) logsUnseen = 0;
+          updateFollowButton();
+        }
+      }, {passive: true});
+    }
+    var follow = el("logs-follow");
+    if (follow) follow.addEventListener("click", jumpLogsBottom);
+    var refresh = el("logs-refresh");
+    if (refresh) refresh.addEventListener("click", function(){ fetchLogs(true); });
+    var download = el("logs-download");
+    if (download) download.addEventListener("click", downloadLogs);
+  }
+
+  /* ---------- переключение вкладок «Обзор» / «Логи» ---------- */
+  function setView(next){
+    next = next === "logs" ? "logs" : "overview";
+    if (view === next) return;
+    view = next;
+    var app = document.querySelector(".app");
+    if (app) app.setAttribute("data-view", view);
+    document.body.classList.toggle("logs-mode", view === "logs");
+    var overview = el("view-overview");
+    var logsView = el("view-logs");
+    if (overview) overview.hidden = view !== "overview";
+    if (logsView) logsView.hidden = view !== "logs";
+    var navLogs = el("nav-logs");
+    if (navLogs) {
+      navLogs.classList.toggle("on", view === "logs");
+      if (view === "logs") navLogs.setAttribute("aria-current", "page");
+      else navLogs.removeAttribute("aria-current");
+    }
+    if (view === "logs") {
+      var links = document.querySelectorAll(".nav a[data-section]");
+      for (var i = 0; i < links.length; i++) {
+        links[i].classList.remove("on");
+        links[i].removeAttribute("aria-current");
+      }
+    } else if (scrollSpyUpdate) {
+      scrollSpyUpdate();
+    }
+    var meta = VIEW_META[view];
+    setText("crumb-mid", meta.mid);
+    setText("crumb-last", meta.last);
+    setText("page-title", meta.title);
+    setText("page-sub", meta.sub);
+    document.title = meta.doc;
+    window.scrollTo(0, 0);
+    if (view === "logs") {
+      renderLogs(false);
+      if (paused) setLogsStatus("пауза", "idle");
+      else if (logsError) setLogsStatus("нет связи", "bad");
+      else setLogsStatus(logsLoaded ? "автообновление" : "ожидание", logsLoaded ? "ok" : "idle");
+      startLogsPolling();
+    } else {
+      stopLogsPolling();
+      markDirty();
+    }
+  }
+  function syncRoute(){
+    if (location.hash === "#logs") {
+      setView("logs");
+      return;
+    }
+    if (view !== "overview") setView("overview");
+    if (location.hash && location.hash.length > 1) {
+      var target = el(location.hash.slice(1));
+      if (target) target.scrollIntoView({behavior: REDUCED ? "auto" : "smooth", block: "start"});
+    }
+    if (scrollSpyUpdate) scrollSpyUpdate();
+  }
+  function initViews(){
+    var navLogs = el("nav-logs");
+    if (navLogs) {
+      navLogs.addEventListener("click", function(ev){
+        ev.preventDefault();
+        window.history.pushState(null, "", "#logs");
+        setView("logs");
+      });
+    }
+    var links = document.querySelectorAll(".nav a[data-section]");
+    for (var i = 0; i < links.length; i++) {
+      links[i].addEventListener("click", function(ev){
+        if (view === "overview") return;
+        ev.preventDefault();
+        var id = this.getAttribute("data-section");
+        window.history.pushState(null, "", "#" + id);
+        setView("overview");
+        var target = el(id);
+        if (target) {
+          // После возврата из логов прокручиваем уже к видимому разделу.
+          requestAnimationFrame(function(){
+            target.scrollIntoView({behavior: REDUCED ? "auto" : "smooth", block: "start"});
+          });
+        }
+      });
+    }
+    window.addEventListener("popstate", syncRoute);
+    syncRoute();
   }
 
   /* ---------- кадры ---------- */
@@ -1670,8 +2441,10 @@
     var ticking = false;
     function update(){
       ticking = false;
+      if (view !== "overview") return;
       var current = sections[0].id;
-      var atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 8;
+      var scrollable = document.documentElement.scrollHeight > window.innerHeight + 8;
+      var atBottom = scrollable && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 8;
       if (atBottom) {
         current = sections[sections.length - 1].id;
       } else {
@@ -1689,13 +2462,14 @@
       }
     }, {passive: true});
     window.addEventListener("resize", update);
+    scrollSpyUpdate = update;
     update();
   }
 
   var resizeTimer = null;
   window.addEventListener("resize", function(){
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(function(){ updateCache(); }, 120);
+    resizeTimer = setTimeout(function(){ updateCache(); markDirty(); animateFor(200); }, 120);
   });
   // Прокрутка уводит график из-под курсора: подсказка не должна «висеть»
   // над панелью, которую уже не смотрят.
@@ -1708,6 +2482,11 @@
   initHover();
   initScrollSpy();
   initProfMode();
+  initRange();
+  initPause();
+  initKeys();
+  initLogs();
+  initViews();
   renderGlossary();
   watchVisibility();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(markDirty);

@@ -10,6 +10,7 @@
 
 pub mod http;
 pub mod live;
+pub mod logs;
 pub mod proc;
 pub mod profile;
 pub mod render;

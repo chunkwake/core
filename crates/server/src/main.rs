@@ -148,9 +148,13 @@ fn init_logging(dir: &Path, level: tracing::level_filters::LevelFilter) -> Resul
             return Ok(());
         }
     };
+    // `latest.log` — именно текущий запуск (как и обещают docs/running.md):
+    // прошлые запуски остаются в суточных файлах, а вкладка «Логи» не
+    // показывает историю чужих сессий.
     let latest = match std::fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(true)
         .open(logs.join("latest.log"))
     {
         Ok(file) => file,
@@ -346,7 +350,7 @@ async fn serve(dir: &Path) -> Result<(), String> {
     );
     let tick_task = play.spawn_tick();
     // Метрики: сэмплер процесса раз в секунду, снимок — для `/top` и HTTP.
-    let _metrics = start_metrics(&props, &play);
+    let _metrics = start_metrics(&props, &play, dir);
     // Старые миры писались без `Heightmaps`, и BlueMap не рисовал их чанки.
     // Дописываем раздел до включения плагинов, иначе карта снова пустая.
     // Ошибку не считаем смертельной: мир без heightmaps хуже, чем не
@@ -646,6 +650,7 @@ fn vanilla_data(
 fn start_metrics(
     props: &config::Properties,
     play: &std::sync::Arc<chunkwake_net::play::PlayPlan>,
+    dir: &Path,
 ) -> Option<chunkwake_metrics::http::Shared> {
     if !props.metrics_enabled {
         tracing::info!("metrics disabled (metrics-enabled=false)");
@@ -694,8 +699,19 @@ fn start_metrics(
     } else {
         chunkwake_metrics::http::Access::with_token(props.metrics_token.clone())
     };
+    // Дашборд показывает хвост того же `logs/latest.log`, который пишет
+    // `init_logging`: отдельного буфера в памяти и второго писателя нет.
+    let log_path = dir.join("logs").join("latest.log");
     tokio::spawn(async move {
-        match chunkwake_metrics::http::spawn(ip, port, live_server, access).await {
+        match chunkwake_metrics::http::spawn_with_logs(
+            ip,
+            port,
+            live_server,
+            access,
+            Some(log_path),
+        )
+        .await
+        {
             // Ссылка на дашборд — первое, что нужно, когда открываешь сервер.
             Ok(bound) if bound == port => {
                 tracing::info!("dashboard on http://{ip}:{bound}/ (metrics on /metrics)")

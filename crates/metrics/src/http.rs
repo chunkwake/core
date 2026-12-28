@@ -98,6 +98,20 @@ pub async fn spawn(
     snapshot: Shared,
     access: Access,
 ) -> Result<u16, String> {
+    spawn_with_logs(bind, port, snapshot, access, None).await
+}
+
+/// То же, что [`spawn`], но с файлом лога для вкладки «Логи».
+///
+/// Путь передаёт сервер (`logs/latest.log`); без него `/api/logs` отвечает
+/// `enabled: false`, чтобы встроенный HTTP можно было использовать отдельно.
+pub async fn spawn_with_logs(
+    bind: std::net::IpAddr,
+    port: u16,
+    snapshot: Shared,
+    access: Access,
+    log_path: Option<std::path::PathBuf>,
+) -> Result<u16, String> {
     if !bind.is_loopback() && access.token.is_empty() {
         return Err(format!(
             "metrics-bind={bind} is reachable from the network, but metrics-token is empty; \
@@ -106,12 +120,14 @@ pub async fn spawn(
         ));
     }
     let access = std::sync::Arc::new(access);
+    let log_path = log_path.map(std::sync::Arc::new);
     let mut last = String::new();
     for candidate in ports(port) {
         match TcpListener::bind((bind, candidate)).await {
             Ok(listener) => {
                 let local = listener.local_addr().map_err(|e| e.to_string())?;
                 let access_loop = access.clone();
+                let log_path = log_path.clone();
                 tokio::spawn(async move {
                     loop {
                         let Ok((stream, peer)) = listener.accept().await else {
@@ -122,9 +138,10 @@ pub async fn spawn(
                         }
                         let snapshot = snapshot.clone();
                         let access = access_loop.clone();
+                        let log_path = log_path.clone();
                         let loopback = peer.ip().is_loopback();
                         tokio::spawn(async move {
-                            let _ = handle(stream, snapshot, access, loopback).await;
+                            let _ = handle(stream, snapshot, access, loopback, log_path).await;
                         });
                     }
                 });
@@ -353,6 +370,7 @@ async fn handle(
     snapshot: Shared,
     access: std::sync::Arc<Access>,
     peer_loopback: bool,
+    logs: Option<std::sync::Arc<std::path::PathBuf>>,
 ) -> Result<(), std::io::Error> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
@@ -481,6 +499,28 @@ async fn handle(
         "/api/profile" => {
             let text = serde_json::to_string(&snapshot.read().unwrap().profile())
                 .unwrap_or_else(|_| "[]".into());
+            ("200 OK", "application/json", text.into_bytes())
+        }
+        "/api/logs" => {
+            let lines = req
+                .query
+                .get("lines")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(crate::logs::DEFAULT_LINES);
+            let tail = match logs.as_deref() {
+                Some(path) => {
+                    let path = path.to_path_buf();
+                    tokio::task::spawn_blocking(move || crate::logs::tail(&path, lines))
+                        .await
+                        .unwrap_or_else(|_| crate::logs::LogTail {
+                            enabled: true,
+                            error: Some("чтение лога прервано".into()),
+                            ..Default::default()
+                        })
+                }
+                None => crate::logs::LogTail::default(),
+            };
+            let text = serde_json::to_string(&tail).unwrap_or_else(|_| "{}".into());
             ("200 OK", "application/json", text.into_bytes())
         }
         "/health" => ("200 OK", "text/plain; charset=utf-8", b"ok\n".to_vec()),
@@ -801,6 +841,54 @@ mod tests {
 
         let health = get(port, "/health").await;
         assert!(health.ends_with("ok\n"));
+    }
+
+    /// Вкладка «Логи» читает хвост latest.log через `/api/logs`.
+    #[tokio::test]
+    async fn logs_endpoint_serves_tail_and_respects_limit() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "chunkwake-http-logs-{}-{unique}.log",
+            std::process::id()
+        ));
+        std::fs::write(&path, "first\nsecond\nthird\n").unwrap();
+        let port = spawn_with_logs(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            0,
+            shared(),
+            Access::local(),
+            Some(path.clone()),
+        )
+        .await
+        .unwrap();
+        let body = get(port, "/api/logs?lines=2").await;
+        assert!(body.starts_with("HTTP/1.1 200"));
+        let (_, payload) = body.split_once("\r\n\r\n").unwrap();
+        let tail: crate::logs::LogTail = serde_json::from_str(payload).unwrap();
+        assert!(tail.enabled && tail.exists && tail.truncated);
+        assert_eq!(tail.lines, ["second", "third"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Без подключённого файла маршрут не падает, а честно говорит `enabled: false`.
+    #[tokio::test]
+    async fn logs_endpoint_without_source_is_disabled() {
+        let port = spawn(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            0,
+            shared(),
+            Access::local(),
+        )
+        .await
+        .unwrap();
+        let body = get(port, "/api/logs").await;
+        let (_, payload) = body.split_once("\r\n\r\n").unwrap();
+        let tail: crate::logs::LogTail = serde_json::from_str(payload).unwrap();
+        assert!(!tail.enabled);
+        assert!(tail.lines.is_empty());
     }
 
     #[tokio::test]

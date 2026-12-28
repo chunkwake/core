@@ -158,6 +158,18 @@ mod tests {
         assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
     }
 
+    /// Вкладка «Логи» на месте и ходит в собственный эндпоинт.
+    #[test]
+    fn logs_tab_is_wired() {
+        let text = index_text();
+        assert!(text.contains("id=\"nav-logs\""));
+        assert!(text.contains("id=\"view-logs\""));
+        assert!(text.contains("data-tab=\"logs\""));
+        assert!(text.contains("/api/logs?lines="));
+        assert!(text.contains("id=\"logs-search\""));
+        assert!(text.contains("id=\"logs-level\""));
+    }
+
     /// Форма входа тоже без внешних ресурсов: она отдаётся до авторизации,
     /// то есть в самой недоверенной ситуации.
     #[test]
