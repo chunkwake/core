@@ -3,8 +3,9 @@
 use super::*;
 
 pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
-    // `Mob.isEffectiveAi`: без целей, навигации и LookControl.
-    if m.no_ai || m.steered() {
+    // `Mob.isEffectiveAi`: без целей, навигации и LookControl. У манекена
+    // `serverAiStep` пуст: он не `Mob`.
+    if m.no_ai || m.steered() || m.species == Species::Mannequin {
         return;
     }
     if m.species == Species::HappyGhast {

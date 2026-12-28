@@ -66,7 +66,15 @@ def commands(only):
         if line and not line.startswith('#'):
             out += {'{C}': components, '{E}': entities}.get(line, [line])
     # Без фильтра порядок важен: команды готовят почву следующим.
-    return [c for c in out if not only or any(o in c for o in only) or c == 'gamemode creative']
+    if not only:
+        return out
+    kept, last = [], False
+    for c in out:
+        # Пауза нужна той команде, за которой стоит.
+        last = last if c.startswith('wait ') else c == 'gamemode creative' or any(o in c for o in only)
+        if last:
+            kept.append(c)
+    return kept
 
 
 def offline(name):
@@ -112,6 +120,8 @@ NOISE = [
     (r'entityIds=\[[^\]]*\]', 'entityIds'),
     (r'(ClientboundAddEntityPacket\(id=item,.*?), movement=.*', r'\1'),
     (r'(ClientboundSetEntityMotionPacket\(id=item,).*', r'\1'),
+    # `LivingEntity.getVoicePitch`: высота голоса случайна.
+    (r'(sound=minecraft:entity\.[\w.]+\.(hurt|death),.*, pitch=)[\d.]+', r'\1'),
     (r'(?<=[\d.])[dfLbs](?=[,\]} ])', ''),
     (r'(\d)\.0(?=[,\]} )])', r'\1'),
 ]

@@ -106,9 +106,12 @@ impl PlayPlan {
         use rand::Rng;
         let mut r = rand::thread_rng();
         let special = self.special_multiplier();
-        // `Mob.finalizeSpawn`: `triangle(0, 0.11485)`. Кристалл — не `Mob`.
-        // `CaveSpider.finalizeSpawn` родителя не зовёт.
-        if !matches!(m.species, Species::EndCrystal | Species::CaveSpider) {
+        // `Mob.finalizeSpawn`: `triangle(0, 0.11485)`. Кристалл и манекен — не
+        // `Mob`. `CaveSpider.finalizeSpawn` родителя не зовёт.
+        if !matches!(
+            m.species,
+            Species::EndCrystal | Species::CaveSpider | Species::Mannequin
+        ) {
             m.follow_bonus = 0.114_850_000_000_000_01 * (r.r#gen::<f64>() - r.r#gen::<f64>());
             m.left_handed = r.r#gen::<f32>() < 0.05;
         }

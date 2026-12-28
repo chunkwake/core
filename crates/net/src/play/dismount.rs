@@ -130,7 +130,7 @@ impl PlayPlan {
         }
     }
 
-    /// На чём сидит игрок: лодка, вагонетка или животное.
+    /// На чём сидит игрок: лодка, вагонетка, подушка или животное.
     pub(super) fn vehicle_id(&self, uuid: Uuid) -> Option<i32> {
         let boat = self.boat_of_rider(uuid).map(|b| b.1);
         let cart = || self.cart_of_rider(uuid).map(|c| c.0);
@@ -140,7 +140,8 @@ impl PlayPlan {
             all.find(|(_, e)| e.players().any(|r| r.0 == uuid))
                 .map(|(&id, _)| id)
         };
-        boat.or_else(cart).or_else(mount)
+        let cushion = || self.cushion_of_rider(uuid);
+        boat.or_else(cart).or_else(cushion).or_else(mount)
     }
 
     /// `ServerPlayer.removeVehicle`: игрок узнаёт о высадке раньше нового
@@ -171,8 +172,9 @@ impl PlayPlan {
         }
         let boat = self.leave_boat(uuid, 0.0).is_some();
         let cart = self.leave_minecart(uuid).is_some();
+        let cushion = self.leave_cushion(uuid).is_some();
         let horse = self.leave_horse(uuid).is_some();
-        boat || cart || horse
+        boat || cart || cushion || horse
     }
 }
 

@@ -344,7 +344,7 @@ fn merge_entity(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Inp
         return Outcome::Feedback(translate("commands.data.merge.failed", Vec::new()));
     }
     ctx.plan.store_entity_nbt(&target, take_compound(root));
-    modified_entity(&target.name)
+    modified_entity(&target)
 }
 
 fn merge_storage(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
@@ -418,7 +418,7 @@ fn modify_entity(
         return error;
     }
     ctx.plan.store_entity_nbt(&target, take_compound(root));
-    modified_entity(&target.name)
+    modified_entity(&target)
 }
 
 fn apply_modify(
@@ -565,10 +565,10 @@ fn modified_block(pos: [i32; 3]) -> Outcome {
     ))
 }
 
-fn modified_entity(name: &str) -> Outcome {
+fn modified_entity(target: &super::selector::Target) -> Outcome {
     Outcome::Feedback(translate(
         "commands.data.entity.modified",
-        vec![json!({"text": name})],
+        vec![target.shown()],
     ))
 }
 

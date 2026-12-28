@@ -141,8 +141,8 @@ pub fn check_despawn(
     r: f64,
 ) -> bool {
     match m.species {
-        // `EnderDragon.checkDespawn` пуст; кристалл Края — не `Mob`.
-        Species::EnderDragon | Species::EndCrystal => return false,
+        // `EnderDragon.checkDespawn` пуст; кристалл Края и манекен — не `Mob`.
+        Species::EnderDragon | Species::EndCrystal | Species::Mannequin => return false,
         // `WitherBoss.checkDespawn`: только мирная сложность.
         Species::Wither => {
             if peaceful {

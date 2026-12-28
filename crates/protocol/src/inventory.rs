@@ -1883,7 +1883,8 @@ fn read_pot_decorations(r: &mut Reader) -> Result<Option<[Option<i32>; 4]>> {
     Ok(sides.iter().any(Option::is_some).then_some(sides))
 }
 
-fn write_profile(w: &mut Writer, profile: &crate::components::ItemProfile) {
+/// `ResolvableProfile.STREAM_CODEC`.
+pub(crate) fn write_profile(w: &mut Writer, profile: &crate::components::ItemProfile) {
     if let (Some(name), Some(id)) = (&profile.name, profile.id) {
         w.bool(true).uuid(id).string(name);
     } else {

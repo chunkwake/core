@@ -336,7 +336,7 @@ impl PlayPlan {
         Ok(Flow::Pass)
     }
 
-    /// Картина, стойка, рамка, лодка.
+    /// Подушка, картина, стойка, рамка, лодка.
     pub(super) async fn interact_object(
         &self,
         conn: &mut Connection,
@@ -347,6 +347,21 @@ impl PlayPlan {
     ) -> Handled {
         let uuid = me.entry.uuid;
         let ids = &self.ids;
+        // `Cushion.interact`: сесть, если не присел и место свободно.
+        let free = !it.sneaking
+            && !sess.in_boat
+            && !sess.in_cart
+            && sess.in_horse.is_none()
+            && !state.vitals.dead
+            && sess.login.spawn.game_mode != 3;
+        if let Some(seated) = self.use_cushion(uuid, me.entity_id, it.entity, free) {
+            if seated {
+                sess.in_cart = true;
+                state.vitals.clear_fall();
+                self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
+            }
+            return Ok(Flow::Done);
+        }
         // `Painting.interact`: у картины нет действия.
         if self.is_painting(it.entity) {
             return Ok(Flow::Done);

@@ -1113,6 +1113,11 @@ impl PlayPlan {
                     }
                 }
             }
+            // Раньше места: сидящий клиент `player_position` пропускает.
+            Control::StepOff(vehicle) => {
+                self.send_step_off(conn, Some(vehicle)).await?;
+                (sess.in_boat, sess.in_cart, sess.in_horse) = (false, false, None);
+            }
             Control::Teleport(..) | Control::Shift(_) => {
                 let shift = match c {
                     Control::Teleport(pos, yaw, pitch) => crate::live::Shift {

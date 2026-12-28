@@ -400,6 +400,11 @@ impl PlayPlan {
             "minecraft:small_fireball" => thrown(T::SmallFireball),
             "minecraft:fireball" => thrown(T::LargeFireball),
             "minecraft:wind_charge" => thrown(T::WindCharge),
+            "minecraft:breeze_wind_charge" => thrown(T::WindCharge).map(|mut shot| {
+                shot.entity = Some("minecraft:breeze_wind_charge");
+                shot.blast = Some((explosions::BREEZE_WIND_RADIUS, false));
+                shot
+            }),
             "minecraft:shulker_bullet" => thrown(T::ShulkerBullet),
             "minecraft:llama_spit" => thrown(T::LlamaSpit).map(|mut shot| {
                 shot.thrown = true;
@@ -430,7 +435,7 @@ impl PlayPlan {
             shot.accel = Some(power.unwrap_or(crate::arrows::ACCEL));
         }
         // `AbstractArrow.pickup` без стрелка — `DISALLOWED`.
-        if shot.trident || shot.entity.is_some() {
+        if shot.trident || shot.entity.is_some() && shot.thrown_kind.is_none() {
             shot.unclaimed = shot.owner.is_none();
         }
         Some(shot)

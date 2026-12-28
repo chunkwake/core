@@ -27,6 +27,8 @@ fn kind_size(kind: &str) -> (f64, f64) {
         "area_effect_cloud" => (6.0, 0.5),
         "end_crystal" => (2.0, 2.0),
         "leash_knot" => (0.375, 0.5),
+        "cushion" => (1.0, 0.25),
+        "ominous_item_spawner" => (0.25, 0.25),
         "lightning_bolt" | "marker" | "block_display" | "item_display" | "text_display" => {
             (0.0, 0.0)
         }

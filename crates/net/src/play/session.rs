@@ -106,7 +106,8 @@ pub(super) struct Session {
     pub(super) in_boat: bool,
     /// Верхом на мобе: id лошади; позицию задаёт `move_vehicle`.
     pub(super) in_horse: Option<i32>,
-    /// Сидит в вагонетке: её везёт сервер, клиент шлёт только поворот и клавиши.
+    /// Сидит в вагонетке или на подушке: место задаёт сервер, клиент шлёт
+    /// только поворот и клавиши.
     pub(super) in_cart: bool,
     /// `fallFlyTicks`: тики текущего полёта на элитрах.
     pub(super) fall_fly_ticks: u32,

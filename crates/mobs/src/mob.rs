@@ -203,6 +203,8 @@ pub struct Mob {
     pub villager_xp: i32,
     /// Сырые `Offers`/`Gossips` для переноса в обращённого жителя.
     pub villager_offers_nbt: Option<Tag>,
+    /// Своё у `Mannequin`; у остальных видов пусто.
+    pub mannequin: Option<Box<Mannequin>>,
     pub villager_gossips_nbt: Option<Tag>,
     /// `villagerConversionTime`, `conversionStarter`.
     pub conversion_time: i32,
@@ -1187,6 +1189,7 @@ impl Mob {
             villager_level: 1,
             villager_xp: 0,
             villager_offers_nbt: None,
+            mannequin: (species == Species::Mannequin).then(Default::default),
             villager_gossips_nbt: None,
             conversion_time: -1,
             conversion_starter: None,
@@ -1524,6 +1527,9 @@ impl Mob {
     }
 
     pub(super) fn unscaled_eye_height(&self) -> f64 {
+        if self.species == Species::Mannequin {
+            return mannequin::pose_dimensions(self).2;
+        }
         let eye = self.species.eye_height();
         if self.species == Species::HappyGhast && self.is_baby() {
             return 0.46875;
@@ -1846,6 +1852,10 @@ impl Mob {
     pub(super) fn unscaled_size(&self) -> (f64, f64) {
         if let Some((w, h)) = self.body_size {
             return (f64::from(w), f64::from(h));
+        }
+        if self.species == Species::Mannequin {
+            let (w, h, _) = mannequin::pose_dimensions(self);
+            return (w, h);
         }
         let (w, h) = self.species.size();
         if self.species == Species::Phantom {

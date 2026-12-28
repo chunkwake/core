@@ -16,6 +16,10 @@ pub struct Knot {
     pub pos: [f64; 3],
     pub block: [i32; 3],
     pub uuid: Uuid,
+    /// Кто-то был привязан: узел исчезает вслед за последним
+    /// (`notifyLeasheeRemoved`), а поставленный `/summon` стоит и пустым.
+    held: bool,
+    since_check: i32,
 }
 
 #[own_unit]
@@ -36,36 +40,30 @@ impl PlayPlan {
                 return (id, false);
             }
         }
+        (self.add_knot(block, None), true)
+    }
+
+    /// Новый узел в блоке, есть там другой или нет (`/summon`).
+    pub(super) fn add_knot(&self, block: [i32; 3], uuid: Option<Uuid>) -> i32 {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let pos = [
-            block[0] as f64 + 0.5,
-            block[1] as f64 + 0.375,
-            block[2] as f64 + 0.5,
-        ];
+        let pos = knot_pos(block);
         let knot = Knot {
             pos,
             block,
-            uuid: Uuid::from_u128(rand::random()),
+            uuid: uuid.unwrap_or_else(|| Uuid::from_u128(rand::random())),
+            held: false,
+            since_check: 0,
         };
         self.sim().knots.lock().unwrap().insert(id, knot);
-        if let Some(ty) = self.knot_type() {
+        self.note_native(id, knot.uuid);
+        self.mark_work();
+        if let Some(ty) = self.knot_type()
+            && let Some(packets) = self.knot_spawn(id)
+        {
             let range = self.tracking_range(ty);
-            self.hub.spawn_tracked(
-                Tracked { id, pos, range },
-                [play::add_entity_moving(
-                    self.ids.add_entity,
-                    id,
-                    knot.uuid,
-                    ty,
-                    pos,
-                    [0.0; 3],
-                    0.0,
-                    0.0,
-                    0,
-                )],
-            );
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
         }
-        (id, true)
+        id
     }
 
     /// Блок узла по ID сущности.
@@ -97,7 +95,8 @@ impl PlayPlan {
             id,
             k.uuid,
             ty,
-            k.pos,
+            // `getAddEntityPacket(…, getPos())`: клиенту уходит угол блока.
+            k.block.map(f64::from),
             [0.0; 3],
             0.0,
             0.0,
@@ -119,6 +118,130 @@ impl PlayPlan {
     fn remove_knot(&self, id: i32) {
         if self.sim().knots.lock().unwrap().remove(&id).is_some() {
             self.hub.remove_tracked(&[id]);
+        }
+    }
+
+    /// `BlockAttachedEntity.kill` узла: поводки падают, звучит `LEAD_UNTIED`.
+    pub(super) fn break_knot(&self, id: i32) {
+        let Some(knot) = self.sim().knots.lock().unwrap().get(&id).copied() else {
+            return;
+        };
+        let silent = self.shared_of(id).silent;
+        self.free_knot(id);
+        self.remove_knot(id);
+        self.emit_vibration(knot.pos, "minecraft:entity_die");
+        if !silent {
+            self.play_sound(
+                None,
+                "minecraft:item.lead.untied",
+                crate::sounds::NEUTRAL,
+                knot.pos,
+                1.0,
+                1.0,
+            );
+        }
+    }
+
+    /// `Leashable.tickLeash` с убитым держателем: привязи падают предметом.
+    pub(super) fn free_knot(&self, id: i32) {
+        let Some(block) = self.knot_block(id) else {
+            return;
+        };
+        for leashed in self.leashed_to_knot(block) {
+            let mob = {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                mobs.get_mut(&leashed).map(|e| {
+                    e.mob.leash = None;
+                    e.mob.pos
+                })
+            };
+            let pos = mob.or_else(|| {
+                let mut boats = self.sim().boats.lock().unwrap();
+                boats.get_mut(&leashed).map(|b| {
+                    b.leash = None;
+                    b.pos
+                })
+            });
+            self.hub.send_about(
+                leashed,
+                play::set_entity_link(self.ids.set_entity_link, leashed, 0),
+            );
+            if let Some(pos) = pos
+                && self.unleash_drops(leashed, "HOLDER_GONE")
+            {
+                self.drop_lead(pos);
+            }
+        }
+    }
+
+    /// `/tp` узла: `setPos` ставит его в середину блока, привязи уходят с ним.
+    pub(super) fn place_knot(&self, id: i32, pos: [f64; 3]) -> bool {
+        let to = pos.map(|v| v.floor() as i32);
+        let from = {
+            let mut knots = self.sim().knots.lock().unwrap();
+            let Some(knot) = knots.get_mut(&id) else {
+                return false;
+            };
+            let from = knot.block;
+            (knot.block, knot.pos) = (to, knot_pos(to));
+            from
+        };
+        let moved = |leash: &mut Option<Leash>| {
+            if let Some(l) = leash
+                && l.holder == LeashHolder::Knot(from)
+            {
+                l.holder = LeashHolder::Knot(to);
+            }
+        };
+        for e in self.sim().mobs.lock().unwrap().values_mut() {
+            moved(&mut e.mob.leash);
+        }
+        for b in self.sim().boats.lock().unwrap().values_mut() {
+            moved(&mut b.leash);
+        }
+        self.hub.send_about(
+            id,
+            play::entity_position_sync(
+                self.ids.entity_position_sync,
+                id,
+                knot_pos(to),
+                0.0,
+                0.0,
+                false,
+            ),
+        );
+        true
+    }
+
+    /// Номер и место каждого узла.
+    pub(super) fn plugin_knots(&self) -> Vec<(i32, [f64; 3])> {
+        let knots = self.sim().knots.lock().unwrap();
+        knots.iter().map(|(&id, k)| (id, k.pos)).collect()
+    }
+
+    /// Раз в 100 тиков узел проверяет забор (`survives`).
+    fn check_knots(&self) {
+        let simulated = self.simulated_set();
+        let mut check = Vec::new();
+        for (&id, k) in self.sim().knots.lock().unwrap().iter_mut() {
+            let chunk = (k.block[0] >> 4, k.block[2] >> 4);
+            if !simulated.is_empty() && !simulated.contains(&chunk) {
+                continue;
+            }
+            k.since_check += 1;
+            if k.since_check > 100 {
+                k.since_check = 0;
+                check.push((id, k.block));
+            }
+        }
+        for (id, block) in check {
+            let Some(state) = self.block(block) else {
+                continue;
+            };
+            let fences = self.survival.block_tags.get("minecraft:fences");
+            if !fences.is_some_and(|t| t.contains(self.state_name(state))) {
+                self.break_knot(id);
+            }
         }
     }
 
@@ -791,18 +914,18 @@ impl PlayPlan {
             );
         }
         // Узлы без привязей убираем (`LeashFenceKnotEntity.notifyLeasheeRemoved`).
-        let unused: Vec<i32> = self
-            .sim()
-            .knots
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, k)| !used.contains(&k.block))
-            .map(|(&id, _)| id)
-            .collect();
+        let unused: Vec<i32> = {
+            let mut knots = self.sim().knots.lock().unwrap();
+            let left = knots.iter_mut().filter_map(|(&id, k)| {
+                let was = std::mem::replace(&mut k.held, used.contains(&k.block));
+                (was && !k.held).then_some(id)
+            });
+            left.collect()
+        };
         for id in unused {
             self.remove_knot(id);
         }
+        self.check_knots();
     }
 }
 

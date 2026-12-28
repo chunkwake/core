@@ -172,7 +172,9 @@ impl PlayPlan {
         if let Some(Tag::Byte(persistent)) = nbt.get("PersistenceRequired") {
             m.persistent = *persistent != 0;
         }
-        if let Some(Tag::Byte(no_ai)) = nbt.get("NoAI") {
+        if let Some(Tag::Byte(no_ai)) = nbt.get("NoAI")
+            && m.mannequin.is_none()
+        {
             m.no_ai = *no_ai != 0;
         }
         if let Some(Tag::Byte(no_gravity)) = nbt.get("NoGravity") {
@@ -769,6 +771,7 @@ impl PlayPlan {
                 .get(name)
                 .map(|state| *state as i32);
         }
+        mb::read_mannequin(m, nbt);
         changed
     }
 }

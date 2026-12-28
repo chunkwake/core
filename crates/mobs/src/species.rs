@@ -196,6 +196,7 @@ pub enum Species {
     SulfurCube,
     Frostbite,
     HappyGhast,
+    Mannequin,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -274,7 +275,7 @@ pub(super) const fn base(
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-pub(super) const BUILTIN: [SpeciesInfo; 90] = [
+pub(super) const BUILTIN: [SpeciesInfo; 91] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1621,6 +1622,17 @@ pub(super) const BUILTIN: [SpeciesInfo; 90] = [
             "minecraft:entities/happy_ghast",
         )
     },
+    // `Mannequin`: атрибуты `createLivingAttributes`, голос — общий.
+    SpeciesInfo {
+        eye_height: 1.62,
+        speed: 0.7,
+        ambient: false,
+        ..base(
+            "minecraft:mannequin",
+            "minecraft:entity.generic",
+            "minecraft:entities/mannequin",
+        )
+    },
 ];
 
 pub(super) static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1680,7 +1692,7 @@ pub(super) fn merge(
 
 #[chunkwake_units::own_unit]
 impl Species {
-    pub const ALL: [Species; 90] = [
+    pub const ALL: [Species; 91] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1771,6 +1783,7 @@ impl Species {
         Species::SulfurCube,
         Species::Frostbite,
         Species::HappyGhast,
+        Species::Mannequin,
     ];
 
     pub fn is_nautilus(self) -> bool {
@@ -1818,16 +1831,21 @@ impl Species {
     pub fn can_be_leashed(self) -> bool {
         self.is_nautilus()
             || self == Self::CamelHusk
-            || (!self.is_monster() && !matches!(self, Species::Panda | Species::Turtle))
+            || (!self.is_monster()
+                && !matches!(self, Species::Panda | Species::Turtle | Species::Mannequin))
     }
 
-    /// `MobCategory.MISC`: големы и кристалл Края. Такой категории нет среди
+    /// `MobCategory.MISC`: големы, манекен и кристалл Края. Такой категории нет среди
     /// спавнящихся (`Category` берёт `Creature` по умолчанию), поэтому в
     /// лимит мобов (`NaturalSpawner.createState`) они не идут.
     pub fn is_misc(self) -> bool {
         matches!(
             self,
-            Species::IronGolem | Species::SnowGolem | Species::CopperGolem | Species::EndCrystal
+            Species::IronGolem
+                | Species::SnowGolem
+                | Species::CopperGolem
+                | Species::EndCrystal
+                | Species::Mannequin
         )
     }
 
@@ -1853,7 +1871,7 @@ impl Species {
     /// Животное: растёт, любит, плодится (`Animal`). Детёныш зомби не растёт.
     pub fn is_animal(self) -> bool {
         // `Animal` с категорией `MONSTER`: в том числе тикает `InLove`.
-        !self.is_monster()
+        !self.is_monster() && self != Species::Mannequin
             || matches!(
                 self,
                 Species::Hoglin | Species::ZombieNautilus | Species::CamelHusk
@@ -2080,7 +2098,7 @@ impl Species {
         match self {
             // `xpReward` не задан; дракон раздаёт опыт сам (`tickDeath`).
             EnderDragon | EndCrystal | Creaking | IronGolem | SnowGolem | CopperGolem | Bat
-            | Allay => 0,
+            | Allay | Mannequin => 0,
             Endermite | Vex => 3,
             Hoglin if baby => 3,
             Blaze | Breeze | Guardian | ElderGuardian | Evoker => 10,

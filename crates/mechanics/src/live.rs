@@ -378,6 +378,8 @@ pub enum Control {
     BreakBlock([i32; 3]),
     /// `Player.setViewDistance`; `None` — как просит клиент.
     ViewDistance(Option<u8>),
+    /// Транспорт с этим номером исчез из-под игрока.
+    StepOff(i32),
     /// Телепорт: позиция, поворот.
     Teleport([f64; 3], f32, f32),
     /// Переход в другое измерение: `respawn` клиенту и новый поток чанков.
@@ -800,6 +802,7 @@ impl Control {
             | Control::ResetAttack
             | Control::Visibility { .. }
             | Control::BreakBlock(_)
+            | Control::StepOff(_)
             | Control::ViewDistance(_) => {}
             Control::Teleport(p, yaw, pitch)
             | Control::Shift(Shift {

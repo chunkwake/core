@@ -1588,6 +1588,8 @@ fn registered(species: Species) -> (Selector, Selector) {
                 ]),
             );
         }
+        // Не `Mob`: целей нет.
+        Species::Mannequin => return Default::default(),
         Species::EnderDragon | Species::EndCrystal | Species::Parrot => {
             return (
                 Selector::new(vec![stroll_at(5, 1.0), look(6, 8.0), around(8)]),
