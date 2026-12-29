@@ -33,7 +33,9 @@ async fn main() {
             break p;
         }
     };
-    for line in ["gamemode creative", "tp @s ~ 200 ~"] {
+    // Место без `~`: относительный телепорт приходит смещением, а не точкой.
+    let up = format!("tp @s {} 200 {}", pos[0], pos[2]);
+    for line in ["gamemode creative", &up] {
         let mut w = Writer::new();
         w.var_int(cmd).string(line);
         c.send_raw(&w.buf).await.unwrap();

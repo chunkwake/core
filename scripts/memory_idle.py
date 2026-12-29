@@ -100,9 +100,11 @@ def main():
         time.sleep(8)
         sample("пустой")
         for cycle in range(1, a.cycles + 1):
+            # В файл: полный канал остановил бы бота посреди полёта.
+            said = open(run / "bot.log", "w+b")
             bot = subprocess.Popen(
                 [a.bot, f"127.0.0.1:{a.port}", str(PACKETS), str(a.speed), str(a.fly), str(a.view)],
-                stdout=subprocess.PIPE, creationflags=low,
+                stdout=said, creationflags=low,
             )
             peak = taken = 0
             while bot.poll() is None:
@@ -110,7 +112,7 @@ def main():
                 peak = max(peak, m.rss >> 20)
                 taken = max(taken, getattr(m, "private", 0) >> 20)
                 time.sleep(0.5)
-            print(f"полёт {cycle}: пик RSS {peak} МБ, занято {taken} МБ;", bot.stdout.read().decode("utf8", "replace").strip().splitlines()[-1:])
+            print(f"полёт {cycle}: пик RSS {peak} МБ, занято {taken} МБ;", (run / "bot.log").read_bytes().decode("utf8", "replace").strip().splitlines()[-1:])
             left = time.time()
             for at in (2, 10, 20, a.idle):
                 time.sleep(max(0, left + at - time.time()))
