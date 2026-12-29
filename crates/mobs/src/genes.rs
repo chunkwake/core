@@ -230,3 +230,93 @@ pub fn panda_random_gene(roll: u8) -> u8 {
         _ => PANDA_NORMAL,
     }
 }
+
+/// Кого рожает пара: лошадь с ослом — мула (`Horse`/`Donkey.getBreedOffspring`),
+/// остальные — вид матери.
+pub fn offspring_species(mother: Species, father: Species) -> Species {
+    match (mother, father) {
+        (Species::Horse, Species::Donkey) | (Species::Donkey, Species::Horse) => Species::Mule,
+        _ => mother,
+    }
+}
+
+/// `canMate`: свой вид; лошадь ещё с ослом, лама — с ламой торговца.
+pub fn can_mate(one: Species, other: Species) -> bool {
+    let pair = |a, b| (one, other) == (a, b) || (one, other) == (b, a);
+    one == other
+        || pair(Species::Horse, Species::Donkey)
+        || pair(Species::Llama, Species::TraderLlama)
+}
+
+/// `EntityType.canBeABaby` вместе с `setBaby`: кто родится от яйца призыва.
+pub fn can_be_baby(species: Species) -> bool {
+    let never = matches!(
+        species,
+        Species::Frog | Species::Parrot | Species::ZombieNautilus | Species::CamelHusk
+    );
+    !never
+        && (species.is_ageable()
+            || species.is_zombie_like()
+            || matches!(
+                species,
+                Species::ZombieHorse | Species::Piglin | Species::Zoglin
+            ))
+}
+
+/// `AbstractHorse.createOffspringAttribute`: среднее родителей с разбросом,
+/// выход за границу отражается обратно. `rolls` — три `nextDouble`.
+pub fn offspring_attribute(one: f64, other: f64, min: f64, max: f64, rolls: [f64; 3]) -> f64 {
+    let (one, other) = (one.clamp(min, max), other.clamp(min, max));
+    let range = (one - other).abs() + 0.15 * (max - min) * 2.0;
+    let quality = rolls.iter().sum::<f64>() / 3.0 - 0.5;
+    let value = (one + other) / 2.0 + range * quality;
+    if value > max {
+        max - (value - max)
+    } else if value < min {
+        min + (min - value)
+    } else {
+        value
+    }
+}
+
+/// То из `getBreedOffspring`, что зависит от обоих родителей: атрибуты лошадей
+/// и лам, цвет ягнёнка, вид лисёнка и грибной коровы.
+pub fn inherit_from_parents(child: &mut Mob, mother: &Mob, father: &Mob) {
+    let either = rand::random::<bool>();
+    match child.species {
+        Species::Horse
+        | Species::Donkey
+        | Species::Mule
+        | Species::Llama
+        | Species::TraderLlama => {
+            let mix = |a: f64, b: f64, min: f32, max: f32| {
+                offspring_attribute(a, b, f64::from(min), f64::from(max), rand::random())
+            };
+            let health = (
+                f64::from(mother.horse_health),
+                f64::from(father.horse_health),
+            );
+            child.horse_health = mix(health.0, health.1, 15.0, 30.0) as f32;
+            child.health = child.horse_health;
+            child.horse_jump = mix(mother.horse_jump, father.horse_jump, 0.4, 1.0);
+            child.horse_speed = mix(mother.horse_speed, father.horse_speed, 0.1125, 0.3375);
+        }
+        Species::Sheep => {
+            child.color = breed_collar_color(mother.color, father.color, rand::random());
+        }
+        Species::Fox => {
+            child.fox_variant = if either { mother } else { father }.fox_variant;
+        }
+        Species::Mooshroom => {
+            let (one, other) = (mother.mooshroom_brown, father.mooshroom_brown);
+            child.mooshroom_brown = if one == other && rand::random::<u32>().is_multiple_of(1024) {
+                !one
+            } else if either {
+                one
+            } else {
+                other
+            };
+        }
+        _ => {}
+    }
+}

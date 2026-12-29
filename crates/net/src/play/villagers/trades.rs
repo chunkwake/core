@@ -6,8 +6,10 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::play) enum Talk {
     Trade,
-    /// Покачал головой: щелчок потрачен.
+    /// Без сделок: покачал головой, рука не взмахивает (`CONSUME`).
     Refuse,
+    /// Детёныш: покачал головой, в статистику не идёт.
+    Baby,
     Ignore,
 }
 
@@ -577,6 +579,62 @@ impl PlayPlan {
             .map(|e| e.amplifier)
     }
 
+    /// `WanderingTrader`: его исход клиент не предсказывает.
+    pub(in crate::play) fn is_wandering_trader(&self, id: i32) -> bool {
+        let villagers = self.sim().villagers.lock().unwrap();
+        villagers
+            .get(&id)
+            .is_some_and(|v| v.trader == TraderKind::Wandering)
+    }
+
+    /// `Mob.checkAndHandleImportantInteractions`: бирка и яйцо призыва.
+    /// `Some(тратить)` — клик на них и кончился.
+    pub(in crate::play) fn villager_item(
+        &self,
+        player: Uuid,
+        id: i32,
+        stack: Slot,
+    ) -> Option<bool> {
+        let held = stack?;
+        let (uuid, trader, pos, kind) = {
+            let villagers = self.sim().villagers.lock().unwrap();
+            let v = villagers.get(&id).filter(|v| v.alive())?;
+            (v.uuid, v.trader, v.pos, v.kind.clone())
+        };
+        let item = self.item_name(held.item);
+        if item == "minecraft:name_tag" {
+            let components = chunkwake_protocol::components::get(held.extra);
+            let own = components.custom_name.clone()?;
+            let Some(named) = self.name_event(player, id, stack) else {
+                return Some(false);
+            };
+            let json = named.map_or(own, |n| n.1);
+            let name = serde_json::from_str::<serde_json::Value>(&json)
+                .unwrap_or(serde_json::Value::String(json));
+            self.edit_shared(id, |s| s.name = Some(crate::stack_nbt::json_to_tag(&name)));
+            self.note_spawned(id, uuid, true);
+            return Some(true);
+        }
+        if trader != TraderKind::Villager || item != "minecraft:villager_spawn_egg" {
+            return None;
+        }
+        // `Villager.getBreedOffspring`: наполовину порода здешняя.
+        let local = self.villager_type_at(pos).to_owned();
+        let kind = if rand::random::<bool>() { local } else { kind };
+        let child = self.summon_trader(TraderKind::Villager, pos, None)?;
+        if let Some(c) = self.sim().villagers.lock().unwrap().get_mut(&child) {
+            c.age = -24_000;
+            c.kind = kind;
+            c.offers.clear();
+        }
+        let baby = [(16, play::Meta::Bool(true))];
+        self.hub.send_about(
+            child,
+            play::entity_meta(self.ids.set_entity_data, child, &baby),
+        );
+        Some(true)
+    }
+
     /// `Villager.mobInteract`: станет ли житель торговать.
     ///
     /// Мёртвый, спящий и занятый другим игроком не отзываются, ребёнок и
@@ -585,7 +643,7 @@ impl PlayPlan {
         if id < 0 {
             return Talk::Trade;
         }
-        let (pos, voice) = {
+        let (pos, baby) = {
             let villagers = self.sim().villagers.lock().unwrap();
             let Some(v) = villagers.get(&id) else {
                 return Talk::Ignore;
@@ -604,12 +662,13 @@ impl PlayPlan {
             if !baby && !v.offers.is_empty() {
                 return Talk::Trade;
             }
-            (v.pos, if baby { 1.5 } else { 1.0 })
+            (v.pos, baby)
         };
         // `setUnhappy`: счётчик качания головой и звук отказа.
         let shake = [(18, play::Meta::Int(40))];
         self.hub
             .send_about(id, play::entity_meta(self.ids.set_entity_data, id, &shake));
+        let voice = if baby { 1.5 } else { 1.0 };
         let pitch = (rand::random::<f32>() - rand::random::<f32>()) * 0.2 + voice;
         let source = crate::sounds::NEUTRAL;
         self.play_sound(
@@ -620,7 +679,7 @@ impl PlayPlan {
             1.0,
             pitch,
         );
-        Talk::Refuse
+        if baby { Talk::Baby } else { Talk::Refuse }
     }
 
     /// `ClientboundMerchantOffersPacket` для окна.
@@ -671,6 +730,14 @@ impl PlayPlan {
     /// Сделка жителя по индексу.
     pub(in crate::play) fn villager_offer(&self, id: i32, idx: usize) -> Option<Offer> {
         self.with_offers(id, |offers| offers.get(idx).copied())?
+    }
+
+    /// Уровень и число сделок: по ним видно, что список устарел.
+    pub(in crate::play) fn villager_level(&self, id: i32) -> (i32, usize) {
+        let villagers = self.sim().villagers.lock().unwrap();
+        villagers
+            .get(&id)
+            .map_or((0, 0), |v| (v.level, v.offers.len()))
     }
 
     /// `MerchantMenu.tryMoveItems`: щелчок по сделке возвращает прошлую
@@ -780,6 +847,7 @@ impl PlayPlan {
         player: Uuid,
         uses: bool,
         reward_exp: bool,
+        quick: bool,
     ) -> Option<(Offer, bool)> {
         if id < 0 {
             // `MinecraftMerchant.processTrade`: опыт падает у покупателя.
@@ -846,15 +914,17 @@ impl PlayPlan {
                 v.update_special_prices(amplifier, reputation);
             }
         }
-        // `MerchantMenu.playTradeSound`: `getNotifyTradeSound` (громкость 1.0).
-        self.play_sound(
-            None,
-            notify_trade_sound(wandering),
-            crate::sounds::NEUTRAL,
-            pos,
-            1.0,
-            1.0,
-        );
+        // `MerchantMenu.playTradeSound` звучит только из `quickMoveStack`.
+        if quick {
+            self.play_sound(
+                None,
+                notify_trade_sound(wandering),
+                crate::sounds::NEUTRAL,
+                pos,
+                1.0,
+                1.0,
+            );
+        }
         if reward_exp {
             self.spawn_orbs_with(
                 [pos[0], pos[1] + 0.5, pos[2]],

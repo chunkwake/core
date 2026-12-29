@@ -561,7 +561,6 @@ impl PlayPlan {
         }
         if shift && sess.in_cart && !self.exit_cancelled(uuid) {
             sess.in_cart = false;
-            let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
             let vehicle = self.vehicle_id(uuid);
             let spot = self.leave_minecart(uuid);
             let spot = spot
@@ -571,15 +570,7 @@ impl PlayPlan {
                 self.send_step_off(conn, vehicle).await?;
                 sess.teleport_id += 1;
                 sess.center = self
-                    .teleport(
-                        conn,
-                        uuid,
-                        spot,
-                        yaw,
-                        pitch,
-                        sess.teleport_id,
-                        &mut sess.stream,
-                    )
+                    .dismounted(conn, uuid, spot, sess.teleport_id, &mut sess.stream)
                     .await?;
                 state.vitals.reset_fall(spot);
             }
@@ -589,42 +580,25 @@ impl PlayPlan {
         // `Player.rideTick`: шифт снимает с транспорта (`wantsToStopRiding`).
         if shift && sess.in_boat && !self.exit_cancelled(uuid) {
             sess.in_boat = false;
-            let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
+            let yaw = self.player_at(uuid).map_or(0.0, |p| p.1);
             let vehicle = self.vehicle_id(uuid);
             if let Some(spot) = self.leave_boat(uuid, yaw) {
                 self.send_step_off(conn, vehicle).await?;
                 sess.teleport_id += 1;
                 sess.center = self
-                    .teleport(
-                        conn,
-                        uuid,
-                        spot,
-                        yaw,
-                        pitch,
-                        sess.teleport_id,
-                        &mut sess.stream,
-                    )
+                    .dismounted(conn, uuid, spot, sess.teleport_id, &mut sess.stream)
                     .await?;
                 state.vitals.reset_fall(spot);
             }
         }
         if shift && sess.in_horse.is_some() && !self.exit_cancelled(uuid) {
             sess.in_horse = None;
-            let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
             let vehicle = self.vehicle_id(uuid);
             if let Some(spot) = self.leave_horse(uuid) {
                 self.send_step_off(conn, vehicle).await?;
                 sess.teleport_id += 1;
                 sess.center = self
-                    .teleport(
-                        conn,
-                        uuid,
-                        spot,
-                        yaw,
-                        pitch,
-                        sess.teleport_id,
-                        &mut sess.stream,
-                    )
+                    .dismounted(conn, uuid, spot, sess.teleport_id, &mut sess.stream)
                     .await?;
                 state.vitals.reset_fall(spot);
             }

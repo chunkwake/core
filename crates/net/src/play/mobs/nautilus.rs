@@ -210,7 +210,7 @@ fn feed(
 
 /// `ItemUtils.createFilledResult`: полное ведро воды в руку, инвентарь
 /// или на землю. В творческом оставить рыбу и выдать воду только один раз.
-fn use_food(
+pub(super) fn use_food(
     inv: &mut Inventory,
     slot: usize,
     creative: bool,
@@ -302,7 +302,10 @@ impl PlayPlan {
         }
         self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
         self.refresh_mob_meta(target);
-        Some(MobUse::Slots(changed))
+        Some(match act {
+            Feeding::Tame(_) | Feeding::Love => MobUse::Served(changed),
+            Feeding::Heal | Feeding::Grow => MobUse::Slots(changed),
+        })
     }
 }
 

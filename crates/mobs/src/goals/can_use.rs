@@ -43,14 +43,14 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             if m.love <= 0 {
                 return false;
             }
-            // `getFreePartner`: влюблённый того же вида в 8 блоках, не в панике.
+            // `getFreePartner`: влюблённая пара (`canMate`) в 8 блоках, не в панике.
             let me = c.s.entity_id;
             *partner =
                 c.s.kin
                     .iter()
                     .filter(|k| {
                         k.id != me
-                            && k.species == m.species
+                            && can_mate(k.species, m.species)
                             && k.in_love
                             && !k.panicking
                             && dist2(k.pos, m.pos) <= 64.0
@@ -419,7 +419,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     // `NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD`: пиглин не
                     // трогает игрока в золотой броне, детёныш — никого.
                     .filter(|p| m.species != Species::Piglin || (!p.gold && !m.is_baby()))
-                    .filter(|p| combat_ok(m, c, p, range, true))
+                    .filter(|p| combat_ok(m, c, p, range))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
             found.is_some()
@@ -489,7 +489,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 c.s.players
                     .iter()
                     .filter(|p| angry_at(m, c, p.uuid) && target_prey(m, c, p.uuid).is_some())
-                    .filter(|p| combat_ok(m, c, p, range, true))
+                    .filter(|p| combat_ok(m, c, p, range))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
             tg.target_mob.is_some()
@@ -749,7 +749,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let Some(p) =
                 c.s.prey
                     .iter()
-                    .filter(|p| combat_ok(m, c, p, 7.0, true))
+                    .filter(|p| combat_ok(m, c, p, 7.0))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
             else {
                 return false;
@@ -862,8 +862,9 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *to = g.pos;
             true
         }
-        // `NearestAttackableTargetGoal` оцелота: `mustSee = false`.
-        Goal::NearestPrey { interval, see, tg } => {
+        // `mustSee` решает лишь, держать ли цель за стеной: заметить её моб
+        // может только глазами (`TargetingConditions.checkLineOfSight`).
+        Goal::NearestPrey { interval, tg, .. } => {
             if m.species == Species::Wolf && m.tamed {
                 return false;
             }
@@ -878,7 +879,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 c.s.prey
                     .iter()
                     .filter(|p| !wolf || p.kind == PreyKind::Other)
-                    .filter(|p| combat_ok(m, c, p, range, *see))
+                    .filter(|p| combat_ok(m, c, p, range))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
             tg.target_mob.is_some()
@@ -886,9 +887,9 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::NearestOfKind {
             kind,
             interval,
-            see,
             day_neutral,
             tg,
+            ..
         } => {
             let shulker_defense = m.species == Species::Shulker && *kind == PreyKind::Enemy;
             // `ShulkerDefenseAttackGoal.canUse`: без команды цель не ищется.
@@ -924,7 +925,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .filter(|p| !cube_y || (p.pos[1] - m.pos[1]).abs() <= 4.0)
                     .filter(|p| !shulker_defense || !mob_allied(c, p.uuid))
                     .filter(|p| !shulker_defense || shulker_axis_area(m, p))
-                    .filter(|p| combat_ok(m, c, p, range, *see))
+                    .filter(|p| combat_ok(m, c, p, range))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
             tg.target_mob.is_some()
@@ -954,7 +955,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 c.s.prey
                     .iter()
                     .filter(|p| p.kind == PreyKind::Hoglin)
-                    .filter(|p| combat_ok(m, c, p, range, true))
+                    .filter(|p| combat_ok(m, c, p, range))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
             tg.target_mob.is_some()
@@ -974,7 +975,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 m.protects_trusted(h.trusted)
                     && !m.protects_trusted(h.attacker.uuid)
                     && h.at != *timestamp
-                    && combat_ok(m, c, &h.attacker, range, false)
+                    && combat_ok(m, c, &h.attacker, range)
             }) else {
                 return false;
             };
@@ -1003,7 +1004,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let Some(h) = c.s.trusted_hurts.iter().find(|h| {
                 h.trusted == holder.as_u128()
                     && h.at != *timestamp
-                    && combat_ok(m, c, &h.attacker, range, false)
+                    && combat_ok(m, c, &h.attacker, range)
             }) else {
                 return false;
             };
@@ -1061,7 +1062,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let Some(p) =
                 c.s.prey
                     .iter()
-                    .filter(|p| *shun != Some(p.uuid) && combat_ok(m, c, p, 10.0, true))
+                    .filter(|p| *shun != Some(p.uuid) && combat_ok(m, c, p, 10.0))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
             else {
                 return false;

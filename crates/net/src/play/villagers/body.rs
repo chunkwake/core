@@ -90,7 +90,12 @@ pub(super) struct BodyRules {
 #[own_unit]
 impl Body {
     /// Удар `amount` по неуязвимости: сколько пройдёт; `None` — ничего.
+    ///
+    /// `generic_kill` (`f32::MAX`) счётчика не замечает: `bypasses_cooldown`.
     pub(super) fn take_hit(&mut self, amount: f32, early: bool) -> Option<f32> {
+        if amount == f32::MAX {
+            return Some(amount);
+        }
         // Урон `baseTick` ваниль считает до убыли счётчика этого тика.
         let left = self.invulnerable + u8::from(early);
         let dealt = if left > 10 {
@@ -107,7 +112,7 @@ impl Body {
     }
 
     /// `LivingEntity.knockback(power, xd, zd)`.
-    pub(super) fn knock(&mut self, power: f64, xd: f64, zd: f64) {
+    pub(in crate::play) fn knock(&mut self, power: f64, xd: f64, zd: f64) {
         // Удар точно сверху отбрасывает в случайную сторону.
         let (mut xd, mut zd) = (xd, zd);
         while xd * xd + zd * zd < f64::from(1.0e-5f32) {

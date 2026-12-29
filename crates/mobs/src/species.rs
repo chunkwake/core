@@ -233,8 +233,6 @@ pub struct SpeciesInfo {
     pub follow_parent_speed: f64,
     /// Горит на солнце (`isSunSensitive`).
     pub burns_in_sun: bool,
-    /// Громкость звуков (`getSoundVolume`).
-    pub volume: f32,
     /// Префикс звуков: `.ambient`, `.hurt`, `.death`, `.step`.
     /// Подаёт голос (`getAmbientSound` не `null`): у крипера его нет.
     pub ambient: bool,
@@ -266,7 +264,6 @@ pub(super) const fn base(
         tempt_speed: 1.0,
         follow_parent_speed: 1.1,
         burns_in_sun: false,
-        volume: 1.0,
         ambient: true,
         sound,
         loot,
@@ -284,7 +281,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         panic_speed: 2.0,
         tempt_speed: 1.25,
         follow_parent_speed: 1.25,
-        volume: 0.4,
         ..base(
             "minecraft:cow",
             "minecraft:entity.cow",
@@ -402,7 +398,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         max_health: 1.0,
         speed: 0.3,
         attack_damage: 1.0,
-        volume: 0.4,
         ambient: false,
         ..base(
             "minecraft:slime",
@@ -687,7 +682,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         speed: 0.3,
         follow_range: 24.0,
         attack_damage: 30.0,
-        volume: 4.0,
         ..base(
             "minecraft:warden",
             "minecraft:entity.warden",
@@ -835,7 +829,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         panic_speed: 1.2,
         tempt_speed: 1.25,
         follow_parent_speed: 1.25,
-        volume: 0.8,
         ..base(
             "minecraft:donkey",
             "minecraft:entity.donkey",
@@ -852,7 +845,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         attack_damage: 6.0,
         fire_immune: true,
         ambient: true,
-        volume: 1.0,
         ..base(
             "minecraft:blaze",
             "minecraft:entity.blaze",
@@ -881,7 +873,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         max_health: 1.0,
         speed: 0.2,
         attack_damage: 1.0,
-        volume: 0.4,
         fire_immune: true,
         ambient: false,
         ..base(
@@ -943,7 +934,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         speed: 0.2,
         follow_range: 100.0,
         fire_immune: true,
-        volume: 5.0,
         ..base(
             "minecraft:ghast",
             "minecraft:entity.ghast",
@@ -1197,7 +1187,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         panic_speed: 2.0,
         tempt_speed: 1.25,
         follow_parent_speed: 1.25,
-        volume: 0.4,
         ..base(
             "minecraft:mooshroom",
             "minecraft:entity.cow",
@@ -1213,7 +1202,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         attack_damage: 3.0,
         panic_speed: 2.2,
         tempt_speed: 1.0,
-        volume: 0.4,
         ..base(
             "minecraft:rabbit",
             "minecraft:entity.rabbit",
@@ -1465,7 +1453,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         panic_speed: 1.2,
         tempt_speed: 1.25,
         follow_parent_speed: 1.0,
-        volume: 0.8,
         ..base(
             "minecraft:horse",
             "minecraft:entity.horse",
@@ -1485,7 +1472,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         panic_speed: 1.2,
         tempt_speed: 1.25,
         follow_parent_speed: 1.0,
-        volume: 0.8,
         ..base(
             "minecraft:mule",
             "minecraft:entity.mule",
@@ -1504,7 +1490,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         panic_speed: 1.2,
         tempt_speed: 1.25,
         follow_parent_speed: 1.0,
-        volume: 0.8,
         ..base(
             "minecraft:skeleton_horse",
             "minecraft:entity.skeleton_horse",
@@ -1523,7 +1508,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         panic_speed: 1.2,
         tempt_speed: 1.25,
         follow_parent_speed: 1.0,
-        volume: 0.8,
         ..base(
             "minecraft:llama",
             "minecraft:entity.llama",
@@ -1542,7 +1526,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         panic_speed: 2.0,
         tempt_speed: 1.25,
         follow_parent_speed: 1.0,
-        volume: 0.8,
         ..base(
             "minecraft:trader_llama",
             "minecraft:entity.llama",
@@ -1584,7 +1567,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         eye_height: 0.175,
         max_health: 8.0,
         speed: 0.4,
-        volume: 0.4,
         ambient: false,
         ..base(
             "minecraft:sulfur_cube",
@@ -1615,7 +1597,6 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         speed: 0.05,
         panic_speed: 2.0,
         tempt_speed: 1.25,
-        volume: 4.0,
         ..base(
             "minecraft:happy_ghast",
             "minecraft:entity.happy_ghast",
@@ -1837,10 +1818,24 @@ impl Species {
     /// `Mob.canBeLeashed` (`!(this instanceof Enemy)`) и переопределения:
     /// панду и черепаху привязать нельзя.
     pub fn can_be_leashed(self) -> bool {
-        self.is_nautilus()
-            || self == Self::CamelHusk
+        matches!(
+            self,
+            Species::CamelHusk | Species::Hoglin | Species::Zoglin | Species::ZombieHorse
+        ) || self.is_nautilus()
             || (!self.is_monster()
-                && !matches!(self, Species::Panda | Species::Turtle | Species::Mannequin))
+                && !matches!(
+                    self,
+                    Species::Panda
+                        | Species::Turtle
+                        | Species::Mannequin
+                        | Species::EndCrystal
+                        | Species::Bat
+                        | Species::Cod
+                        | Species::Salmon
+                        | Species::Pufferfish
+                        | Species::TropicalFish
+                        | Species::Tadpole
+                ))
     }
 
     /// `MobCategory.MISC`: големы, манекен и кристалл Края. Такой категории нет среди
@@ -2241,6 +2236,10 @@ impl Species {
         self.is_zombie_like() || matches!(self, Self::Piglin | Self::Zoglin)
     }
 
+    pub fn is_llama(self) -> bool {
+        matches!(self, Self::Llama | Self::TraderLlama)
+    }
+
     /// Лошади и ламы: `AbstractHorse`.
     pub fn is_horse_like(self) -> bool {
         matches!(
@@ -2355,7 +2354,41 @@ impl Species {
             Species::Pig => matches!(item, "carrot" | "potato" | "beetroot"),
             Species::Hoglin => item == "crimson_fungus",
             Species::Rabbit => matches!(item, "carrot" | "golden_carrot" | "dandelion"),
-            Species::PolarBear => matches!(item, "cod" | "salmon"),
+            Species::Axolotl => item == "tropical_fish_bucket",
+            Species::ZombieHorse => item == "red_mushroom",
+            Species::Cat => matches!(item, "cod" | "salmon"),
+            Species::Bee => matches!(
+                item,
+                "dandelion"
+                    | "open_eyeblossom"
+                    | "poppy"
+                    | "blue_orchid"
+                    | "allium"
+                    | "azure_bluet"
+                    | "red_tulip"
+                    | "orange_tulip"
+                    | "white_tulip"
+                    | "pink_tulip"
+                    | "oxeye_daisy"
+                    | "cornflower"
+                    | "lily_of_the_valley"
+                    | "wither_rose"
+                    | "torchflower"
+                    | "sunflower"
+                    | "lilac"
+                    | "peony"
+                    | "rose_bush"
+                    | "pitcher_plant"
+                    | "flowering_azalea_leaves"
+                    | "flowering_azalea"
+                    | "mangrove_propagule"
+                    | "cherry_leaves"
+                    | "pink_petals"
+                    | "wildflowers"
+                    | "chorus_flower"
+                    | "spore_blossom"
+                    | "cactus_flower"
+            ),
             Species::Armadillo => item == "spider_eye",
             Species::Ocelot => matches!(item, "cod" | "salmon"),
             Species::Wolf => matches!(
@@ -2440,8 +2473,22 @@ impl Species {
         self.info().sound
     }
 
+    /// `getSoundVolume`; кубы и детёныш счастливого гаста — в [`Mob::volume`].
     pub fn volume(self) -> f32 {
-        self.info().volume
+        match self {
+            Species::Bat => 0.1,
+            Species::Allay
+            | Species::Bee
+            | Species::Cow
+            | Species::Mooshroom
+            | Species::Squid
+            | Species::GlowSquid
+            | Species::Wolf => 0.4,
+            Species::Warden | Species::HappyGhast => 4.0,
+            Species::Ghast | Species::EnderDragon => 5.0,
+            s if s.is_horse_like() => 0.8,
+            _ => 1.0,
+        }
     }
 
     pub fn loot(self) -> &'static str {

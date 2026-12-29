@@ -61,6 +61,8 @@ pub(super) fn feed_baby(age: i32) -> i32 {
 pub(in crate::play) enum MobUse {
     /// Изменились слоты инвентаря игрока.
     Slots(Vec<usize>),
+    /// То же с исходом `SUCCESS_SERVER`: клиент его не предсказал.
+    Served(Vec<usize>),
     /// Открыть окно верхового животного (`openHorseInventory`).
     Mount,
     /// Сесть верхом (`startRiding`).
@@ -167,7 +169,9 @@ impl PlayPlan {
                 | Species::TraderLlama
                 | Species::Camel
         ) || m.species == Species::ZombieHorse && m.tamed;
-        let food = m.species.is_food(item) || m.species.is_tempted(item);
+        // `SkeletonHorse` корма не знает: с ним в руке на неё садятся.
+        let food = m.species != Species::SkeletonHorse
+            && (m.species.is_food(item) || m.species.is_tempted(item));
         let steers = mb::food_on_a_stick(item).is_some();
         let wears = item == "minecraft:saddle" && !m.horse_saddle
             || m.body_armor.is_none() && mb::mount_armor_acceptable(m.species, item)
@@ -216,6 +220,15 @@ impl PlayPlan {
         };
         self.emit_vibration_from(target_pos, "minecraft:entity_interact", uuid);
         let held = inv.slots[slot];
+        // `checkAndHandleImportantInteractions`: яйцо призыва раньше всего прочего.
+        if let Some(egg) = held
+            && self.egg_offspring(target, egg, uuid)
+        {
+            if !creative {
+                inv.consume_at(slot);
+            }
+            return Some(MobUse::Served(vec![slot]));
+        }
         if let Some(mut tool) = held.filter(|s| self.item_name(s.item) == "minecraft:shears")
             && self.shear_gear(uuid, target, creative, sneaking)
         {
@@ -315,6 +328,14 @@ impl PlayPlan {
                     {
                         self.throw(uuid, feet, yaw, pitch, left);
                     }
+                    self.hub.send_about(
+                        target,
+                        play::set_equipment(self.ids.set_equipment, target, &[(0, None)]),
+                    );
+                    self.hub.send_about(
+                        target,
+                        play::swing_animation(self.ids.swing_animation, target, 0, 1, 6),
+                    );
                     self.refresh_mob(target);
                     self.play_sound(
                         Some(uuid),
@@ -334,6 +355,7 @@ impl PlayPlan {
                 || !matches!(m.species, Species::Wolf | Species::Cat | Species::Parrot)
                 || !m.tamed
                 || m.owner != Some(uuid.as_u128())
+                || m.species == Species::Parrot && !m.on_ground
             {
                 return None;
             }
@@ -368,18 +390,22 @@ impl PlayPlan {
             Dye([f64; 3]),
             Name,
             Ignite([f64; 3], bool),
-            Admire([f64; 3]),
+            Admire([f64; 3], bool),
             Tame(bool, Species),
             Sit,
             FeedCat(String, [f64; 3]),
             FeedWolf,
+            /// `AbstractHorse.fedFood`: съела, голос и полюбила ли.
+            HorseFed([f64; 3], String, bool),
+            /// `makeMad`: дикая лошадь на дыбах.
+            HorseMad([f64; 3], String),
             FishBucket(&'static str, &'static str, [f64; 3], Stack),
-            EquipBody,
+            EquipBody([f64; 3]),
             RepairBody([f64; 3]),
             Wax([f64; 3]),
             Scrape([f64; 3]),
             Chest([f64; 3], &'static str),
-            Cure([f64; 3]),
+            Cure,
             /// `MushroomCow`: миска супа (корова остаётся).
             MooshroomStew([f64; 3], Option<(i32, i32)>),
             /// `MushroomCow`: бурая корова съела цветок.
@@ -417,10 +443,24 @@ impl PlayPlan {
             /// `SulfurCube.equipItem`: проглотить предмет, прежний выбросить.
             SulfurSwallow([f64; 3], Option<Stack>),
             /// `Bucketable.bucketMobPickup`: ведро воды забирает куб.
-            SulfurBucket([f64; 3], i32, bool, Option<Stack>),
+            SulfurBucket([f64; 3], Option<Stack>),
             /// `IronGolem.mobInteract`: железный слиток лечит на 25 HP.
             RepairIronGolem([f64; 3]),
         }
+        // `TamableAnimal.feed`: сытность предмета.
+        let nutrition = crate::play::consumables::effective_food(
+            (self.survival.items.get(stack.item as usize)).and_then(|i| i.food),
+            stack.extra,
+        )
+        .map_or(1.0, |f| f.nutrition as f32);
+        let in_tag = |key: &str| {
+            let tag = self.survival.item_tags.get(key);
+            tag.is_some_and(|t| t.contains(name.as_str()))
+        };
+        // Именная бирка с именем срабатывает раньше самого моба.
+        let label = name == "minecraft:name_tag"
+            && (named.is_some()
+                || (chunkwake_protocol::components::get(stack.extra).custom_name).is_some());
         // Что было до действия: по разнице видно, о чём спросить плагины.
         let before;
         let pet;
@@ -428,6 +468,8 @@ impl PlayPlan {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let camel_free = species == Species::CamelHusk
                 && mobs.get(&target)?.player_seat(&mobs, target).is_some();
+            let loaded = mobs.get(&target)?.rider.is_some()
+                || mobs.values().any(|r| r.vehicle == Some(target));
             let m = &mut mobs.get_mut(&target)?.mob;
             if !m.alive() {
                 return None;
@@ -436,7 +478,7 @@ impl PlayPlan {
             pet = mob_events::Pet::of(m);
             // `SkeletonHorse.mobInteract`: неприрученная лошадь-ловушка не
             // реагирует на предметы (`InteractionResult.PASS`).
-            if m.species == Species::SkeletonHorse && !m.tamed {
+            if m.species == Species::SkeletonHorse && !m.tamed && !label {
                 return None;
             }
             // `AbstractChestedHorse.mobInteract`: приседание на приручённом
@@ -467,6 +509,39 @@ impl PlayPlan {
                     m.persistent = true;
                 }
                 Act::GoldenDandelion(m.pos, m.age_locked)
+            } else if !label
+                && m.species.is_horse_like()
+                && !matches!(m.species, Species::SkeletonHorse | Species::CamelHusk)
+                && (m.species == Species::Camel || !loaded)
+                && m.species.is_food(&name)
+            {
+                let meal = m.horse_eat(&name)?;
+                if meal.love {
+                    self.love_cause.lock().unwrap().insert(target, uuid);
+                }
+                Act::HorseFed(m.pos, m.horse_voice("eat"), meal.love)
+            } else if !label
+                && !m.tamed
+                && !loaded
+                && matches!(
+                    m.species,
+                    Species::Horse
+                        | Species::Donkey
+                        | Species::Mule
+                        | Species::ZombieHorse
+                        | Species::Llama
+                        | Species::TraderLlama
+                )
+            {
+                // `makeMad`: чужой предмет злит дикую лошадь.
+                let standing = m.horse_standing || m.horse_rearing > 0;
+                m.horse_rear();
+                let voice = if standing {
+                    String::new()
+                } else {
+                    m.horse_voice("angry")
+                };
+                Act::HorseMad(m.pos, voice)
             } else if matches!(
                 m.species,
                 Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
@@ -542,7 +617,11 @@ impl PlayPlan {
                 } else {
                     return None;
                 }
-            } else if m.species == Species::Ocelot && !m.ocelot_trusting && m.species.is_food(&name)
+            } else if m.species == Species::Ocelot
+                && !m.ocelot_trusting
+                && m.species.is_food(&name)
+                && m.goals
+                    .running(|g| matches!(g, mb::goals::Goal::Tempt { .. }))
             {
                 // `Ocelot.mobInteract`: еда до доверия тратится всегда,
                 // доверие — с шансом 1/3; иначе дым без доверия.
@@ -607,7 +686,7 @@ impl PlayPlan {
                     1.0,
                     1.0,
                 )))
-            } else if m.species == Species::CamelHusk {
+            } else if m.species == Species::CamelHusk && !label {
                 if !self
                     .survival
                     .item_tags
@@ -621,11 +700,23 @@ impl PlayPlan {
                 }
                 m.health = (m.health + 2.0).min(m.max_health());
                 Act::Grow(Some((m.sound("eat"), m.pos, 1.0, 1.0)))
-            } else if m.species.is_food(&name) {
+            } else if m.species == Species::Bee
+                && let Some((effect, ticks)) = match name.as_str() {
+                    // `FlowerBlock.getBeeInteractionEffect`.
+                    "minecraft:wither_rose" => Some(("minecraft:wither", 40)),
+                    "minecraft:open_eyeblossom" => Some(("minecraft:poison", 25)),
+                    _ => None,
+                }
+                && let Some(&effect) = self.survival.effects.get(effect)
+            {
+                m.add_effect(crate::survival::Effect::plain(effect, 0, ticks));
+                Act::Grow(None)
+            } else if m.species.is_food(&name) && !matches!(m.species, Species::Wolf | Species::Cat)
+            {
                 // `Animal.playEatingSound`: у вида свой звук, громкость и pitch.
                 let (sound, volume, pitch) = m.eat_sound();
                 let eat = Some((sound, m.pos, volume, pitch));
-                if m.is_baby() {
+                if m.is_baby() && !m.age_locked {
                     m.age = feed_baby(m.age);
                     m.fed();
                     Act::Grow(eat)
@@ -746,8 +837,7 @@ impl PlayPlan {
                 }
                 Act::SulfurPrime(m.pos, name == "minecraft:fire_charge")
             } else if name == "minecraft:water_bucket" && m.species == Species::SulfurCube {
-                let body = m.body_armor.take();
-                Act::SulfurBucket(m.pos, m.age, m.age_locked, body)
+                Act::SulfurBucket(m.pos, self.sulfur_bucket_stack(m))
             } else if m.species == Species::SulfurCube
                 && name == "minecraft:shears"
                 && m.body_armor.is_some()
@@ -788,7 +878,7 @@ impl PlayPlan {
             {
                 // `Wolf.mobInteract`: надеть броню на приручённого волка.
                 m.body_armor = Some(Stack { count: 1, ..stack });
-                Act::EquipBody
+                Act::EquipBody(m.pos)
             } else if m.species == Species::Wolf
                 && m.tamed
                 && m.sitting
@@ -805,6 +895,10 @@ impl PlayPlan {
                 && m.tamed
                 && m.owner == Some(uuid.as_u128())
                 && self.wolf_collar_dye(&name)
+                && !name.ends_with(&format!(
+                    ":{}_dye",
+                    chunkwake_protocol::components::DYE_COLORS[usize::from(m.wolf_collar & 15)]
+                ))
             {
                 // `Wolf.mobInteract`: краситель меняет ошейник владельца.
                 let color = name
@@ -823,31 +917,29 @@ impl PlayPlan {
                 m.wolf_collar = color;
                 m.persistent = true;
                 Act::Dye(m.pos)
-            } else if m.species == Species::Wolf && !m.is_baby() && name == "minecraft:bone" {
+            } else if m.species == Species::Wolf && !m.tamed && name == "minecraft:bone" {
                 // `Wolf.mobInteract` → `tryToTame`: кость тратится всегда,
                 // приручение - с шансом 1/3.
-                if m.tamed {
+                if m.anger_time > 0 {
                     return None;
                 }
                 let tamed = rand::random::<u32>().is_multiple_of(3);
                 if tamed {
-                    m.tamed = true;
+                    m.set_tame(true);
                     m.owner = Some(uuid.as_u128());
                     m.sitting = true;
                 }
                 Act::Tame(tamed, Species::Wolf)
             } else if m.species == Species::Wolf
-                && self
-                    .survival
-                    .item_tags
-                    .get("minecraft:wolf_food")
-                    .is_some_and(|tag| tag.contains(name.as_str()))
+                && in_tag("minecraft:wolf_food")
+                && (!m.tamed
+                    || m.owner != Some(uuid.as_u128())
+                    || m.health < m.max_health()
+                    || m.is_baby()
+                    || m.can_fall_in_love())
             {
-                if !m.tamed {
-                    return None;
-                }
-                if m.health < m.max_health() {
-                    m.health = (m.health + 4.0).min(m.max_health());
+                if m.tamed && m.health < m.max_health() {
+                    m.health = (m.health + 2.0 * nutrition).min(m.max_health());
                     Act::FeedWolf
                 } else if m.is_baby() {
                     m.age = feed_baby(m.age);
@@ -860,17 +952,25 @@ impl PlayPlan {
                 } else {
                     return None;
                 }
-            } else if m.species == Species::Cat && !m.is_baby() && self.cat_food(&name) {
+            } else if m.species == Species::Cat && self.cat_food(&name) {
                 // `Cat.mobInteract`: приручение `#minecraft:cat_food` с шансом
-                // 1/3; владелец лечит кошку или переключает «сидеть».
+                // 1/3; владелец лечит кошку, а сытую — кормит как всех.
                 if m.tamed {
-                    if m.owner != Some(uuid.as_u128()) {
-                        return None;
-                    }
-                    if m.health < m.max_health() {
-                        m.health = (m.health + 1.0).min(m.max_health());
+                    let own = m.owner == Some(uuid.as_u128());
+                    if own && m.health < m.max_health() {
+                        m.health = (m.health + nutrition).min(m.max_health());
                         let eat = m.sound("eat");
                         Act::FeedCat(eat, m.pos)
+                    } else if m.is_baby() && !m.age_locked {
+                        m.age = feed_baby(m.age);
+                        m.fed();
+                        Act::Grow(Some((m.sound("eat"), m.pos, 1.0, 1.0)))
+                    } else if m.can_fall_in_love() {
+                        m.love = 600;
+                        self.love_cause.lock().unwrap().insert(target, uuid);
+                        Act::Love(Some((m.sound("eat"), m.pos, 1.0, 1.0)))
+                    } else if !own {
+                        return None;
                     } else {
                         m.sitting = !m.sitting;
                         Act::Sit
@@ -882,12 +982,17 @@ impl PlayPlan {
                         m.owner = Some(uuid.as_u128());
                         m.sitting = true;
                     }
+                    m.persistent = true;
                     Act::Tame(tamed, Species::Cat)
                 }
             } else if m.species == Species::Cat
                 && m.tamed
                 && m.owner == Some(uuid.as_u128())
                 && self.cat_collar_dye(&name)
+                && !name.ends_with(&format!(
+                    ":{}_dye",
+                    chunkwake_protocol::components::DYE_COLORS[usize::from(m.cat_collar & 15)]
+                ))
             {
                 let color = name
                     .strip_prefix("minecraft:")
@@ -905,13 +1010,13 @@ impl PlayPlan {
                 m.cat_collar = color;
                 m.persistent = true;
                 Act::Dye(m.pos)
-            } else if m.species == Species::Cat
-                && m.tamed
+            } else if m.tamed
                 && m.owner == Some(uuid.as_u128())
-                && !self.cat_collar_dye(&name)
+                && (matches!(m.species, Species::Cat | Species::Wolf)
+                    || m.species == Species::Parrot && m.on_ground)
             {
-                // `Cat.mobInteract`: любой другой предмет у владельца
-                // (кроме красителя ошейника) переключает посадку.
+                // `Cat`/`Wolf`/`Parrot.mobInteract`: любой другой предмет у
+                // владельца переключает посадку.
                 m.sitting = !m.sitting;
                 Act::Sit
             } else if m.species == Species::CopperGolem
@@ -949,11 +1054,11 @@ impl PlayPlan {
                     m.effects.retain(|e| e.id != *weakness);
                 }
                 if let Some(strength) = self.survival.effects.get("minecraft:strength") {
-                    let amp = self.difficulty().id().saturating_sub(1);
+                    // `min(сложность - 1, 0)`: сила всегда первого уровня.
                     m.effects
-                        .push(crate::survival::Effect::plain(*strength, amp, time));
+                        .push(crate::survival::Effect::plain(*strength, 0, time));
                 }
-                Act::Cure(m.pos)
+                Act::Cure
             } else if m.species == Species::Piglin
                 && !m.is_baby()
                 && name == "minecraft:gold_ingot"
@@ -968,7 +1073,7 @@ impl PlayPlan {
                 m.set_item(1, Some(Stack { count: 1, ..stack }));
                 m.nav.stop();
                 m.target = None;
-                Act::Admire(m.pos)
+                Act::Admire(m.pos, !m.no_ai)
             } else if m.species.is_nautilus()
                 && m.tamed
                 && !m.is_baby()
@@ -1013,25 +1118,55 @@ impl PlayPlan {
                 },
             }
         }
+        let served = match &act {
+            Act::Love(_)
+            | Act::PandaEat(_)
+            | Act::Cure
+            | Act::Shear(..)
+            | Act::Wax(_)
+            | Act::Scrape(_)
+            | Act::SulfurPrime(..)
+            | Act::SulfurSwallow(..)
+            | Act::HorseFed(..)
+            | Act::Tame(_, Species::Wolf) => true,
+            // `Panda.mobInteract`.
+            Act::Grow(_) => species == Species::Panda || species == Species::CamelHusk,
+            _ => false,
+        };
         let mut slots = vec![slot];
         let mut remove = None;
         match act {
             Act::Love(eat) => {
-                if !creative {
-                    inv.consume_at(slot);
-                }
+                self.use_mob_food(uuid, species, inv, slot, creative, &mut slots);
                 self.hub
                     .send_about(target, inv::entity_event(self.ids.entity_event, target, 18));
-                if let Some((sound, pos, volume, pitch)) = eat {
-                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, volume, pitch);
+                if let Some(eat) = eat {
+                    self.eat_voice(target, species, eat);
                 }
             }
-            Act::Grow(eat) => {
+            Act::HorseFed(pos, sound, love) => {
                 if !creative {
                     inv.consume_at(slot);
                 }
-                if let Some((sound, pos, volume, pitch)) = eat {
-                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, volume, pitch);
+                if love {
+                    self.hub
+                        .send_about(target, inv::entity_event(self.ids.entity_event, target, 18));
+                }
+                let pitch = 1.0 + (rand::random::<f32>() - rand::random::<f32>()) * 0.2;
+                self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, pitch);
+                self.emit_vibration(pos, "minecraft:eat");
+                self.refresh_mob_meta(target);
+            }
+            Act::HorseMad(pos, sound) => {
+                let baby = sound.contains(":entity.baby_");
+                let pitch = super::meta::mob_pitch(&sound, baby);
+                self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 0.8, pitch);
+                self.refresh_mob_meta(target);
+            }
+            Act::Grow(eat) => {
+                self.use_mob_food(uuid, species, inv, slot, creative, &mut slots);
+                if let Some(eat) = eat {
+                    self.eat_voice(target, species, eat);
                 }
                 if species == Species::CamelHusk {
                     self.refresh_mob(target);
@@ -1063,6 +1198,11 @@ impl PlayPlan {
                     pos,
                     2.0,
                     1.0,
+                );
+                let held = Some(Stack { count: 1, ..stack });
+                self.hub.send_about(
+                    target,
+                    play::set_equipment(self.ids.set_equipment, target, &[(0, held)]),
                 );
                 self.refresh_mob(target);
             }
@@ -1159,9 +1299,9 @@ impl PlayPlan {
                 }
                 self.sulfur_sync_body(target);
             }
-            Act::SulfurBucket(pos, age, locked, body) => {
+            Act::SulfurBucket(pos, filled) => {
                 let bucket = "minecraft:sulfur_cube_bucket";
-                let fish_stack = self.sulfur_bucket_stack(age, locked, body)?;
+                let fish_stack = filled?;
                 self.play_sound(
                     None,
                     "minecraft:item.bucket.fill_sulfur_cube",
@@ -1221,7 +1361,8 @@ impl PlayPlan {
                     "minecraft:item.flintandsteel.use"
                 };
                 let pitch = rand::random::<f32>() * 0.4 + 0.8;
-                self.play_sound(None, sound, crate::sounds::HOSTILE, pos, 1.0, pitch);
+                // Себе щелчок клиент играет сам (`playSound(player, …)`).
+                self.play_sound(Some(uuid), sound, crate::sounds::HOSTILE, pos, 1.0, pitch);
                 if !creative {
                     let mut s = stack;
                     inv.slots[slot] = if charge {
@@ -1258,17 +1399,25 @@ impl PlayPlan {
                 self.advancement_filled_bucket(uuid, bucket);
                 remove = Some(target);
             }
-            Act::EquipBody => {
+            Act::EquipBody(pos) => {
                 if !creative {
                     inv.consume_at(slot);
                 }
+                let sound = "minecraft:item.armor.equip_wolf";
+                self.play_sound(None, sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                let armor = Some(Stack { count: 1, ..stack });
+                self.hub.send_about(
+                    target,
+                    play::set_equipment(self.ids.set_equipment, target, &[(6, armor)]),
+                );
+                self.refresh_mob_attributes(target);
                 self.refresh_mob(target);
             }
             Act::HorseSaddle(pos, sound) => {
                 if !creative {
                     inv.consume_at(slot);
                 }
-                self.play_sound(None, sound, crate::sounds::NEUTRAL, pos, 0.8, 1.0);
+                self.play_sound(None, sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
                 if let Some(saddle) = self.item_id("minecraft:saddle") {
                     self.hub.send_about(
                         target,
@@ -1335,20 +1484,13 @@ impl PlayPlan {
                 }
                 self.refresh_mob(target);
             }
-            Act::Cure(pos) => {
+            Act::Cure => {
                 if !creative {
                     inv.consume_at(slot);
                 }
                 self.hub
                     .send_about(target, inv::entity_event(self.ids.entity_event, target, 16));
-                self.play_sound(
-                    None,
-                    "minecraft:entity.zombie_villager.cure",
-                    crate::sounds::HOSTILE,
-                    pos,
-                    1.0,
-                    1.0,
-                );
+                // Звук лечения клиент играет сам, получив событие 16.
                 self.refresh_mob(target);
             }
             Act::Wax(pos) => {
@@ -1407,8 +1549,10 @@ impl PlayPlan {
                 }
             }
             Act::RepairBody(pos) => {
-                // В ванили ремонт всегда тратит щиток (`shrink(1)`).
-                inv.consume_at(slot);
+                // `Player.interactOn` возвращает творческому и `shrink(1)`.
+                if !creative {
+                    inv.consume_at(slot);
+                }
                 self.play_sound(
                     None,
                     "minecraft:item.wolf_armor.repair",
@@ -1428,6 +1572,18 @@ impl PlayPlan {
                     target,
                     inv::entity_event(self.ids.entity_event, target, if tamed { 7 } else { 6 }),
                 );
+                let bite = {
+                    let mobs = self.sim().mobs.lock().unwrap();
+                    mobs.get(&target).map(|e| (e.mob.pos, e.mob.sound("eat")))
+                };
+                if let Some((pos, sound)) = bite
+                    && matches!(species, Species::Cat | Species::Parrot)
+                {
+                    // `Parrot.mobInteract`: высота случайна, у кошки ровная.
+                    let spread = f32::from(u8::from(species == Species::Parrot)) * 0.2;
+                    let pitch = 1.0 + (rand::random::<f32>() - rand::random::<f32>()) * spread;
+                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, pitch);
+                }
                 if tamed {
                     self.advancement_tame_animal(
                         uuid,
@@ -1438,6 +1594,10 @@ impl PlayPlan {
                     );
                 }
                 self.refresh_mob_meta(target);
+                if tamed && species == Species::Wolf {
+                    self.refresh_mob(target);
+                    self.refresh_mob_attributes(target);
+                }
             }
             Act::PoisonParrot(_pos) => {
                 if !creative {
@@ -1508,18 +1668,16 @@ impl PlayPlan {
                 }
                 self.refresh_mob(target);
             }
-            Act::Admire(pos) => {
+            Act::Admire(pos, thinks) => {
                 if !creative {
                     inv.consume_at(slot);
                 }
-                self.play_sound(
-                    None,
-                    "minecraft:entity.piglin.admiring_item",
-                    crate::sounds::NEUTRAL,
-                    pos,
-                    1.0,
-                    1.0,
-                );
+                // `PiglinAi.updateActivity`: звук при смене занятия.
+                if thinks {
+                    let sound = "minecraft:entity.piglin.admiring_item";
+                    let pitch = super::meta::mob_pitch(sound, false);
+                    self.play_sound(None, sound, crate::sounds::HOSTILE, pos, 1.0, pitch);
+                }
                 if let Some(gold) = self
                     .sim()
                     .mobs
@@ -1648,7 +1806,7 @@ impl PlayPlan {
                 self.play_sound(
                     None,
                     "minecraft:entity.armadillo.brush",
-                    crate::sounds::PLAYERS,
+                    crate::sounds::NEUTRAL,
                     pos,
                     1.0,
                     1.0,
@@ -1711,17 +1869,64 @@ impl PlayPlan {
                     1.0,
                     1.0,
                 );
-                inv.consume_at(slot);
+                if !creative {
+                    inv.consume_at(slot);
+                }
             }
             Act::Name => {
                 self.refresh_mob(target);
-                inv.consume_at(slot);
+                if !creative {
+                    inv.consume_at(slot);
+                }
             }
         }
         if let Some(id) = remove {
             self.remove_entity(id);
         }
-        Some(MobUse::Slots(slots))
+        Some(if served {
+            MobUse::Served(slots)
+        } else {
+            MobUse::Slots(slots)
+        })
+    }
+
+    /// `Animal.usePlayerItem`; `Axolotl` возвращает ведро воды из-под рыбы.
+    fn use_mob_food(
+        &self,
+        uuid: Uuid,
+        species: Species,
+        inv: &mut Inventory,
+        slot: usize,
+        creative: bool,
+        changed: &mut Vec<usize>,
+    ) {
+        if species != Species::Axolotl {
+            if !creative {
+                inv.consume_at(slot);
+            }
+            return;
+        }
+        let water = self.item_id("minecraft:water_bucket");
+        if let Some(left) = super::nautilus::use_food(inv, slot, creative, water, changed)
+            && let Some((feet, yaw, pitch)) = self.player_at(uuid)
+        {
+            self.throw(uuid, feet, yaw, pitch, left);
+        }
+    }
+
+    /// `playEatingSound`; козу `mobInteract` заставляет чавкнуть дважды.
+    fn eat_voice(&self, id: i32, species: Species, eat: (String, [f64; 3], f32, f32)) {
+        let (sound, pos, volume, pitch) = eat;
+        let source = crate::sounds::NEUTRAL;
+        if matches!(species, Species::Frog | Species::Sniffer | Species::Goat) {
+            self.play_entity_sound(id, &sound, source, volume, pitch);
+            if species == Species::Goat {
+                let again = 0.8 + rand::random::<f32>() * 0.4;
+                self.play_entity_sound(id, &sound, source, volume, again);
+            }
+        } else {
+            self.play_sound(None, &sound, source, pos, volume, pitch);
+        }
     }
 
     /// `Sheep.shear`: звук, 1–3 шерсти своего цвета, новые метаданные.
@@ -1762,7 +1967,7 @@ impl PlayPlan {
 
     /// `Bogged.shear`: два гриба (бурый или красный каждый), звук стрижки.
     pub(super) fn shear_bogged(&self, id: i32, pos: [f64; 3], source: i32) {
-        self.play_sound(None, "minecraft:entity.bogged.shear", source, pos, 1.0, 1.0);
+        self.play_entity_sound(id, "minecraft:entity.bogged.shear", source, 1.0, 1.0);
         for _ in 0..2 {
             let name = if rand::random::<bool>() {
                 "minecraft:brown_mushroom"
@@ -1778,28 +1983,14 @@ impl PlayPlan {
     }
 
     /// Архетип тела серного куба и пакет слота `body`.
-    pub(super) fn sulfur_bucket_stack(
-        &self,
-        age: i32,
-        locked: bool,
-        body: Option<Stack>,
-    ) -> Option<Stack> {
-        let item = self.item_id("minecraft:sulfur_cube_bucket")?;
-        let mut extra = chunkwake_protocol::components::Extra::default();
-        if let Some(body) = body {
+    pub(super) fn sulfur_bucket_stack(&self, m: &mb::Mob) -> Option<Stack> {
+        let mut stack = self.bucket_stack(m, "minecraft:sulfur_cube_bucket")?;
+        if let Some(body) = m.body_armor {
+            let mut extra = (*chunkwake_protocol::components::get(stack.extra)).clone();
             extra.sulfur_content = Some(Stack { count: 1, ..body });
+            stack.extra = chunkwake_protocol::components::intern(extra);
         }
-        let tag = Compound::from([
-            ("age".into(), Tag::Int(age)),
-            ("age_locked".into(), Tag::Byte(i8::from(locked))),
-        ]);
-        extra.bucket_entity = Some(crate::stack_nbt::compound_to_net(&tag));
-        Some(Stack {
-            item,
-            count: 1,
-            damage: 0,
-            extra: chunkwake_protocol::components::intern(extra),
-        })
+        Some(stack)
     }
 
     pub(super) fn sulfur_bucket_load(&self, extra_id: u32) -> mb::sulfur::BucketLoad {
@@ -1834,9 +2025,16 @@ impl PlayPlan {
         &self,
         pos: [f64; 3],
         yaw: f32,
-        extra_id: u32,
+        st: Stack,
     ) -> Option<i32> {
-        let load = self.sulfur_bucket_load(extra_id);
+        let load = self.sulfur_bucket_load(st.extra);
+        let mut nbt = self.item_entity_nbt(st, Species::SulfurCube.name());
+        let extra = chunkwake_protocol::components::get(st.extra);
+        let kept = extra.bucket_entity.as_deref();
+        nbt.extend(
+            kept.and_then(crate::stack_nbt::net_to_compound)
+                .unwrap_or_default(),
+        );
         let tags = self.survival.item_tags.clone();
         let dir = self.survival.data_dir.clone();
         self.spawn_mob_with(
@@ -1848,6 +2046,7 @@ impl PlayPlan {
             move |m| {
                 let arches = mb::sulfur::ensure_archetypes(&dir);
                 mb::sulfur::apply_bucket(m, &load, &tags, arches);
+                self.apply_mob_nbt(m, &nbt);
             },
         )
     }

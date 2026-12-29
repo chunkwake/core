@@ -154,6 +154,13 @@ impl PlayPlan {
             let Some(stack) = m.item(slot).filter(|_| m.mannequin.is_none()) else {
                 continue;
             };
+            // `Allay.dropEquipment`: ноша падает целиком и всегда.
+            if m.species == Species::Allay && slot == 0 {
+                if !self.vanishes(&stack) {
+                    drops.push(stack);
+                }
+                continue;
+            }
             let mut chance = m.drop_chance(slot);
             if !drops_on || chance == 0.0 || self.vanishes(&stack) {
                 continue;

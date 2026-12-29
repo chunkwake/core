@@ -796,13 +796,12 @@ impl PlayPlan {
                 let mut map: FastMap<_, _> = mobs
                     .iter()
                     .map(|(&id, e)| {
-                        let (mut offset, mut back) = mb::riding::seat(&e.mob);
+                        let (offset, back) = mb::riding::seat(&e.mob);
                         if e.mob.species == Species::HappyGhast {
                             ghast_mounts.insert(id);
                         }
                         if e.mob.species == Species::CamelHusk {
                             camel_mounts.insert(id);
-                            (offset, back) = (e.mob.size().1 - 0.375, 0.0);
                         }
                         (id, (e.mob.pos, e.mob.yaw, offset, back))
                     })
@@ -1426,15 +1425,15 @@ impl PlayPlan {
                                     } else {
                                         0.0
                                     };
+                                    let rear =
+                                        e.vehicle_seat == 1 && camel_mounts.contains(&vehicle);
+                                    let back = if rear { mb::riding::CAMEL_REAR } else { *back };
                                     let (sin, cos) = f64::from(*yaw + turn).to_radians().sin_cos();
                                     e.mob.pos = [
                                         vpos[0] - back * sin,
                                         vpos[1] + height - low,
                                         vpos[2] + back * cos,
                                     ];
-                                    if camel_mounts.contains(&vehicle) {
-                                        e.mob.pos = camel_seat_pos(e.mob.pos, *yaw, e.vehicle_seat);
-                                    }
                                     e.mob.yaw = *yaw;
                                     if e.mob.no_ai {
                                         e.mob.head_yaw = *yaw;
@@ -1482,6 +1481,7 @@ impl PlayPlan {
                             // порогом: приручение (сердца) или брыкание.
                             if let Some((rider, _)) = e.rider
                                 && !e.mob.tamed
+                                && !e.mob.no_ai
                                 && crate::mobs::horse_tameable(species)
                             {
                                 e.mob.horse_tame_check += 1;
@@ -1516,6 +1516,8 @@ impl PlayPlan {
                                     }
                                 }
                             }
+                            // `GlowSquid.aiStep`.
+                            e.mob.glow_dark = (e.mob.glow_dark - 1).max(0);
                             // `Allay`: танец у играющего музыкального блока,
                             // кулдаун дублирования 6000 тиков.
                             if species == Species::Allay {
@@ -2218,11 +2220,6 @@ impl PlayPlan {
                                 level: &level,
                             };
                             if species == Species::Creaking {
-                                if e.mob.creaking_home.is_none()
-                                    && e.mob.tick_count.is_multiple_of(20)
-                                {
-                                    e.mob.creaking_home = self.nearest_creaking_heart(w, e.mob.pos);
-                                }
                                 if let Some(home) = e.mob.creaking_home {
                                     let state = w.block(home);
                                     let heart = state.is_some_and(|s| {
@@ -2664,17 +2661,8 @@ impl PlayPlan {
                                         mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
                                 {
                                     packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
-                                    packets.push((
-                                        id,
-                                        play::mob_data(
-                                            self.ids.set_entity_data,
-                                            id,
-                                            e.mob.synced_health(),
-                                            None,
-                                            None,
-                                            None,
-                                        ),
-                                    ));
+                                    packets
+                                        .push((id, e.health_packet(self.ids.set_entity_data, id)));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
                                         // Высыхание — уже после `tickDeath`.
@@ -2736,17 +2724,7 @@ impl PlayPlan {
                             }
                             if fx.heal > 0.0 && e.mob.alive() {
                                 e.mob.health = (e.mob.health + fx.heal).min(e.mob.max_health());
-                                packets.push((
-                                    id,
-                                    play::mob_data(
-                                        self.ids.set_entity_data,
-                                        id,
-                                        e.mob.synced_health(),
-                                        None,
-                                        None,
-                                        None,
-                                    ),
-                                ));
+                                packets.push((id, e.health_packet(self.ids.set_entity_data, id)));
                             }
                             for (hit, amount, kind) in [
                                 // `PoisonMobEffect`: не добивает, пока здоровье > 1.
@@ -2760,17 +2738,8 @@ impl PlayPlan {
                                         mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
                                 {
                                     packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
-                                    packets.push((
-                                        id,
-                                        play::mob_data(
-                                            self.ids.set_entity_data,
-                                            id,
-                                            e.mob.synced_health(),
-                                            None,
-                                            None,
-                                            None,
-                                        ),
-                                    ));
+                                    packets
+                                        .push((id, e.health_packet(self.ids.set_entity_data, id)));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
                                         vibrations.push((e.mob.pos, "minecraft:entity_die"));
@@ -2817,6 +2786,9 @@ impl PlayPlan {
                                     frosts.push((id, e.mob.uuid, old_pos, radius));
                                 }
                             }
+                            // Ответы на удары между тиками: шипы стража, чернила,
+                            // подмога зомби. Тик моба начинает список заново.
+                            outs.extend(e.mob.out.drain(..).map(|o| (id, o)));
                             let removed = mb::tick(&mut e.mob, &world, &mut senses);
                             if late_death {
                                 e.mob.just_died = 1;
@@ -3392,17 +3364,8 @@ impl PlayPlan {
                                     && let Some(died) = mb::hurt(&mut e.mob, damage, harm, 0.0)
                                 {
                                     packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
-                                    packets.push((
-                                        id,
-                                        play::mob_data(
-                                            self.ids.set_entity_data,
-                                            id,
-                                            e.mob.synced_health(),
-                                            None,
-                                            None,
-                                            None,
-                                        ),
-                                    ));
+                                    packets
+                                        .push((id, e.health_packet(self.ids.set_entity_data, id)));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
                                         vibrations.push((e.mob.pos, "minecraft:entity_die"));
@@ -3476,17 +3439,8 @@ impl PlayPlan {
                                         mb::hurt(&mut e.mob, 1.0, mb::Source::of(kind), 0.0)
                                 {
                                     packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
-                                    packets.push((
-                                        id,
-                                        play::mob_data(
-                                            self.ids.set_entity_data,
-                                            id,
-                                            e.mob.synced_health(),
-                                            None,
-                                            None,
-                                            None,
-                                        ),
-                                    ));
+                                    packets
+                                        .push((id, e.health_packet(self.ids.set_entity_data, id)));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
                                         vibrations.push((e.mob.pos, "minecraft:entity_die"));
@@ -3507,17 +3461,8 @@ impl PlayPlan {
                                         mb::hurt(&mut e.mob, 1.0, mb::Source::of("melting"), 0.0)
                                 {
                                     packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
-                                    packets.push((
-                                        id,
-                                        play::mob_data(
-                                            self.ids.set_entity_data,
-                                            id,
-                                            e.mob.synced_health(),
-                                            None,
-                                            None,
-                                            None,
-                                        ),
-                                    ));
+                                    packets
+                                        .push((id, e.health_packet(self.ids.set_entity_data, id)));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
                                         vibrations.push((e.mob.pos, "minecraft:entity_die"));
@@ -3566,14 +3511,7 @@ impl PlayPlan {
                                                     (e.mob.health + 4.0).min(e.mob.max_health());
                                                 packets.push((
                                                     id,
-                                                    play::mob_data(
-                                                        self.ids.set_entity_data,
-                                                        id,
-                                                        e.mob.synced_health(),
-                                                        None,
-                                                        None,
-                                                        None,
-                                                    ),
+                                                    e.health_packet(self.ids.set_entity_data, id),
                                                 ));
                                             }
                                             2 => {
@@ -3778,17 +3716,8 @@ impl PlayPlan {
                                         mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
                                 {
                                     packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
-                                    packets.push((
-                                        id,
-                                        play::mob_data(
-                                            self.ids.set_entity_data,
-                                            id,
-                                            e.mob.synced_health(),
-                                            None,
-                                            None,
-                                            None,
-                                        ),
-                                    ));
+                                    packets
+                                        .push((id, e.health_packet(self.ids.set_entity_data, id)));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
                                         vibrations.push((e.mob.pos, "minecraft:entity_die"));
@@ -4767,6 +4696,18 @@ impl PlayPlan {
                 if e.mob.death_time > 0 && e.mob.species != Species::EnderDragon {
                     self.hub
                         .send_about(*id, inv::entity_event(self.ids.entity_event, *id, 60));
+                }
+            }
+            // `Entity.remove`: игроки сходят там, где сидели.
+            for (id, e) in &dead {
+                let riders: Vec<Uuid> = e.players().map(|r| r.0).collect();
+                if riders.is_empty() {
+                    continue;
+                }
+                let empty = play::set_passengers(self.ids.set_passengers, *id, &[]);
+                self.hub.send_about(*id, empty);
+                for rider in riders {
+                    self.fall_off(rider, e.mob.pos[1]);
                 }
             }
             self.hub.remove_tracked(&gone);

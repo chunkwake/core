@@ -9,9 +9,9 @@ pub(crate) fn should_panic(m: &Mob) -> bool {
 }
 
 /// `TargetingConditions.forCombat` к цели: в дальности (от ног моба) и
-/// виден, если надо.
-pub(super) fn combat_ok(m: &Mob, c: &Ctx, p: &Prey, range: f64, see: bool) -> bool {
-    dist2(p.pos, m.pos) <= range.max(2.0) * range.max(2.0) && (!see || c.sees(m, p))
+/// виден.
+pub(super) fn combat_ok(m: &Mob, c: &Ctx, p: &Prey, range: f64) -> bool {
+    dist2(p.pos, m.pos) <= range.max(2.0) * range.max(2.0) && c.sees(m, p)
 }
 
 /// `Shulker.ShulkerNearestAttackGoal.getTargetSearchArea` и

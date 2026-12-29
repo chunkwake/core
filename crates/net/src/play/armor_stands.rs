@@ -500,15 +500,15 @@ impl PlayPlan {
             };
             let st = stands.get_mut(&id).unwrap();
             st.items[slot] = Some(Stack { count: 1, ..stack });
-            (id, st.items[slot], st.center())
+            (id, st.items[slot], st.pos)
         };
-        let (id, item, center) = target;
+        let (id, item, feet) = target;
         self.hub.send_about(
             id,
             play::set_equipment(self.ids.set_equipment, id, &[(slot as u8, item)]),
         );
         if let Some(sound) = self.equip_sound(stack.item, stack.extra) {
-            self.play_sound(None, &sound, crate::sounds::NEUTRAL, center, 1.0, 1.0);
+            self.play_sound(None, &sound, crate::sounds::NEUTRAL, feet, 1.0, 1.0);
         }
         true
     }
@@ -633,6 +633,7 @@ impl PlayPlan {
                 &[(slot as u8, st.items[slot])],
             )
         });
+        let stand = st.pos;
         let equip_sound = touched
             .and_then(|slot| st.items[slot].map(|stack| (slot, stack)))
             .filter(|(slot, s)| self.equip_slot(s.item, s.extra) == Some(*slot))
@@ -641,7 +642,7 @@ impl PlayPlan {
         if let Some(packet) = packet {
             self.hub.send_about(target, packet);
             if let Some(sound) = equip_sound {
-                self.play_sound(None, &sound, crate::sounds::NEUTRAL, center, 1.0, 1.0);
+                self.play_sound(None, &sound, crate::sounds::NEUTRAL, stand, 1.0, 1.0);
             }
         }
         Some(changed)
@@ -657,7 +658,7 @@ impl PlayPlan {
         let feet = self.player_at(uuid)?.0;
         let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let now = self.game_time.load(Ordering::Relaxed);
-        let (center, brk) = {
+        let (feet, brk) = {
             let mut stands = self.sim().armor_stands.lock().unwrap();
             let st = stands.get_mut(&target)?;
             let center = st.center();
@@ -669,23 +670,48 @@ impl PlayPlan {
             if !brk {
                 st.last_hit = now;
             }
-            (center, brk)
+            (st.pos, brk)
         };
         if brk {
             self.break_armor_stand(target, creative);
+            self.stand_splinters(feet);
         } else {
-            self.play_sound(
-                None,
-                "minecraft:entity.armor_stand.hit",
-                crate::sounds::NEUTRAL,
-                center,
-                0.3,
-                1.0,
-            );
+            // Звук удара клиент играет сам, получив событие 32.
             self.hub
                 .send_about(target, inv::entity_event(self.ids.entity_event, target, 32));
         }
         Some(())
+    }
+
+    /// `ArmorStand.showBreakingParticles`.
+    fn stand_splinters(&self, feet: [f64; 3]) {
+        let Some(id) = self.particle_id("minecraft:block") else {
+            return;
+        };
+        let Some(planks) = self
+            .survival
+            .placement
+            .default_state("minecraft:oak_planks")
+        else {
+            return;
+        };
+        let mut body = chunkwake_protocol::Writer::new();
+        body.var_int(planks as i32);
+        let at = [feet[0], feet[1] + 1.975 * (2.0 / 3.0), feet[2]];
+        self.hub.send_entity(
+            None,
+            play::level_particles_with(
+                self.ids.level_particles,
+                id,
+                Some(&body.buf),
+                false,
+                at,
+                [0.125, 0.493_75, 0.125],
+                0.05,
+                10,
+            ),
+            Some(hub::EntityEvent::Near(at, 32.0)),
+        );
     }
 
     /// `brokenByPlayer` + `brokenByAnything`: звук, предмет стойки и снаряжение.
@@ -698,7 +724,7 @@ impl PlayPlan {
             None,
             "minecraft:entity.armor_stand.break",
             crate::sounds::NEUTRAL,
-            st.center(),
+            st.pos,
             1.0,
             1.0,
         );

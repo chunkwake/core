@@ -5,6 +5,8 @@ use super::*;
 /// `Player.attack`: сила удара по заряду и признак крита.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::play) struct MeleeHit {
+    /// `Player.isSweepAttack`: на бегу меч не бьёт по кругу.
+    pub(in crate::play) slow: bool,
     pub scale: f32,
     pub crit: bool,
     /// `LivingEntity.isFallFlying`: ломает smash-атаку булавы.
@@ -51,6 +53,16 @@ pub(super) fn melee_push(
         ];
     }
     (vel != [0.0; 3]).then_some(vel)
+}
+
+/// Каким вышел удар игрока.
+#[derive(Clone, Copy)]
+struct Blow {
+    /// С разбега при полном заряде.
+    sprint: bool,
+    crit: bool,
+    sweep: bool,
+    full: bool,
 }
 
 /// `Player.doSweepAttack`: база урона, заряд и Sweeping Edge.
@@ -197,13 +209,15 @@ impl PlayPlan {
         let value = |name: &str| self.session_attribute(uuid, name, inv, &vitals.effects);
         let speed = value("minecraft:attack_speed") as f32;
         let scale = vitals.attack_scale(speed);
-        let (pos, on_ground) = self
+        let (pos, on_ground, step) = self
             .hub
             .players
             .lock()
             .unwrap()
             .get(&uuid)
-            .map_or(([0.0; 3], true), |p| (p.pos, p.on_ground));
+            .map_or(([0.0; 3], true, [0.0; 3]), |p| {
+                (p.pos, p.on_ground, p.known_motion)
+            });
         // `fallDistance > 0`: крит только на падении, не на подъёме прыжка.
         let crit = scale > 0.9
             && vitals.fall_distance() > 0.0
@@ -220,6 +234,7 @@ impl PlayPlan {
             base: value("minecraft:attack_damage") as f32,
             push: value("minecraft:attack_knockback") / 2.0,
             far: false,
+            slow: step[0].hypot(step[2]) < value("minecraft:movement_speed") * 2.5,
         }
     }
 
@@ -705,6 +720,8 @@ impl PlayPlan {
             .unwrap()
             .get(&uuid)
             .is_some_and(|p| p.on_ground);
+        // Седок на земле не стоит.
+        let afoot = self.vehicle_id(uuid).is_none();
         let slot = inv.held_slot();
         let held = inv.slots[slot];
         let item = held.and_then(|s| self.survival.items.get(s.item as usize));
@@ -735,7 +752,7 @@ impl PlayPlan {
                 .get("minecraft:swords")
                 .is_some_and(|set| set.contains(self.item_name(s.item)))
         });
-        let sweep = full && !hit.crit && !sprint_knock && on_ground && sword;
+        let sweep = full && !hit.crit && !sprint_knock && on_ground && hit.slow && sword && afoot;
         let sweeping = level("minecraft:sweeping_edge");
         let mut damage = Self::melee_damage(base, bonus, hit.scale, hit.crit);
         let fall = vitals.fall_distance() as f32;
@@ -850,6 +867,8 @@ impl PlayPlan {
     ) -> Option<usize> {
         let scale = hit.scale;
         let crit = hit.crit;
+        // Седок на земле не стоит.
+        let afoot = self.vehicle_id(uuid).is_none();
         let (pos, yaw, on_ground) = {
             let players = self.hub.players.lock().unwrap();
             let p = players.get(&uuid)?;
@@ -890,7 +909,7 @@ impl PlayPlan {
                 .get("minecraft:swords")
                 .is_some_and(|set| set.contains(self.item_name(s.item)))
         });
-        let sweep = full && !crit && !sprint_knock && on_ground && sword;
+        let sweep = full && !crit && !sprint_knock && on_ground && hit.slow && sword && afoot;
         let sweeping = level("minecraft:sweeping_edge");
         // `Villager` хранится отдельно от `mobs`: ближний бой, репутация и
         // смерть — через `hurt_villager`.
@@ -916,7 +935,45 @@ impl PlayPlan {
                 return None;
             }
             vitals.reset_attack();
-            self.hurt_villager(target, damage, Some(uuid));
+            let health = |at: &Self| {
+                let villagers = at.sim().villagers.lock().unwrap();
+                villagers.get(&target).map_or(0.0, |v| v.health)
+            };
+            let before = health(self);
+            if !self.hurt_villager(target, damage, Some(uuid)) {
+                self.attack_sound("nodamage", pos);
+                return None;
+            }
+            // `causeExtraKnockback`.
+            let extra = 0.5 * f64::from(level("minecraft:knockback"))
+                + hit.push
+                + if sprint_knock { 0.5 } else { 0.0 };
+            if extra > 0.0 {
+                let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+                let mut villagers = self.sim().villagers.lock().unwrap();
+                if let Some(v) = villagers.get_mut(&target) {
+                    v.body.knock(extra, sin, -cos);
+                }
+            }
+            let blow = Blow {
+                sprint: sprint_knock,
+                crit,
+                sweep,
+                full,
+            };
+            self.blow_effects(target, pos, blow, bonus > 0.0);
+            self.hearts(vpos, vsize.1, before - health(self));
+            if sweep {
+                let hit = SweepHit {
+                    scale,
+                    slot,
+                    item_damage: base,
+                    weapon: held,
+                    sweeping,
+                    breach: level("minecraft:breach"),
+                };
+                self.sweep_attack(uuid, vpos, vsize, pos, yaw, hit, Some(target), None);
+            }
             self.advancement_player_hurt_entity(
                 uuid,
                 "minecraft:villager",
@@ -1016,7 +1073,10 @@ impl PlayPlan {
             )
         };
         // `hurt` вернул None — урон не прошёл, триггер не шлём.
-        let died = result?;
+        let Some(died) = result else {
+            self.attack_sound("nodamage", pos);
+            return None;
+        };
         self.advancement_player_hurt_entity(
             uuid,
             species.name(),
@@ -1031,24 +1091,8 @@ impl PlayPlan {
                 (dealt * 10.0).round() as i32,
             );
         }
-        // `Player.damageStatsAndHearts`: сердечки от удара больше двух.
-        if dealt > 2.0
-            && let Some(id) = self.particle_id("minecraft:damage_indicator")
-        {
-            let middle = [mpos[0], mpos[1] + high * 0.5, mpos[2]];
-            self.hub.send_entity(
-                None,
-                play::level_particles(
-                    self.ids.level_particles,
-                    id,
-                    false,
-                    middle,
-                    [0.1, 0.0, 0.1],
-                    0.2,
-                    (dealt * 0.5) as i32,
-                ),
-                Some(hub::EntityEvent::Near(middle, 32.0)),
-            );
+        if species != Species::EndCrystal {
+            self.hearts(mpos, high, dealt);
         }
         let strikes = match held {
             Some(s) if mace => self.smash_attempt(uuid, target, s, smash),
@@ -1065,79 +1109,25 @@ impl PlayPlan {
         if died {
             self.emit_vibration_from(mpos, "minecraft:entity_die", uuid);
         }
-        self.show_hurt(target);
-        let packets = {
-            let mobs = self.sim().mobs.lock().unwrap();
-            mobs.get(&target).map(|e| self.mob_packets(target, &e.mob))
+        self.refresh_mob(target);
+        let blow = Blow {
+            sprint: sprint_knock,
+            crit,
+            sweep,
+            full,
         };
-        if let Some(data) = packets.and_then(|p| p.into_iter().nth(2)) {
-            self.hub.send_about(target, data);
-        }
-        if sprint_knock {
-            self.play_sound(
-                None,
-                "minecraft:entity.player.attack.knockback",
-                crate::sounds::PLAYERS,
-                pos,
-                1.0,
-                1.0,
-            );
-        }
-        if crit {
-            self.play_sound(
-                None,
-                "minecraft:entity.player.attack.crit",
-                crate::sounds::PLAYERS,
-                pos,
-                1.0,
-                1.0,
-            );
-            self.hub
-                .send_about(target, play::animate(self.ids.animate, target, 1));
-        } else if !sweep {
-            self.play_sound(
-                None,
-                if full {
-                    "minecraft:entity.player.attack.strong"
-                } else {
-                    "minecraft:entity.player.attack.weak"
-                },
-                crate::sounds::PLAYERS,
-                pos,
-                1.0,
-                1.0,
-            );
-        } else {
-            self.play_sound(
-                None,
-                "minecraft:entity.player.attack.sweep",
-                crate::sounds::PLAYERS,
-                pos,
-                1.0,
-                1.0,
-            );
-            self.sweep_attack(
-                uuid,
-                target_box_pos,
-                target_box_size,
-                pos,
-                yaw,
-                SweepHit {
-                    scale,
-                    slot,
-                    item_damage: base,
-                    weapon: held,
-                    sweeping,
-                    breach: level("minecraft:breach"),
-                },
-                Some(target),
-                None,
-            );
-        }
-        // `EnchantmentHelper` бонус (Острота и т.п.) — «магический крит».
-        if bonus > 0.0 {
-            self.hub
-                .send_about(target, play::animate(self.ids.animate, target, 2));
+        self.blow_effects(target, pos, blow, bonus > 0.0);
+        if sweep {
+            let hit = SweepHit {
+                scale,
+                slot,
+                item_damage: base,
+                weapon: held,
+                sweeping,
+                breach: level("minecraft:breach"),
+            };
+            let (at, size) = (target_box_pos, target_box_size);
+            self.sweep_attack(uuid, at, size, pos, yaw, hit, Some(target), None);
         }
         if creative {
             return None;
@@ -1349,6 +1339,59 @@ impl PlayPlan {
         }
     }
 
+    fn attack_sound(&self, kind: &str, pos: [f64; 3]) {
+        let name = format!("minecraft:entity.player.attack.{kind}");
+        self.play_sound(None, &name, crate::sounds::PLAYERS, pos, 1.0, 1.0);
+    }
+
+    /// `Player.attackVisualEffects`: звук удара и искры критов.
+    fn blow_effects(&self, target: i32, pos: [f64; 3], blow: Blow, magic: bool) {
+        if blow.sprint {
+            self.attack_sound("knockback", pos);
+        }
+        let kind = match blow {
+            Blow { crit: true, .. } => "crit",
+            Blow { sweep: true, .. } => "sweep",
+            Blow { full: true, .. } => "strong",
+            _ => "weak",
+        };
+        self.attack_sound(kind, pos);
+        if blow.crit {
+            let spark = play::animate(self.ids.animate, target, 1);
+            self.hub.send_about(target, spark);
+        }
+        // Прибавка чар (Острота и ей подобные) — «магический крит».
+        if magic {
+            let spark = play::animate(self.ids.animate, target, 2);
+            self.hub.send_about(target, spark);
+        }
+    }
+
+    /// Удар по неживому (лодка, вагонетка, стойка): только звук.
+    pub(in crate::play) fn thud(&self, uuid: Uuid, hit: MeleeHit) {
+        if let Some((pos, _, _)) = self.player_at(uuid) {
+            self.attack_sound(if hit.scale > 0.9 { "strong" } else { "weak" }, pos);
+        }
+    }
+
+    /// `Player.damageStatsAndHearts`: сердечки от удара больше двух.
+    fn hearts(&self, pos: [f64; 3], high: f64, dealt: f32) {
+        if dealt <= 2.0 {
+            return;
+        }
+        let Some(id) = self.particle_id("minecraft:damage_indicator") else {
+            return;
+        };
+        let middle = [pos[0], pos[1] + high * 0.5, pos[2]];
+        let (spread, count) = ([0.1, 0.0, 0.1], (dealt * 0.5) as i32);
+        let packet = self.ids.level_particles;
+        self.hub.send_entity(
+            None,
+            play::level_particles(packet, id, false, middle, spread, 0.2, count),
+            Some(hub::EntityEvent::Near(middle, 32.0)),
+        );
+    }
+
     /// `Player.doSweepAttack`: `1 + sweeping_damage_ratio × урон` всем живым
     /// вокруг цели, кроме самой цели и союзников. Бьёт и мобов, и игроков.
     #[allow(clippy::too_many_arguments)]
@@ -1421,6 +1464,25 @@ impl PlayPlan {
                     hits.push((id, p, died));
                 }
             }
+        }
+        // Жители живут отдельным списком.
+        let near = |p: [f64; 3], size: (f64, f64)| {
+            let flat = target_size.0 / 2.0 + 1.0 + size.0 / 2.0;
+            (p[0] - target_pos[0]).abs() <= flat
+                && (p[2] - target_pos[2]).abs() <= flat
+                && p[1] <= target_pos[1] + target_size.1 + 0.25
+                && p[1] + size.1 >= target_pos[1] - 0.25
+                && mb::dist2(p, pos) < 9.0
+        };
+        let bystanders: Vec<i32> = {
+            let villagers = self.sim().villagers.lock().unwrap();
+            let struck = villagers.iter().filter(|(id, v)| {
+                Some(**id) != exclude_mob && v.health > 0.0 && near(v.pos, v.size())
+            });
+            struck.map(|(&id, _)| id).collect()
+        };
+        for id in bystanders {
+            self.hurt_villager(id, amount_for("minecraft:villager"), Some(uuid));
         }
         for (id, p, died) in hits {
             self.show_hurt(id);
@@ -1503,7 +1565,8 @@ impl PlayPlan {
             .get("minecraft:sweep_attack")
         {
             let a = f64::from(yaw).to_radians();
-            let at = [pos[0] - a.sin(), pos[1] + 0.5, pos[2] + a.cos()];
+            // `getY(0.5)`: середина игрока.
+            let at = [pos[0] - a.sin(), pos[1] + 0.9, pos[2] + a.cos()];
             self.hub.send(
                 None,
                 play::level_particles(

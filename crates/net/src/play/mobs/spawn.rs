@@ -93,7 +93,7 @@ impl PlayPlan {
     }
 
     /// `getCurrentDifficultyAt(pos).getSpecialMultiplier()`.
-    fn special_multiplier(&self) -> f32 {
+    pub(super) fn special_multiplier(&self) -> f32 {
         mb::cube::special_multiplier(
             self.difficulty().id(),
             self.day_time.load(Ordering::Relaxed),
@@ -127,6 +127,14 @@ impl PlayPlan {
                     tag("minecraft:spawns_white_rabbits"),
                     tag("minecraft:spawns_gold_rabbits"),
                 );
+            }
+            // `Fox.Variant.byBiome`.
+            Species::Fox => {
+                m.fox_variant = if tag("minecraft:spawns_snow_foxes") {
+                    mb::FOX_SNOW
+                } else {
+                    mb::FOX_RED
+                };
             }
             // `ZombieHorse.randomizeAttributes`.
             Species::ZombieHorse => {

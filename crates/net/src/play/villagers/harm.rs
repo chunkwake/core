@@ -211,7 +211,7 @@ impl PlayPlan {
             let pitch = villager_voice_pitch(v);
             (v.pos, died, pitch, infected, v.health, v.trader)
         };
-        if attacker.is_some() {
+        if attacker.is_some() && trader == TraderKind::Villager {
             // `Villager.setLastHurtByMob`: event 13 (дым) при ударе игроком.
             self.hub
                 .send(None, inv::entity_event(self.ids.entity_event, id, 13));
@@ -278,6 +278,9 @@ impl PlayPlan {
             // Упал и лежит: из мира его уберёт `tickDeath` через 20 тиков.
             self.hub
                 .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));
+            let pose = [(6, play::Meta::Pose(crate::mobs::POSE_DYING))];
+            self.hub
+                .send_about(id, play::entity_meta(self.ids.set_entity_data, id, &pose));
         }
         true
     }

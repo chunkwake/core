@@ -737,7 +737,7 @@ impl PlayPlan {
                             }
                         }
                         Some("tamed") => {
-                            m.tamed = f.get(3) == Some(&"1");
+                            m.set_tame(f.get(3) == Some(&"1"));
                             if !m.tamed {
                                 m.owner = None;
                             }
@@ -746,14 +746,14 @@ impl PlayPlan {
                         Some("owner") => match f.get(3).copied() {
                             Some("-") | None => {
                                 m.owner = None;
-                                m.tamed = false;
+                                m.set_tame(false);
                             }
                             Some(owner) => {
                                 let Ok(owner) = Uuid::parse_str(owner) else {
                                     return "0".into();
                                 };
                                 m.owner = Some(owner.as_u128());
-                                m.tamed = true;
+                                m.set_tame(true);
                             }
                         },
                         _ => return "0".into(),

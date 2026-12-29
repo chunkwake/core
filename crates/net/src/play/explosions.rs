@@ -860,7 +860,11 @@ impl PlayPlan {
         }
         let blame = exploder.as_ref().map_or_else(
             || survival::Blame::owner(creeper.map(|c| c.0)),
-            |e| self.blame_of(&e.0),
+            |e| {
+                let mut blame = self.blame_of(&e.0);
+                blame.by = creeper.map(|c| c.0).or(blame.by);
+                blame
+            },
         );
         self.damage_tnt_targets(center, power, cause, creeper, blame);
         // `ServerExplosion.interactWithBlocks`: событие только когда взрыв

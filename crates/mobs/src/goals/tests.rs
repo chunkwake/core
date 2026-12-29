@@ -3735,3 +3735,65 @@ fn golem_ignores_creative_attacker() {
         assert_eq!(can_continue(&mut hurt.goal, &mut m, &mut c), attacks);
     }
 }
+
+/// `TargetingConditions.checkLineOfSight`: `mustSee = false` помогает лишь
+/// удержать цель — жителя за стеной зомби не заметит.
+#[test]
+fn hidden_villager_is_not_noticed_but_is_kept() {
+    let shape = |_: [i32; 3]| &[][..];
+    let water = |_: [i32; 3]| false;
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: None,
+        surface: None,
+        min_y: -64,
+    };
+    let prey = [Prey {
+        uuid: 9,
+        pos: [5.5, 64.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+        kind: PreyKind::Villager,
+    }];
+    let noticed = |clear: bool| {
+        let sight = move |_: [f64; 3], _: [f64; 3]| clear;
+        let mut rnd = || 0.0;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
+            team: None,
+            players: &[],
+            untouchable: &[],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: false,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 7);
+        let mut goal = Goal::NearestOfKind {
+            kind: PreyKind::Villager,
+            interval: 0,
+            see: false,
+            day_neutral: false,
+            tg: TargetState::default(),
+        };
+        let found = can_use(&mut goal, &mut m, &mut c);
+        m.target = Some(9);
+        let kept = target_continue(&mut TargetState::default(), false, &mut m, &mut c);
+        (found, kept)
+    };
+    assert_eq!(noticed(true), (true, true));
+    assert_eq!(noticed(false), (false, true));
+}

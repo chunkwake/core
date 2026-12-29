@@ -819,11 +819,14 @@ impl PlayPlan {
             || self
                 .attack_minecart(uuid, target, held, creative, hit)
                 .is_some()
-            || (mode != 3
-                && (self.attack_attached(uuid, target).is_some()
-                    || self.attack_item_frame(uuid, target, creative).is_some()
-                    || self.attack_painting(uuid, target, creative).is_some()
-                    || self.attack_armor_stand(uuid, target, creative).is_some()))
+            || mode != 3 && self.attack_armor_stand(uuid, target, creative).is_some()
+        {
+            self.thud(uuid, hit);
+            handled = true;
+        } else if mode != 3
+            && (self.attack_attached(uuid, target).is_some()
+                || self.attack_item_frame(uuid, target, creative).is_some()
+                || self.attack_painting(uuid, target, creative).is_some())
         {
             handled = true;
         } else if let Some(slot) = self

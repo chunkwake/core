@@ -7,12 +7,9 @@ pub(super) fn command_block_signal(success: i64) -> i32 {
     success.clamp(0, 15) as i32
 }
 
-/// `CreakingHeartBlockEntity.computeAnalogOutputSignal`: `uprooted` или нет
-/// крикуна — 0, иначе `15 - floor(clamp(distance, 0, 32) / 32 · 15)`.
-pub(super) fn creaking_heart_signal(state: &str, distance: Option<f64>) -> i32 {
-    if state == "uprooted" {
-        return 0;
-    }
+/// `CreakingHeartBlockEntity.computeAnalogOutputSignal`: нет крикуна — 0,
+/// иначе `15 - floor(clamp(distance, 0, 32) / 32 · 15)`.
+pub(super) fn creaking_heart_signal(distance: Option<f64>) -> i32 {
     let Some(distance) = distance else {
         return 0;
     };
@@ -139,12 +136,8 @@ impl PlayPlan {
         // `CreakingHeartBlock.getAnalogOutputSignal`: кэш `outputSignal`
         // (`uprooted`/нет крикуна → 0).
         if name == "minecraft:creaking_heart" {
-            let state = self
-                .survival
-                .placement
-                .prop(s, "creaking_heart_state")
-                .unwrap_or("");
-            return Some(creaking_heart_signal(state, None));
+            let signals = self.sim().creaking_signals.lock().unwrap();
+            return Some(signals.get(&p).copied().unwrap_or(0));
         }
         // `ShelfBlock.getAnalogOutputSignal`: маска трёх слотов, только если
         // направление совпадает с `facing.getOpposite()`.

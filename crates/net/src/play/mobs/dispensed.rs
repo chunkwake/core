@@ -504,7 +504,7 @@ impl PlayPlan {
             return;
         };
         let sound = "minecraft:entity.mooshroom.shear";
-        self.play_sound(None, sound, source, pos, 1.0, 1.0);
+        self.play_entity_sound(id, sound, source, 1.0, 1.0);
         self.mooshroom_to_cow(id);
         if let Some(particle) = self.particle_id("minecraft:explosion") {
             self.hub.send(
@@ -542,11 +542,11 @@ impl PlayPlan {
     pub(super) fn shear_snow_golem(&self, id: i32, source: i32) {
         let eye = {
             let mobs = self.sim().mobs.lock().unwrap();
-            mobs.get(&id).map(|e| (e.mob.pos, e.mob.eye()))
+            mobs.get(&id).map(|e| e.mob.eye())
         };
-        let Some((pos, eye)) = eye else { return };
+        let Some(eye) = eye else { return };
         let sound = "minecraft:entity.snow_golem.shear";
-        self.play_sound(None, sound, source, pos, 1.0, 1.0);
+        self.play_entity_sound(id, sound, source, 1.0, 1.0);
         if let Some(item) = self.item_id("minecraft:carved_pumpkin") {
             self.spill(eye, Stack::new(item, 1));
         }

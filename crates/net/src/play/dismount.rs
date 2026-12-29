@@ -238,7 +238,7 @@ impl PlayPlan {
         for e in self.sim().mobs.lock().unwrap().values() {
             if e.mob.species != crate::mobs::Species::HappyGhast {
                 seats.extend(e.players().skip(1).map(|r| {
-                    let at = mobs::camel_seat_pos(e.mob.pos, e.mob.yaw, 1);
+                    let at = mobs::player_seat_pos(&e.mob, 1);
                     (r.0, at)
                 }));
             }
@@ -288,6 +288,24 @@ impl PlayPlan {
                 .await?;
         }
         Ok(())
+    }
+
+    /// `Entity.dismountVehicle`, когда транспорта уже нет: игрок остаётся, где
+    /// сидел, но не ниже транспорта.
+    pub(super) fn fall_off(&self, rider: Uuid, floor: f64) {
+        let Some((pos, yaw, pitch)) = self.player_at(rider) else {
+            return;
+        };
+        use chunkwake_protocol::play::relative as r;
+        let shift = crate::live::Shift {
+            pos: [pos[0], pos[1].max(floor), pos[2]],
+            yaw,
+            pitch,
+            relatives: r::KEEP_DELTA | r::X_ROT | r::Y_ROT,
+            from: Some((pos, yaw, pitch)),
+            look: None,
+        };
+        self.push_control(rider, Control::Shift(shift));
     }
 
     /// `ServerPlayer.teleport` → `removeVehicle`: телепорт и смерть высаживают.

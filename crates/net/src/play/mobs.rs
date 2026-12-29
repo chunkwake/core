@@ -10,7 +10,7 @@ mod tests;
 
 mod abilities;
 pub(in crate::play) use abilities::clear_way;
-pub(in crate::play) use entry::camel_seat_pos;
+pub(in crate::play) use happy_ghast::player_seat_pos;
 mod plugin_extra;
 pub(in crate::play) use plugin_extra::{read_mob_extra, write_mob_extra};
 mod bucket;
@@ -41,6 +41,7 @@ pub(in crate::play) use combat::*;
 use conversions::{drowns, freezes_over};
 pub(in crate::play) use entry::*;
 pub(in crate::play) use interact::*;
+pub(super) use meta::sound_source;
 use meta::*;
 use natural_spawn::*;
 pub(in crate::play) use nbt::*;

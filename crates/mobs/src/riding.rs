@@ -7,6 +7,13 @@ use super::*;
 /// взгляду скакуна. Без своей точки наездник сидит на макушке.
 pub fn seat(m: &Mob) -> (f64, f64) {
     use Species::*;
+    // `Camel.getPassengerAttachmentPoint`: седло ниже макушки, у лежачего
+    // верблюда — над самой землёй.
+    if m.species.is_camel() {
+        let low = if m.is_baby() { 0.09375 } else { 0.375 };
+        let lying = if m.camel_last_pose_tick < 0 { 0.2 } else { 0.0 };
+        return (m.size().1 - low + lying, 0.5);
+    }
     let (y, z): (f32, f32) = if m.is_baby() {
         match m.species {
             Hoglin | Zoglin => (0.875, 0.0),
@@ -69,6 +76,9 @@ pub fn seat(m: &Mob) -> (f64, f64) {
     (f64::from(y), f64::from(z))
 }
 
+/// Заднее место верблюда: сдвиг вперёд по взгляду.
+pub const CAMEL_REAR: f64 = -0.7;
+
 /// Точка посадки `place` в мире: у счастливого гаста седоки сидят по кругу —
 /// спереди, справа, сзади и слева.
 pub fn seat_pos(m: &Mob, place: usize) -> [f64; 3] {
@@ -77,6 +87,7 @@ pub fn seat_pos(m: &Mob, place: usize) -> [f64; 3] {
         (Species::HappyGhast, 1) => (-ahead, 0.0),
         (Species::HappyGhast, 2) => (0.0, -ahead),
         (Species::HappyGhast, 3) => (ahead, 0.0),
+        (Species::Camel | Species::CamelHusk, 1) => (0.0, CAMEL_REAR),
         _ => (0.0, ahead),
     };
     let (sin, cos) = f64::from(m.yaw).to_radians().sin_cos();

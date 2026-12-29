@@ -134,13 +134,8 @@ impl PlayPlan {
     }
 
     pub(in crate::play) fn mob_packets(&self, id: i32, m: &Mob) -> Vec<Vec<u8>> {
-        let name = m
-            .custom_name
-            .as_ref()
-            .map(|n| serde_json::json!({ "text": n }));
-        // Флаг детёныша (индекс 16) — у `AgeableMob` и зомби; у крипера и
-        // паука на 16 свои поля.
-        let ageable = m.species.is_ageable() || m.species.is_zombie_like();
+        let basics = Basics::of(m);
+        let name = basics.name.map(|n| serde_json::json!({ "text": n }));
         let mut out = vec![
             play::add_entity_moving(
                 self.ids.add_entity,
@@ -158,9 +153,9 @@ impl PlayPlan {
             play::mob_data(
                 self.ids.set_entity_data,
                 id,
-                m.synced_health(),
-                ageable.then_some(m.is_baby()),
-                (m.species == Species::Sheep).then_some(m.color | u8::from(m.sheared) << 4),
+                basics.health,
+                basics.baby,
+                basics.wool,
                 name.as_ref(),
             ),
         ];
@@ -386,8 +381,10 @@ impl PlayPlan {
 }
 
 /// Категория звуков моба (`Mob.getSoundSource`): монстры — `HOSTILE`.
-pub(super) fn sound_source(species: Species) -> i32 {
-    if species.is_monster() {
+pub(in crate::play) fn sound_source(species: Species) -> i32 {
+    // У нежити из скакунов голос животный: `getSoundSource` не переопределён.
+    let steed = species.is_horse_like() || species.is_nautilus();
+    if species.is_monster() && !steed {
         crate::sounds::HOSTILE
     } else {
         crate::sounds::NEUTRAL
@@ -412,14 +409,18 @@ impl PlayPlan {
     pub(in crate::play) fn refresh_mob(&self, id: i32) {
         self.show_hurt(id);
         let (data, rich) = {
-            let mobs = self.sim().mobs.lock().unwrap();
-            let e = mobs.get(&id);
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get_mut(&id) else {
+                return;
+            };
+            // Оформленное имя шлёт `send_shared`, и только когда оно менялось.
+            let named = e.sent_basics.name != e.mob.custom_name;
             (
-                e.map(|e| self.mob_packets(id, &e.mob)),
-                e.is_some_and(|e| e.shared.is_some()),
+                e.basics_packet(self.ids.set_entity_data, id),
+                named && e.shared.is_some(),
             )
         };
-        if let Some(d) = data.and_then(|p| p.into_iter().nth(2)) {
+        if let Some(d) = data {
             self.hub.send_about(id, d);
         }
         // В `mob_data` имя простым текстом: оформление — следом.
@@ -450,9 +451,11 @@ impl PlayPlan {
     /// Синхронизируемые поля вида (`MobMeta`) после приручения/посадки.
     pub(in crate::play) fn refresh_mob_meta(&self, id: i32) {
         let fields = {
-            let mobs = self.sim().mobs.lock().unwrap();
-            mobs.get(&id).map(|e| {
-                let mut fields = MobMeta::of(&e.mob).fields(e.mob.species, None);
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            mobs.get_mut(&id).map(|e| {
+                let meta = MobMeta::of(&e.mob);
+                let mut fields = meta.fields(e.mob.species, Some(e.meta));
+                e.meta = meta;
                 fields.extend(self.villager_data_fields(&e.mob));
                 fields
             })

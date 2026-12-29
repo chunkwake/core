@@ -28,8 +28,9 @@ fn new_passive_species_food_matches_vanilla() {
     assert!(Species::Rabbit.is_food("minecraft:golden_carrot"));
     assert!(Species::Rabbit.is_food("minecraft:dandelion"));
     assert!(!Species::Rabbit.is_food("minecraft:wheat"));
-    assert!(Species::PolarBear.is_food("minecraft:cod"));
-    assert!(Species::PolarBear.is_food("minecraft:salmon"));
+    // `PolarBear.isFood` — всегда нет: белых медведей не разводят.
+    assert!(!Species::PolarBear.is_food("minecraft:cod"));
+    assert!(!Species::PolarBear.is_food("minecraft:salmon"));
     assert!(!Species::PolarBear.is_food("minecraft:beef"));
     // `#minecraft:ocelot_food`: только треска и лосось.
     assert!(Species::Ocelot.is_food("minecraft:cod"));
@@ -1227,6 +1228,10 @@ fn leash_rules_match_vanilla() {
     assert!(Species::Camel.can_be_leashed());
     assert!(!Species::Zombie.can_be_leashed());
     assert!(!Species::Panda.can_be_leashed());
+    assert!(Species::Hoglin.can_be_leashed());
+    assert!(Species::Zoglin.can_be_leashed());
+    assert!(!Species::Bat.can_be_leashed());
+    assert!(!Species::Cod.can_be_leashed());
     assert!(!Species::Turtle.can_be_leashed());
 }
 
@@ -6345,4 +6350,206 @@ fn pool_life_matches_vanilla() {
         assert!(high > 7.0, "{s:?} не всплыл: {high}");
         assert!(still > 0.95, "{s:?} бродит");
     }
+}
+
+/// `Wolf.applyTamingSideEffects`: 40 здоровья ручному, 8 — дикому.
+#[test]
+fn taming_a_wolf_raises_its_health() {
+    let mut m = Mob::new(Species::Wolf, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.max_health(), 8.0);
+    m.set_tame(true);
+    assert_eq!((m.max_health(), m.health), (40.0, 40.0));
+    m.set_tame(false);
+    assert_eq!((m.max_health(), m.health), (8.0, 8.0));
+    let mut cat = Mob::new(Species::Cat, [0.5, 64.0, 0.5], 1);
+    let before = cat.max_health();
+    cat.set_tame(true);
+    assert_eq!(cat.max_health(), before);
+}
+
+/// `/kill` не ждёт, пока пройдёт счётчик после прошлого удара.
+#[test]
+fn kill_ignores_the_hurt_cooldown() {
+    let mut m = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+    let blow = |kind| Source::at([0.0, 64.0, 0.0], None).kind(kind);
+    assert_eq!(
+        hurt(&mut m, 1.0, blow("minecraft:mob_attack"), 0.0),
+        Some(false)
+    );
+    assert_eq!(hurt(&mut m, 1.0, blow("minecraft:mob_attack"), 0.0), None);
+    let dead = hurt(&mut m, f32::MAX, blow("minecraft:generic_kill"), 0.0);
+    assert_eq!(dead, Some(true));
+}
+
+/// `AbstractHorse.createOffspringAttribute`.
+#[test]
+fn offspring_attribute_reflects_from_the_bounds() {
+    let even = |a, b, rolls| offspring_attribute(a, b, 15.0, 30.0, rolls);
+    assert_eq!(even(20.0, 24.0, [0.5; 3]), 22.0);
+    // Разброс 4 + 0,15 * 15 * 2 = 8,5: при тройке единиц — плюс половина.
+    assert_eq!(even(20.0, 24.0, [1.0; 3]), 26.25);
+    // 30 + 2,25 отражается в 27,75, снизу так же.
+    assert_eq!(even(30.0, 30.0, [1.0; 3]), 27.75);
+    assert_eq!(even(15.0, 15.0, [0.0; 3]), 17.25);
+}
+
+#[test]
+fn mixed_pairs_and_their_children() {
+    use Species::*;
+    assert!(can_mate(Horse, Donkey) && can_mate(Donkey, Horse));
+    assert!(can_mate(Llama, TraderLlama));
+    assert!(!can_mate(Cow, Mooshroom) && !can_mate(Mule, Horse));
+    assert_eq!(offspring_species(Donkey, Horse), Mule);
+    assert_eq!(offspring_species(Cow, Cow), Cow);
+    assert!(can_be_baby(Cow) && can_be_baby(Zombie));
+    assert!(!can_be_baby(Parrot) && !can_be_baby(Creeper));
+}
+
+/// `LivingEntity.getSoundVolume` тех, кто его переопределяет.
+#[test]
+fn quiet_and_loud_species() {
+    assert_eq!(Species::Cow.volume(), 0.4);
+    assert_eq!(Species::Bat.volume(), 0.1);
+    assert_eq!(Species::Ghast.volume(), 5.0);
+    assert_eq!(Species::Zombie.volume(), 1.0);
+}
+
+/// Меню каждого вида — тег `<вид>_food` из данных ванили.
+#[test]
+fn food_matches_vanilla_tags() {
+    let Some(root) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let read = |path: std::path::PathBuf| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let tags = root.join("data/minecraft/tags/item");
+    let mut bad = Vec::new();
+    let registries = read(root.join("reports/registries.json"));
+    let items = registries["minecraft:item"]["entries"].as_object().unwrap();
+    for (species, tag) in [
+        (Species::Armadillo, "armadillo"),
+        (Species::Axolotl, "axolotl"),
+        (Species::Bee, "bee"),
+        (Species::Camel, "camel"),
+        (Species::CamelHusk, "camel_husk"),
+        (Species::Cat, "cat"),
+        (Species::Chicken, "chicken"),
+        (Species::Cow, "cow"),
+        (Species::Mooshroom, "cow"),
+        (Species::Fox, "fox"),
+        (Species::Frog, "frog"),
+        (Species::Goat, "goat"),
+        (Species::Hoglin, "hoglin"),
+        (Species::Horse, "horse"),
+        (Species::Donkey, "horse"),
+        (Species::Llama, "llama"),
+        (Species::TraderLlama, "llama"),
+        (Species::Ocelot, "ocelot"),
+        (Species::Panda, "panda"),
+        (Species::Pig, "pig"),
+        (Species::Rabbit, "rabbit"),
+        (Species::Sheep, "sheep"),
+        (Species::Sniffer, "sniffer"),
+        (Species::Strider, "strider"),
+        (Species::Turtle, "turtle"),
+        (Species::Wolf, "wolf"),
+        (Species::ZombieHorse, "zombie_horse"),
+    ] {
+        let mut want = std::collections::BTreeSet::new();
+        let mut queue = vec![format!("{tag}_food")];
+        while let Some(name) = queue.pop() {
+            for v in read(tags.join(name + ".json"))["values"]
+                .as_array()
+                .unwrap()
+            {
+                let v = v.as_str().unwrap();
+                match v.strip_prefix("#minecraft:") {
+                    Some(inner) => queue.push(inner.to_owned()),
+                    None => {
+                        want.insert(v.to_owned());
+                    }
+                }
+            }
+        }
+        for item in items.keys() {
+            if species.is_food(item) != want.contains(item) {
+                bad.push(format!("{species:?} {item}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// `Creaking.hurtServer`: пока цело сердце, крикун неуязвим и отдаёт удар
+/// сердцу раз в восемь тиков; без сердца ранится даже под взглядом.
+#[test]
+fn creaking_hands_blows_to_its_heart() {
+    let hit = || Source::at([1.0, 64.0, 0.0], Some(7)).kind("minecraft:player_attack");
+    let struck = |m: &Mob| {
+        let hits = m.out.iter();
+        hits.filter(|o| matches!(o, goals::Out::CreakingStruck { by: Some(7) }))
+            .count()
+    };
+    let mut m = Mob::new(Species::Creaking, [0.0, 64.0, 0.0], 1);
+    m.creaking_home = Some([0, 63, 5]);
+    m.tick_count = 100;
+    let health = m.health;
+    assert_eq!(hurt(&mut m, 1.0, hit(), KNOCKBACK), Some(false));
+    assert_eq!(hurt(&mut m, 1.0, hit(), KNOCKBACK), None);
+    m.tick_count += 8;
+    assert_eq!(hurt(&mut m, 1.0, hit(), KNOCKBACK), Some(false));
+    assert_eq!((m.health, struck(&m)), (health, 2));
+    // Обидчика помнят пять секунд, потом среда крикуну нипочём.
+    m.tick_count += 100;
+    assert_eq!(hurt(&mut m, 1.0, Source::of("minecraft:lava"), 0.0), None);
+
+    let mut m = Mob::new(Species::Creaking, [0.0, 64.0, 0.0], 1);
+    m.creaking_observed = true;
+    assert_eq!(hurt(&mut m, 1.0, hit(), KNOCKBACK), Some(true));
+}
+
+/// `GlowSquid.hurtServer` гасит свет на 100 тиков, `Squid.hurtServer`
+/// пускает чернила, только если есть обидчик.
+#[test]
+fn hurt_squid_inks_and_glow_squid_goes_dark() {
+    let inks = |m: &Mob| m.out.iter().any(|o| matches!(o, goals::Out::Ink));
+    for (species, dark) in [(Species::Squid, 0), (Species::GlowSquid, 100)] {
+        let mut m = Mob::new(species, [0.0; 3], 1);
+        hurt(&mut m, 1.0, Source::of("minecraft:dry_out"), 0.0);
+        assert!(!inks(&m), "{species:?}");
+        let mut m = Mob::new(species, [0.0; 3], 1);
+        hurt(&mut m, 1.0, Source::at([1.0, 0.0, 0.0], Some(7)), KNOCKBACK);
+        assert!(inks(&m), "{species:?}");
+        assert_eq!(m.glow_dark, dark);
+    }
+}
+
+/// `Camel.isTamed` всегда `true`: призванный верблюд ест кактус и размножается.
+#[test]
+fn summoned_camel_falls_in_love() {
+    let mut m = Mob::new(Species::Camel, [0.0; 3], 1);
+    let meal = m.horse_eat("minecraft:cactus").expect("ест");
+    assert!(meal.love && m.love == 600);
+    assert!(m.horse_eat("minecraft:cactus").is_none(), "сыт и влюблён");
+}
+
+/// `Camel.getPassengerAttachmentPoint`: числа — из класса 26.4.1.
+#[test]
+fn camel_seats_sit_below_the_hump() {
+    let mut m = Mob::new(Species::Camel, [0.5, 64.0, 0.5], 1);
+    m.yaw = 0.0;
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1.0e-6);
+    assert!(near(riding::seat_pos(&m, 0), [0.5, 66.0, 1.0]));
+    assert!(near(riding::seat_pos(&m, 1), [0.5, 66.0, -0.2]));
+    // Удар поднимает лежачего.
+    m.camel_last_pose_tick = -5;
+    assert!(riding::seat_pos(&m, 0)[1] < 65.0);
+    hurt(
+        &mut m,
+        1.0,
+        Source::at([1.0, 64.0, 0.5], Some(7)),
+        KNOCKBACK,
+    );
+    assert_eq!(m.camel_last_pose_tick, 0);
 }

@@ -1041,6 +1041,20 @@ pub fn level_particles_full(
     w.buf
 }
 
+/// Частица `trail` из `from` в `to`: видна при любых настройках клиента.
+pub fn trail(id: i32, kind: i32, from: [f64; 3], to: [f64; 3], color: i32, ticks: i32) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(kind);
+    w.buf.extend_from_slice(&trail_body(to, color, ticks));
+    w.bool(true).bool(true);
+    w.f64(from[0]).f64(from[1]).f64(from[2]);
+    for _ in 0..6 {
+        w.f32(0.0);
+    }
+    w.var_int(1).var_int(0);
+    w.buf
+}
+
 /// Тело `TrailParticleOption`: точка, к которой летит след, цвет RGB и
 /// длительность в тиках.
 pub fn trail_body(target: [f64; 3], color: i32, duration: i32) -> Vec<u8> {

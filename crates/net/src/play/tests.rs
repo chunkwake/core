@@ -965,12 +965,11 @@ fn command_block_and_shelf_analog_outputs() {
     assert_eq!(shelf_analog_signal(&[None, book, None]), 2);
     assert_eq!(shelf_analog_signal(&[book, book, book]), 7);
     // `CreakingHeartBlockEntity`: 0 без крикуна/uprooted, иначе по расстоянию.
-    assert_eq!(creaking_heart_signal("uprooted", Some(0.0)), 0);
-    assert_eq!(creaking_heart_signal("awake", None), 0);
-    assert_eq!(creaking_heart_signal("awake", Some(0.0)), 15);
-    assert_eq!(creaking_heart_signal("awake", Some(16.0)), 8);
-    assert_eq!(creaking_heart_signal("awake", Some(32.0)), 0);
-    assert_eq!(creaking_heart_signal("awake", Some(64.0)), 0);
+    assert_eq!(creaking_heart_signal(None), 0);
+    assert_eq!(creaking_heart_signal(Some(0.0)), 15);
+    assert_eq!(creaking_heart_signal(Some(16.0)), 8);
+    assert_eq!(creaking_heart_signal(Some(32.0)), 0);
+    assert_eq!(creaking_heart_signal(Some(64.0)), 0);
 }
 
 /// `TypedEntityData` отделяет тип от данных (`stripId`).

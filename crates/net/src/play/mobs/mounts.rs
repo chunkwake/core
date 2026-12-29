@@ -142,6 +142,12 @@ impl PlayPlan {
         if !self.mount_allowed(uuid, horse) {
             return false;
         }
+        // `Entity.startRiding`: второй раз на того же не сесть.
+        if (self.sim().mobs.lock().unwrap().get(&horse))
+            .is_some_and(|e| e.players().any(|p| p.0 == uuid))
+        {
+            return false;
+        }
         let desc = self
             .sim()
             .mobs
@@ -328,11 +334,7 @@ impl PlayPlan {
             // Точное место уходит ниже: тик мобов не должен слать его дельтой.
             e.sent = play::quantize(clipped);
             e.sent_rot = (yaw, e.mob.pitch, yaw);
-            let mut seat = clipped;
-            if e.mob.species == Species::HappyGhast {
-                seat = mb::riding::seat_pos(&e.mob, 0);
-                seat[1] -= 0.6;
-            }
+            let seat = super::player_seat_pos(&e.mob, 0);
             let source = sound_source(e.mob.species);
             (id, clipped, corrected, e.mob.pitch, seat, tread, source)
         };

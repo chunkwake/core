@@ -1075,7 +1075,7 @@ impl PlayPlan {
                     })
                 {
                     edit(id, &|e| {
-                        e.mob.tamed = false;
+                        e.mob.set_tame(false);
                         e.mob.owner = None;
                         e.mob.sitting = false;
                     });
@@ -1657,7 +1657,8 @@ impl PlayPlan {
             && self.entity_cancelled(Event::EntityTame, || format!("{token} {uuid}"))
         {
             self.edit_mob(id, |m| {
-                m.tamed = before.tamed;
+                m.set_tame(before.tamed);
+                m.health = before.health;
                 m.owner = before.owner;
                 m.sitting = before.sitting;
                 m.ocelot_trusting = before.trusting;

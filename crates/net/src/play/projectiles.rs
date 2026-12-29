@@ -198,6 +198,77 @@ impl PlayPlan {
         }
     }
 
+    /// `ThrownEnderpearl.onHit`: хозяин переносится, получает 5 урона и слышит
+    /// себя; раз в 20 бросков на прежнем месте появляется эндермит.
+    fn pearl_lands(&self, uuid: Uuid, pos: [f64; 3]) {
+        let Some((from, look)) = ({
+            let players = self.hub.players.lock().unwrap();
+            // `isAllowedToTeleportOwner`: спящего жемчуг не будит.
+            players
+                .get(&uuid)
+                .filter(|p| p.sleeping.is_none())
+                .map(|p| (p.dimension, (p.pos, p.yaw, p.pitch)))
+        }) else {
+            return;
+        };
+        if self
+            .live
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .is_some_and(|l| l.health <= 0.0)
+        {
+            return;
+        }
+        let (was, yaw, pitch) = look;
+        let here = self.active_dim();
+        // Paper: отменённый `ENDER_PEARL` — ни переноса, ни урона.
+        let Some((to, yaw, pitch, dim)) =
+            self.teleport_event(uuid, "ENDER_PEARL", (pos, yaw, pitch, here))
+        else {
+            return;
+        };
+        if from == here
+            && rand::random::<f32>() < 0.05
+            && self.vars.flag("spawn_monsters")
+            && self.difficulty() != Difficulty::Peaceful
+        {
+            let kind = crate::mobs::Species::Endermite;
+            self.spawn_mob(kind, was, look.1, false, Some("ENDER_PEARL"));
+        }
+        if from == dim {
+            self.push_control(
+                uuid,
+                Control::Shift(crate::live::Shift {
+                    pos: to,
+                    yaw,
+                    pitch,
+                    relatives: play::relative::X_ROT | play::relative::Y_ROT,
+                    from: Some(look),
+                    look: None,
+                }),
+            );
+        } else if self.dims.contains_key(&dim) {
+            self.switch_player_dimension_look(uuid, dim, to, (yaw, pitch));
+        }
+        // `#is_fall`: правило отключает и урон от жемчуга.
+        if self.vars.flag("fall_damage") {
+            self.push_control(
+                uuid,
+                Control::Hurt(
+                    5.0,
+                    Cause::Typed("minecraft:ender_pearl"),
+                    None,
+                    0.0,
+                    0,
+                    crate::survival::Blame::NONE,
+                ),
+            );
+        }
+        let sound = "minecraft:entity.player.teleport";
+        self.play_sound(None, sound, crate::sounds::PLAYERS, pos, 1.0, 1.0);
+    }
+
     pub(super) fn tick_arrows(&self) {
         use crate::arrows as ar;
         if self.sim().arrows.lock().unwrap().is_empty() {
@@ -429,6 +500,15 @@ impl PlayPlan {
                         a.life = a.life.saturating_add(1);
                         margins.insert(id, crate::potions::splash_margin(u32::from(a.life)));
                     }
+                    // `Entity.oldPosition`: сюда жемчуг переносит хозяина.
+                    let start = a.pos;
+                    let burst = |kind, at| {
+                        if kind == ar::ThrownKind::Pearl {
+                            start
+                        } else {
+                            at
+                        }
+                    };
                     let punch = a.punch;
                     // `ThrownTrident.tick`: с Loyalty после попадания летит к
                     // хозяину, игнорируя блоки (`noPhysics`).
@@ -616,7 +696,14 @@ impl PlayPlan {
                                 landed.push(a.pos);
                                 broken.push((id, false, a.pos));
                                 if let Some(kind) = a.thrown_kind {
-                                    impacts.push((kind, a.owner, a.pos, a.potion_extra, None, id));
+                                    impacts.push((
+                                        kind,
+                                        a.owner,
+                                        burst(kind, a.pos),
+                                        a.potion_extra,
+                                        None,
+                                        id,
+                                    ));
                                 }
                                 if let Some(cell) = cell {
                                     splash_cells.insert(id, cell);
@@ -697,7 +784,7 @@ impl PlayPlan {
                                         impacts.push((
                                             kind,
                                             a.owner,
-                                            a.pos,
+                                            burst(kind, a.pos),
                                             a.potion_extra,
                                             Some(alive_ids[k].0),
                                             id,
@@ -782,7 +869,7 @@ impl PlayPlan {
                                     impacts.push((
                                         kind,
                                         a.owner,
-                                        a.pos,
+                                        burst(kind, a.pos),
                                         a.potion_extra,
                                         Some(hit),
                                         id,
@@ -870,7 +957,14 @@ impl PlayPlan {
                                     broken.push((id, false, a.pos));
                                     if let Some(kind) = a.thrown_kind {
                                         let extra = a.potion_extra;
-                                        impacts.push((kind, a.owner, a.pos, extra, None, id));
+                                        impacts.push((
+                                            kind,
+                                            a.owner,
+                                            burst(kind, a.pos),
+                                            extra,
+                                            None,
+                                            id,
+                                        ));
                                     }
                                     gone.push(id);
                                 } else if a.stopped {
@@ -1168,28 +1262,7 @@ impl PlayPlan {
                 }
                 ar::ThrownKind::Pearl => {
                     if let Some(uuid) = owner {
-                        let feet = [pos[0], pos[1].max(self.min_y() as f64), pos[2]];
-                        let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
-                        // Paper: отменённый `ENDER_PEARL` — ни переноса, ни урона.
-                        let dim = self.player_dim(uuid);
-                        if let Some((feet, yaw, pitch, _)) =
-                            self.teleport_event(uuid, "ENDER_PEARL", (feet, yaw, pitch, dim))
-                        {
-                            self.push_control(uuid, Control::Teleport(feet, yaw, pitch));
-                            if self.vars.flag("fall_damage") {
-                                self.push_control(
-                                    uuid,
-                                    Control::Hurt(
-                                        5.0,
-                                        Cause::Fall,
-                                        None,
-                                        0.0,
-                                        0,
-                                        crate::survival::Blame::NONE,
-                                    ),
-                                );
-                            }
-                        }
+                        self.pearl_lands(uuid, pos);
                     }
                 }
                 ar::ThrownKind::Potion => {

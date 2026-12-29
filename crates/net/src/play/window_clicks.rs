@@ -36,6 +36,7 @@ impl PlayPlan {
             return (Vec::new(), false);
         };
         let merchant = window.as_ref().and_then(|w| w.merchant);
+        let quick = c.mode == 1;
         // Что клиент ожидает увидеть после своего клика.
         let mut expected = view.clone();
         for &(s, stack) in &c.changed {
@@ -148,7 +149,7 @@ impl PlayPlan {
                             Some((uses, exp)) => {
                                 slots[0] = a;
                                 slots[1] = b;
-                                self.notify_trade(m.villager, idx, me, uses, exp);
+                                self.notify_trade(m.villager, idx, me, uses, exp, quick);
                                 self.award_stat(
                                     me,
                                     "minecraft:custom",

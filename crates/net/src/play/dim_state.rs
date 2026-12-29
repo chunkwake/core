@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Раненое сердце скрипуна: сколько тиков ещё стонет и центр защитника.
+pub(super) type HeartWound = (i32, [f64; 3]);
+
 /// Симуляция одного измерения: сущности, отложенные тики и блок-сущности,
 /// которые тикают. В ванили это поля `ServerLevel` (`entityManager`,
 /// `blockTicks`, `fluidTicks`, `blockEntityTickers`), у каждого мира свои.
@@ -105,6 +108,11 @@ pub(crate) struct DimSim {
     /// Сердца крикинга у игроков (`CreakingHeartBlockEntity`): позиция →
     /// тик следующей попытки (`ticker = 20 + nextInt(5)`).
     pub(super) creaking_hearts: Mutex<FastMap<[i32; 3], i64>>,
+    /// Сердца, по защитнику которых ударили: `emitter` и центр крикуна.
+    pub(super) creaking_emitters: Mutex<FastMap<[i32; 3], HeartWound>>,
+    /// `CreakingHeartBlockEntity.outputSignal`: сигнал компаратору от сердец,
+    /// чей защитник жив.
+    pub(super) creaking_signals: Mutex<FastMap<[i32; 3], i32>>,
     /// Тик последнего поиска сердец крикинга вокруг игроков.
     pub(super) creaking_scan: Mutex<i64>,
     /// Живые мобы по ID сущности.

@@ -7,7 +7,7 @@ use super::*;
 /// `Pufferfish`: раздувание при игроке в раздутой на 2 рамке и контактный
 /// урон/яд (`playerTouch`, `touch` для мобов не дублируем).
 pub(super) fn pufferfish_tick(m: &mut Mob, s: &mut Senses) {
-    if !m.alive() {
+    if !m.alive() || m.no_ai && m.puff_state == 0 {
         return;
     }
     let (w, h) = m.size();

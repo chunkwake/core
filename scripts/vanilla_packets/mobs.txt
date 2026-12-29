@@ -12,6 +12,20 @@ item replace entity @s hotbar.0 with shears
 .touch sheep
 .touch sheep
 wait 200
+@ creaking: сердце
+!setblock 6 -60 6 pale_oak_log
+!setblock 6 -59 6 creaking_heart[creaking_heart_state=awake]{creaking:[I;1,2,3,4]}
+!setblock 6 -58 6 pale_oak_log
+!setblock 6 -60 5 stone
+!setblock 6 -59 5 comparator[facing=south]
+summon creaking 4.5 -60 4.5 {UUID:[I;1,2,3,4],NoAI:1b,PersistenceRequired:1b,home_pos:[I;6,-59,6]}
+item replace entity @s hotbar.0 with iron_sword
+wait 700
+.hit creaking
+wait 1000
+.hit creaking
+wait 1000
+damage @e[type=creaking,limit=1] 1 generic
 @ cow: дойка
 summon cow 4.5 -60 4.5 {NoAI:1b}
 item replace entity @s hotbar.0 with bucket 2

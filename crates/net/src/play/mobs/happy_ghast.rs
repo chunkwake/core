@@ -67,7 +67,7 @@ fn ride_stat(species: Species) -> Option<&'static str> {
 }
 
 /// Ноги игрока на месте `seat` скакуна.
-fn player_seat_pos(m: &Mob, seat: usize) -> [f64; 3] {
+pub(in crate::play) fn player_seat_pos(m: &Mob, seat: usize) -> [f64; 3] {
     let mut p = mb::riding::seat_pos(m, seat);
     p[1] -= PLAYER_SINK;
     p
@@ -399,7 +399,7 @@ impl PlayPlan {
         let holder = {
             let mobs = self.sim().mobs.lock().unwrap();
             mobs.get(&target)
-                .filter(|e| e.mob.alive() && !e.mob.is_baby() && e.mob.species.can_be_leashed())
+                .filter(|e| e.mob.alive() && !e.mob.is_baby() && e.mob.can_be_leashed())
                 .map(|e| (e.mob.uuid, e.mob.pos, e.mob.size()))
         };
         let Some((uuid, pos, (_, height))) = holder else {

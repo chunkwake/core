@@ -107,7 +107,13 @@ pub fn door_sound(block: &str, open: bool) -> Option<String> {
     Some(format!("minecraft:block.{set}{sep}{kind}.{action}"))
 }
 
-/// Бросок рукой: `0.4 / (nextFloat() * 0.4 + 0.8)`.
+/// `LivingEntity.getVoicePitch`.
+pub fn pitch_voice(baby: bool) -> f32 {
+    let base = if baby { 1.5 } else { 1.0 };
+    (rand::random::<f32>() - rand::random::<f32>()) * 0.2 + base
+}
+
+/// Бросок снаряда: `0.4 / (random · 0.4 + 0.8)`.
 pub fn pitch_throw() -> f32 {
     0.4 / (rand::random::<f32>() * 0.4 + 0.8)
 }

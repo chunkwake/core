@@ -158,6 +158,10 @@ fn bucket_nbt(m: &Mob, bucket: &str, full: &Compound) -> Compound {
         tag.insert("Age".into(), Tag::Int(m.age));
         tag.insert("AgeLocked".into(), Tag::Byte(i8::from(m.age_locked)));
     }
+    if m.species == Species::SulfurCube {
+        tag.insert("age".into(), Tag::Int(m.age));
+        tag.insert("age_locked".into(), Tag::Byte(i8::from(m.age_locked)));
+    }
     let mut parts = Compound::new();
     parts.insert("minecraft:bucket_entity_data".into(), Tag::Compound(tag));
     for (name, value) in bucket_variant(m) {
@@ -191,7 +195,7 @@ impl PlayPlan {
     ) -> Option<i32> {
         let yaw = rand::random::<f32>() * 360.0 - 180.0;
         let id = if species == Species::SulfurCube {
-            self.spawn_sulfur_from_bucket(at, yaw, st.extra)?
+            self.spawn_sulfur_from_bucket(at, yaw, st)?
         } else {
             let mut nbt = self.item_entity_nbt(st, species.name());
             let extra = chunkwake_protocol::components::get(st.extra);

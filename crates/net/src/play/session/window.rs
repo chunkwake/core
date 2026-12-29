@@ -428,6 +428,10 @@ impl PlayPlan {
             let creative = sess.login.spawn.game_mode == 1;
             let old_level = state.xp.level;
             let worn = worn_slots(&state.inv);
+            let trader = (sess.window.as_ref())
+                .and_then(|w| w.merchant)
+                .map(|m| m.villager);
+            let career = trader.map(|id| self.villager_level(id));
             let (thrown, resync) = self.click(
                 &mut state.inv,
                 &mut state.ender,
@@ -530,6 +534,10 @@ impl PlayPlan {
                 .as_ref()
                 .filter(|w| w.id == c.window && w.kind == Kind::Merchant)
                 && let Some(m) = w.merchant
+                // Расход запаса клиент считает сам: шлём, только если
+                // сделки стали другими — новый уровень или правка плагина.
+                && (career != Some(self.villager_level(m.villager))
+                    || self.event_listens(Event::PlayerTrade))
                 && let Some(p) = self.villager_offers_packet(w.id, m.villager, uuid)
             {
                 conn.send(&p).await?;

@@ -178,6 +178,12 @@ pub enum Out {
         damage: f32,
         poison: i32,
     },
+    /// `Guardian.hurtServer`: шипы, 2 урона ударившему.
+    Thorns { target: u128 },
+    /// `Squid.spawnInk`: облако чернил раненого спрута.
+    Ink,
+    /// `Creaking.hurtServer`: удар ушёл в сердце, `by` — кто бил.
+    CreakingStruck { by: Option<u128> },
     /// `Pufferfish.tick`: звук раздувания (`true`) или сдувания.
     PufferSound { blow_up: bool },
     /// `DolphinSwimWithPlayerGoal`: игроку рядом с дельфином — Dolphin's Grace.

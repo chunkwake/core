@@ -10,7 +10,7 @@
 //! `RandomSource` в ванили; сами значения, понятно, другие.
 
 use super::path;
-use super::{Mob, Prey, PreyKind, Senses, Species, Temper, World, dist2};
+use super::{Mob, Prey, PreyKind, Senses, Species, Temper, World, can_mate, dist2};
 #[cfg(test)]
 mod tests;
 

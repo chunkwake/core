@@ -11,6 +11,8 @@ pub struct State {
     pub tentacles: f32,
     pub speed: f32,
     pub push: [f64; 3],
+    /// `xBodyRot`: наклон тела, градусы.
+    pub tilt: f32,
 }
 
 fn tentacle_speed(roll: f32) -> f32 {
@@ -106,7 +108,11 @@ pub(super) fn after_move(m: &mut Mob, w: &World) {
         }
         let to = -(path::atan2(m.vel[0], m.vel[2]) as f32).to_degrees();
         m.yaw += (to - m.yaw) * 0.1;
+        let flat = m.vel[0].hypot(m.vel[2]);
+        let to = -(path::atan2(flat, m.vel[1]) as f32).to_degrees();
+        m.squid.tilt += (to - m.squid.tilt) * 0.1;
     } else {
+        m.squid.tilt += (-90.0 - m.squid.tilt) * 0.02;
         let lift = match m.levitation {
             Some(amplifier) => 0.05 * (f64::from(amplifier) + 1.0),
             None => m.vel[1] - 0.08,

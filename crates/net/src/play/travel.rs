@@ -305,6 +305,33 @@ impl PlayPlan {
         .await
     }
 
+    /// `ServerPlayer.dismountTo`: место — абсолютно, взгляд и скорость свои.
+    pub(super) async fn dismounted(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        spot: [f64; 3],
+        teleport_id: i32,
+        stream: &mut stream::ChunkStream,
+    ) -> Result<(i32, i32), NetError> {
+        let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
+        let keep = play::relative::KEEP_DELTA | play::relative::X_ROT | play::relative::Y_ROT;
+        let from = Some((spot, yaw, pitch));
+        self.teleport_by(
+            conn,
+            uuid,
+            spot,
+            yaw,
+            pitch,
+            keep,
+            from,
+            false,
+            teleport_id,
+            stream,
+        )
+        .await
+    }
+
     /// То же, но `relatives` полей клиент прибавляет к своим.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn teleport_by(

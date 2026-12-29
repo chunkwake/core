@@ -720,7 +720,9 @@ impl PlayPlan {
                     .as_ref()
                     .map(crate::stack_nbt::tag_to_json)
                     .unwrap_or_else(|| serde_json::json!({ "translate": format!("entity.minecraft.{}", &e.variant.name()[10..]) }));
-                CartUse::Open(e.slots.len(), title)
+                let (size, kind) = (e.slots.len(), e.variant.name());
+                drop(carts);
+                CartUse::Open(size, self.hover_title(self.native_uuid(cart), kind, title))
             }
             Variant::Furnace => CartUse::Fuel,
             Variant::CommandBlock => CartUse::CommandBlock,

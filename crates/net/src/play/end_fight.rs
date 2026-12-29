@@ -172,7 +172,12 @@ impl PlayPlan {
                 self.blast_token(|| entity_events::mob_token(id, crate::mobs::Species::EndCrystal));
             if let Some((power, fire)) = self.prime_explosion(&token, 6.0, false) {
                 entity_events::as_exploder(token, fire, || {
-                    self.explode_with(pos, power, false, fire, None);
+                    // `damageSources().explosion(кристалл, обидчик)`.
+                    let kind = by.map(|_| Cause::Typed("minecraft:player_explosion"));
+                    let who = by.map(|by| (by, false));
+                    self.explode_full(
+                        pos, power, false, fire, None, None, who, true, kind, None, None,
+                    );
                 });
             }
         }

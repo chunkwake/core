@@ -546,6 +546,15 @@ impl PlayPlan {
             && a.len() == 4
         {
             m.owner = Some(a.iter().fold(0u128, |acc, &v| acc << 32 | v as u32 as u128));
+            // `TamableAnimal.readAdditionalSaveData`: с хозяином — ручной.
+            m.tamed |= matches!(
+                m.species,
+                Species::Wolf
+                    | Species::Cat
+                    | Species::Parrot
+                    | Species::Nautilus
+                    | Species::ZombieNautilus
+            );
         }
         if let Some(Tag::Byte(sitting)) = nbt.get("Sitting") {
             m.sitting = *sitting != 0;

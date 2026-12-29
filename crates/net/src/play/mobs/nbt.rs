@@ -737,6 +737,9 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         Species::Bogged => {
             c.insert("sheared".into(), Tag::Byte(i8::from(m.sheared)));
         }
+        Species::GlowSquid => {
+            c.insert("DarkTicksRemaining".into(), Tag::Int(m.glow_dark));
+        }
         Species::Creaking => {
             if let Some(home) = m.creaking_home {
                 c.insert("home_pos".into(), Tag::IntArray(home.to_vec()));
@@ -1227,6 +1230,9 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         if species == Species::Hoglin {
             m.hoglin_cannot_be_hunted = byte("CannotBeHunted").is_some_and(|b| b != 0);
         }
+    }
+    if species == Species::GlowSquid {
+        m.glow_dark = int("DarkTicksRemaining").unwrap_or(0);
     }
     if species == Species::Creaking
         && let Some(Tag::IntArray(a)) = c.get("home_pos")

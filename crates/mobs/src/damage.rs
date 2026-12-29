@@ -324,13 +324,48 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     if src.projectile && m.species == Species::Shulker && m.shulker_peek == 0 {
         return None;
     }
+    // `Guardian.hurtServer`: замерший страж колет того, кто ударил сам.
+    if matches!(m.species, Species::Guardian | Species::ElderGuardian)
+        && !m.guardian_moving
+        && !src.projectile
+        && src.direct.is_none()
+        && let Some(target) = src.attacker
+        && !matches!(src.kind, "minecraft:magic" | "minecraft:thorns")
+        && !src.kind.contains("explosion")
+    {
+        m.out.push(Out::Thorns { target });
+    }
+    // `Allay.hurtServer`: от своего игрока урона нет.
+    if m.species == Species::Allay && m.allay_liked.is_some() && m.allay_liked == src.attacker {
+        return None;
+    }
     // `Breeze.deflection`: снаряды отражаются, урона нет.
     if src.projectile && m.species == Species::Breeze {
         return None;
     }
-    // `Creaking`: пока на него смотрят, урон не проходит.
-    if m.species == Species::Creaking && m.creaking_observed {
-        return None;
+    // `Creaking.hurtServer`: пока цело сердце, удары достаются ему; без
+    // сердца крикун — обычный моб.
+    if m.species == Species::Creaking
+        && m.creaking_home.is_some()
+        && !matches!(
+            src.kind,
+            "minecraft:out_of_world" | "minecraft:generic_kill"
+        )
+    {
+        // Обидчика помнят пять секунд (`resolvePlayerResponsibleForDamage`).
+        let recent = |t: u32| m.tick_count.wrapping_sub(t) < 100;
+        let grudge = m.last_hurt_by.filter(|h| recent(h.1)).map(|h| h.0);
+        let by = src.attacker.or(grudge);
+        let blamed = by.is_some() || src.projectile;
+        if !blamed || m.creaking_tearing > 0 || m.tick_count < m.creaking_shrug {
+            return None;
+        }
+        m.creaking_shrug = m.tick_count + 8;
+        if let Some(by) = src.attacker {
+            m.last_hurt_by = Some((by, m.tick_count));
+        }
+        m.out.push(Out::CreakingStruck { by });
+        return Some(false);
     }
     if !HURT.load(std::sync::atomic::Ordering::Relaxed) {
         HURT.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -353,7 +388,9 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
         dragon_phase: m.dragon_phase,
         absorption: m.absorption,
     };
-    let dealt = if m.invulnerable > m.invulnerable_duration / 2 {
+    // `#bypasses_cooldown`.
+    let through = src.kind == "minecraft:generic_kill";
+    let dealt = if m.invulnerable > m.invulnerable_duration / 2 && !through {
         if amount <= m.last_damage {
             return None;
         }
@@ -432,6 +469,10 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
         // `Shulker.hurtServer`: иначе снаряд шалкера — `hitByShulkerBullet`.
         m.shulker_hit = true;
     }
+    // `AbstractHorse.hurtServer`: каждый третий удар поднимает на дыбы.
+    if m.species.is_horse_like() && rand::random::<u32>().is_multiple_of(3) {
+        m.horse_rear();
+    }
     // `Bat.hurtServer`: удар будит.
     if m.species == Species::Bat && m.bat_resting {
         m.bat_disturbed = true;
@@ -439,6 +480,18 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     // `Silverfish.hurtServer` → `SilverfishWakeUpFriendsGoal.notifyHurt`.
     if m.species == Species::Silverfish && dealt > 0.0 {
         m.silverfish_wake = 20;
+    }
+    // `Camel.actuallyHurt` → `standUpInstantly`.
+    if m.species.is_camel() && dealt > 0.0 {
+        m.camel_last_pose_tick = m.camel_last_pose_tick.max(0);
+    }
+    if m.species == Species::GlowSquid {
+        m.glow_dark = 100;
+    }
+    if matches!(m.species, Species::Squid | Species::GlowSquid)
+        && (src.attacker.is_some() || m.last_hurt_by.is_some())
+    {
+        m.out.push(Out::Ink);
     }
     m.no_action = 0;
     m.last_damage_kind = src.kind;

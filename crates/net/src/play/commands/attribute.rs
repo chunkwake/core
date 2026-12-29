@@ -265,6 +265,20 @@ impl PlayPlan {
         self.attribute_version.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Атрибуты сменились не командой: приручение, порода.
+    pub(crate) fn refresh_mob_attributes(&self, id: i32) {
+        let packets = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get(&id) else {
+                return;
+            };
+            self.mob_attribute_packets(id, &e.mob)
+        };
+        for packet in packets {
+            self.hub.send_about(id, packet);
+        }
+    }
+
     /// Атрибуты моба новому наблюдателю (`ServerEntity.sendPairingData`).
     pub(crate) fn mob_attribute_packets(&self, id: i32, mob: &crate::mobs::Mob) -> Vec<Vec<u8>> {
         // Кристалл Края не живой: на его атрибуты клиент отвечает ошибкой
@@ -280,8 +294,28 @@ impl PlayPlan {
         };
         // `ServerEntity.sendPairingData`: скорость шлётся всегда, прыжок — у
         // лошадей: под седоком моба двигает клиент и считает по ним.
-        let mut out: Vec<Vec<u8>> = ["minecraft:movement_speed", "minecraft:jump_strength"]
+        // Здоровье — у кубов и у тех, чей максимум не как у вида: по нему
+        // рисуются сердца скакуна.
+        let health = mob.attr_base("minecraft:max_health");
+        let own_health = mob.species.is_cube()
+            || mob.species == crate::mobs::Species::SulfurCube
+            || health != Some(f64::from(mob.species.max_health()));
+        // Клиент знает прыжок вида: 0,7 у лошадей, 0,5 у остальных.
+        let jump = if matches!(
+            mob.species,
+            crate::mobs::Species::Horse
+                | crate::mobs::Species::SkeletonHorse
+                | crate::mobs::Species::ZombieHorse
+        ) {
+            0.7
+        } else {
+            0.5
+        };
+        let own_jump = mob.attr_base("minecraft:jump_strength") != Some(jump);
+        let mut out: Vec<Vec<u8>> = ["minecraft:movement_speed"]
             .into_iter()
+            .chain(own_jump.then_some("minecraft:jump_strength"))
+            .chain(own_health.then_some("minecraft:max_health"))
             .filter(|name| !changed(name))
             .filter_map(|name| {
                 let attribute = *self.survival.attributes.get(name)?;

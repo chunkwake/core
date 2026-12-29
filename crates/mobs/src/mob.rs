@@ -399,6 +399,11 @@ pub struct Mob {
     pub creaking_home: Option<[i32; 3]>,
     /// `Creaking`: тики «разрушения» после поломки сердца (100 → исчез).
     pub creaking_tearing: i32,
+    /// `Creaking.invulnerabilityAnimationRemainingTicks`: до этого `tick_count`
+    /// крикун с сердцем отмахивается от прошлого удара.
+    pub creaking_shrug: u32,
+    /// `GlowSquid.DATA_DARK_TICKS_REMAINING`: раненый спрут не светится.
+    pub glow_dark: i32,
     /// `Entity.Pose` для метаданных (Breeze: INHALING/LONG_JUMPING/SHOOTING/SLIDING).
     pub pose: u8,
     /// `Breeze.Shoot`: тики вдоха, перезарядка и длительность позы выстрела.
@@ -513,6 +518,9 @@ pub struct Mob {
     pub horse_bred: bool,
     pub horse_eating: bool,
     pub horse_standing: bool,
+    /// `standCounter`/`mouthCounter`: тики на дыбах и с открытым ртом.
+    pub horse_rearing: u8,
+    pub horse_mouth: u8,
     pub horse_variant: u8,
     pub horse_markings: u8,
     /// `Horse.randomizeAttributes`: база `max_health`/`movement_speed`/`jump_strength`.
@@ -999,6 +1007,8 @@ impl Mob {
             flee_from: None,
             creaking_home: None,
             creaking_tearing: 0,
+            creaking_shrug: 0,
+            glow_dark: 0,
             pose: 0,
             breeze_charge: 0,
             breeze_cooldown: 0,
@@ -1069,6 +1079,8 @@ impl Mob {
             horse_bred: false,
             horse_eating: false,
             horse_standing: false,
+            horse_rearing: 0,
+            horse_mouth: 0,
             horse_variant,
             horse_markings,
             horse_health,
@@ -1676,10 +1688,21 @@ impl Mob {
         true
     }
 
+    /// `canBeLeashed` с учётом состояния; скакуна под мобом проверяет сервер.
+    pub fn can_be_leashed(&self) -> bool {
+        match self.species {
+            Species::SulfurCube => self.body_armor.is_some(),
+            Species::Wolf => self.anger_time == 0,
+            s => s.can_be_leashed(),
+        }
+    }
+
     /// `Turtle.canFallInLove`: черепаха с яйцом (`has_egg`) больше не идёт в любовь.
     pub fn can_fall_in_love(&self) -> bool {
-        !matches!(self.species, Species::CamelHusk | Species::HappyGhast)
-            && self.age == 0
+        !matches!(
+            self.species,
+            Species::CamelHusk | Species::HappyGhast | Species::SulfurCube
+        ) && self.age == 0
             && self.love == 0
             && !(self.species == Species::Turtle && self.turtle_has_egg)
     }
@@ -2019,6 +2042,20 @@ impl Mob {
         }
     }
 
+    /// `TamableAnimal.setTame(tame, true)`: у ручного волка 40 здоровья, и
+    /// приручение лечит; у дикого — 8.
+    pub fn set_tame(&mut self, tame: bool) {
+        self.tamed = tame;
+        if self.species != Species::Wolf {
+            return;
+        }
+        let health = if tame { 40.0 } else { 8.0 };
+        self.edit_attr("minecraft:max_health", |s| s.base = Some(health));
+        if tame {
+            self.health = health as f32;
+        }
+    }
+
     pub(super) fn base_max_health(&self) -> f32 {
         if self.species == Species::SulfurCube {
             (4 * self.cube_size) as f32
@@ -2336,6 +2373,18 @@ impl Mob {
                 return format!("minecraft:entity.{own}");
             }
         }
+        // `Guardian`, `Drowned`: в воде и на суше голос разный.
+        if matches!(kind, "ambient" | "hurt" | "death") {
+            let tail = match self.species {
+                Species::Guardian | Species::ElderGuardian if !self.in_water => "_land",
+                Species::Drowned if self.in_water => "_water",
+                Species::Shulker if kind == "hurt" && self.shulker_peek == 0 => "_closed",
+                _ => "",
+            };
+            if !tail.is_empty() {
+                return format!("{}.{kind}{tail}", self.species.sound());
+            }
+        }
         // `Creaking.getHurtSound`: без сердца — общий звук урона.
         if self.species == Species::Creaking && kind == "hurt" {
             return match self.creaking_home {
@@ -2384,11 +2433,20 @@ impl Mob {
 
     /// Звук поедания (`playEatingSound`): у части видов свой звук/громкость/pitch.
     pub fn eat_sound(&self) -> (String, f32, f32) {
+        // `makeSound`: громкость и высота голоса.
+        let voice = (rand::random::<f32>() - rand::random::<f32>()) * 0.2
+            + if self.is_baby() { 1.5 } else { 1.0 };
         match self.species {
-            Species::Pig => (self.sound("eat"), 1.0, 1.0),
+            Species::Pig | Species::Armadillo | Species::SulfurCube => {
+                (self.sound("eat"), self.volume(), voice)
+            }
+            Species::Strider => (
+                "minecraft:entity.strider.eat".to_owned(),
+                1.0,
+                1.0 + (rand::random::<f32>() - rand::random::<f32>()) * 0.2,
+            ),
             Species::Frog => ("minecraft:entity.frog.eat".to_owned(), 2.0, 1.0),
             Species::Fox => ("minecraft:entity.fox.eat".to_owned(), 1.0, 1.0),
-            Species::Armadillo => ("minecraft:entity.armadillo.eat".to_owned(), 1.0, 1.0),
             Species::Goat => (
                 if self.goat_screaming {
                     "minecraft:entity.goat.screaming.eat".to_owned()

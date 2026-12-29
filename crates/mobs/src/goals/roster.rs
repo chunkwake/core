@@ -1106,7 +1106,26 @@ fn registered(species: Species) -> (Selector, Selector) {
             attack.follow = true;
             return (
                 Selector::new(vec![
+                    // `AxolotlAi.initIdleActivity`: пара, затем корм в руке.
+                    (
+                        1,
+                        Goal::Breed {
+                            speed: 0.2,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
                     (2, Goal::Melee(Box::new(attack))),
+                    (
+                        2,
+                        Goal::Tempt {
+                            speed: 0.5,
+                            calm_down: 0,
+                            player: None,
+                            can_scare: false,
+                            anchor: None,
+                        },
+                    ),
                     (3, Goal::Shore(Shore::default())),
                     (
                         4,
@@ -1348,8 +1367,42 @@ fn registered(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
-        Species::Bat | Species::Bee => {
+        Species::Bat => {
             return (Selector::default(), Selector::default());
+        }
+        // `Bee.registerGoals`: улей, цветы и месть — в `bee_ai_step`.
+        Species::Bee => {
+            return (
+                Selector::new(vec![
+                    (
+                        2,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::Tempt {
+                            speed: 1.25,
+                            calm_down: 0,
+                            player: None,
+                            can_scare: false,
+                            anchor: None,
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::FollowParent {
+                            speed: 1.25,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
         }
         // `PiglinAi`: нападает на игроков без золота и охотится на взрослых
         // хоглинов (кроме `CannotHunt`/`HUNTED_RECENTLY`); золото и бартер —

@@ -828,6 +828,9 @@ impl PlayPlan {
                     }
                 }
                 // `Pufferfish.playerTouch`: урон `1 + puff` и яд.
+                Out::Thorns { target } => self.guardian_thorns(id, target),
+                Out::CreakingStruck { by } => self.creaking_struck(id, by),
+                Out::Ink => self.squid_ink(id),
                 Out::PufferSting {
                     target,
                     damage,
@@ -1292,227 +1295,9 @@ impl PlayPlan {
                 self.breeding_reward(species, pos, 1 + (rand::random::<u32>() % 7) as i32, cause);
                 continue;
             }
-            // `Panda.getBreedOffspring`: гены ребёнка — от родителей.
-            let panda_genes = if species == Species::Panda {
-                let mobs = self.sim().mobs.lock().unwrap();
-                let get = |id: i32| {
-                    mobs.get(&id)
-                        .map(|e| (e.mob.panda_main_gene, e.mob.panda_hidden_gene))
-                };
-                Some((get(mother), get(father)))
-            } else {
-                None
-            };
-            // `Goat.getBreedOffspring`: крик от случайного родителя или 2 %.
-            let goat_screaming = if species == Species::Goat {
-                let mobs = self.sim().mobs.lock().unwrap();
-                let get = |id: i32| mobs.get(&id).map(|e| e.mob.goat_screaming);
-                Some((get(mother), get(father)))
-            } else {
-                None
-            };
-            // `Llama.getBreedOffspring`: сила/вариант от родителей.
-            let llama_genes = if matches!(species, Species::Llama | Species::TraderLlama) {
-                let mobs = self.sim().mobs.lock().unwrap();
-                let get = |id: i32| {
-                    mobs.get(&id)
-                        .map(|e| (e.mob.llama_strength, e.mob.llama_variant))
-                };
-                Some((get(mother), get(father)))
-            } else {
-                None
-            };
-            // `Horse.getBreedOffspring`: цвет и отметины от родителей.
-            let horse_genes = if species == Species::Horse {
-                let mobs = self.sim().mobs.lock().unwrap();
-                let get = |id: i32| {
-                    mobs.get(&id)
-                        .map(|e| (e.mob.horse_variant, e.mob.horse_markings))
-                };
-                Some((get(mother), get(father)))
-            } else {
-                None
-            };
-            // `Cat`/`Wolf`/`Parrot.getBreedOffspring`: вариант от случайного
-            // родителя; у кошки/волка ещё смешивается цвет ошейника и
-            // наследуется владелец.
-            let cat_genes = if species == Species::Cat {
-                let mobs = self.sim().mobs.lock().unwrap();
-                let get = |id: i32| {
-                    mobs.get(&id).map(|e| {
-                        (
-                            e.mob.cat_variant,
-                            e.mob.cat_collar,
-                            e.mob.tamed,
-                            e.mob.owner,
-                        )
-                    })
-                };
-                Some((get(mother), get(father)))
-            } else {
-                None
-            };
-            let wolf_genes = if species == Species::Wolf {
-                let mobs = self.sim().mobs.lock().unwrap();
-                let get = |id: i32| {
-                    mobs.get(&id).map(|e| {
-                        (
-                            e.mob.wolf_variant,
-                            e.mob.wolf_collar,
-                            e.mob.tamed,
-                            e.mob.owner,
-                        )
-                    })
-                };
-                Some((get(mother), get(father)))
-            } else {
-                None
-            };
-            let parrot_genes = if species == Species::Parrot {
-                let mobs = self.sim().mobs.lock().unwrap();
-                let get = |id: i32| mobs.get(&id).map(|e| e.mob.parrot_variant);
-                Some((get(mother), get(father)))
-            } else {
-                None
-            };
-            // `Cow`/`Pig`/`Chicken.getBreedOffspring`: вариант от случайного
-            // родителя.
-            // Кролик, аксолотль: вид ребёнка — от родителей или редкий.
-            let breed_genes = matches!(species, Species::Rabbit | Species::Axolotl).then(|| {
-                let mobs = self.sim().mobs.lock().unwrap();
-                let get = |id: i32| {
-                    mobs.get(&id).map(|e| match species {
-                        Species::Rabbit => e.mob.rabbit_variant,
-                        _ => e.mob.axolotl_variant,
-                    })
-                };
-                (get(mother), get(father))
-            });
-            let farm_genes = if matches!(species, Species::Cow | Species::Pig | Species::Chicken) {
-                let mobs = self.sim().mobs.lock().unwrap();
-                let get = |id: i32| {
-                    mobs.get(&id).map(|e| match species {
-                        Species::Cow => e.mob.cow_variant,
-                        Species::Pig => e.mob.pig_variant,
-                        _ => e.mob.chicken_variant,
-                    })
-                };
-                Some((get(mother), get(father)))
-            } else {
-                None
-            };
-            // `Nautilus.getBreedOffspring`: владелец матери уже в первом пакете детёныша.
-            let nautilus_parent = if species == Species::Nautilus {
-                self.sim()
-                    .mobs
-                    .lock()
-                    .unwrap()
-                    .get(&mother)
-                    .map(|e| (e.mob.tamed, e.mob.owner))
-            } else {
-                None
-            };
-            let Some(child) = self.spawn_mob_with(species, pos, 0.0, true, Some("BREEDING"), |m| {
-                if let Some((true, owner)) = nautilus_parent {
-                    m.tamed = true;
-                    m.owner = owner;
-                }
-            }) else {
+            let Some(child) = self.bear_child(pos, mother, father, "BREEDING", |_| {}) else {
                 continue;
             };
-            let horse_born = horse_genes.is_some();
-            if let Some((Some(m), Some(f))) = horse_genes
-                && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
-            {
-                let (variant, markings) = mb::horse_inherit(
-                    m,
-                    f,
-                    [
-                        rand::random(),
-                        rand::random(),
-                        rand::random(),
-                        rand::random(),
-                    ],
-                );
-                e.mob.horse_variant = variant;
-                e.mob.horse_markings = markings;
-            }
-            if horse_born {
-                self.refresh_mob(child);
-            }
-            if let Some((Some(m), Some(f))) = cat_genes {
-                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
-                    e.mob.cat_variant = if rand::random::<bool>() { m.0 } else { f.0 };
-                    if m.2 || f.2 {
-                        e.mob.tamed = true;
-                        e.mob.owner = m.3.or(f.3);
-                        e.mob.cat_collar = mb::breed_collar_color(m.1, f.1, rand::random());
-                    }
-                }
-                self.refresh_mob_meta(child);
-            }
-            if let Some((Some(m), Some(f))) = wolf_genes {
-                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
-                    e.mob.wolf_variant = if rand::random::<bool>() { m.0 } else { f.0 };
-                    if m.2 || f.2 {
-                        e.mob.tamed = true;
-                        e.mob.owner = m.3.or(f.3);
-                        e.mob.wolf_collar = mb::breed_collar_color(m.1, f.1, rand::random());
-                    }
-                }
-                self.refresh_mob_meta(child);
-            }
-            if let Some((Some(m), Some(f))) = parrot_genes {
-                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
-                    e.mob.parrot_variant = if rand::random::<bool>() { m } else { f };
-                }
-                self.refresh_mob_meta(child);
-            }
-            if let Some((Some(m), Some(f))) = farm_genes {
-                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
-                    let variant = if rand::random::<bool>() { m } else { f };
-                    match species {
-                        Species::Cow => e.mob.cow_variant = variant,
-                        Species::Pig => e.mob.pig_variant = variant,
-                        _ => e.mob.chicken_variant = variant,
-                    }
-                }
-                self.refresh_mob_meta(child);
-            }
-            if let Some((Some(m), Some(f))) = breed_genes {
-                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
-                    let own = if rand::random::<bool>() { m } else { f };
-                    if species == Species::Rabbit {
-                        // `Rabbit.getBreedOffspring`: 1 из 20 — по биому, то есть
-                        // тот, что дал `finalizeSpawn`.
-                        if !rand::random::<u32>().is_multiple_of(20) {
-                            e.mob.rabbit_variant = own;
-                        }
-                    } else {
-                        // `Axolotl.useRareVariant`: 1 из 1200 — синий.
-                        let rare = rand::random::<u32>().is_multiple_of(1200);
-                        e.mob.axolotl_variant = if rare { 4 } else { own };
-                    }
-                }
-                self.refresh_mob_meta(child);
-            }
-            if let Some((Some(m), Some(f))) = panda_genes
-                && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
-            {
-                mb::panda_inherit_genes(&mut e.mob, m, f);
-            }
-            if let Some((Some(m), Some(f))) = goat_screaming {
-                let scream =
-                    mb::goat_inherit_screaming(m, f, rand::random::<bool>, rand::random::<f64>);
-                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
-                    e.mob.goat_screaming = scream;
-                }
-            }
-            if let Some((Some(m), Some(f))) = llama_genes
-                && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
-            {
-                mb::llama_inherit(&mut e.mob, m, f);
-            }
             let mut xp = 1 + (rand::random::<u32>() % 7) as i32;
             let reply = self.sync_event(Event::Breed, || format!("{child} {mother} {father} {xp}"));
             match reply.as_deref().map(str::trim) {
@@ -1526,6 +1311,367 @@ impl PlayPlan {
             }
             self.breeding_reward(species, pos, xp, cause);
         }
+    }
+
+    /// `Squid.spawnInk`: звук и 30 капель вниз от тела.
+    fn squid_ink(&self, id: i32) {
+        let Some((pos, turn, baby, sound, volume, glow)) = ({
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.get(&id).map(|e| {
+                let m = &e.mob;
+                let glow = m.species == Species::GlowSquid;
+                let sound = m.sound("squirt");
+                (
+                    m.pos,
+                    (m.squid.tilt, m.yaw),
+                    m.is_baby(),
+                    sound,
+                    m.volume(),
+                    glow,
+                )
+            })
+        }) else {
+            return;
+        };
+        let pitch = crate::sounds::pitch_voice(baby);
+        self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, volume, pitch);
+        let ink = if glow {
+            "minecraft:glow_squid_ink"
+        } else {
+            "minecraft:squid_ink"
+        };
+        let Some(ink) = self.particle_id(ink) else {
+            return;
+        };
+        // `Squid.rotateVector`: наклон тела, затем его поворот.
+        let (tilt_sin, tilt_cos) = f64::from(turn.0).to_radians().sin_cos();
+        let (sin, cos) = f64::from(-turn.1).to_radians().sin_cos();
+        let rotate = |[x, y, z]: [f64; 3]| {
+            let (y, z) = (y * tilt_cos + z * tilt_sin, z * tilt_cos - y * tilt_sin);
+            [x * cos + z * sin, y, z * cos - x * sin]
+        };
+        let mouth = rotate([0.0, -1.0, 0.0]);
+        let at = [
+            pos[0] + mouth[0],
+            pos[1] + mouth[1] + 0.5,
+            pos[2] + mouth[2],
+        ];
+        for _ in 0..30 {
+            let side = || f64::from(rand::random::<f32>()) * 0.6 - 0.3;
+            let (x, z) = (side(), side());
+            let far = if baby { 0.1 } else { 0.3 } + f64::from(rand::random::<f32>()) * 2.0;
+            let dir = rotate([x, -1.0, z]).map(|v| (v * far) as f32);
+            self.hub.send_about(
+                id,
+                play::level_particles(self.ids.level_particles, ink, false, at, dir, 0.1, 0),
+            );
+        }
+    }
+
+    /// `Guardian.hurtServer`: 2 урона `thorns` ударившему.
+    fn guardian_thorns(&self, id: i32, target: u128) {
+        let mobs = self.sim().mobs.lock().unwrap();
+        let Some((uuid, pos)) = mobs.get(&id).map(|e| (e.mob.uuid, e.mob.pos)) else {
+            return;
+        };
+        let foe = mobs.iter().find(|(_, e)| e.mob.uuid == target);
+        let foe = foe.map(|(&id, _)| id);
+        drop(mobs);
+        if let Some(foe) = foe {
+            let src = mb::Source::at(pos, Some(uuid)).kind("minecraft:thorns");
+            self.hurt_mob_by(foe, 2.0, src);
+        } else {
+            let cause = crate::survival::Cause::from_damage_type("minecraft:thorns");
+            let blame = crate::survival::Blame::by(uuid);
+            self.push_control(
+                Uuid::from_u128(target),
+                Control::Hurt(2.0, cause, Some(pos), 0.0, 0, blame),
+            );
+        }
+    }
+
+    /// `SpawnEggItem.spawnOffspringFromSpawnEgg`: яйцо своего вида по мобу
+    /// рождает детёныша на его месте.
+    pub(super) fn egg_offspring(&self, parent: i32, egg: Stack, player: Uuid) -> bool {
+        let Some(kind) = self
+            .egg_kind(egg)
+            .filter(|_| self.item_name(egg.item).ends_with("_spawn_egg"))
+        else {
+            return false;
+        };
+        let (species, pos) = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get(&parent).filter(|e| e.mob.alive()) else {
+                return false;
+            };
+            (e.mob.species, e.mob.pos)
+        };
+        if Species::from_name(&kind) != Some(species) || !mb::can_be_baby(species) {
+            return false;
+        }
+        let nbt = self.item_entity_nbt(egg, &kind);
+        let special = self.special_multiplier();
+        let child = self.bear_child(pos, parent, parent, "SPAWNER_EGG", |m| {
+            if !nbt.is_empty() {
+                self.apply_mob_nbt(m, &nbt);
+            }
+            if species == Species::Fox {
+                m.fox_trust(player.as_u128());
+            }
+            // `Zombie.onOffspringSpawnedFromEgg`.
+            if species.is_zombie_like() {
+                m.can_pick_up_loot = rand::random::<f32>() < 0.55 * special;
+            }
+        });
+        child.is_some()
+    }
+
+    /// `getBreedOffspring`: детёныш пары (у яйца призыва оба родителя — сам моб).
+    pub(super) fn bear_child(
+        &self,
+        pos: [f64; 3],
+        mother: i32,
+        father: i32,
+        reason: &str,
+        setup: impl FnOnce(&mut Mob),
+    ) -> Option<i32> {
+        let species = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mb::offspring_species(
+                mobs.get(&mother)?.mob.species,
+                mobs.get(&father)?.mob.species,
+            )
+        };
+        // `Panda.getBreedOffspring`: гены ребёнка — от родителей.
+        let panda_genes = if species == Species::Panda {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let get = |id: i32| {
+                mobs.get(&id)
+                    .map(|e| (e.mob.panda_main_gene, e.mob.panda_hidden_gene))
+            };
+            Some((get(mother), get(father)))
+        } else {
+            None
+        };
+        // `Goat.getBreedOffspring`: крик от случайного родителя или 2 %.
+        let goat_screaming = if species == Species::Goat {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let get = |id: i32| mobs.get(&id).map(|e| e.mob.goat_screaming);
+            Some((get(mother), get(father)))
+        } else {
+            None
+        };
+        // `Llama.getBreedOffspring`: сила/вариант от родителей.
+        let llama_genes = if matches!(species, Species::Llama | Species::TraderLlama) {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let get = |id: i32| {
+                mobs.get(&id)
+                    .map(|e| (e.mob.llama_strength, e.mob.llama_variant))
+            };
+            Some((get(mother), get(father)))
+        } else {
+            None
+        };
+        // `Horse.getBreedOffspring`: цвет и отметины от родителей.
+        let horse_genes = if species == Species::Horse {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let get = |id: i32| {
+                mobs.get(&id)
+                    .map(|e| (e.mob.horse_variant, e.mob.horse_markings))
+            };
+            Some((get(mother), get(father)))
+        } else {
+            None
+        };
+        // `Cat`/`Wolf`/`Parrot.getBreedOffspring`: вариант от случайного
+        // родителя; у кошки/волка ещё смешивается цвет ошейника и
+        // наследуется владелец.
+        let cat_genes = if species == Species::Cat {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let get = |id: i32| {
+                mobs.get(&id).map(|e| {
+                    (
+                        e.mob.cat_variant,
+                        e.mob.cat_collar,
+                        e.mob.tamed,
+                        e.mob.owner,
+                    )
+                })
+            };
+            Some((get(mother), get(father)))
+        } else {
+            None
+        };
+        let wolf_genes = if species == Species::Wolf {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let get = |id: i32| {
+                mobs.get(&id).map(|e| {
+                    (
+                        e.mob.wolf_variant,
+                        e.mob.wolf_collar,
+                        e.mob.tamed,
+                        e.mob.owner,
+                    )
+                })
+            };
+            Some((get(mother), get(father)))
+        } else {
+            None
+        };
+        let parrot_genes = if species == Species::Parrot {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let get = |id: i32| mobs.get(&id).map(|e| e.mob.parrot_variant);
+            Some((get(mother), get(father)))
+        } else {
+            None
+        };
+        // `Cow`/`Pig`/`Chicken.getBreedOffspring`: вариант от случайного
+        // родителя.
+        // Кролик, аксолотль: вид ребёнка — от родителей или редкий.
+        let breed_genes = matches!(species, Species::Rabbit | Species::Axolotl).then(|| {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let get = |id: i32| {
+                mobs.get(&id).map(|e| match species {
+                    Species::Rabbit => e.mob.rabbit_variant,
+                    _ => e.mob.axolotl_variant,
+                })
+            };
+            (get(mother), get(father))
+        });
+        let farm_genes = if matches!(species, Species::Cow | Species::Pig | Species::Chicken) {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let get = |id: i32| {
+                mobs.get(&id).map(|e| match species {
+                    Species::Cow => e.mob.cow_variant,
+                    Species::Pig => e.mob.pig_variant,
+                    _ => e.mob.chicken_variant,
+                })
+            };
+            Some((get(mother), get(father)))
+        } else {
+            None
+        };
+        // `Nautilus.getBreedOffspring`: владелец матери уже в первом пакете детёныша.
+        let nautilus_parent = if species == Species::Nautilus {
+            self.sim()
+                .mobs
+                .lock()
+                .unwrap()
+                .get(&mother)
+                .map(|e| (e.mob.tamed, e.mob.owner))
+        } else {
+            None
+        };
+        // `finalizeSpawn` у зомби и пиглинов раздал бы снаряжение и наездников.
+        let finalize = species.is_ageable();
+        let child = self.spawn_mob_final(species, pos, 0.0, true, Some(reason), finalize, |m| {
+            if let Some((true, owner)) = nautilus_parent {
+                m.tamed = true;
+                m.owner = owner;
+            }
+            setup(m);
+        })?;
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            if let Some(mut own) = mobs.remove(&child) {
+                if let (Some(one), Some(other)) = (mobs.get(&mother), mobs.get(&father)) {
+                    mb::inherit_from_parents(&mut own.mob, &one.mob, &other.mob);
+                }
+                mobs.insert(child, own);
+            }
+        }
+        if let Some((Some(m), Some(f))) = horse_genes
+            && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
+        {
+            let (variant, markings) = mb::horse_inherit(
+                m,
+                f,
+                [
+                    rand::random(),
+                    rand::random(),
+                    rand::random(),
+                    rand::random(),
+                ],
+            );
+            e.mob.horse_variant = variant;
+            e.mob.horse_markings = markings;
+        }
+        self.refresh_mob(child);
+        if let Some((Some(m), Some(f))) = cat_genes {
+            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                e.mob.cat_variant = if rand::random::<bool>() { m.0 } else { f.0 };
+                if m.2 || f.2 {
+                    e.mob.tamed = true;
+                    e.mob.owner = m.3.or(f.3);
+                    e.mob.cat_collar = mb::breed_collar_color(m.1, f.1, rand::random());
+                }
+            }
+            self.refresh_mob_meta(child);
+        }
+        if let Some((Some(m), Some(f))) = wolf_genes {
+            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                e.mob.wolf_variant = if rand::random::<bool>() { m.0 } else { f.0 };
+                if m.2 || f.2 {
+                    e.mob.set_tame(true);
+                    e.mob.owner = m.3.or(f.3);
+                    e.mob.wolf_collar = mb::breed_collar_color(m.1, f.1, rand::random());
+                }
+            }
+            self.refresh_mob(child);
+            self.refresh_mob_attributes(child);
+        }
+        if let Some((Some(m), Some(f))) = parrot_genes {
+            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                e.mob.parrot_variant = if rand::random::<bool>() { m } else { f };
+            }
+            self.refresh_mob_meta(child);
+        }
+        if let Some((Some(m), Some(f))) = farm_genes {
+            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                let variant = if rand::random::<bool>() { m } else { f };
+                match species {
+                    Species::Cow => e.mob.cow_variant = variant,
+                    Species::Pig => e.mob.pig_variant = variant,
+                    _ => e.mob.chicken_variant = variant,
+                }
+            }
+            self.refresh_mob_meta(child);
+        }
+        if let Some((Some(m), Some(f))) = breed_genes {
+            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                let own = if rand::random::<bool>() { m } else { f };
+                if species == Species::Rabbit {
+                    // `Rabbit.getBreedOffspring`: 1 из 20 — по биому, то есть
+                    // тот, что дал `finalizeSpawn`.
+                    if !rand::random::<u32>().is_multiple_of(20) {
+                        e.mob.rabbit_variant = own;
+                    }
+                } else {
+                    // `Axolotl.useRareVariant`: 1 из 1200 — синий.
+                    let rare = rand::random::<u32>().is_multiple_of(1200);
+                    e.mob.axolotl_variant = if rare { 4 } else { own };
+                }
+            }
+            self.refresh_mob_meta(child);
+        }
+        if let Some((Some(m), Some(f))) = panda_genes
+            && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
+        {
+            mb::panda_inherit_genes(&mut e.mob, m, f);
+        }
+        if let Some((Some(m), Some(f))) = goat_screaming {
+            let scream =
+                mb::goat_inherit_screaming(m, f, rand::random::<bool>, rand::random::<f64>);
+            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                e.mob.goat_screaming = scream;
+            }
+        }
+        if let Some((Some(m), Some(f))) = llama_genes
+            && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
+        {
+            mb::llama_inherit(&mut e.mob, m, f);
+        }
+        Some(child)
     }
 
     /// `Animal.finalizeSpawnChildFromBreeding`: опыт (правило `mob_drops`) и

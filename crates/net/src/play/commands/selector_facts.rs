@@ -134,6 +134,23 @@ impl PlayPlan {
         out
     }
 
+    /// Заголовок окна сущности — `getDisplayName`: с наведением и вставкой.
+    pub(crate) fn hover_title(&self, uuid: uuid::Uuid, kind: &str, title: Value) -> Value {
+        let mut out = title.clone();
+        if let Value::String(text) = out {
+            out = json!({ "text": text });
+        }
+        if let Some(map) = out.as_object_mut() {
+            map.entry("insertion")
+                .or_insert_with(|| json!(uuid.to_string()));
+            map.entry("hover_event").or_insert_with(|| {
+                let uuid = uuid.to_string();
+                json!({ "action": "show_entity", "id": kind, "uuid": uuid, "name": title })
+            });
+        }
+        out
+    }
+
     /// UUID, под которым сущность сохраняется.
     fn native_uuid_of(&self, target: &Target) -> uuid::Uuid {
         self.mob_uuid(target.entity_id)

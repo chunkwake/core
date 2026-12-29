@@ -361,6 +361,13 @@ async fn main() {
                 w.var_int(cmd).string(line);
                 w.buf
             });
+            // После `/tp` клиент сам говорит, что стоит на земле.
+            if line.starts_with(".hit ") {
+                let mut w = Writer::new();
+                w.var_int(id(Direction::Serverbound, "move_player_status_only"))
+                    .u8(1);
+                c.send_raw(&w.buf).await.unwrap();
+            }
             c.send_raw(&packet).await.unwrap();
             wait(&mut c, gap).await;
             drain(&mut c);

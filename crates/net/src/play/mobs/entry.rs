@@ -137,14 +137,6 @@ pub(super) fn detach_riders(mobs: &mut FastMap<i32, MobEntry>, vehicle: i32) {
     }
 }
 
-pub(in crate::play) fn camel_seat_pos(mut pos: [f64; 3], yaw: f32, seat: u8) -> [f64; 3] {
-    let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
-    let offset = if seat == 0 { 0.5 } else { -0.7 };
-    pos[0] -= offset * sin;
-    pos[2] += offset * cos;
-    pos
-}
-
 pub(super) const FREQUENT_DROWNED: &str = "minecraft:more_frequent_drowned_spawns";
 
 /// `Drowned.finalizeSpawn` после `Zombie.finalizeSpawn`. Проверка биома
@@ -513,6 +505,8 @@ pub(in crate::play) struct MobEntry {
     pub(super) effect_meta: EffectLook,
     /// Разосланные активные эффекты `(id, amplifier, flags)`.
     pub(super) sent_effects: Vec<(i32, u8, u8)>,
+    /// Последние разосланные здоровье, «детёныш», шерсть и имя.
+    pub(super) sent_basics: Basics,
     /// Последняя разосланная позиция (квантованная) и повороты.
     pub(in crate::play) sent: [i64; 3],
     pub(super) sent_rot: (f32, f32, f32),
@@ -613,6 +607,8 @@ pub(super) struct MobMeta {
     /// `Creaking.CAN_MOVE`/`IS_ACTIVE`.
     pub(super) creaking_can_move: bool,
     pub(super) creaking_active: bool,
+    pub(super) glow_dark: i32,
+    pub(super) creaking_home: Option<[i32; 3]>,
     /// `Bogged.DATA_SHEARED`.
     pub(super) sheared: bool,
     /// `SnowGolem.DATA_PUMPKIN_ID` (16, BYTE, бит 16).
@@ -759,6 +755,8 @@ impl Default for MobMeta {
             shulker_color: 16,
             creaking_can_move: true,
             creaking_active: false,
+            glow_dark: 0,
+            creaking_home: None,
             sheared: false,
             snow_pumpkin: true,
             iron_golem_created: false,
@@ -872,6 +870,8 @@ impl MobMeta {
             shulker_color: m.shulker_color,
             creaking_can_move: !m.creaking_observed,
             creaking_active: m.target.is_some(),
+            glow_dark: m.glow_dark,
+            creaking_home: m.creaking_home,
             sheared: m.sheared,
             snow_pumpkin: m.has_pumpkin,
             iron_golem_created: m.player_created,
@@ -920,7 +920,8 @@ impl MobMeta {
             horse_flags: (u8::from(m.tamed) * 2)
                 | (u8::from(m.horse_bred) * 8)
                 | (u8::from(m.horse_eating) * 16)
-                | (u8::from(m.horse_standing) * 32),
+                | (u8::from(m.horse_standing || m.horse_rearing > 0) * 32)
+                | (u8::from(m.horse_mouth > 0) * 64),
             horse_variant: i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8),
             llama_strength: m.llama_strength,
             llama_variant: m.llama_variant,
@@ -1471,6 +1472,12 @@ impl MobMeta {
                 if old.is_none_or(|m| m.creaking_active != self.creaking_active) {
                     out.push((17, Meta::Bool(self.creaking_active)));
                 }
+                if old.and_then(|m| m.creaking_home) != self.creaking_home {
+                    out.push((19, Meta::OptBlockPos(self.creaking_home)));
+                }
+            }
+            Species::GlowSquid if old.map_or(0, |m| m.glow_dark) != self.glow_dark => {
+                out.push((18, Meta::Int(self.glow_dark)));
             }
             // `Shulker`: сторона крепления (16), крышка (17), цвет (18).
             Species::Shulker => {
@@ -1589,6 +1596,36 @@ impl MobEntry {
         self.shared = (shared != shared::Shared::default()).then(|| Box::new(shared));
     }
 
+    /// Здоровье для пакета; помнит, что его уже разослали.
+    pub(super) fn note_health(&mut self) -> Option<f32> {
+        self.sent_basics.health = self.mob.synced_health();
+        self.sent_basics.health
+    }
+
+    pub(super) fn health_packet(&mut self, ids: i32, id: i32) -> Vec<u8> {
+        play::mob_data(ids, id, self.note_health(), None, None, None)
+    }
+
+    /// `SynchedEntityData.packDirty`: только то, что сменилось.
+    pub(super) fn basics_packet(&mut self, ids: i32, id: i32) -> Option<Vec<u8>> {
+        let now = Basics::of(&self.mob);
+        let old = std::mem::replace(&mut self.sent_basics, now.clone());
+        if old == now || now.health.is_none() {
+            return None;
+        }
+        let name = (now.name.as_ref())
+            .filter(|_| old.name != now.name)
+            .map(|n| serde_json::json!({ "text": n }));
+        Some(play::mob_data(
+            ids,
+            id,
+            now.health.filter(|_| old.health != now.health),
+            now.baby.filter(|_| old.baby != now.baby),
+            now.wool.filter(|_| old.wool != now.wool),
+            name.as_ref(),
+        ))
+    }
+
     pub(in crate::play) fn shared_bits(&self) -> u8 {
         self.shared.as_ref().map_or(0, |s| s.bits()) | u8::from(self.mob.swims) << 4
     }
@@ -1610,6 +1647,7 @@ impl MobEntry {
             sent: play::quantize(mob.pos),
             sent_rot: (mob.yaw, mob.pitch, mob.head_yaw),
             sent_ground: false,
+            sent_basics: Basics::of(&mob),
             mob,
             moves: 0,
             looted: false,
@@ -1662,4 +1700,26 @@ pub(in crate::play) type MobEquipment = Vec<(&'static str, String, i32)>;
 
 pub(super) fn mob_chunk(pos: [f64; 3]) -> (i32, i32) {
     ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4)
+}
+/// Поля, которые есть почти у каждого моба (`mob_data`).
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Basics {
+    pub health: Option<f32>,
+    /// Флаг 16 — у `AgeableMob` и зомби; у крипера и паука там свои поля.
+    pub baby: Option<bool>,
+    pub wool: Option<u8>,
+    pub name: Option<String>,
+}
+
+#[own_unit]
+impl Basics {
+    pub(super) fn of(m: &Mob) -> Self {
+        let ageable = m.species.is_ageable() || m.species.is_zombie_like();
+        Self {
+            health: m.synced_health(),
+            baby: ageable.then_some(m.is_baby()),
+            wool: (m.species == Species::Sheep).then_some(m.color | u8::from(m.sheared) << 4),
+            name: m.custom_name.clone(),
+        }
+    }
 }

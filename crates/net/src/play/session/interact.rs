@@ -86,7 +86,7 @@ impl PlayPlan {
             && it.sneaking
             && self.leash_mobs_to(uuid, it.entity)
         {
-            self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
+            self.server_swing(me.entity_id, uuid, it.hand, state, &mut sess.swing);
             return Ok(Flow::Done);
         }
         // `LeadItem`/`Leashable`: поводок на моба, лодку или узел.
@@ -94,23 +94,53 @@ impl PlayPlan {
             && sess.login.spawn.game_mode != 3
             && let Some(slot) = Self::hand_index(&state.inv, it.hand)
         {
-            let lead =
-                state.inv.slots[slot].is_some_and(|h| self.item_name(h.item) == "minecraft:lead");
-            if (lead || self.knot_block(it.entity).is_some())
+            let stack = state.inv.slots[slot];
+            let item = stack.map_or("", |h| self.item_name(h.item));
+            let lead = item == "minecraft:lead";
+            // Именная бирка, яйцо призыва и ножницы действуют раньше поводка.
+            let named = item == "minecraft:name_tag"
+                && stack.is_some_and(|h| {
+                    chunkwake_protocol::components::get(h.extra)
+                        .custom_name
+                        .is_some()
+                });
+            let first = named || item == "minecraft:shears" || item.ends_with("_spawn_egg");
+            if (!first || self.knot_block(it.entity).is_some())
                 && let Some(consumed) = self.leash_entity(
                     uuid,
                     me.entity_id,
                     it.entity,
                     sess.login.spawn.game_mode == 1,
+                    lead,
                 )
             {
                 if consumed && sess.login.spawn.game_mode != 1 {
                     state.inv.consume_at(slot);
                     self.send_slots(conn, &mut state.inv, &[slot]).await?;
                 }
-                self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
+                let swing = &mut sess.swing;
+                if consumed {
+                    self.server_swing(me.entity_id, uuid, it.hand, state, swing);
+                } else {
+                    self.reset_after_use(me.entity_id, uuid, it.hand, state, swing);
+                }
                 return Ok(Flow::Done);
             }
+        }
+        if !state.vitals.dead
+            && sess.login.spawn.game_mode != 3
+            && self.villager_at(it.entity).is_some()
+            && let Some(slot) = Self::hand_index(&state.inv, it.hand)
+            && let Some(spend) = self.villager_item(uuid, it.entity, state.inv.slots[slot])
+        {
+            if spend && sess.login.spawn.game_mode != 1 {
+                state.inv.consume_at(slot);
+            }
+            self.send_slots(conn, &mut state.inv, &[slot]).await?;
+            if spend {
+                self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
+            }
+            return Ok(Flow::Done);
         }
         // `Villager.mobInteract`: присед торговле не мешает.
         if !state.vitals.dead
@@ -125,6 +155,9 @@ impl PlayPlan {
                 villagers::Talk::Refuse => {
                     let stat = "minecraft:talked_to_villager";
                     self.award_stat(uuid, "minecraft:custom", stat, 1);
+                    return Ok(Flow::Done);
+                }
+                villagers::Talk::Baby => {
                     self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
                     return Ok(Flow::Done);
                 }
@@ -196,7 +229,12 @@ impl PlayPlan {
             self.set_villager_trading(it.entity, Some(uuid));
             sess.window = Some(w);
             self.award_stat(uuid, "minecraft:custom", "minecraft:talked_to_villager", 1);
-            self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
+            let swing = &mut sess.swing;
+            if self.is_wandering_trader(it.entity) {
+                self.server_swing(me.entity_id, uuid, it.hand, state, swing);
+            } else {
+                self.reset_after_use(me.entity_id, uuid, it.hand, state, swing);
+            }
             return Ok(Flow::Done);
         }
         Ok(Flow::Pass)
@@ -227,7 +265,7 @@ impl PlayPlan {
                     {
                         sess.in_cart = true;
                         state.vitals.clear_fall();
-                        self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
+                        self.server_swing(me.entity_id, uuid, it.hand, state, &mut sess.swing);
                     }
                 }
                 // `ContainerEntity.interactWithContainerVehicle`: окно инвентаря.
@@ -357,7 +395,7 @@ impl PlayPlan {
             if seated {
                 sess.in_cart = true;
                 state.vitals.clear_fall();
-                self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
+                self.server_swing(me.entity_id, uuid, it.hand, state, &mut sess.swing);
             }
             return Ok(Flow::Done);
         }
@@ -374,7 +412,7 @@ impl PlayPlan {
                     && !slots.is_empty()
                 {
                     self.send_slots(conn, &mut state.inv, &slots).await?;
-                    self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
+                    self.server_swing(me.entity_id, uuid, it.hand, state, &mut sess.swing);
                 }
             }
             return Ok(Flow::Done);
@@ -465,6 +503,10 @@ impl PlayPlan {
                                 &mut sess.swing,
                             );
                         }
+                    }
+                    mobs::MobUse::Served(slots) => {
+                        self.send_slots(conn, &mut state.inv, &slots).await?;
+                        self.server_swing(me.entity_id, uuid, it.hand, state, &mut sess.swing);
                     }
                     mobs::MobUse::Slots(slots) => {
                         self.send_slots(conn, &mut state.inv, &slots).await?;

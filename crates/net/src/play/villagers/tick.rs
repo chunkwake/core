@@ -293,7 +293,9 @@ impl PlayPlan {
             v.maybe_decay_gossip(now + 1);
             // `Villager.customServerAiStep`: `lastTradedPlayer` -> TRADE (+2)
             // и `broadcastEntityEvent(14)`, затем сброс.
-            if let Some(p) = v.last_traded_player.take() {
+            if !v.no_ai
+                && let Some(p) = v.last_traded_player.take()
+            {
                 v.add_gossip(p.as_u128(), GossipType::Trading, 2);
                 trade_events.push(id);
             }
@@ -807,12 +809,14 @@ impl PlayPlan {
         let Some(v) = villagers.get(&id) else {
             return serde_json::json!({"translate": "entity.minecraft.villager"});
         };
-        v.custom_name
+        let title = v
+            .custom_name
             .as_ref()
             .map(|n| serde_json::json!({ "text": n }))
             .unwrap_or_else(|| {
                 let key = self.villager_named(v.trader, &v.profession);
                 serde_json::json!({"translate": key})
-            })
+            });
+        self.hover_title(v.uuid, v.trader.entity_name(), title)
     }
 }

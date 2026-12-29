@@ -299,6 +299,7 @@ impl PlayPlan {
         player_id: i32,
         target: i32,
         creative: bool,
+        lead: bool,
     ) -> Option<bool> {
         // Узел на заборе: привязать мобов игрока или снять с узла.
         if let Some(block) = self.knot_block(target) {
@@ -355,36 +356,48 @@ impl PlayPlan {
             return Some(false);
         }
         if self.sim().mobs.lock().unwrap().contains_key(&target) {
-            return self.leash_mob(target, player, player_id, creative);
+            return self.leash_mob(target, player, player_id, creative, lead);
         }
         if self.sim().boats.lock().unwrap().contains_key(&target) {
-            return self.leash_boat(target, player, player_id, creative);
+            return self.leash_boat(target, player, player_id, creative, lead);
         }
         None
     }
 
     /// `Entity.interact` для моба (`canBeLeashed`: не монстр, панда и
     /// черепаха — отказ).
-    fn leash_mob(&self, target: i32, player: Uuid, player_id: i32, creative: bool) -> Option<bool> {
-        let (pos, current) = {
+    fn leash_mob(
+        &self,
+        target: i32,
+        player: Uuid,
+        player_id: i32,
+        creative: bool,
+        lead: bool,
+    ) -> Option<bool> {
+        let (pos, current, source) = {
             let mobs = self.sim().mobs.lock().unwrap();
             let e = mobs.get(&target)?;
             let mob = &e.mob;
-            if !mob.alive() || !mob.species.can_be_leashed() {
+            // Свой поводок снимает любой клик, что бы ни было в руке.
+            let mine = |l: Leash| l.holder == LeashHolder::Entity(player);
+            let held = mob.leash.is_some_and(mine);
+            if !mob.alive() || !held && !(lead && mob.can_be_leashed()) {
                 return None;
             }
             // `CamelHusk.isMobControlled` проверяет только первого пассажира.
-            if (mob.species.is_nautilus()
-                && (mob.target.is_some() || mob.nautilus_angry_at.is_some()))
-                || ((mob.species == crate::mobs::Species::ZombieNautilus
-                    || (mob.species == crate::mobs::Species::CamelHusk && e.rider.is_none()))
-                    && mobs
-                        .values()
-                        .any(|r| r.vehicle == Some(target) && r.mob.alive()))
+            if !held
+                && (mob.species.is_nautilus()
+                    && (mob.target.is_some() || mob.nautilus_angry_at.is_some())
+                    || ((mob.species == crate::mobs::Species::ZombieNautilus
+                        || (mob.species == crate::mobs::Species::ZombieHorse && !mob.tamed)
+                        || (mob.species == crate::mobs::Species::CamelHusk && e.rider.is_none()))
+                        && mobs
+                            .values()
+                            .any(|r| r.vehicle == Some(target) && r.mob.alive())))
             {
                 return None;
             }
-            (mob.pos, mob.leash)
+            (mob.pos, mob.leash, mobs::sound_source(mob.species))
         };
         if let Some(l) = current {
             if l.holder == LeashHolder::Entity(player) {
@@ -395,14 +408,7 @@ impl PlayPlan {
                 if drop && !creative {
                     self.drop_lead(pos);
                 }
-                self.play_sound(
-                    None,
-                    "minecraft:item.lead.untied",
-                    crate::sounds::NEUTRAL,
-                    pos,
-                    1.0,
-                    1.0,
-                );
+                self.play_sound(None, "minecraft:item.lead.untied", source, pos, 1.0, 1.0);
                 self.hub.send_about(
                     target,
                     play::set_entity_link(self.ids.set_entity_link, target, 0),
@@ -422,14 +428,7 @@ impl PlayPlan {
         if current.is_some() && !creative {
             self.drop_lead(pos);
         }
-        self.play_sound(
-            None,
-            "minecraft:item.lead.tied",
-            crate::sounds::NEUTRAL,
-            pos,
-            1.0,
-            1.0,
-        );
+        self.play_sound(None, "minecraft:item.lead.tied", source, pos, 1.0, 1.0);
         self.hub.send_about(
             target,
             play::set_entity_link(self.ids.set_entity_link, target, player_id),
@@ -443,6 +442,7 @@ impl PlayPlan {
         player: Uuid,
         player_id: i32,
         creative: bool,
+        lead: bool,
     ) -> Option<bool> {
         let (pos, current) = {
             let boats = self.sim().boats.lock().unwrap();
@@ -474,6 +474,9 @@ impl PlayPlan {
             if self.is_player(l.holder) {
                 return None;
             }
+        }
+        if !lead {
+            return None;
         }
         if let Some(b) = self.sim().boats.lock().unwrap().get_mut(&target) {
             b.leash = Some(Leash::to(LeashHolder::Entity(player)));

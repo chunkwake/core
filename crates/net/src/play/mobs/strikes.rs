@@ -77,7 +77,7 @@ impl PlayPlan {
                         crate::mobs::Source::at(from, attacker).kind(cause.damage_type()),
                         0.4,
                     ) {
-                        found = Some((id, e.mob.pos, dead, e.mob.synced_health()));
+                        found = Some((id, e.mob.pos, dead, e.note_health()));
                     }
                     break;
                 }
@@ -212,7 +212,7 @@ impl PlayPlan {
                         0.0,
                     )
                 {
-                    mob_hit = Some((id, e.mob.pos, dead, e.mob.synced_health()));
+                    mob_hit = Some((id, e.mob.pos, dead, e.note_health()));
                 }
                 if power > 0.0 {
                     mb::knockback(&mut e.mob, f64::from(power), xd, zd);
@@ -348,7 +348,7 @@ impl PlayPlan {
                                 .kind("minecraft:mob_attack"),
                             0.4,
                         ) {
-                            found = Some((id, e.mob.pos, dead, e.mob.synced_health()));
+                            found = Some((id, e.mob.pos, dead, e.note_health()));
                         }
                         break;
                     }

@@ -37,6 +37,8 @@ pub(crate) struct Boat {
     hit_at: i64,
     hurt_dir: i32,
     paddles: (bool, bool),
+    /// `paddlePositions`: ход вёсел в радианах, звук — раз в оборот.
+    strokes: [f32; 2],
     /// Скорость (`getDeltaMovement`).
     pub(super) vel: [f64; 3],
     /// `onGround` после последнего `move`.
@@ -81,8 +83,44 @@ pub(super) enum Status {
     OnLand,
 }
 
+#[own_unit]
+impl Status {
+    /// `AbstractBoat.getPaddleSound`.
+    fn paddle_sound(self) -> Option<&'static str> {
+        match self {
+            Status::InWater | Status::UnderWater | Status::UnderFlowingWater => {
+                Some("minecraft:entity.boat.paddle_water")
+            }
+            Status::OnLand => Some("minecraft:entity.boat.paddle_land"),
+            Status::InAir => None,
+        }
+    }
+}
+
 #[chunkwake_units::own_unit]
 impl Boat {
+    /// Хвост `AbstractBoat.tick`: ход вёсел; выдаёт смещения бортов, где
+    /// весло этим тиком ударило.
+    fn row(&mut self) -> impl Iterator<Item = [f64; 2]> + use<> {
+        use std::f32::consts::{FRAC_PI_4, FRAC_PI_8, TAU};
+        let yaw = f64::from(self.yaw).to_radians();
+        let view = [-yaw.sin(), yaw.cos()];
+        let mut hits = [None; 2];
+        for (side, rowing) in [self.paddles.0, self.paddles.1].into_iter().enumerate() {
+            let at = &mut self.strokes[side];
+            if !rowing {
+                *at = 0.0;
+                continue;
+            }
+            if *at % TAU <= FRAC_PI_4 && (*at + FRAC_PI_8) % TAU >= FRAC_PI_4 {
+                let sign = if side == 1 { 1.0 } else { -1.0 };
+                hits[side] = Some([-view[1] * sign, view[0] * sign]);
+            }
+            *at += FRAC_PI_8;
+        }
+        hits.into_iter().flatten()
+    }
+
     /// ID пассажиров по местам.
     pub(super) fn rider_ids(&self) -> Vec<i32> {
         self.riders.iter().map(|r| r.1).collect()
@@ -101,6 +139,7 @@ impl Boat {
             hit_at: 0,
             hurt_dir: 1,
             paddles: (false, false),
+            strokes: [0.0; 2],
             vel: [0.0; 3],
             on_ground: false,
             status: Status::InAir,
@@ -215,7 +254,8 @@ impl PlayPlan {
         let Some(b) = boats.get(&id).filter(|b| !b.slots.is_empty()) else {
             return BoatUse::Ride;
         };
-        let name = b.kind.strip_prefix("minecraft:").unwrap_or(&b.kind);
+        let kind = b.kind.clone();
+        let name = kind.strip_prefix("minecraft:").unwrap_or(&kind);
         let title = b
             .custom_name
             .as_ref()
@@ -223,7 +263,9 @@ impl PlayPlan {
             .unwrap_or_else(
                 || serde_json::json!({ "translate": format!("entity.minecraft.{name}") }),
             );
-        BoatUse::Open(b.slots.len(), title)
+        let size = b.slots.len();
+        drop(boats);
+        BoatUse::Open(size, self.hover_title(self.native_uuid(id), &kind, title))
     }
 
     /// `AbstractBoat.canAddPassenger`: мест больше нет.
@@ -777,7 +819,7 @@ impl PlayPlan {
                 ),
             )
         };
-        self.hub.send_about_except(Some(uuid), id, packet);
+        self.hub.send_about(id, packet);
     }
 
     /// Удар по лодке (`VehicleEntity.hurtServer`). `None` — это не лодка.
@@ -1142,6 +1184,7 @@ impl PlayPlan {
         let mut marks = Vec::new();
         let mut player_ejects = Vec::new();
         let mut player_seats = Vec::new();
+        let mut splashes = Vec::new();
         // `ServerPlayer.push` шлёт себе `set_entity_motion`.
         let mut player_pushes: Vec<(Uuid, Vec<u8>)> = Vec::new();
         // Мир — последним: под чтением мира сущностей не ждут, иначе запись
@@ -1241,6 +1284,15 @@ impl PlayPlan {
                         ));
                     }
                 }
+                if let Some(sound) = b.status.paddle_sound() {
+                    let at = b.pos;
+                    splashes.extend(
+                        b.row()
+                            .map(|[dx, dz]| (sound, [at[0] + dx, at[1], at[2] + dz])),
+                    );
+                } else {
+                    b.row().for_each(drop);
+                }
                 self.boat_riders(b, &players, &mut living, &mut packets, &mut marks);
                 // `AbstractBoat.tick` в конце: посадка мобов и толчки.
                 if let Some(b) = boats.get_mut(&id) {
@@ -1333,6 +1385,10 @@ impl PlayPlan {
         // Игрока-пассажира высаживаем после снятия замков: без пакета положения
         // клиент остался бы на месте сиденья.
         self.seat_players(player_seats);
+        for (sound, at) in splashes {
+            let pitch = 0.8 + 0.4 * rand::random::<f32>();
+            self.play_sound(None, sound, crate::sounds::NEUTRAL, at, 1.0, pitch);
+        }
         for (uuid, spot) in player_ejects {
             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
             let _ = self.push_control(uuid, Control::Teleport(spot, yaw, pitch));
@@ -1982,6 +2038,26 @@ pub(super) fn uuid_tag(u: Uuid) -> Tag {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Конец `AbstractBoat.tick`: весло бьёт раз в оборот (16 тиков), левое —
+    /// слева по ходу; поднятое сразу начинает сначала.
+    #[test]
+    fn paddles_splash_once_a_turn() {
+        let mut b = Boat::new("minecraft:oak_boat".into(), [0.0; 3], 0.0);
+        b.paddles = (true, false);
+        let beats = |b: &mut Boat| (0..16).map(|_| b.row().count()).collect::<Vec<_>>();
+        let first = beats(&mut b);
+        assert_eq!(first[0], 0);
+        assert_eq!(first[1], 1);
+        assert_eq!(first[3..].iter().sum::<usize>(), 0, "{first:?}");
+        assert!(beats(&mut b).iter().sum::<usize>() > 0);
+        b.paddles = (false, true);
+        b.row().for_each(drop);
+        assert_eq!(b.strokes[0], 0.0);
+        // Взгляд на юг (+Z): правый борт — запад (-X).
+        let right = b.row().next().expect("правое весло");
+        assert_eq!(right, [-1.0, 0.0]);
+    }
 
     #[test]
     fn boats_push_each_other_apart() {

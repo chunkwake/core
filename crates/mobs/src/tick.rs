@@ -75,7 +75,16 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         return;
     }
     if m.species == Species::Bee {
-        bee_ai_step(m, s);
+        // Любовь, корм в руке и родитель важнее цветов; злой пчеле не до них.
+        if m.target.is_none() && m.anger_time == 0 && peaceful_goals(m, w, s) {
+            m.no_gravity = true;
+            let walk = walker(m, w, s.difficulty, false);
+            if let Some((to, speed)) = m.nav.tick(w, &walk, m.follow_range()) {
+                m.move_ctl.set_wanted(to, speed);
+            }
+        } else {
+            bee_ai_step(m, s);
+        }
         path::move_control(m, w, in_water(m, w));
         goals::look_tick(m);
         return;
@@ -325,6 +334,15 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
 }
 
+/// Проход одного `goalSelector`; `true` — какая-то цель сейчас ведёт моба.
+fn peaceful_goals(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
+    let mut goals = std::mem::take(&mut m.goals);
+    goals.tick(m, &mut goals::Ctx { w, s });
+    let busy = goals.running(|_| true);
+    m.goals = goals;
+    busy
+}
+
 /// `Mob.aiStep`: рамка моба, раздутая на 1 блок по XZ, задевает предмет.
 fn in_pickup_reach(m: &Mob, i: &GroundItem) -> bool {
     let (w, h) = m.size();
@@ -457,6 +475,9 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             m.out.push(goals::Out::TadpoleGrow);
         }
         m.love = (m.love - 1).max(0);
+    }
+    if m.horse_mouth | m.horse_rearing != 0 {
+        m.horse_poses();
     }
     if m.fed_timer > 0 {
         if m.fed_timer % 4 == 0 {
@@ -652,7 +673,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         // `Entity.rideTick`: место седоку задаёт транспорт.
         m.vel = [0.0; 3];
         false
-    } else if m.no_ai && !m.ridden || m.species == Species::EnderDragon {
+    } else if m.no_ai || m.species == Species::EnderDragon {
         // Дракона уже передвинул `dragon_ai_step`.
         m.horizontal_collision
     } else {
