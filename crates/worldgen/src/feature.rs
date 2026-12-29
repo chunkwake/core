@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// По ID состояния блока его имя и свойства, как в реестре сервера.
-pub type States = [Option<(&'static str, Vec<(&'static str, &'static str)>)>];
+pub type States = [Option<(&'static str, &'static [(&'static str, &'static str)])>];
 
 /// Мир глазами фичи (`WorldGenLevel` региона 3×3 чанка). Координаты мировые.
 pub trait Level {
@@ -266,7 +266,8 @@ pub struct Palette {
     /// Состояние → номер блока.
     block_of: Arc<Vec<u32>>,
     /// Состояние → свойства: пары индексов в [`Self::strings`].
-    props: Arc<Vec<Vec<(u32, u32)>>>,
+    /// Одинаковые наборы общие.
+    props: Arc<Vec<Row>>,
     /// Пул строк ключей и значений свойств: одна строка на все состояния.
     strings: Arc<Vec<String>>,
     /// Имя блока → номер и его состояния по порядку.
@@ -313,16 +314,15 @@ pub struct Palette {
     climate: Arc<Vec<Climate>>,
 }
 
+/// Свойства одного состояния.
+type Row = Arc<[(u32, u32)]>;
+
 /// Свойства блока со всеми значениями и шагом номера состояния на каждое.
 type StateLayout = Vec<(String, Vec<String>, u32)>;
 
 /// Раскладка состояний блока, если номер состояния — `первый + Σ индекс
 /// значения × шаг`; проверяется на всех состояниях, иначе `None`.
-fn state_layout(
-    list: &[u32],
-    props: &[Vec<(u32, u32)>],
-    strings: &[String],
-) -> Option<StateLayout> {
+fn state_layout(list: &[u32], props: &[Row], strings: &[String]) -> Option<StateLayout> {
     let &first = list.first()?;
     if list.iter().enumerate().any(|(i, &s)| s != first + i as u32) {
         return None;
@@ -509,7 +509,7 @@ impl Palette {
         let props = self
             .props
             .iter()
-            .map(|row| row.capacity() * std::mem::size_of::<(u32, u32)>())
+            .map(|row| std::mem::size_of_val(&**row) / Arc::strong_count(row))
             .sum::<usize>()
             + self.strings.iter().map(String::capacity).sum::<usize>();
         let blocks = self
@@ -545,7 +545,10 @@ impl Palette {
     pub fn new(data_dir: &Path, states: &States, default: &dyn Fn(&str) -> Option<u32>) -> Self {
         let mut blocks: HashMap<String, (u32, Vec<u32>)> = HashMap::new();
         let mut block_of = Vec::with_capacity(states.len());
-        let mut props = Vec::with_capacity(states.len());
+        let mut props: Vec<Row> = Vec::with_capacity(states.len());
+        // Наборы из реестра уже общие: копия на каждый адрес.
+        let mut rows: HashMap<*const (&'static str, &'static str), Row> = HashMap::new();
+        let empty: Row = Arc::new([]);
         let mut strings: Vec<String> = Vec::new();
         let mut string_ids: HashMap<String, u32> = HashMap::new();
         let mut intern = |s: &str| -> u32 {
@@ -566,15 +569,18 @@ impl Palette {
                         .or_insert((next, Vec::new()));
                     e.1.push(id as u32);
                     block_of.push(e.0);
-                    props.push(
-                        p.iter()
-                            .map(|(k, v)| (intern(k), intern(v)))
-                            .collect::<Vec<_>>(),
-                    );
+                    if p.is_empty() {
+                        props.push(empty.clone());
+                        continue;
+                    }
+                    let row = rows
+                        .entry(p.as_ptr())
+                        .or_insert_with(|| p.iter().map(|(k, v)| (intern(k), intern(v))).collect());
+                    props.push(row.clone());
                 }
                 None => {
                     block_of.push(u32::MAX);
-                    props.push(Vec::new());
+                    props.push(empty.clone());
                 }
             }
         }
@@ -843,7 +849,7 @@ impl Palette {
         list.iter().copied().find(|&s| {
             let row = &self.props[s as usize];
             row.len() == props.len()
-                && row.iter().zip(props).all(|(&(k, v), &(k0, v0))| {
+                && row.iter().zip(props.iter()).all(|(&(k, v), &(k0, v0))| {
                     k == k0
                         && if self.strings[k as usize] == key {
                             self.strings[v as usize] == value
@@ -962,16 +968,19 @@ impl Palette {
             .find(|&s| {
                 let row = &self.props[s as usize];
                 row.len() == base_row.len()
-                    && row.iter().zip(base_row).all(|(&(ki, vi), &(bk, bv))| {
-                        ki == bk
-                            && match overrides
-                                .get(self.strings[ki as usize].as_str())
-                                .and_then(|x| x.as_str())
-                            {
-                                Some(want) => self.strings[vi as usize] == want,
-                                None => self.strings[vi as usize] == self.strings[bv as usize],
-                            }
-                    })
+                    && row
+                        .iter()
+                        .zip(base_row.iter())
+                        .all(|(&(ki, vi), &(bk, bv))| {
+                            ki == bk
+                                && match overrides
+                                    .get(self.strings[ki as usize].as_str())
+                                    .and_then(|x| x.as_str())
+                                {
+                                    Some(want) => self.strings[vi as usize] == want,
+                                    None => self.strings[vi as usize] == self.strings[bv as usize],
+                                }
+                        })
             })
             .ok_or_else(|| format!("no state {v}"))
     }

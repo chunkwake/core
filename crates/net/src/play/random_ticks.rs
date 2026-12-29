@@ -84,45 +84,40 @@ impl PlayPlan {
                     left -= 1;
                     i
                 };
-                // Чанки идут пачками: сначала вся пачка просит память, потом
-                // читает её. Клетки выбраны заранее, поэтому пачка ждёт один
-                // промах кэша, а не каждый по очереди.
-                let mut sections = Vec::new();
-                let mut picks: Vec<u16> = Vec::new();
-                let ahead = if speed <= 16 { speed } else { 0 };
-                for batch in part.chunks(16) {
-                    sections.clear();
-                    picks.clear();
-                    for &(cx, cz) in batch {
-                        let Some((column, _)) = w.columns.get(&(cx, cz)) else {
+                let mut hit = |[cx, base_y, cz]: [i32; 3], i: usize, state: u32| {
+                    let p = [
+                        cx * 16 + (i & 15) as i32,
+                        base_y + (i >> 8) as i32,
+                        cz * 16 + ((i >> 4) & 15) as i32,
+                    ];
+                    let soil = spreads_as_soil(self.state_name(state))
+                        .then(|| self.soil_decision(w, p, darken));
+                    if !matches!(soil, Some(Soil::Keep)) {
+                        out.push((p, state, soil));
+                    }
+                };
+                for &mut (cx, cz) in part {
+                    let Some((column, _)) = w.columns.get(&(cx, cz)) else {
+                        continue;
+                    };
+                    for &(sy, count) in column.ticking_cells(ticks) {
+                        let section = &column.sections[usize::from(sy)];
+                        let at = [cx, w.min_y + i32::from(sy) * 16, cz];
+                        // Выборок больше, чем состояний: быстрее по клеткам.
+                        if speed > 16 {
+                            section.sample(speed, ticks, &mut cell, |i, state| hit(at, i, state));
                             continue;
-                        };
-                        // Секция без тикающих блоков: выборка ничего бы не дала.
-                        for sy in column.sections_with(chunkwake_world::Mark::RandomTick, ticks) {
-                            let section = &column.sections[sy];
-                            section.prefetch();
-                            sections.push((section, cx, w.min_y + sy as i32 * 16, cz));
                         }
-                    }
-                    picks.extend((0..sections.len() * ahead).map(|_| cell() as u16));
-                    for (n, (section, ..)) in sections.iter().enumerate() {
-                        section.prefetch_cells(&picks[n * ahead..(n + 1) * ahead]);
-                    }
-                    let mut ready = picks.iter().map(|&i| usize::from(i));
-                    for &(section, cx, base_y, cz) in &sections {
-                        let next = || ready.next().unwrap_or_else(&mut cell);
-                        section.sample(speed, ticks, next, |i, state| {
-                            let p = [
-                                cx * 16 + (i & 15) as i32,
-                                base_y + (i >> 8) as i32,
-                                cz * 16 + ((i >> 4) & 15) as i32,
-                            ];
-                            let soil = spreads_as_soil(self.state_name(state))
-                                .then(|| self.soil_decision(w, p, darken));
-                            if !matches!(soil, Some(Soil::Keep)) {
-                                out.push((p, state, soil));
+                        // Из 4096 клеток тикают `count`: сначала жребий,
+                        // и только попадание читает секцию.
+                        for _ in 0..speed {
+                            if cell() < usize::from(count)
+                                && let Some((i, state)) =
+                                    section.pick_state(count, ticks, &mut cell)
+                            {
+                                hit(at, i, state);
                             }
-                        });
+                        }
                     }
                 }
                 out

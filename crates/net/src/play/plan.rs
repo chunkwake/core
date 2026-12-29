@@ -92,6 +92,9 @@ pub struct PlayPlan {
     /// Состояния, держащие осадки (`MOTION_BLOCKING`), по номеру.
     pub(super) precipitation_mask: std::sync::OnceLock<Vec<bool>>,
     pub(super) random_ticking: std::sync::OnceLock<Vec<bool>>,
+    /// `#sulfur_cube_swallowable` по номеру предмета: мобы спрашивают о каждом
+    /// лежащем предмете каждый тик.
+    pub(super) swallowable: std::sync::OnceLock<Vec<bool>>,
     /// Списки спавна с разобранными видами: см. [`Self::spawn_tables`].
     pub(super) spawn_tables: std::sync::OnceLock<super::mobs::natural_spawn::SpawnTables>,
     /// Состояния порталов Ада, Края и шлюза.
@@ -764,6 +767,7 @@ impl PlayPlan {
             remove_frames: Mutex::new(FastMap::default()),
             precipitation_mask: std::sync::OnceLock::new(),
             random_ticking: std::sync::OnceLock::new(),
+            swallowable: std::sync::OnceLock::new(),
             spawn_tables: std::sync::OnceLock::new(),
             portal_states: std::sync::OnceLock::new(),
             travelled: AtomicBool::new(false),

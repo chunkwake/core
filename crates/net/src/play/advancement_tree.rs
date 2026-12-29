@@ -359,7 +359,7 @@ impl PlayPlan {
 
     fn index_criterion(&self, out: &mut Index, key: Key, criterion: &AdvancementCriterion) {
         let short = |id: &str| id.trim_start_matches("minecraft:").to_owned();
-        match criterion.trigger.as_str() {
+        match criterion.trigger {
             "minecraft:inventory_changed" => {
                 let alone = criterion.item_sets.is_empty() && criterion.slots.is_none();
                 if !alone || criterion.items.is_empty() {

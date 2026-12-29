@@ -1038,7 +1038,7 @@ fn r_blocks(r: &mut R<'_>) -> Result<Blocks, DataError> {
         for _ in 0..m {
             props.push((get(r.u32()?)?, get(r.u32()?)?));
         }
-        states.push(Some((name, props)));
+        states.push(Some((name, crate::world::intern_props(&props))));
     }
     let n = r.count()?;
     let mut defaults = HashMap::with_capacity(n);

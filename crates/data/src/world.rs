@@ -1146,7 +1146,8 @@ pub fn read_json(path: &Path) -> Result<serde_json::Value, DataError> {
 }
 
 /// Свойства состояния блока: пары `(ключ, значение)`, отсортированные по ключу.
-pub type Properties = Vec<(&'static str, &'static str)>;
+/// Одинаковые наборы общие ([`intern_props`]): на 38 тысяч состояний их 6,5.
+pub type Properties = &'static [(&'static str, &'static str)];
 /// Имя блока и свойства состояния.
 pub type BlockState = (&'static str, Properties);
 
@@ -1166,6 +1167,20 @@ pub fn intern(text: &str) -> &'static str {
     let word: &'static str = Box::leak(text.into());
     words.insert(word);
     word
+}
+
+/// Общий набор свойств; живёт до конца работы, как и строки [`intern`].
+pub fn intern_props(props: &[(&'static str, &'static str)]) -> Properties {
+    static SETS: std::sync::Mutex<Option<std::collections::HashSet<Properties>>> =
+        std::sync::Mutex::new(None);
+    let mut sets = SETS.lock().unwrap_or_else(|e| e.into_inner());
+    let sets = sets.get_or_insert_default();
+    if let Some(known) = sets.get(props) {
+        return known;
+    }
+    let set: Properties = Box::leak(props.into());
+    sets.insert(set);
+    set
 }
 
 /// Множество записей тега: строки общие на все теги одного реестра.
@@ -1214,7 +1229,7 @@ impl Blocks {
                     .as_i64()
                     .ok_or_else(|| format!("{name}: state without id"))?;
                 max_id = max_id.max(id);
-                let mut props: Properties = s["properties"]
+                let mut props: Vec<(&'static str, &'static str)> = s["properties"]
                     .as_object()
                     .into_iter()
                     .flatten()
@@ -1224,7 +1239,7 @@ impl Blocks {
                 if states.len() <= id as usize {
                     states.resize(id as usize + 1, None);
                 }
-                states[id as usize] = Some((intern(name), props));
+                states[id as usize] = Some((intern(name), intern_props(&props)));
             }
             let state = block["states"]
                 .as_array()
@@ -1249,11 +1264,8 @@ impl Blocks {
     }
 
     /// Имя блока и его свойства для ID состояния.
-    pub fn state(&self, id: u32) -> Option<(&'static str, &[(&'static str, &'static str)])> {
-        self.states
-            .get(id as usize)?
-            .as_ref()
-            .map(|(n, p)| (*n, p.as_slice()))
+    pub fn state(&self, id: u32) -> Option<BlockState> {
+        self.states.get(id as usize)?.as_ref().copied()
     }
 
     /// ID состояния по имени и свойствам (порядок свойств не важен).
@@ -1454,12 +1466,55 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), DataError> {
 /// `/loot` берёт таблицу по этому же ключу.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct BlockLoot {
-    pub tables: HashMap<String, serde_json::Value>,
-    pub predicates: HashMap<String, serde_json::Value>,
+    pub tables: HashMap<String, LazyJson>,
+    pub predicates: HashMap<String, LazyJson>,
     /// Реестр `trial_spawner` (`trial_chamber/breeze/normal` и т. п.): лежит
     /// здесь, потому что грузится и кешируется вместе с лутом.
     #[serde(default)]
-    pub trial_spawners: HashMap<String, serde_json::Value>,
+    pub trial_spawners: HashMap<String, LazyJson>,
+}
+
+/// JSON, разбираемый при первом чтении: таблиц добычи полторы тысячи, и
+/// разобранными они занимали 7 МБ, а миру нужны десятки.
+#[derive(Clone, Debug)]
+pub struct LazyJson {
+    text: Box<serde_json::value::RawValue>,
+    value: std::sync::OnceLock<serde_json::Value>,
+}
+
+impl std::ops::Deref for LazyJson {
+    type Target = serde_json::Value;
+
+    fn deref(&self) -> &serde_json::Value {
+        // `RawValue` уже проверен разбором файла.
+        self.value
+            .get_or_init(|| serde_json::from_str(self.text.get()).unwrap_or_default())
+    }
+}
+
+impl From<serde_json::Value> for LazyJson {
+    fn from(value: serde_json::Value) -> Self {
+        let text = serde_json::value::to_raw_value(&value).unwrap_or_default();
+        Self {
+            text,
+            value: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+impl serde::Serialize for LazyJson {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.text.serialize(s)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for LazyJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Self {
+            text: serde::Deserialize::deserialize(d)?,
+            value: std::sync::OnceLock::new(),
+        })
+    }
 }
 
 impl BlockLoot {
@@ -1471,10 +1526,11 @@ impl BlockLoot {
         } else {
             format!("minecraft:{name}")
         };
-        self.tables.get(&name).or_else(|| {
+        let found = self.tables.get(&name).or_else(|| {
             let path = name.strip_prefix("minecraft:")?;
             self.tables.get(&format!("minecraft:blocks/{path}"))
-        })
+        });
+        found.map(|json| &**json)
     }
 }
 
@@ -1501,7 +1557,7 @@ pub fn load_block_loot_cached(root: &Path) -> Result<BlockLoot, DataError> {
         };
         let rel = rel.to_string_lossy().replace('\\', "/");
         loot.tables
-            .insert(format!("minecraft:{rel}"), read_json(&p)?);
+            .insert(format!("minecraft:{rel}"), read_json(&p)?.into());
     }
     let pred = base.join("predicate");
     collect_json(&pred, &mut files);
@@ -1509,7 +1565,7 @@ pub fn load_block_loot_cached(root: &Path) -> Result<BlockLoot, DataError> {
         if let Ok(rel) = p.with_extension("").strip_prefix(&pred) {
             let id = rel.to_string_lossy().replace('\\', "/");
             loot.predicates
-                .insert(format!("minecraft:{id}"), read_json(&p)?);
+                .insert(format!("minecraft:{id}"), read_json(&p)?.into());
         }
     }
     let trials = base.join("trial_spawner");
@@ -1519,7 +1575,7 @@ pub fn load_block_loot_cached(root: &Path) -> Result<BlockLoot, DataError> {
         if let Ok(rel) = p.with_extension("").strip_prefix(&trials) {
             let id = rel.to_string_lossy().replace('\\', "/");
             loot.trial_spawners
-                .insert(format!("minecraft:{id}"), read_json(&p)?);
+                .insert(format!("minecraft:{id}"), read_json(&p)?.into());
         }
     }
     let text = serde_json::to_string(&loot).map_err(|e| DataError::Io(e.to_string()))?;
@@ -2777,7 +2833,7 @@ pub struct BlockPhysics {
     pub boxes: Vec<Vec<[f64; 6]>>,
     /// `reports/block_traits.csv` по id состояния (строки для API плагинов,
     /// формат — `ChunkwakeBlockTraits`); пусто — старый кэш.
-    pub traits: Vec<String>,
+    pub traits: Vec<&'static str>,
     /// Группы звуков из того же файла (`S …`).
     pub sounds: Vec<String>,
 }
@@ -2806,7 +2862,7 @@ pub fn load_physics(root: &Path) -> Result<BlockPhysics, DataError> {
     for line in traits.lines() {
         match line.strip_prefix("S ") {
             Some(sound) => out.sounds.push(sound.to_owned()),
-            None => out.traits.push(line.to_owned()),
+            None => out.traits.push(intern(line)),
         }
     }
     let mut seen: HashMap<String, u32> = HashMap::new();

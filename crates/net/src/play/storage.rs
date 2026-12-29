@@ -519,11 +519,45 @@ impl PlayPlan {
         }
     }
 
+    /// Укладывает в памяти столбцы, вошедшие в мир с прошлого раза
+    /// ([`chunkwake_world::ChunkColumn::pack`]); `true` — было что. Пока идёт
+    /// генерация, ждёт: её остатки всё равно держат страницы.
+    pub fn pack_columns(&self) -> bool {
+        /// Столбцов за один захват мира: около 0,1 мс.
+        const BATCH: usize = 8;
+        if self.gen_pool.get().is_some_and(|pool| pool.pending() != 0) {
+            return false;
+        }
+        let mut any = false;
+        for state in self.dims.values() {
+            let loose: Vec<(i32, i32)> = {
+                let world = state.edited.read().unwrap();
+                let loose = world.iter().filter(|(_, (column, _))| column.loose());
+                loose.map(|(&at, _)| at).collect()
+            };
+            any |= !loose.is_empty();
+            for batch in loose.chunks(BATCH) {
+                let mut world = state.edited.write().unwrap();
+                for at in batch {
+                    if let Some((column, _)) = world.get_mut(at) {
+                        column.pack();
+                    }
+                }
+            }
+        }
+        any
+    }
+
     pub fn mem_stats(&self) -> String {
         let mut out = String::new();
         for (dim, st) in &self.dims {
+            let mut palettes = [0; 4];
             let (n, sec, light, be) = {
                 let w = st.edited.read().unwrap();
+                for (column, _) in w.values() {
+                    let sizes = column.palette_sizes();
+                    palettes.iter_mut().zip(sizes).for_each(|(a, n)| *a += n);
+                }
                 w.values().fold((0, 0, 0, 0), |(n, s, l, b), (c, _)| {
                     let (cs, cl, cb) = c.heap_bytes();
                     (n + 1, s + cs, l + cl, b + cb)
@@ -541,7 +575,7 @@ impl PlayPlan {
             let entity_written = st.sim.entity_written.lock().unwrap().len();
             let entity_new = st.sim.entity_new.lock().unwrap().len();
             out += &format!(
-                "{}: columns {n} (sections {} MB, light {} MB, block entities {be}), frames {frames} ({} MB), pois {pois}, saved {saved}, mobs {mobs}, items {dropped}, populated {populated}, entity_written {entity_written}, entity_new {entity_new}; ",
+                "{}: columns {n} (sections {} MB, light {} MB, block entities {be}, palettes {palettes:?}), frames {frames} ({} MB), pois {pois}, saved {saved}, mobs {mobs}, items {dropped}, populated {populated}, entity_written {entity_written}, entity_new {entity_new}; ",
                 dim.key(),
                 sec >> 20,
                 light >> 20,

@@ -32,7 +32,7 @@ pub enum BlockCheck {
 }
 
 /// `EntityPredicate` из JSON (`conditions.player`/`conditions.entity`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EntityPred {
     Inverted(Box<EntityPred>),
     AnyOf(Vec<EntityPred>),
@@ -59,7 +59,25 @@ pub struct SlotCounts {
 #[derive(Clone, Debug)]
 pub struct AdvancementCriterion {
     pub name: String,
-    pub trigger: String,
+    pub trigger: &'static str,
+    /// `conditions.recipes` (для `recipe_unlocked`).
+    pub recipes: Vec<String>,
+    /// Остальные условия; пустые — общие: полторы тысячи рецептов заводят
+    /// по критерию, которому они не нужны.
+    pub conditions: Arc<CriterionConditions>,
+}
+
+impl std::ops::Deref for AdvancementCriterion {
+    type Target = CriterionConditions;
+
+    fn deref(&self) -> &CriterionConditions {
+        &self.conditions
+    }
+}
+
+/// Условия критерия (`conditions`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CriterionConditions {
     /// `conditions.item.items`: какие предметы закрывают критерий.
     pub items: Vec<String>,
     /// `conditions.items` из нескольких предикатов (`inventory_changed`): в
@@ -69,8 +87,6 @@ pub struct AdvancementCriterion {
     pub slots: Option<SlotCounts>,
     /// `conditions.entity.predicate.minecraft:entity_type`.
     pub entities: Vec<String>,
-    /// `conditions.recipes` (для `recipe_unlocked`).
-    pub recipes: Vec<String>,
     /// `conditions.location.*.blocks` (для `placed_block`).
     pub blocks: Vec<String>,
     /// `location.block.state`: свойства блока (имя -> допустимые значения).
@@ -706,6 +722,8 @@ fn parse_display(v: &serde_json::Value) -> Option<AdvancementDisplay> {
     })
 }
 
+static NO_CONDITIONS: std::sync::OnceLock<Arc<CriterionConditions>> = std::sync::OnceLock::new();
+
 pub(super) fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<AdvancementDef> {
     let parent = json
         .get("parent")
@@ -716,11 +734,8 @@ pub(super) fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<Ad
     let mut criteria = Vec::new();
     if let Some(map) = json.get("criteria").and_then(|c| c.as_object()) {
         for (name, c) in map {
-            let trigger = c
-                .get("trigger")
-                .and_then(|t| t.as_str())
-                .unwrap_or("")
-                .to_owned();
+            let trigger = c.get("trigger").and_then(|t| t.as_str()).unwrap_or("");
+            let trigger = chunkwake_data::world::intern(trigger);
             let mut items = c
                 .get("conditions")
                 .and_then(|c| c.get("item"))
@@ -1257,14 +1272,11 @@ pub(super) fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<Ad
                         .collect()
                 })
                 .unwrap_or_default();
-            criteria.push(AdvancementCriterion {
-                name: name.clone(),
-                trigger,
+            let conditions = CriterionConditions {
                 items,
                 item_sets,
                 slots,
                 entities,
-                recipes,
                 blocks,
                 from_dims: dim("from"),
                 to_dims: dim("to"),
@@ -1320,6 +1332,17 @@ pub(super) fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<Ad
                 unique_entity_types,
                 player_pred: entity_pred,
                 player_pred_unsupported: entity_pred_bad,
+            };
+            let bare = NO_CONDITIONS.get_or_init(Default::default);
+            criteria.push(AdvancementCriterion {
+                name: name.clone(),
+                trigger,
+                recipes,
+                conditions: if conditions == **bare {
+                    bare.clone()
+                } else {
+                    Arc::new(conditions)
+                },
             });
         }
     }

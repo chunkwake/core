@@ -95,6 +95,7 @@ fn trim_due() -> bool {
 /// сам, когда уснёт.
 pub async fn trim_threads(idle: bool) {
     TRIM.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    chunkwake_net::par::on_each(trim_thread);
     if !idle {
         return;
     }

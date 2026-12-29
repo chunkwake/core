@@ -2315,7 +2315,7 @@ fn roll_loot_table_entry(
             LootTableSource::Inline(value) => {
                 let mut loot = chunkwake_data::world::BlockLoot::default();
                 let key = "minecraft:chunkwake/inline";
-                loot.tables.insert(key.to_owned(), (*value).clone());
+                loot.tables.insert(key.to_owned(), (*value).clone().into());
                 roll_loaded_table(&loot, key, ids, item_name, roots, scene, depth)?
             }
         };

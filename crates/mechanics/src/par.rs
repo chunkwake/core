@@ -20,8 +20,17 @@ pub fn set_thread_limit(n: usize) {
     LIMIT.store(n.max(1), Ordering::Relaxed);
 }
 
+static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+
+/// Зовёт `f` на каждом потоке пула и не ждёт. Пул, который ещё не
+/// понадобился, не строится. Потоку нечем иначе вернуть свою пустую память.
+pub fn on_each(f: fn()) {
+    if let Some(pool) = POOL.get() {
+        pool.spawn_broadcast(move |_| f());
+    }
+}
+
 fn pool() -> &'static rayon::ThreadPool {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
         let limit = LIMIT.load(Ordering::Relaxed);
         let threads = std::env::var("CHUNKWAKE_TICK_THREADS")

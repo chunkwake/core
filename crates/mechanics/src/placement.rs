@@ -115,7 +115,7 @@ impl Ctx {
     }
 }
 
-use chunkwake_data::world::{BlockState, Properties, intern};
+use chunkwake_data::world::{BlockState, intern};
 
 /// Свойства одного блока в смешанной системе счисления: код состояния —
 /// сумма `индекс значения × шаг`, смена свойства — арифметика без строк.
@@ -210,8 +210,8 @@ impl Placement {
 
     pub fn new(states: Vec<Option<NamedState>>, sturdy: Vec<u8>, walls: HashSet<String>) -> Self {
         let shared = |(name, props): (String, Vec<(String, String)>)| -> BlockState {
-            let props: Properties = props.iter().map(|(k, v)| (intern(k), intern(v))).collect();
-            (intern(&name), props)
+            let props: Vec<_> = props.iter().map(|(k, v)| (intern(k), intern(v))).collect();
+            (intern(&name), chunkwake_data::world::intern_props(&props))
         };
         let states = states.into_iter().map(|s| s.map(shared)).collect();
         Self::with_states(Arc::new(states), sturdy, walls)
@@ -243,7 +243,7 @@ impl Placement {
                     tables.len() - 1
                 });
                 let t = &mut tables[t];
-                for (k, v) in p {
+                for (k, v) in *p {
                     let i = match t.keys.iter().position(|x| x == k) {
                         Some(i) => i,
                         None => {
@@ -272,7 +272,7 @@ impl Placement {
                 let ti = table_of[n];
                 let t = &mut tables[ti];
                 let mut code = 0;
-                for (k, v) in p {
+                for (k, v) in *p {
                     let i = t.keys.iter().position(|x| x == k).unwrap_or(0);
                     let j = t.values[i].iter().position(|x| x == v).unwrap_or(0);
                     code += j as u32 * t.strides[i];
@@ -433,7 +433,7 @@ impl Placement {
         self.states
             .get(state as usize)
             .and_then(|s| s.as_ref())
-            .map_or(&[], |s| s.1.as_slice())
+            .map_or(&[], |s| s.1)
     }
 
     pub fn prop(&self, state: u32, key: &str) -> Option<&'static str> {
@@ -935,18 +935,18 @@ mod tests {
         let (pl, _) = table();
         for (s, entry) in pl.states.iter().enumerate() {
             let Some((name, p)) = entry else { continue };
-            for (k, _) in p {
+            for (k, _) in *p {
                 for v in [
                     "true", "false", "north", "east", "top", "double", "x", "upper", "nope",
                 ] {
-                    let mut want: Properties = p
+                    let mut want: Vec<_> = p
                         .iter()
                         .map(|&(a, b)| (a, if a == *k { v } else { b }))
                         .collect();
                     want.sort();
                     let expect = pl.states.iter().position(|e| {
                         e.as_ref().is_some_and(|(n, q)| {
-                            let mut q = q.clone();
+                            let mut q = q.to_vec();
                             q.sort();
                             n == name && q == want
                         })

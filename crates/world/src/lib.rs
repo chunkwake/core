@@ -158,19 +158,6 @@ fn write_block_container(w: &mut Writer, section: &Section, global_bits: u32) {
     );
 }
 
-/// Подсказка процессору, что адрес скоро прочтут. На память не влияет.
-#[inline]
-fn prefetch<T>(at: *const T) {
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: `prefetch` не читает память программы и не падает на любом адресе.
-    unsafe {
-        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-        _mm_prefetch::<_MM_HINT_T0>(at.cast());
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = at;
-}
-
 /// Индексы палитры: полбайта до 16 записей, байт до 256, иначе u16.
 #[derive(Clone, Debug)]
 enum Indices {
@@ -496,29 +483,49 @@ impl Section {
         }
     }
 
-    /// Заранее подтянуть в кэш палитру секции: первый шаг перед
-    /// [`Self::prefetch_cells`]. Случайные клетки тысяч секций почти всегда
-    /// лежат вне кэша, и ждать их по одной — основная цена случайных тиков.
-    pub fn prefetch(&self) {
-        if let Storage::Paletted(p) = &self.storage {
-            prefetch(Arc::as_ptr(p));
+    /// Сколько клеток секции прошли `f`, по счётчикам палитры.
+    pub fn count_state(&self, mut f: impl FnMut(u32) -> bool) -> u16 {
+        match &self.storage {
+            Storage::Single(b) => u16::from(f(*b)) * 4096,
+            Storage::Paletted(p) => {
+                let rows = p.palette.iter().zip(&p.counts);
+                rows.filter(|&(&s, &c)| c > 0 && f(s))
+                    .map(|(_, &c)| c)
+                    .sum()
+            }
         }
     }
 
-    /// Подтянуть в кэш клетки, которые сейчас прочтёт [`Self::sample`].
-    pub fn prefetch_cells(&self, cells: &[u16]) {
-        let Storage::Paletted(p) = &self.storage else {
-            return;
-        };
-        prefetch(p.palette.as_ptr());
-        for &i in cells {
-            let i = usize::from(i) & 4095;
-            match &p.idx {
-                Indices::Nibble(a) => prefetch(&raw const a[i >> 1]),
-                Indices::Narrow(a) => prefetch(&raw const a[i]),
-                Indices::Wide(a) => prefetch(&raw const a[i]),
+    /// Случайная из `count` клеток, прошедших `f`; все равновероятны.
+    /// `cell()` даёт равномерный номер клетки (0..4096).
+    pub fn pick_state(
+        &self,
+        count: u16,
+        f: impl Fn(u32) -> bool,
+        mut cell: impl FnMut() -> usize,
+    ) -> Option<(usize, u32)> {
+        /// С этого числа угадывать дешевле, чем обходить секцию.
+        const GUESS: u16 = 16;
+        if count == 0 {
+            return None;
+        }
+        if count >= GUESS {
+            loop {
+                let i = cell();
+                let state = self.get(i);
+                if f(state) {
+                    return Some((i, state));
+                }
             }
         }
+        let nth = loop {
+            let n = cell() & 15;
+            if n < usize::from(count) {
+                break n;
+            }
+        };
+        let cells = (0..4096).map(|i| (i, self.get(i)));
+        cells.filter(|&(_, state)| f(state)).nth(nth)
     }
 
     /// Случайная выборка `draws` клеток (`ServerLevel.tickChunk`): `cell()`
@@ -999,8 +1006,6 @@ impl Clone for Surface {
 /// Постоянные признаки состояний, по которым столбец запоминает свои секции.
 #[derive(Clone, Copy, Debug)]
 pub enum Mark {
-    /// Есть блок со случайным тиком (`LevelChunkSection.isRandomlyTicking`).
-    RandomTick,
     /// Есть блок портала.
     Portal,
     /// Есть скалк-сенсор или скалк-крикун.
@@ -1009,7 +1014,16 @@ pub enum Mark {
 
 /// Маски секций по [`Mark`]; ноль — ещё не посчитано или блок сменился.
 #[derive(Debug, Default)]
-pub struct SectionMarks([std::sync::atomic::AtomicU64; 3]);
+pub struct SectionMarks([std::sync::atomic::AtomicU64; 2], Packed, TickingCells);
+
+/// Секции с тикающими клетками и сколько их там
+/// ([`ChunkColumn::ticking_cells`]).
+type TickingCells = std::sync::OnceLock<Box<[(u8, u16)]>>;
+
+/// Сколько раз столбец пробовали уложить ([`ChunkColumn::pack`]); копия
+/// лежит в других местах, поэтому начинает сначала.
+#[derive(Debug, Default)]
+struct Packed(u8);
 
 impl SectionMarks {
     /// Маска посчитана. Секций в столбце с маской не больше 63.
@@ -1019,13 +1033,15 @@ impl SectionMarks {
         for mark in &mut self.0 {
             *mark.get_mut() = 0;
         }
+        self.2.take();
     }
 }
 
 impl Clone for SectionMarks {
     fn clone(&self) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-        Self(self.0.each_ref().map(|m| AtomicU64::new(m.load(Relaxed))))
+        let marks = self.0.each_ref().map(|m| AtomicU64::new(m.load(Relaxed)));
+        Self(marks, Packed::default(), self.2.clone())
     }
 }
 
@@ -1074,6 +1090,61 @@ impl ChunkColumn {
             marks: self.marks.clone(),
             surface: Surface::default(),
         }
+    }
+
+    /// Сколько проходов ждать, пока чужие ссылки на секции отпустят.
+    const PACK_TRIES: u8 = 4;
+
+    /// Столбец ещё не уложен.
+    pub fn loose(&self) -> bool {
+        self.marks.1.0 < Self::PACK_TRIES
+    }
+
+    /// Перекладывает секции и свет в свежие блоки памяти.
+    ///
+    /// Генерация раздаёт их вперемешку с временными данными десятка потоков:
+    /// временное освобождалось, а страница оставалась занятой ради одной
+    /// секции. Копии подряд занимают страницы целиком, старые уходят системе.
+    pub fn pack(&mut self) {
+        fn renew<T: Clone>(shared: &mut Arc<T>) -> bool {
+            let own = Arc::strong_count(shared) == 1;
+            if own {
+                *shared = Arc::new(T::clone(shared));
+            }
+            own
+        }
+        let mut done = true;
+        for section in &mut self.sections {
+            if let Storage::Paletted(p) = &mut section.storage {
+                done &= renew(p);
+            }
+            if let Biomes::Paletted(p) = &mut section.biome {
+                done &= renew(p);
+            }
+        }
+        for layer in self.sky_light.iter_mut().chain(&mut self.block_light) {
+            if let light::LightLayer::Full(cells) = layer {
+                done &= renew(cells);
+            }
+        }
+        let tries = &mut self.marks.1.0;
+        *tries = if done { Self::PACK_TRIES } else { *tries + 1 };
+    }
+
+    /// Сколько секций с палитрой до 2, 4, 16 состояний и длиннее.
+    pub fn palette_sizes(&self) -> [usize; 4] {
+        let mut out = [0; 4];
+        for section in &self.sections {
+            if let Storage::Paletted(p) = &section.storage {
+                out[match p.palette.len() {
+                    ..=2 => 0,
+                    3..=4 => 1,
+                    5..=16 => 2,
+                    _ => 3,
+                }] += 1;
+            }
+        }
+        out
     }
 
     /// Куча столбца для замера памяти: секции, свет, блок-сущности (грубо).
@@ -1217,6 +1288,19 @@ impl ChunkColumn {
             }
         }
         old
+    }
+
+    /// Секции со случайно тикающими клетками и число этих клеток.
+    ///
+    /// Запоминается до первой смены блока. По числу видно, попала ли выборка
+    /// (`count` из 4096) в тикающий блок, без чтения самой секции: попадает
+    /// одна из десятков. `ticks` обязан быть одним и тем же всё время работы.
+    pub fn ticking_cells(&self, ticks: impl Fn(u32) -> bool) -> &[(u8, u16)] {
+        self.marks.2.get_or_init(|| {
+            let sections = self.sections.iter().enumerate();
+            let counted = sections.map(|(i, s)| (i as u8, s.count_state(&ticks)));
+            counted.filter(|&(_, n)| n > 0).collect()
+        })
     }
 
     /// Номера секций, где есть состояние с признаком `mark`.
@@ -1934,7 +2018,7 @@ mod tests {
         let mut c = ChunkColumn::from_blocks(&[0; 24 * 4096], 0, 15, 7, true);
         let marked = |c: &ChunkColumn| {
             let is = |s| s == 7;
-            c.sections_with(Mark::RandomTick, is).collect::<Vec<_>>()
+            c.sections_with(Mark::Sculk, is).collect::<Vec<_>>()
         };
         assert_eq!((marked(&c), c.top_surface(3, 5)), (vec![], None));
         c.set_block(3, 100, 5, 7);
@@ -2010,6 +2094,45 @@ mod tests {
                 .collect();
             assert_eq!(got, want, "kinds {kinds}");
         }
+    }
+
+    /// Жребий по числу тикающих клеток даёт то же распределение, что чтение
+    /// случайной клетки: каждая тикающая попадается одинаково часто.
+    #[test]
+    fn ticking_cells_and_pick_state_are_uniform() {
+        let mut c = ChunkColumn::from_blocks(&[0; 24 * 4096], 0, 15, 7, true);
+        let ticks = |s: u32| s == 7 || s == 9;
+        assert!(c.ticking_cells(ticks).is_empty());
+        for x in 0..5 {
+            c.set_block(x, 100, 3, 7);
+        }
+        for i in 0..40 {
+            c.set_block(i % 16, 200 + i / 16, 0, 9);
+        }
+        c.set_block(9, 100, 3, 1);
+        assert_eq!(c.ticking_cells(ticks), [(6, 5), (12, 40)]);
+        c.set_block(0, 100, 3, 0);
+        assert_eq!(c.ticking_cells(ticks), [(6, 4), (12, 40)]);
+        let mut seed = 1u64;
+        let mut cell = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 40) as usize & 4095
+        };
+        for (sy, count) in [(6usize, 4u16), (12, 40)] {
+            let section = &c.sections[sy];
+            let mut hits = std::collections::HashMap::new();
+            for _ in 0..usize::from(count) * 1000 {
+                let (i, state) = section.pick_state(count, ticks, &mut cell).unwrap();
+                assert_eq!(section.get(i), state);
+                assert!(ticks(state));
+                *hits.entry(i).or_insert(0u32) += 1;
+            }
+            assert_eq!(hits.len(), usize::from(count), "попались все клетки");
+            assert!(hits.values().all(|n| (800..1200).contains(n)), "{hits:?}");
+        }
+        assert_eq!(c.sections[0].pick_state(0, ticks, &mut cell), None);
     }
 
     #[test]

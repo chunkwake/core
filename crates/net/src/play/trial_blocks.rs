@@ -226,8 +226,9 @@ impl PlayPlan {
         let placement = &self.survival.placement;
         let ominous = placement.prop(state, "ominous") == Some("true");
         if name == SPAWNER_ID {
-            let config =
-                FullConfig::from_nbt(&be.nbt, |id| self.survival.loot.trial_spawners.get(id));
+            let config = FullConfig::from_nbt(&be.nbt, |id| {
+                self.survival.loot.trial_spawners.get(id).map(|v| &**v)
+            });
             let spawner = Spawner::new(
                 SpawnerData::load(&be.nbt),
                 Arc::new(config),

@@ -1643,13 +1643,13 @@ fn furnace_states(blocks: &Blocks) -> std::collections::HashMap<u32, u32> {
         if let Some((name, props)) = blocks.state(id)
             && chunkwake_data::world::FURNACES.contains(&name)
         {
-            by_props.insert((name, props.to_vec()), id);
+            by_props.insert((name, props), id);
         }
     }
     by_props
         .iter()
         .filter_map(|((name, props), &id)| {
-            let flipped: chunkwake_data::world::Properties = props
+            let flipped: Vec<_> = props
                 .iter()
                 .map(|&(k, v)| {
                     let v = if k == "lit" {
@@ -1660,6 +1660,7 @@ fn furnace_states(blocks: &Blocks) -> std::collections::HashMap<u32, u32> {
                     (k, v)
                 })
                 .collect();
+            let flipped = chunkwake_data::world::intern_props(&flipped);
             Some((id, *by_props.get(&(*name, flipped))?))
         })
         .collect()

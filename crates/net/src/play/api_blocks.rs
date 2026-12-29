@@ -303,7 +303,7 @@ impl PlayPlan {
                 .loot
                 .trial_spawners
                 .get(arg)
-                .map_or_else(String::new, ToString::to_string),
+                .map_or_else(String::new, |config| (**config).to_string()),
             // `releasebees`: `emptyAllLivingFromHive` без виновника.
             "releasebees" => self.release_hive_bees(pos, state, None).to_string(),
             // `Dispenser.dispense` / `Dropper.drop`.

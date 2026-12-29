@@ -409,7 +409,7 @@ impl WorldStorage {
 
     /// Выгружает столбцы вдали от игроков, дописывая на диск те, которых
     /// там ещё нет. Под замком сейва: запись не перемешается с автосейвом.
-    pub fn unload(&self, plan: &PlayPlan) -> (usize, String) {
+    pub fn unload(&self, plan: &PlayPlan) -> (usize, bool, String) {
         let _guard = self.save_lock.lock().unwrap();
         let mut total = 0;
         let mut breakdown = Vec::new();
@@ -438,11 +438,12 @@ impl WorldStorage {
             }
         }
         plan.trim_idle_generators();
-        if total != 0 {
+        let packed = plan.pack_columns();
+        if packed || total != 0 {
             // Сборка идёт в блокирующем выгрузчике, вне потока тика.
             unsafe { libmimalloc_sys::mi_collect(true) };
         }
-        (total, breakdown.join(" "))
+        (total, packed, breakdown.join(" "))
     }
 
     /// Выгрузка раз в несколько секунд, в блокирующем пуле.
@@ -459,8 +460,8 @@ impl WorldStorage {
                 let started = std::time::Instant::now();
                 let (storage, world) = (storage.clone(), plan.clone());
                 match tokio::task::spawn_blocking(move || storage.unload(&world)).await {
-                    Ok((0, _)) => {}
-                    Ok((n, by)) => {
+                    Ok((0, false, _)) => {}
+                    Ok((n, _, by)) => {
                         trims = 3;
                         tracing::debug!(
                             "unloaded {n} chunks ({} ms) [{by}]",

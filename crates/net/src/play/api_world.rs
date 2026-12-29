@@ -26,7 +26,7 @@ impl PlayPlan {
         let physics = self.survival.physics.as_deref();
         let traits = physics
             .and_then(|p| p.traits.get(state as usize))
-            .map_or("", String::as_str);
+            .map_or("", |line| *line);
         let sound = traits
             .split(';')
             .nth(5)

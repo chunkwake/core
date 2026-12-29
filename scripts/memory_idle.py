@@ -8,6 +8,7 @@
     py -3.10 scripts/memory_idle.py <chunkwake.exe> <fly_probe.exe> \\
         [--dir E:/tmp/memrun/run] [--port 25731] [--view 16] [--speed 40]
         [--fly 25] [--idle 40] [--cycles 1] [--cores 8] [--parts]
+        [--profile auto|normal|low]
 
 `--parts` включает `CHUNKWAKE_MEMSTATS` и печатает последние строки по
 частям; сборки мусора и страниц аллокатора замер не вызывает.
@@ -50,6 +51,7 @@ def main():
     p.add_argument("--cycles", type=int, default=1)
     p.add_argument("--cores", type=int, default=8)
     p.add_argument("--parts", action="store_true")
+    p.add_argument("--profile", default="auto", help="memory-profile сервера")
     a = p.parse_args()
 
     run = pathlib.Path(a.dir)
@@ -63,7 +65,7 @@ def main():
     (run / "server.properties").write_text(
         f"server-ip=127.0.0.1\nserver-port={a.port}\nonline-mode=false\n"
         f"level-type=minecraft:normal\nlevel-seed=12345\nview-distance={a.view}\nsimulation-distance=8\n"
-        "spawn-protection=0\nallow-flight=true\n",
+        f"spawn-protection=0\nallow-flight=true\nmemory-profile={a.profile}\n",
         encoding="utf8",
     )
     (run / "ops.json").write_text(
@@ -102,11 +104,13 @@ def main():
                 [a.bot, f"127.0.0.1:{a.port}", str(PACKETS), str(a.speed), str(a.fly), str(a.view)],
                 stdout=subprocess.PIPE, creationflags=low,
             )
-            peak = 0
+            peak = taken = 0
             while bot.poll() is None:
-                peak = max(peak, proc.memory_info().rss >> 20)
+                m = proc.memory_info()
+                peak = max(peak, m.rss >> 20)
+                taken = max(taken, getattr(m, "private", 0) >> 20)
                 time.sleep(0.5)
-            print(f"полёт {cycle}: пик RSS {peak} МБ;", bot.stdout.read().decode("utf8", "replace").strip().splitlines()[-1:])
+            print(f"полёт {cycle}: пик RSS {peak} МБ, занято {taken} МБ;", bot.stdout.read().decode("utf8", "replace").strip().splitlines()[-1:])
             left = time.time()
             for at in (2, 10, 20, a.idle):
                 time.sleep(max(0, left + at - time.time()))

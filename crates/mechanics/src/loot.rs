@@ -619,7 +619,8 @@ mod tests {
         l.predicates.insert(
             "minecraft:tool/can_silk_touch".into(),
             json!({"type": "minecraft:match_tool", "predicate": {"predicates": {"minecraft:enchantments": [
-                {"enchantments": "minecraft:silk_touch", "levels": {"min": 1}}]}}}),
+                {"enchantments": "minecraft:silk_touch", "levels": {"min": 1}}]}}})
+            .into(),
         );
         l.tables.insert(
             "minecraft:diamond_ore".into(),
@@ -627,15 +628,15 @@ mod tests {
                 {"type": "minecraft:item", "condition": "minecraft:tool/can_silk_touch", "name": "minecraft:diamond_ore"},
                 {"type": "minecraft:item", "name": "minecraft:diamond", "modifier": [
                     {"type": "minecraft:apply_bonus", "enchantment": "minecraft:fortune", "formula": "minecraft:ore_drops"},
-                    {"type": "minecraft:explosion_decay"}]}]}]}]}),
-        );
+                    {"type": "minecraft:explosion_decay"}]}]}]}]}).into(),
+);
         l.tables.insert(
             "minecraft:wheat".into(),
             json!({"pools": [{"rolls": 1, "entries": [{"type": "minecraft:alternatives", "children": [
                 {"type": "minecraft:item", "name": "minecraft:wheat",
                  "condition": {"type": "minecraft:match_block", "blocks": "minecraft:wheat", "state": {"age": "7"}}},
-                {"type": "minecraft:item", "name": "minecraft:wheat_seeds"}]}]}]}),
-        );
+                {"type": "minecraft:item", "name": "minecraft:wheat_seeds"}]}]}]}).into(),
+);
         l
     }
 
@@ -690,12 +691,12 @@ mod tests {
                         "type": "minecraft:entity_properties", "entity": "this", "predicate": {
                             "minecraft:components": {"minecraft:sheep/color": "red"},
                             "minecraft:type_specific/sheep": {"sheared": false}}}}]}]}
-            ]}),
-        );
+            ]}).into(),
+);
         l.tables.insert(
             "minecraft:entities/sheep/red".into(),
-            json!({"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:red_wool"}]}]}),
-        );
+            json!({"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:red_wool"}]}]}).into(),
+);
         let run = |sheared: &str, fire: i32, looting: i32| {
             let level = |n: &str| match n {
                 "minecraft:fire_aspect" => fire,
@@ -750,7 +751,8 @@ mod tests {
                      "decoration": "minecraft:red_x",
                      "destination": "#minecraft:on_treasure_maps",
                      "skip_existing_chunks": false,
-                     "zoom": 1}]}]}]}),
+                     "zoom": 1}]}]}]})
+            .into(),
         );
         let out = roll(
             &l,
@@ -796,8 +798,8 @@ mod tests {
                         "type": "minecraft:damage_source_properties",
                         "predicate": {"source_entity": {"minecraft:entity_type": "minecraft:frog"}}}},
                     "modifier": [{"type": "minecraft:set_count",
-                        "count": {"type": "minecraft:uniform", "min": 0, "max": 2}}]}]}]}),
-        );
+                        "count": {"type": "minecraft:uniform", "min": 0, "max": 2}}]}]}]}).into(),
+);
         let run = |size: &str, rng: &mut rand::rngs::StdRng| {
             let props = |k: &str| (k == "size").then(|| size.to_owned());
             roll(
@@ -853,7 +855,8 @@ mod tests {
                 item("disc", json!({
                     "direct_entity": {"minecraft:entity_type": "minecraft:fireball"},
                     "tags": [{"expected": true, "id": "#minecraft:is_projectile"}]})),
-            ]}]}),
+            ]}]})
+            .into(),
         );
         let drop = |props: &[(&str, &str)]| {
             let get = |k: &str| {
@@ -933,8 +936,8 @@ mod tests {
                 "modifier": [
                     {"type": "minecraft:set_lore", "condition": {"type": "minecraft:killed_by_player"}},
                     {"type": "minecraft:set_name"}
-                ]}]}]}),
-        );
+                ]}]}]}).into(),
+);
         let prop = |_: &str| None;
         let level = |_: &str| 0;
         let smelt = |_: &str| None;
@@ -981,7 +984,8 @@ mod tests {
                 "entries": [{"type": "minecraft:item", "name": "minecraft:ominous_bottle",
                     "modifier": [{"type": "minecraft:set_ominous_bottle_amplifier",
                         "amplifier": {"type": "minecraft:uniform", "min": 0, "max": 4}}]}],
-                "rolls": 1}]}),
+                "rolls": 1}]})
+            .into(),
         );
         let mut rng = rand::rngs::StdRng::seed_from_u64(3);
         let mut run = |captain: bool, raid: bool| {
@@ -1023,11 +1027,11 @@ mod tests {
     /// Стопки таблицы, заданной JSON; в руке — алмазная кирка из тега.
     fn run(table: Value, rng: &mut impl Rng) -> Vec<(String, i32)> {
         let mut l = BlockLoot::default();
-        l.tables.insert("minecraft:test".into(), table);
+        l.tables.insert("minecraft:test".into(), table.into());
         l.tables.insert(
             "minecraft:inner".into(),
-            json!({"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:stick"}]}]}),
-        );
+            json!({"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:stick"}]}]}).into(),
+);
         let c = Ctx {
             prop: &|_| None,
             table: "minecraft:test",

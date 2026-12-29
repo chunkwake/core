@@ -1028,6 +1028,47 @@ impl Structures {
         beard
     }
 
+    /// Рамки структур чанка из `cache`: куски (`at_cache`) или старты целиком
+    /// (`full_at_cache`).
+    ///
+    /// Перебор ячеек `nearby` небесплатный, а спрашивают каждый тик (триггер
+    /// `location`, спавн мобов), и обычно про то и другое сразу. Поэтому оба
+    /// кэша чанка заполняет один проход, а дальше сверяется только точка.
+    fn cached_boxes(
+        &self,
+        cache: &AtCache,
+        columns: &dyn Columns,
+        cx: i32,
+        cz: i32,
+    ) -> Arc<[PieceBox]> {
+        if let Some(boxes) = cache.lock().unwrap().get(&(cx, cz)) {
+            return boxes.clone();
+        }
+        let (mut pieces, mut full) = (Vec::new(), Vec::new());
+        for (si, _, _, layout) in self.nearby(cx, cz, REACH, columns) {
+            let kinds = || (0..self.sets[si].kinds.len()).map(|ki| (si as u16, ki as u16));
+            for kind in kinds() {
+                let touching = layout.pieces.iter();
+                let touching = touching.filter(|p| touches_chunk(&p.min, &p.max, cx, cz));
+                pieces.extend(touching.map(|p| (kind, p.min, p.max)));
+            }
+            if let Some((min, max)) = union_bounds(layout.pieces.iter().map(|p| (p.min, p.max)))
+                && touches_chunk(&min, &max, cx, cz)
+            {
+                full.extend(kinds().map(|kind| (kind, min, max)));
+            }
+        }
+        for (cache, boxes) in [(&self.at_cache, pieces), (&self.full_at_cache, full)] {
+            let mut cache = cache.lock().unwrap();
+            if cache.len() >= 4096 && !cache.contains_key(&(cx, cz)) {
+                cache.clear();
+            }
+            cache.insert((cx, cz), boxes.into());
+        }
+        let known = cache.lock().unwrap().get(&(cx, cz)).cloned();
+        known.unwrap_or_else(|| Arc::from([]))
+    }
+
     /// `StructureManager.getStructureAt`: имена структур, в чью рамку куска
     /// попадает точка (рамки строятся по тем же `Piece`, что и генерация).
     pub(crate) fn at(
@@ -1036,31 +1077,7 @@ impl Structures {
         pos: [i32; 3],
     ) -> std::collections::HashSet<String> {
         let (cx, cz) = (pos[0] >> 4, pos[2] >> 4);
-        // Перебор ячеек `nearby` небесплатный, а триггер `location` зовётся
-        // каждый тик: рамки считаем один раз на чанк и потом только сверяем y.
-        let boxes = {
-            let cache = self.at_cache.lock().unwrap();
-            cache.get(&(cx, cz)).cloned()
-        };
-        let boxes = boxes.unwrap_or_else(|| {
-            let mut out = Vec::new();
-            for (si, _, _, layout) in self.nearby(cx, cz, REACH, columns) {
-                for ki in 0..self.sets[si].kinds.len() {
-                    for p in &layout.pieces {
-                        if touches_chunk(&p.min, &p.max, cx, cz) {
-                            out.push(((si as u16, ki as u16), p.min, p.max));
-                        }
-                    }
-                }
-            }
-            let boxes: Arc<[PieceBox]> = out.into();
-            let mut cache = self.at_cache.lock().unwrap();
-            if cache.len() >= 4096 && !cache.contains_key(&(cx, cz)) {
-                cache.clear();
-            }
-            cache.insert((cx, cz), boxes.clone());
-            boxes
-        });
+        let boxes = self.cached_boxes(&self.at_cache, columns, cx, cz);
         self.names_at(&boxes, pos)
     }
 
@@ -1098,30 +1115,7 @@ impl Structures {
         pos: [i32; 3],
     ) -> std::collections::HashSet<String> {
         let (cx, cz) = (pos[0] >> 4, pos[2] >> 4);
-        let boxes = {
-            let cache = self.full_at_cache.lock().unwrap();
-            cache.get(&(cx, cz)).cloned()
-        };
-        let boxes = boxes.unwrap_or_else(|| {
-            let mut out = Vec::new();
-            for (si, _, _, layout) in self.nearby(cx, cz, REACH, columns) {
-                let Some((min, max)) = union_bounds(layout.pieces.iter().map(|p| (p.min, p.max)))
-                else {
-                    continue;
-                };
-                if touches_chunk(&min, &max, cx, cz) {
-                    let kinds = 0..self.sets[si].kinds.len();
-                    out.extend(kinds.map(|ki| ((si as u16, ki as u16), min, max)));
-                }
-            }
-            let boxes: Arc<[PieceBox]> = out.into();
-            let mut cache = self.full_at_cache.lock().unwrap();
-            if cache.len() >= 4096 && !cache.contains_key(&(cx, cz)) {
-                cache.clear();
-            }
-            cache.insert((cx, cz), boxes.clone());
-            boxes
-        });
+        let boxes = self.cached_boxes(&self.full_at_cache, columns, cx, cz);
         self.names_at(&boxes, pos)
     }
     /// `StructureManager.startsForStructure`: старты, чья рамка задевает чанк.

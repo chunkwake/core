@@ -438,6 +438,11 @@ impl PlayPlan {
             .collect();
         // `Fox.FoxSearchForItemsGoal`: снимок предметов на земле до тика.
         let white_banner = self.item_id("minecraft:white_banner");
+        let swallowable = self.swallowable.get_or_init(|| {
+            let tags = &self.survival.item_tags;
+            let names = self.item_names.iter();
+            names.map(|n| mb::sulfur::can_swallow(n, tags)).collect()
+        });
         let items: Vec<mb::GroundItem> = {
             let dropped = self.sim().dropped.lock().unwrap();
             dropped
@@ -455,10 +460,9 @@ impl PlayPlan {
                     ominous_banner: white_banner == Some(d.stack.item)
                         && d.stack.count == 1
                         && ominous_banner_stack(&d.stack),
-                    swallowable: {
-                        let name = self.item_name(d.stack.item);
-                        mb::sulfur::can_swallow(name, &self.survival.item_tags)
-                    },
+                    swallowable: swallowable
+                        .get(d.stack.item as usize)
+                        .is_some_and(|&yes| yes),
                 })
                 .collect()
         };

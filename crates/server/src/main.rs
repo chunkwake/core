@@ -375,8 +375,11 @@ async fn serve(dir: &Path) -> Result<(), String> {
                 tracing::info!(
                     "memstats heap: {}{}",
                     chunkwake_server::alloc_count::report(),
-                    // Разбор имён держит замок выборки: только без игроков.
-                    if plan.online_names().is_empty() {
+                    // Разбор имён держит замок выборки: при игроках — только
+                    // по просьбе (`CHUNKWAKE_ALLOC_TRACE=all`).
+                    if plan.online_names().is_empty()
+                        || std::env::var_os("CHUNKWAKE_ALLOC_TRACE").is_some_and(|v| v == "all")
+                    {
                         chunkwake_server::alloc_count::trace_report()
                     } else {
                         String::new()

@@ -42,7 +42,7 @@ impl StepTable {
     /// Из строк `reports/block_traits.csv`: `traits` — по номеру состояния,
     /// `sounds` — наборы, на которые они ссылаются.
     fn build<'a>(
-        traits: &[String],
+        traits: &[&str],
         sounds: &[String],
         name: impl Fn(u32) -> &'a str,
         tagged: impl Fn(&str, &str) -> bool,
