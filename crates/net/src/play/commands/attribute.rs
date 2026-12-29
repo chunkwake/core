@@ -294,6 +294,9 @@ impl PlayPlan {
             return out;
         };
         let changed = attrs.states.iter().filter_map(|(name, state)| {
+            if !attributes::synced(name) {
+                return None;
+            }
             let attribute = *self.survival.attributes.get(name)?;
             let base = state
                 .base
@@ -755,7 +758,7 @@ fn publish(plan: &PlayPlan, target: &Target, name: &str, bounds: &Bounds) {
     let Some(&id) = plan.survival.attributes.get(name) else {
         return;
     };
-    if target.entity_id < 0 {
+    if target.entity_id < 0 || !attributes::synced(name) {
         return;
     }
     let mods = visible_modifiers(plan, target, name);

@@ -156,20 +156,19 @@ pub fn check_despawn(
     if peaceful && !allowed_in_peaceful(m.species) {
         return true;
     }
-    if m.persistent || requires_custom_persistence(m, ctx) {
-        m.no_action = 0;
-        return false;
-    }
+    // Остающийся навсегда моб без игрока рядом тоже бездельничает.
+    let stays = m.persistent || requires_custom_persistence(m, ctx);
     let Some(d2) = nearest else {
         return false;
     };
     let despawn = m.species.category().despawn_distance();
     let far_patrol = m.patrolling && m.species.is_raider() && !ctx.in_raid && d2 > 16384.0;
-    if d2 > despawn * despawn && (far_patrol || remove_when_far_away(m, ctx)) {
+    if !stays && d2 > despawn * despawn && (far_patrol || remove_when_far_away(m, ctx)) {
         return true;
     }
     let keep = NO_DESPAWN_DISTANCE * NO_DESPAWN_DISTANCE;
-    if m.no_action > IDLE_DESPAWN_TICKS
+    if !stays
+        && m.no_action > IDLE_DESPAWN_TICKS
         && r < 1.0 / 800.0
         && d2 > keep
         && remove_when_far_away(m, ctx)

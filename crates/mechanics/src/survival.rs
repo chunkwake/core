@@ -61,41 +61,57 @@ impl Inventory {
         self.pick_stack(Stack::new(item, 1), creative)
     }
 
-    /// `Inventory.findSlotMatchingItem`: компоненты и износ тоже должны совпасть.
+    /// `tryPickItem`: такой же предмет (с компонентами и износом) в поясе
+    /// выбирается, из рюкзака переходит в руку, а нет его — в креативе
+    /// появляется в поясе.
     pub fn pick_stack(&mut self, mut wanted: Stack, creative: bool) -> Option<Vec<usize>> {
-        wanted.count = 1;
-        if let Some(i) =
-            (0..9).find(|&i| self.slots[HOTBAR + i].is_some_and(|s| s.same_kind(&wanted)))
-        {
-            self.selected = i;
-            return Some(Vec::new());
+        wanted.count = wanted.count.max(1);
+        let same =
+            Self::storage_order().find(|&i| self.slots[i].is_some_and(|s| s.same_kind(&wanted)));
+        match same {
+            Some(i) if i >= HOTBAR => {
+                self.selected = i - HOTBAR;
+                Some(Vec::new())
+            }
+            Some(i) => {
+                self.selected = self.suitable_slot();
+                let held = self.held_slot();
+                self.slots.swap(i, held);
+                Some(vec![i, held])
+            }
+            None if creative => {
+                self.selected = self.suitable_slot();
+                let held = self.held_slot();
+                let mut changed = vec![held];
+                if let Some(old) = self.slots[held]
+                    && let Some(free) = Self::storage_order().find(|&i| self.slots[i].is_none())
+                {
+                    self.slots[free] = Some(old);
+                    changed.push(free);
+                }
+                self.slots[held] = Some(wanted);
+                Some(changed)
+            }
+            None => None,
         }
-        if let Some(i) = (MAIN..HOTBAR)
-            .chain(std::iter::once(OFFHAND))
-            .find(|&i| self.slots[i].is_some_and(|s| s.same_kind(&wanted)))
-        {
-            let held = self.held_slot();
-            self.slots.swap(i, held);
-            return Some(vec![i, held]);
-        }
-        if !creative {
-            return None;
-        }
-        if let Some(i) = (0..9).find(|&i| self.slots[HOTBAR + i].is_none()) {
-            self.selected = i;
-            self.slots[HOTBAR + i] = Some(wanted);
-            return Some(vec![HOTBAR + i]);
-        }
-        let held = self.held_slot();
-        let mut changed = vec![held];
-        if let Some(old) = self.slots[held]
-            && let Some(free) = Self::storage_order().find(|&i| self.slots[i].is_none())
-        {
-            self.slots[free] = Some(old);
-            changed.push(free);
-        }
-        self.slots[held] = Some(wanted);
-        Some(changed)
+    }
+
+    /// `Inventory.getSuitableHotbarSlot`: от выбранной ячейки по кругу первая
+    /// пустая, затем первая без чар.
+    fn suitable_slot(&self) -> usize {
+        let around = || (0..9).map(|i| (self.selected + i) % 9);
+        let plain = |i: &usize| {
+            self.slots[HOTBAR + i].is_none_or(|s| {
+                s.extra == 0
+                    || chunkwake_protocol::components::get(s.extra)
+                        .enchantments
+                        .is_empty()
+            })
+        };
+        around()
+            .find(|i| self.slots[HOTBAR + i].is_none())
+            .or_else(|| around().find(plain))
+            .unwrap_or(self.selected)
     }
 
     /// Порядок заполнения как в ванилле: хотбар, затем основной инвентарь.
@@ -2074,7 +2090,9 @@ mod tests {
         };
         inv.slots[HOTBAR] = Some(Stack::new(5, 1));
         inv.slots[MAIN] = Some(wanted);
-        assert_eq!(inv.pick_stack(wanted, false), Some(vec![MAIN, HOTBAR]));
+        // Рука занята: предмет приходит в ближайшую пустую ячейку пояса.
+        assert_eq!(inv.pick_stack(wanted, false), Some(vec![MAIN, HOTBAR + 1]));
+        assert_eq!(inv.selected, 1);
         assert_eq!(inv.held(), Some(wanted));
 
         let mut inv = Inventory::default();

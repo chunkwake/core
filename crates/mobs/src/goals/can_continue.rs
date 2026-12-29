@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
+        Goal::Aqua(a) => a.can_continue(m, c),
         Goal::Spellcast => m.spell_cast > 0,
         Goal::FloatAround { .. } => false,
         Goal::GhastTempt { .. } => can_use(g, m, c),
@@ -141,29 +142,14 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         } => target.and_then(|t| c.prey(t)).is_some() && *time <= 10 && *left > 0,
         Goal::SnifferDig { phase, .. } => *phase < 6 && m.target.is_none(),
         Goal::TurtleLayEgg { time, .. } => m.turtle_has_egg && (*time > 0 || !m.turtle_laying),
-        Goal::TurtleGoWater { target } => {
-            !crate::in_water(m, c.w)
-                && target.is_some_and(|p| path::cell(c.w, p).kind == path::PathType::Water)
+        Goal::TurtleGoWater { target, tries, .. } => {
+            !crate::in_water(m, c.w) && *tries <= 1200 && target.is_some_and(|p| (c.w.water)(p))
         }
-        Goal::TurtleGoHome { target, tries } => {
-            target.is_some_and(|h| {
-                dist2(
-                    m.pos,
-                    [
-                        f64::from(h[0]) + 0.5,
-                        f64::from(h[1]),
-                        f64::from(h[2]) + 0.5,
-                    ],
-                ) > 49.0
-            }) && *tries <= 600
+        Goal::TurtleGoHome { stuck, tries } => {
+            !m.near_home(7.0) && !*stuck && *tries <= reduced(600)
         }
-        Goal::TurtleTravel { target, tries } => {
-            target.is_some()
-                && !m.turtle_has_egg
-                && !m.turtle_laying
-                && m.love == 0
-                && *tries < 100
-                && !m.nav.is_done()
+        Goal::TurtleTravel { stuck } => {
+            !m.nav.is_done() && !*stuck && !m.turtle_going_home && m.love == 0 && !m.turtle_has_egg
         }
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),

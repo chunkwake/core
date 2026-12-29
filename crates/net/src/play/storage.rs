@@ -136,7 +136,8 @@ impl PlayPlan {
         // загрузки чанка (в т. ч. после крэша), как ванильный block entity tick.
         let mut piston_restore: Vec<Moving> = Vec::new();
         // `LevelChunkTicks`: тики, сохранённые в чанке (observer/repeater).
-        let mut saved_ticks: Vec<([i32; 3], u64)> = Vec::new();
+        let mut saved_ticks: Vec<crate::ticks::SavedTick> = Vec::new();
+        let mut saved_fluids: Vec<crate::ticks::SavedTick> = Vec::new();
         // Сохранённые чанки уже сгенерированы: мобов при генерации им не положено.
         self.sim()
             .populated
@@ -228,6 +229,7 @@ impl PlayPlan {
                 piston_restore.extend(self.moving_from_nbt(*p, &be.nbt));
             }
             saved_ticks.extend(std::mem::take(&mut c.saved_ticks));
+            saved_fluids.extend(std::mem::take(&mut c.saved_fluids));
             // Пока мир закрыт для правок: иначе запись затёрла бы точку,
             // которую успели поставить сразу после вставки.
             self.store_pois(pos.0, pos.1, pois);
@@ -246,9 +248,7 @@ impl PlayPlan {
                 .extend(piston_restore);
             self.mark_work();
         }
-        for (pos, delay) in saved_ticks {
-            self.schedule(pos, delay);
-        }
+        self.adopt_ticks(&saved_ticks, &saved_fluids);
         for pos in fires {
             self.schedule(pos, crate::fire::TICK_DELAY);
         }
@@ -570,16 +570,9 @@ impl PlayPlan {
             self.flush_light();
             self.store_all_cooking();
         });
-        // Снимок очереди block ticks до блокировок чанков (без инверсии).
+        // Снимок очередей тиков до блокировок чанков (без инверсии).
         let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
-        let ticks: Vec<([i32; 3], u64)> = state
-            .sim
-            .redstone_ticks
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, at)| *at > now)
-            .collect();
+        let ticks = with_dim(dim, || self.pending_ticks());
         let hoppers: Vec<([i32; 3], u64)> = {
             let queue = state.sim.hopper_ticks.lock().unwrap();
             queue.iter().filter(|(_, at)| *at > now).collect()
@@ -595,11 +588,7 @@ impl PlayPlan {
             .filter(|(pos, (_, rev))| saved.get(*pos) != Some(rev) && *rev != 0)
             .map(|(pos, (c, rev))| {
                 let mut c = c.clone();
-                for &(p, at) in &ticks {
-                    if (p[0] >> 4, p[2] >> 4) == *pos {
-                        c.saved_ticks.push((p, at - now));
-                    }
-                }
+                ticks.stamp(*pos, &mut c);
                 for be in c.block_entities.values_mut() {
                     if be.id == "minecraft:hopper" {
                         be.nbt.insert("TransferCooldown".into(), Tag::Int(0));

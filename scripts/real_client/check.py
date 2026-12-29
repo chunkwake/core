@@ -280,6 +280,30 @@ def swim(t):
     t.check(up > .8 and jumps.split()[:1] == ['0'], 'всплывает без рывков', (up, jumps))
 
 
+def away(t):
+    """Чанк выгружен и прочитан снова: пассажиры на местах, часы из наблюдателей идут."""
+    t.dry()
+    t.do('tp Ada 8 -60 8', 'tp Bob 8 -60 10')
+    wait(1)
+    t.do('fill 0 -61 0 31 -61 31 stone', 'fill 0 -60 0 31 -57 31 air',
+         'summon oak_boat 15.9 -60 4 {Passengers:[{id:"minecraft:sheep",Tags:["rider","boat"]}]}',
+         'summon minecart 9 -60 4 {Passengers:[{id:"minecraft:sheep",Tags:["rider","cart"]}]}',
+         'setblock 4 -60 12 observer[facing=east]', 'setblock 5 -60 12 observer[facing=west]')
+
+    def passed(test):
+        return 'passed' in t.server.packet(f'execute {test}').lower()
+
+    for turn in range(2):
+        t.do('tp Ada 5000 -60 5000', 'tp Bob 5000 -60 5002')
+        wait(9)
+        t.do('tp Ada 8 -60 8', 'tp Bob 8 -60 10')
+        wait(2)
+        for ride in ('boat', 'cart'):
+            t.check(passed(f'as @e[tag={ride}] on vehicle if entity @s'), f'овца едет дальше: {ride}', turn)
+        ticks = [passed('if block 4 -60 12 observer[powered=true]') for _ in range(20) if not wait(.03)]
+        t.check(any(ticks) and not all(ticks), 'часы идут', ticks)
+
+
 def steps(t):
     """Сервер не возвращает честного игрока с неровных блоков."""
     a = t.ada
@@ -325,7 +349,7 @@ def mobs(t):
     t.do('gamemode survival Ada')
 
 
-CHECKS = (players, teleports, boat, swim, steps, mobs)
+CHECKS = (players, teleports, boat, swim, away, steps, mobs)
 
 
 def main():

@@ -13,6 +13,7 @@ pub mod brewing;
 pub mod campfire;
 pub mod cause;
 pub mod click;
+pub mod clone_item;
 pub mod component_wire;
 pub mod dimension;
 pub mod dispense;

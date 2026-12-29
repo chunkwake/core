@@ -51,6 +51,7 @@ fn species_priorities_match_register_goals() {
                             AvoidKind::Ocelot => "avoid_ocelot",
                             AvoidKind::Creaking => "avoid_creaking",
                             AvoidKind::Armadillo => "avoid_armadillo",
+                            AvoidKind::Guardian => "avoid_guardian",
                         },
                         Goal::Spellcast => "spellcast",
                         Goal::NearestPrey { .. } => "nearest_prey",
@@ -248,7 +249,6 @@ fn species_priorities_match_register_goals() {
             (2, "tempt"),
             (3, "turtle_go_water"),
             (4, "turtle_go_home"),
-            (5, "follow"),
             (7, "turtle_travel"),
             (8, "look"),
             (9, "stroll")
@@ -407,7 +407,7 @@ fn species_priorities_match_register_goals() {
     );
     assert_eq!(
         pri(Species::Guardian),
-        [(1, "stroll"), (8, "look"), (9, "around")]
+        [(7, "stroll"), (8, "look"), (9, "around")]
     );
     assert_eq!(
         pri(Species::Silverfish),
@@ -590,7 +590,7 @@ fn fox_defends_trusted_player() {
     let water = |_: [i32; 3]| false;
     let cell = |_: [i32; 3]| path::Cell {
         kind: path::PathType::Open,
-        flags: 0,
+        flags: path::Cell::RENDERS,
     };
     let w = World {
         shape: &shape,
@@ -760,6 +760,8 @@ fn llama_joins_a_caravan_tail_or_a_leashed_head() {
     };
     let llama = |id: i32, x: f64, leashed: bool, head: Option<i32>, tail: bool| Kin {
         hunted_recently: false,
+        school_leader: None,
+        school_size: 1,
         armadillo_scared: false,
         id,
         species: Species::Llama,
@@ -845,7 +847,7 @@ fn rabbit_raids_carrot_garden() {
     let water = |_: [i32; 3]| false;
     let cell = |_: [i32; 3]| path::Cell {
         kind: path::PathType::Open,
-        flags: 0,
+        flags: path::Cell::RENDERS,
     };
     let carrot = [0, 64, 2];
     let info = move |p: [i32; 3]| CellInfo {
@@ -912,7 +914,7 @@ fn fox_searches_for_items_with_empty_mouth() {
     let water = |_: [i32; 3]| false;
     let cell = |_: [i32; 3]| path::Cell {
         kind: path::PathType::Open,
-        flags: 0,
+        flags: path::Cell::RENDERS,
     };
     let w = World {
         shape: &shape,
@@ -972,7 +974,7 @@ fn allay_seeks_only_matching_item_while_holding() {
     let water = |_: [i32; 3]| false;
     let cell = |_: [i32; 3]| path::Cell {
         kind: path::PathType::Open,
-        flags: 0,
+        flags: path::Cell::RENDERS,
     };
     let w = World {
         shape: &shape,
@@ -1057,7 +1059,7 @@ fn allay_delivers_to_note_block_and_liked_player() {
     let water = |_: [i32; 3]| false;
     let cell = |_: [i32; 3]| path::Cell {
         kind: path::PathType::Open,
-        flags: 0,
+        flags: path::Cell::RENDERS,
     };
     let w = World {
         shape: &shape,
@@ -1179,7 +1181,7 @@ fn allay_follows_liked_player_beyond_sixteen_blocks() {
     let water = |_: [i32; 3]| false;
     let cell = |_: [i32; 3]| path::Cell {
         kind: path::PathType::Open,
-        flags: 0,
+        flags: path::Cell::RENDERS,
     };
     let w = World {
         shape: &shape,
@@ -1555,7 +1557,7 @@ fn llama_spits_after_forty_ticks() {
 #[test]
 fn turtle_goes_to_water_when_on_land() {
     let shape = |_: [i32; 3]| crate::FULL;
-    let water = |_: [i32; 3]| false;
+    let water = |p: [i32; 3]| p == [3, 62, 0];
     let cell = |p: [i32; 3]| {
         if p == [3, 64, 0] {
             path::Cell {
@@ -1601,14 +1603,21 @@ fn turtle_goes_to_water_when_on_land() {
         jump_boost: None,
     };
     let mut c = Ctx { w: &w, s: &mut s };
-    let mut g = Goal::TurtleGoWater { target: None };
+    let mut g = Goal::TurtleGoWater {
+        target: None,
+        wait: 0,
+        tries: 0,
+    };
     assert!(can_use(&mut g, &mut m, &mut c));
-    assert_eq!(
+    assert!(matches!(
         g,
         Goal::TurtleGoWater {
-            target: Some([3, 64, 0])
+            target: Some([3, 62, 0]),
+            ..
         }
-    );
+    ));
+    // Следующий поиск — через 200–400 тиков.
+    assert!(!can_use(&mut g, &mut m, &mut c));
 }
 
 #[test]
@@ -1654,19 +1663,15 @@ fn turtle_goes_home_with_egg() {
     };
     let mut c = Ctx { w: &w, s: &mut s };
     let mut g = Goal::TurtleGoHome {
-        target: None,
+        stuck: false,
         tries: 0,
     };
     assert!(can_use(&mut g, &mut m, &mut c));
-    assert_eq!(
-        g,
-        Goal::TurtleGoHome {
-            target: Some([10, 64, 0]),
-            tries: 0
-        }
-    );
+    start(&mut g, &mut m, &mut c);
+    assert!(m.turtle_going_home);
+    assert!(can_continue(&mut g, &mut m, &mut c));
     m.pos = [10.5, 64.0, 0.5];
-    assert!(!can_use(&mut g, &mut m, &mut c));
+    assert!(!can_continue(&mut g, &mut m, &mut c));
 }
 
 #[test]
@@ -1708,18 +1713,10 @@ fn turtle_travels_only_in_water() {
         jump_boost: None,
     };
     let mut c = Ctx { w: &w, s: &mut s };
-    let mut g = Goal::TurtleTravel {
-        target: None,
-        tries: 0,
-    };
+    let mut g = Goal::TurtleTravel { stuck: false };
     assert!(can_use(&mut g, &mut m, &mut c));
-    assert!(matches!(
-        g,
-        Goal::TurtleTravel {
-            target: Some(_),
-            ..
-        }
-    ));
+    start(&mut g, &mut m, &mut c);
+    assert!(m.turtle_travel.is_some());
     let dry = |_: [i32; 3]| false;
     let w2 = World {
         shape: &shape,
@@ -1730,10 +1727,7 @@ fn turtle_travels_only_in_water() {
         min_y: -64,
     };
     let mut c2 = Ctx { w: &w2, s: &mut s };
-    let mut g2 = Goal::TurtleTravel {
-        target: None,
-        tries: 0,
-    };
+    let mut g2 = Goal::TurtleTravel { stuck: false };
     assert!(!can_use(&mut g2, &mut m, &mut c2));
 }
 
@@ -1743,7 +1737,7 @@ fn fox_eats_sweet_berries_after_wait() {
     let water = |_: [i32; 3]| false;
     let cell = |_: [i32; 3]| path::Cell {
         kind: path::PathType::Open,
-        flags: 0,
+        flags: path::Cell::RENDERS,
     };
     let bush = [0, 64, 2];
     let info = move |p: [i32; 3]| CellInfo {
@@ -1824,7 +1818,7 @@ fn fox_avoids_wild_wolf_but_not_tamed() {
     let water = |_: [i32; 3]| false;
     let cell = |_: [i32; 3]| path::Cell {
         kind: path::PathType::Open,
-        flags: 0,
+        flags: path::Cell::RENDERS,
     };
     let w = World {
         shape: &shape,
@@ -1839,6 +1833,8 @@ fn fox_avoids_wild_wolf_but_not_tamed() {
         let mut m = Mob::new(Species::Fox, [0.5, 64.0, 0.5], 1);
         let kin = [Kin {
             hunted_recently: false,
+            school_leader: None,
+            school_size: 1,
             armadillo_scared: false,
             id: 2,
             species: Species::Wolf,
@@ -2279,7 +2275,7 @@ fn skeleton_avoids_all_wolves() {
     let water = |_: [i32; 3]| false;
     let cell = |_: [i32; 3]| path::Cell {
         kind: path::PathType::Open,
-        flags: 0,
+        flags: path::Cell::RENDERS,
     };
     let w = World {
         shape: &shape,
@@ -2294,6 +2290,8 @@ fn skeleton_avoids_all_wolves() {
         let mut m = Mob::new(Species::Skeleton, [0.5, 64.0, 0.5], 1);
         let kin = [Kin {
             hunted_recently: false,
+            school_leader: None,
+            school_size: 1,
             armadillo_scared: false,
             id: 2,
             species: Species::Wolf,
@@ -2354,7 +2352,7 @@ fn creeper_avoids_cat_and_ocelot() {
     let water = |_: [i32; 3]| false;
     let cell = |_: [i32; 3]| path::Cell {
         kind: path::PathType::Open,
-        flags: 0,
+        flags: path::Cell::RENDERS,
     };
     let w = World {
         shape: &shape,
@@ -2372,6 +2370,8 @@ fn creeper_avoids_cat_and_ocelot() {
         let mut m = Mob::new(Species::Creeper, [0.5, 64.0, 0.5], 1);
         let kin = [Kin {
             hunted_recently: false,
+            school_leader: None,
+            school_size: 1,
             armadillo_scared: false,
             id: 2,
             species,
@@ -3035,7 +3035,7 @@ fn cat_relax_and_stray_avoid_match_vanilla() {
         let water = |_: [i32; 3]| false;
         let cell = |_: [i32; 3]| path::Cell {
             kind: path::PathType::Open,
-            flags: path::Cell::AIR | path::Cell::LAND,
+            flags: path::Cell::AIR | path::Cell::LAND | path::Cell::RENDERS,
         };
         let w = World {
             shape: &shape,
@@ -3525,6 +3525,8 @@ fn phantom_sweep_is_scared_by_cat() {
         caravan_tail: false,
         armadillo_scared: false,
         hunted_recently: false,
+        school_leader: None,
+        school_size: 1,
     };
     let kin = [cat];
     let sight = |_: [f64; 3], _: [f64; 3]| true;

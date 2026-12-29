@@ -50,7 +50,17 @@ pub fn ice_ball_damage(vel: [f64; 3]) -> f32 {
 
 /// Событие сущности `explode`: клиент показывает взрыв ракеты.
 pub const EVENT_FIREWORK_EXPLODE: u8 = 17;
-pub const MULTISHOT_YAW: [f64; 3] = [-10.0, 0.0, 10.0];
+/// `ProjectileWeaponItem.shoot`: поворот `i`-го снаряда залпа из `n` при
+/// разбросе 10 градусов: сначала средний, потом попеременно влево и вправо.
+pub fn volley_yaw(i: usize, n: usize) -> f64 {
+    if n <= 1 {
+        return 0.0;
+    }
+    let step = 20.0 / (n - 1) as f64;
+    let start = ((n - 1) % 2) as f64 * step / 2.0;
+    let side = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
+    start + side * i.div_ceil(2) as f64 * step
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThrownKind {
@@ -516,10 +526,21 @@ pub fn crossbow_charge(quick: i32) -> u32 {
 }
 
 /// Взгляд игрока с добавкой к рысканью (градусы). `x = −sin yaw · cos pitch`.
-pub fn aim(yaw: f64, pitch: f64, yaw_offset: f64) -> [f64; 3] {
-    let y = (yaw + yaw_offset).to_radians();
-    let p = pitch.to_radians();
-    [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()]
+///
+/// `veer` — поворот снаряда залпа вокруг «верха» стрелка (`getUpVector`), влево
+/// с плюсом: при взгляде под ноги боковые стрелы расходятся так же широко.
+pub fn aim(yaw: f64, pitch: f64, veer: f64) -> [f64; 3] {
+    let (y, p, v) = (yaw.to_radians(), pitch.to_radians(), veer.to_radians());
+    let ahead = [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()];
+    let left = [y.cos(), 0.0, y.sin()];
+    std::array::from_fn(|i| ahead[i] * v.cos() + left[i] * v.sin())
+}
+
+/// `Projectile.shootFromRotation` с `yOffset`: добавка меняет только высоту,
+/// длина по горизонтали остаётся от самого взгляда.
+pub fn aim_lifted(yaw: f64, pitch: f64, y_offset: f64) -> [f64; 3] {
+    let flat = aim(yaw, pitch, 0.0);
+    [flat[0], -(pitch + y_offset).to_radians().sin(), flat[2]]
 }
 
 /// `FireworkRocketEntity.dealExplosionDamage`: `f · √((5 − d) / 5)`.
@@ -1449,7 +1470,12 @@ mod tests {
         assert!((arrow_damage(3.0, 2.0, None) - 6.0).abs() < 1e-6);
         // Сила I: 2 + 0.5 + 0.5.
         assert!((arrow_damage(3.0, 3.0, None) - 9.0).abs() < 1e-6);
-        let side = aim(0.0, 0.0, MULTISHOT_YAW[0]);
+        assert_eq!([0, 1, 2].map(|i| volley_yaw(i, 3)), [0.0, -10.0, 10.0]);
+        assert_eq!(volley_yaw(0, 1), 0.0);
+        // Взгляд под 60 градусов вниз: вбок уходит полный синус угла.
+        let down = aim(0.0, 60.0, volley_yaw(2, 3));
+        assert!((down[0] - 10f64.to_radians().sin()).abs() < 1e-9);
+        let side = aim(0.0, 0.0, volley_yaw(1, 3));
         assert!(side[0].abs() > 0.1);
 
         let shooter = uuid::Uuid::from_u128(7);

@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
+        Goal::Aqua(a) => a.can_use(m, c),
         Goal::Float => {
             !m.stays_still() && (deep_water(m, c.w) || m.wet.is_some_and(|(_, lava)| lava))
         }
@@ -127,11 +128,35 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             {
                 return false;
             }
-            if m.no_action >= 100 {
-                return false;
+            let wet = crate::in_water(m, c.w);
+            // Прогулки «мозга» (`RandomStroll`) не ждут своей очереди.
+            let brain = *swim
+                && matches!(
+                    m.species,
+                    Species::Axolotl
+                        | Species::Tadpole
+                        | Species::Frog
+                        | Species::Nautilus
+                        | Species::ZombieNautilus
+                );
+            if brain && wet {
+                return brain_swim_pos(m, c).inspect(|p| *to = *p).is_some();
             }
-            if c.next_int(reduced(*interval)) != 0 {
-                return false;
+            match m.species {
+                // `FishSwimGoal`: рыба в стае плывёт за вожаком.
+                s if s.is_schooling_fish() && follows(m.school_leader, c) => return false,
+                Species::Guardian | Species::ElderGuardian if m.target.is_some() => return false,
+                Species::Turtle if wet || m.turtle_going_home || m.turtle_has_egg => return false,
+                _ => {}
+            }
+            // `RandomStrollGoal.trigger`: после атаки страж уплывает сразу.
+            if !std::mem::take(&mut m.stroll_now) {
+                if m.no_action >= 100 {
+                    return false;
+                }
+                if c.next_int(reduced(*interval)) != 0 {
+                    return false;
+                }
             }
             let (h, v) = if m.species == Species::CopperGolem {
                 (2, 2)
@@ -139,14 +164,13 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 (10, 7)
             };
             // `RandomStroll.swim`, а на суше `RandomStroll.stroll`.
-            let ashore =
-                matches!(m.species, Species::Frog | Species::Axolotl) && !crate::in_water(m, c.w);
+            let ashore = matches!(m.species, Species::Frog | Species::Axolotl) && !wet;
             let p = if ashore {
                 land_pos(m, c, h, v)
             } else if *swim {
                 swim_pos(m, c, h, v)
             } else if *avoid_water {
-                if crate::in_water(m, c.w) {
+                if wet {
                     land_pos(m, c, h + 5, v)
                 } else if c.next_float() >= 0.001 {
                     land_pos(m, c, h, v)
@@ -637,13 +661,18 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .iter()
                     .filter(|p| m.species != Species::Fox || !m.fox_trusts(p.uuid))
                     .filter(|p| dist2(p.pos, m.pos) <= range * range)
+                    // `getBoundingBox().inflate(maxDist, 3, maxDist)`.
+                    .filter(|p| {
+                        let dy = p.pos[1] - m.pos[1];
+                        dy < m.size().1 + 3.0 && dy > -3.0 - 1.8
+                    })
                     .filter(|_| !(m.species == Species::Fox && m.fox_flag(crate::FOX_DEFENDING)))
                     .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
             else {
                 return false;
             };
             *from = p.pos;
-            let Some(pos) = pos_away(m, c, range as i32, 7, p.pos) else {
+            let Some(pos) = pos_away(m, c, 16, 7, p.pos) else {
                 return false;
             };
             // `AvoidEntityGoal.canUse`: новая точка должна быть дальше от
@@ -673,6 +702,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 AvoidKind::Ocelot => Species::Ocelot,
                 AvoidKind::Creaking => Species::Creaking,
                 AvoidKind::Armadillo => Species::Armadillo,
+                AvoidKind::Guardian => Species::Guardian,
             };
             let range = *range;
             let Some(k) =
@@ -1095,82 +1125,39 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *time = 0;
             true
         }
-        // `TurtleGoToWaterGoal`: не в воде, детёныш или взрослая без яйца.
-        Goal::TurtleGoWater { target } => {
-            if m.species != Species::Turtle || crate::in_water(m, c.w) {
+        // `TurtleGoToWaterGoal`: раз в 200–400 тиков ищет воду двумя блоками
+        // ниже себя в 24 блоках (`verticalSearchStart = -1`).
+        Goal::TurtleGoWater { target, wait, .. } => {
+            let busy = m.turtle_going_home || m.turtle_has_egg;
+            if crate::in_water(m, c.w) || busy && !m.is_baby() {
                 return false;
             }
-            if !m.is_baby() && (m.turtle_has_egg || m.turtle_laying) {
+            if *wait > 0 {
+                *wait -= 1;
                 return false;
             }
-            let feet = m.pos.map(|v| v.floor() as i32);
-            let mut best: Option<(i32, [i32; 3])> = None;
-            for dx in -24..=24 {
-                for dz in -24..=24 {
-                    for dy in -4..=1 {
-                        let p = [feet[0] + dx, feet[1] + dy, feet[2] + dz];
-                        if path::cell(c.w, p).kind != path::PathType::Water {
-                            continue;
-                        }
-                        let d = dx * dx + dz * dz + dy * dy;
-                        if best.is_none_or(|(bd, _)| d < bd) {
-                            best = Some((d, p));
-                        }
-                    }
-                }
-            }
-            let Some((_, p)) = best else {
-                return false;
-            };
-            *target = Some(p);
-            true
+            *wait = reduced(200 + c.next_int(200));
+            let at = m.pos.map(|v| v.floor() as i32);
+            // Порядок обхода `findNearestBlock`: 0, 1, −1, 2, −2…
+            let out = |r: i32| (0..=2 * r).map(|i| if i & 1 == 1 { i / 2 + 1 } else { -i / 2 });
+            *target = (0..24i32).find_map(|r| {
+                out(r)
+                    .flat_map(|x| out(r).map(move |z| [x, z]))
+                    .filter(|[x, z]| x.abs().max(z.abs()) == r)
+                    .map(|[x, z]| [at[0] + x, at[1] - 2, at[2] + z])
+                    .find(|&p| (c.w.water)(p))
+            });
+            target.is_some()
         }
-        // `Turtle.TurtleGoHomeGoal`: взрослая черепаха возвращается к дому.
-        Goal::TurtleGoHome { target, tries } => {
-            if m.species != Species::Turtle || m.is_baby() {
-                return false;
-            }
-            let Some(home) = m.turtle_home else {
-                return false;
-            };
-            let to = [
-                f64::from(home[0]) + 0.5,
-                f64::from(home[1]),
-                f64::from(home[2]) + 0.5,
-            ];
-            let d2 = dist2(m.pos, to);
-            if d2 <= 49.0 {
-                return false;
-            }
-            if !m.turtle_has_egg && (d2 <= 64.0 * 64.0 || c.next_int(700) != 0) {
-                return false;
-            }
-            *target = Some(home);
-            *tries = 0;
-            true
+        // `Turtle.TurtleGoHomeGoal`: с яйцом или изредка издалека.
+        Goal::TurtleGoHome { .. } => {
+            !m.is_baby()
+                && m.turtle_home.is_some()
+                && (m.turtle_has_egg || c.next_int(reduced(700)) == 0 && !m.near_home(64.0))
         }
-        // `Turtle.TurtleTravelGoal`: плавание без яйца и любви.
-        Goal::TurtleTravel { target, tries } => {
-            if m.species != Species::Turtle
-                || m.turtle_has_egg
-                || m.turtle_laying
-                || m.love > 0
-                || !crate::in_water(m, c.w)
-            {
-                return false;
-            }
-            if target.is_none() {
-                let Some(p) = swim_pos(m, c, 16, 4) else {
-                    return false;
-                };
-                *target = Some([
-                    p[0].floor() as i32,
-                    p[1].floor() as i32,
-                    p[2].floor() as i32,
-                ]);
-            }
-            *tries = 0;
-            true
+        // `Turtle.TurtleTravelGoal`: плавание без яйца.
+        Goal::TurtleTravel { .. } => {
+            !m.turtle_going_home && !m.turtle_has_egg && crate::in_water(m, c.w)
         }
         // `Turtle.TurtleLayEggGoal`: взрослая самка с яйцом.
         Goal::TurtleLayEgg { cooldown, .. } => {

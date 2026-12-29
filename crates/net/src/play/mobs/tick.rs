@@ -501,6 +501,8 @@ impl PlayPlan {
             //
             // Животные: пары (`BreedGoal`) и родители (`FollowParentGoal`).
             let mut kin: Vec<mb::goals::Kin> = Vec::new();
+            // Рыбы (стаи) и стражи, которых обходит дельфин.
+            let mut aquatic: Vec<mb::goals::Kin> = Vec::new();
             // `LongDistancePatrolGoal.findPatrolCompanions`: разбойники вне
             // рейда (`Raider.canJoinPatrol`).
             let mut patrollers: Vec<mb::goals::Kin> = Vec::new();
@@ -624,7 +626,9 @@ impl PlayPlan {
                 // `Armadillo.isScaredBy` смотрит на `#minecraft:undead`; нежить
                 // попадает в общий снапшот соседей и не мешает `BreedGoal`
                 // (там фильтр по виду).
-                if species.is_animal() || species.is_undead() {
+                if mb::goals::shoals(species) || species == Species::Guardian {
+                    aquatic.push(e.mob.kin(id));
+                } else if species.is_animal() || species.is_undead() {
                     kin.push(e.mob.kin(id));
                 } else if species.is_raider()
                     && !e
@@ -1308,6 +1312,7 @@ impl PlayPlan {
                     && e.mob.born_tick != server_tick
                     && (job == 0 || e.mob.born_job != job)
                 {
+                    e.mob.air = e.environment.air;
                     self.dolphin_item_tick(&mut e.mob);
                 }
             }
@@ -2162,7 +2167,10 @@ impl PlayPlan {
                                 } else if species == Species::Phantom {
                                     &phantom_prey[..]
                                 } else if monster
-                                    || matches!(species, Species::PolarBear | Species::Armadillo)
+                                    || matches!(
+                                        species,
+                                        Species::PolarBear | Species::Armadillo | Species::Dolphin
+                                    )
                                 {
                                     &prey[..]
                                 } else {
@@ -2170,7 +2178,9 @@ impl PlayPlan {
                                 },
                                 // Уже отфильтрованные по виду: строки предметов не сравниваются.
                                 tempters: &food_by_species[species as usize][..],
-                                kin: if species.is_raider() {
+                                kin: if mb::goals::shoals(species) || species == Species::Dolphin {
+                                    &aquatic[..]
+                                } else if species.is_raider() {
                                     &patrollers[..]
                                 } else if matches!(
                                     species,

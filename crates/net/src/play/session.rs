@@ -81,6 +81,8 @@ pub(super) struct Session {
     pub(super) drawing: Option<(usize, u64)>,
     /// `SpyglassItem`: подзорная труба используется (для `using_item`).
     pub(super) spyglass: Option<usize>,
+    /// Тик, на котором рог в [`Self::spyglass`] доиграет.
+    pub(super) horn_ends: Option<u64>,
     /// `BrushItem`: щётка и текущий brushable-блок.
     pub(super) brush_use: Option<BrushUse>,
     /// Питьё зелья: слот, предмет, компоненты и момент окончания.
@@ -338,6 +340,7 @@ impl PlayPlan {
             wounded_by: None,
             drawing: None,
             spyglass: None,
+            horn_ends: None,
             brush_use: None,
             drinking: None,
             fixed_pose: None,

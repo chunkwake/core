@@ -15,16 +15,7 @@ impl PlayPlan {
         rocket.attached = Some(uuid);
         // Общий путь снарядов: ракета попадает в список видимых, иначе её не
         // убрать у клиента, а повторный показ терял привязку к игроку.
-        let id = self.add_shot(rocket);
-        self.play_sound(
-            None,
-            "minecraft:entity.firework_rocket.launch",
-            crate::sounds::AMBIENT,
-            feet,
-            3.0,
-            1.0,
-        );
-        Some(id)
+        Some(self.add_shot(rocket))
     }
 
     /// `World.spawnArrow`: обычная, спектральная или зельевая стрела.
@@ -479,14 +470,17 @@ impl PlayPlan {
             self.drop_shot(id);
             return false;
         }
-        let (pos, owner) = {
+        let (pos, owner, rocket) = {
             let mut arrows = self.sim().arrows.lock().unwrap();
             let Some(arrow) = arrows.get_mut(&id) else {
                 return false;
             };
             arrow.held = false;
-            (arrow.pos, arrow.owner)
+            (arrow.pos, arrow.owner, arrow.firework)
         };
+        if rocket {
+            self.rocket_sound(pos);
+        }
         // `Projectile.tick` посылает `PROJECTILE_SHOOT` один раз перед первым движением.
         if let Some(owner) = owner {
             self.emit_vibration_projectile(pos, "minecraft:projectile_shoot", owner, owner);
@@ -499,6 +493,18 @@ impl PlayPlan {
             self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
         }
         true
+    }
+
+    /// `FireworkRocketEntity.tick` на нулевом тике жизни.
+    pub(super) fn rocket_sound(&self, pos: [f64; 3]) {
+        self.play_sound(
+            None,
+            "minecraft:entity.firework_rocket.launch",
+            crate::sounds::AMBIENT,
+            pos,
+            3.0,
+            1.0,
+        );
     }
 
     /// Снаряд без броска (`World.spawnEntity`, `/summon`): `Motion`, `Owner` и
@@ -547,7 +553,7 @@ impl PlayPlan {
         let mut rocket = crate::arrows::Arrow::flight(pos, [sway(), 0.05, sway()], false);
         rocket.firework = true;
         rocket.creative_only = true;
-        rocket.firework_item = Some(Stack { count: 1, ..stack });
+        rocket.firework_item = Some(stack);
         rocket.explosions = explosions.min(u8::MAX as usize) as u8;
         rocket.lifetime = crate::arrows::rocket_lifetime(flight, rand::random(), rand::random());
         rocket

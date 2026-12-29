@@ -26,9 +26,30 @@ async fn wait(c: &mut Client, ms: u64) {
         match event {
             Event::OpenScreen { window, .. } => WINDOW.store(window, Relaxed),
             Event::Position(pos) => *POS.lock().unwrap() = pos,
+            Event::EntitySpawned {
+                entity_id, kind, ..
+            } => {
+                let name = chunkwake_bots::entity_fields::type_name(kind).unwrap_or_default();
+                let name = name.trim_start_matches("minecraft:").to_owned();
+                SEEN.lock().unwrap().push((name, entity_id));
+            }
+            Event::EntityRemoved(ids) => {
+                SEEN.lock().unwrap().retain(|(_, id)| !ids.contains(id));
+            }
             _ => {}
         }
     }
+}
+
+/// Сущности на виду: тип и номер, новые в конце.
+static SEEN: std::sync::Mutex<Vec<(String, i32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Последняя появившаяся сущность вида `kind`; нет такой — номер, которого
+/// нет ни у кого, чтобы оба сервера одинаково промолчали.
+fn seen(kind: &str) -> i32 {
+    let seen = SEEN.lock().unwrap();
+    let found = seen.iter().rev().find(|(name, _)| name == kind);
+    found.map_or(i32::MAX, |(_, id)| *id)
 }
 
 /// Открытое окно; 0 — свой инвентарь.
@@ -82,9 +103,45 @@ async fn walk(c: &mut Client, table: &PacketTable, line: &str) -> bool {
     true
 }
 
-/// Действие рукой в `CMD_FILE`: `.use x y z [грань]` — ПКМ по блоку, `.item` —
-/// ПКМ по воздуху, `.dig x y z` — ударить по блоку, `.slot номер`,
-/// `.chat текст`, `.sneak 0|1`, `.click слот кнопка`, `.button номер` — кнопка окна, `.close`.
+/// `.drive x y z x y z [рыскание]` — провести транспорт от точки до точки, как
+/// это делает клиент водителя: шаг 0,2 блока за тик.
+async fn drive(c: &mut Client, table: &PacketTable, line: &str) -> bool {
+    let Some(rest) = line.strip_prefix(".drive ") else {
+        return false;
+    };
+    let n: Vec<f64> = rest.split(' ').filter_map(|v| v.parse().ok()).collect();
+    let far = (0..3)
+        .map(|i| (n[i + 3] - n[i]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let steps = (far / 0.2).ceil().max(1.0) as u32;
+    let id = |name| table.id(State::Play, Direction::Serverbound, name).unwrap();
+    for i in 1..=steps {
+        let part = f64::from(i) / f64::from(steps);
+        let mut w = Writer::new();
+        w.var_int(id("move_vehicle"));
+        for a in 0..3 {
+            w.f64(n[a] + (n[a + 3] - n[a]) * part);
+        }
+        w.f32(n.get(6).copied().unwrap_or(0.0) as f32).f32(0.0);
+        w.bool(true);
+        c.send_raw(&w.buf).await.unwrap();
+        let mut w = Writer::new();
+        w.var_int(id("client_tick_end"));
+        c.send_raw(&w.buf).await.unwrap();
+        wait(c, 50).await;
+    }
+    true
+}
+
+/// Действие рукой в `CMD_FILE`: `.use x y z [грань]` — ПКМ по блоку,
+/// `.item [рыскание тангаж]` — ПКМ по воздуху, `.off` — то же левой рукой,
+/// `.release` — отпустить ПКМ, `.swap` — сменить руки, `.stab` — укол копьём, `.drop 0|1` — бросить
+/// один или стопку, `.dig x y z` — ударить по блоку, `.slot номер`,
+/// `.chat текст`, `.sneak 0|1`, `.keys биты` — клавиши седока, `.paddle л п`,
+/// `.click слот кнопка [вид]`, `.button номер` — кнопка окна, `.close`.
+/// С сущностью (вид без `minecraft:`, берётся последняя): `.touch вид [шифт]`,
+/// `.hit вид`, `.trade номер`.
 fn action(line: &str, id: impl Fn(&str) -> i32) -> Option<Vec<u8>> {
     if let Some(text) = line.strip_prefix(".chat ") {
         let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
@@ -114,6 +171,19 @@ fn action(line: &str, id: impl Fn(&str) -> i32) -> Option<Vec<u8>> {
         w.var_int(side as i32);
         return Some(w.buf);
     }
+    if let Some(kind) = line.strip_prefix(".hit ") {
+        let mut w = Writer::new();
+        w.var_int(id("attack")).var_int(seen(kind));
+        return Some(w.buf);
+    }
+    if let Some(rest) = line.strip_prefix(".touch ") {
+        let (kind, sneak) = rest.split_once(' ').unwrap_or((rest, "0"));
+        let mut w = Writer::new();
+        // Рука правая, точка касания — ноль (`Vec3.LP_STREAM_CODEC`).
+        w.var_int(id("interact")).var_int(seen(kind)).var_int(0);
+        w.u8(0).bool(sneak == "1");
+        return Some(w.buf);
+    }
     let mut words = line.strip_prefix('.')?.split_whitespace();
     let what = words.next()?;
     let n: Vec<i64> = words.filter_map(|word| word.parse().ok()).collect();
@@ -133,10 +203,35 @@ fn action(line: &str, id: impl Fn(&str) -> i32) -> Option<Vec<u8>> {
             w.bool(false).bool(false);
             w.var_int(SEQUENCE.fetch_add(1, Relaxed) + 1);
         }
-        ("item", _) => {
-            w.var_int(id("use_item")).var_int(0);
+        ("item" | "off", turn) => {
+            let hand = i32::from(what == "off");
+            w.var_int(id("use_item")).var_int(hand);
             w.var_int(SEQUENCE.fetch_add(1, Relaxed) + 1);
-            w.f32(0.0).f32(0.0);
+            let turn = |i: usize| turn.get(i).map_or(0.0, |&v| v as f32);
+            w.f32(turn(0)).f32(turn(1));
+        }
+        // `ServerboundPlayerActionPacket.Action`: 4 — стопка, 5 — один,
+        // 6 — отпустить, 8 — сменить руки, 9 — укол копьём.
+        ("release" | "swap" | "stab" | "drop", all) => {
+            let action = match what {
+                "release" => 6,
+                "swap" => 8,
+                "stab" => 9,
+                _ if all == [1] => 4,
+                _ => 5,
+            };
+            w.var_int(id("player_action")).var_int(action);
+            w.i64(0).u8(0).var_int(0);
+        }
+        ("keys", &[bits]) => {
+            w.var_int(id("player_input")).u8(bits as u8);
+        }
+        ("paddle", &[left, right]) => {
+            w.var_int(id("paddle_boat"));
+            w.bool(left == 1).bool(right == 1);
+        }
+        ("trade", &[offer]) => {
+            w.var_int(id("select_trade")).var_int(offer as i32);
         }
         ("dig", &[x, y, z]) => {
             w.var_int(id("player_action")).var_int(0);
@@ -149,9 +244,10 @@ fn action(line: &str, id: impl Fn(&str) -> i32) -> Option<Vec<u8>> {
         ("sneak", &[on]) => {
             w.var_int(id("player_input")).u8(on as u8 * 0x20);
         }
-        ("click", &[slot, button]) => {
+        ("click", &[slot, button, ref mode @ ..]) => {
             w.var_int(id("container_click")).var_int(window).var_int(0);
-            w.u16(slot as u16).u8(button as u8).var_int(0);
+            w.u16(slot as u16).u8(button as u8);
+            w.var_int(mode.first().map_or(0, |&m| m as i32));
             // Предсказания нет: сервер сам пришлёт, что вышло.
             w.var_int(0).bool(false);
         }
@@ -254,7 +350,7 @@ async fn main() {
             // `!` — без паузы после команды: метки `vanilla_packets.py`.
             let (line, gap) = line.strip_prefix('!').map_or((line, gap), |l| (l, 0));
             println!("> /{line}");
-            if walk(&mut c, &table, line).await {
+            if walk(&mut c, &table, line).await || drive(&mut c, &table, line).await {
                 continue;
             }
             let packet = action(line, |name| {

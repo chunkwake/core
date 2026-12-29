@@ -858,6 +858,8 @@ fn armadillo_fears_undead_and_peeks() {
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let kin = [Kin {
         hunted_recently: false,
+        school_leader: None,
+        school_size: 1,
         armadillo_scared: false,
         id: 2,
         species: Species::Zombie,
@@ -1276,7 +1278,7 @@ fn eat_sounds_follow_species() {
     goat.goat_screaming = true;
     assert_eq!(goat.eat_sound().0, "minecraft:entity.goat.screaming.eat");
     let cow = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
-    assert_eq!(cow.eat_sound().0, "minecraft:entity.generic.eat");
+    assert_eq!(cow.eat_sound().0, "");
 }
 
 #[test]
@@ -2643,6 +2645,13 @@ fn despawn_rules() {
     assert_eq!(z.no_action, 700, "дальше 32 блоков счётчик не сбрасывается");
     assert!(!check_despawn(&mut z, none, Some(10.0 * 10.0), false, 0.0));
     assert_eq!(z.no_action, 0);
+    // Помеченный навсегда остаётся, но без игрока рядом тоже бездельничает.
+    let mut kept = Mob::new(Species::Cow, [0.0; 3], 1);
+    (kept.persistent, kept.no_action) = (true, 700);
+    assert!(!check_despawn(&mut kept, none, Some(1e9), false, 0.0));
+    assert_eq!(kept.no_action, 700);
+    assert!(!check_despawn(&mut kept, none, Some(1.0), false, 0.0));
+    assert_eq!(kept.no_action, 0);
     assert!(check_despawn(&mut z, none, Some(1.0), true, 0.5));
     // Имя без бирки моба не держит (`/summon` с `CustomName`), бирка — да.
     let mut named = Mob::new(Species::Zombie, [0.0; 3], 1);
@@ -3131,6 +3140,8 @@ fn ghastling_follows_a_friendly_adult() {
     let mut rnd = lcg(7);
     let kin = [Kin {
         hunted_recently: false,
+        school_leader: None,
+        school_size: 1,
         armadillo_scared: false,
         id: 9,
         species: Species::Cow,
@@ -3525,14 +3536,18 @@ fn structure_mob_goals_are_hostile() {
         g,
         goals::Goal::CubeAttack { .. }
     )));
-    // У стража нет ближнего боя: только луч и плавание.
+    // У стража нет ближнего боя: только луч и прогулки (`RandomStrollGoal`).
     assert!(!has(Species::Guardian, |g| matches!(
         g,
         goals::Goal::Melee(_)
     )));
     assert!(has(Species::Guardian, |g| matches!(
         g,
-        goals::Goal::Stroll { swim: true, .. }
+        goals::Goal::Stroll {
+            swim: false,
+            interval: 80,
+            ..
+        }
     )));
     // Зомбифицированный пиглин нейтрален: целится только после удара.
     let (_, targets) = goals::for_species(Species::ZombifiedPiglin);
@@ -6211,4 +6226,123 @@ fn experience_matches_vanilla_classes() {
     m.equipment[0] = Some(Stack::new(1, 1));
     m.equipment[4] = Some(Stack::new(2, 1));
     assert_eq!(m.xp_reward(&mut || 0.99), 11);
+}
+
+/// Стеклянный бассейн 9×9×9: как моб живёт в воде сам по себе.
+/// `(высота над дном, скорость вдоль, доля стоянки)` за вторую половину.
+fn pool(species: Species, seed: u64) -> (f64, f64, f64) {
+    use rand::{Rng, SeedableRng};
+    let inside = |p: [i32; 3]| (0..9).contains(&p[0]) && (0..9).contains(&p[2]);
+    let wall = |p: [i32; 3]| !inside(p) && (-1..10).contains(&p[0]) && (-1..10).contains(&p[2]);
+    let shape = |p: [i32; 3]| match p[1] {
+        ..64 => FULL,
+        64..77 if wall(p) => FULL,
+        _ => &[][..],
+    };
+    let water = |p: [i32; 3]| inside(p) && (64..73).contains(&p[1]);
+    // Стекло: ходить по нему можно, но точкой прогулки оно не станет.
+    let cell = |p: [i32; 3]| match (water(p), shape(p).is_empty()) {
+        (true, _) => path::Cell {
+            kind: path::PathType::Water,
+            flags: path::Cell::LAND,
+        },
+        (_, true) => path::Cell::AIR_CELL,
+        // Вокруг бассейна — трава, как на стенде.
+        _ if p[1] < 64 && !inside(p) && !wall(p) => path::Cell {
+            kind: path::PathType::Blocked,
+            flags: path::Cell::SOLID | path::Cell::RENDERS,
+        },
+        _ => path::Cell {
+            kind: path::PathType::Blocked,
+            flags: path::Cell::SOLID,
+        },
+    };
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: Some(&cell),
+        info: None,
+        surface: None,
+        min_y: -64,
+    };
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let mut m = Mob::new(species, [2.5, 68.0, 2.5], 1);
+    let mut rnd = || rng.r#gen::<f64>();
+    let mut s = Senses {
+        nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
+        team: None,
+        players: &[],
+        untouchable: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let (mut high, mut far, mut still) = (0.0, 0.0, 0);
+    let mut last = m.pos;
+    for t in 1..=1200 {
+        m.out.clear();
+        m.no_action = 0;
+        tick(&mut m, &w, &mut s);
+        if t > 600 && t % 10 == 0 {
+            let step = (m.pos[0] - last[0]).hypot(m.pos[2] - last[2]) * 2.0;
+            high += m.pos[1] - 64.0;
+            far += step;
+            still += usize::from(step < 0.05);
+        }
+        if t % 10 == 0 {
+            last = m.pos;
+        }
+    }
+    (high / 60.0, far / 60.0, still as f64 / 60.0)
+}
+
+/// Средние по восьми бассейнам рядом с замером `vanilla_pool.py` у server.jar.
+#[test]
+fn pool_life_matches_vanilla() {
+    let mean = |s: Species| {
+        let runs: Vec<_> = (0..8).map(|i| pool(s, i)).collect();
+        let of = |f: fn(&(f64, f64, f64)) -> f64| runs.iter().map(f).sum::<f64>() / 8.0;
+        (of(|r| r.0), of(|r| r.1), of(|r| r.2))
+    };
+    // Рыба, дельфин, черепаха, наутилус и головастик живут в толще воды и не
+    // стоят на месте.
+    for (s, speed) in [
+        (Species::Cod, 0.75),
+        (Species::Salmon, 0.85),
+        (Species::Tadpole, 1.02),
+        (Species::Dolphin, 2.02),
+        (Species::Turtle, 1.39),
+        (Species::Nautilus, 1.08),
+        (Species::Guardian, 0.85),
+    ] {
+        let (high, far, still) = mean(s);
+        assert!((0.5..7.5).contains(&high), "{s:?}: высота {high}");
+        assert!((speed * 0.4..speed * 2.2).contains(&far), "{s:?}: {far}");
+        assert!(still < 0.65, "{s:?}: стоит {still}");
+    }
+    // Кто не умеет плавать, лежит на дне.
+    for s in [
+        Species::Zombie,
+        Species::IronGolem,
+        Species::SkeletonHorse,
+        Species::Strider,
+    ] {
+        assert!(mean(s).0 < 0.2, "{s:?} не утонул");
+    }
+    // Звери всплывают и не бродят: стекло берега — не место для прогулки.
+    for s in [Species::Cow, Species::Rabbit, Species::Enderman] {
+        let (high, _, still) = mean(s);
+        assert!(high > 7.0, "{s:?} не всплыл: {high}");
+        assert!(still > 0.95, "{s:?} бродит");
+    }
 }

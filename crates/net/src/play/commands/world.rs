@@ -1488,7 +1488,7 @@ fn locate(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let Some(name) = input.word() else {
         return usage("/locate <biome|poi|structure> <id>");
     };
-    let name = args::resource_name(name);
+    let mut name = args::resource_name(name);
     let here = call.position(ctx);
     let origin = [
         here[0].floor() as i32,
@@ -1496,6 +1496,17 @@ fn locate(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         here[2].floor() as i32,
     ];
     let (key, found) = match kind {
+        "biome" if name.starts_with('#') => {
+            // `showLocateResult`: у тега в скобках — найденный биом.
+            let found = ctx.plan.locate_biome_tag(&name, origin);
+            (
+                "commands.locate.biome.success",
+                found.map(|(biome, at)| {
+                    name = format!("{name} ({biome})");
+                    at
+                }),
+            )
+        }
         "biome" => (
             "commands.locate.biome.success",
             ctx.plan.locate_biome(&name, origin),

@@ -127,7 +127,8 @@ PLUGINS=" " PROPS="gamemode=creative" bash scripts/live_probe.sh 25702 20 target
 что делать с пакетом. `real_client/check.py` запускает два настоящих клиента со
 скрытым окном, водит игроков клавишами и спрашивает у клиента, что тот видит:
 друга и вещи в его руках, место после `/tp` и смены мира, лодку, плавание, мобов
-у стен.
+у стен. `away` уводит обоих за тысячи блоков и возвращает: овцы должны сидеть в
+лодке и вагонетке, часы из наблюдателей — идти.
 
 ```bash
 python scripts/real_client/prepare.py --game <папка с versions, libraries и assets> --work E:/tmp/rc
@@ -210,4 +211,22 @@ python scripts/vanilla_packets.py --accept-vanilla-eula --work E:/tmp/vp --again
 ```bash
 python scripts/vanilla_packets.py --accept-vanilla-eula --work E:/tmp/vb --blocks --only cauldron
 python scripts/vanilla_packets.py --accept-vanilla-eula --work E:/tmp/vb1 --blocks --part 1/3
+```
+
+`--items` берёт в руку каждый предмет реестра (в воздух, отпустить, на землю,
+съедобное — до конца), а сцены из
+[items.txt](../scripts/vanilla_packets/items.txt) стреляют, бросают, пьют и
+перекладывают. `--mobs` подходит к каждому мобу с пустой рукой, кормом,
+ножницами, биркой, поводком, седлом, вёдрами и мечом; питомцы, торговля,
+скакуны, лодки и вагонетки — в
+[mobs.txt](../scripts/vanilla_packets/mobs.txt).
+
+Движение мобов в воде пакетами не сравнить: у каждого сервера своя случайность.
+`vanilla_pool.py` сажает каждый вид в одинаковый стеклянный бассейн на обоих
+серверах и сравнивает средние: на какой высоте держится, как быстро плывёт,
+сколько стоит. Замер ванили можно сохранить (`--vanilla файл`) и повторять только
+наш.
+
+```bash
+python scripts/vanilla_pool.py --accept-vanilla-eula --work E:/tmp --only cod
 ```

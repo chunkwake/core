@@ -132,6 +132,10 @@ pub(super) fn walk_value(m: &Mob, c: &Ctx, p: [i32; 3]) -> f64 {
     if m.species == Species::Turtle && !m.turtle_has_egg && info.water {
         return 10.0;
     }
+    // `Guardian.getWalkTargetValue`.
+    if matches!(m.species, Species::Guardian | Species::ElderGuardian) && (c.w.water)(p) {
+        return 10.0 + f64::from(info.brightness - 0.5);
+    }
     if m.species == Species::Turtle && info.sand_below {
         return 10.0;
     }
@@ -289,19 +293,35 @@ pub(super) fn outside(c: &Ctx, p: [i32; 3]) -> bool {
     p[1] < c.w.min_y || p[1] >= c.w.min_y + 384
 }
 
-/// `PathNavigation.isStableDestination`: под точкой цельный блок, а
-/// `AmphibiousPathNavigation` довольна всем, кроме воздуха.
+/// `PathNavigation.isStableDestination`: под точкой цельный блок, у
+/// `AmphibiousPathNavigation` — что угодно, кроме воздуха, а водной навигации
+/// нужно только, чтобы не был цельным сам блок.
 pub(super) fn stable(m: &Mob, c: &Ctx, p: [i32; 3]) -> bool {
     let below = [p[0], p[1] - 1, p[2]];
-    let shape = (c.w.shape)(below);
-    crate::full_block(shape)
-        || m.nav.kind == path::NavKind::Amphibious && (!shape.is_empty() || (c.w.water)(below))
+    match m.nav.kind {
+        path::NavKind::Water { .. } => !path::cell(c.w, p).has(path::Cell::RENDERS),
+        // `TurtlePathNavigation`: в дальнем плавании — только вода.
+        path::NavKind::Amphibious if m.turtle_travel.is_some() => (c.w.water)(p),
+        path::NavKind::Amphibious => {
+            !(c.w.shape)(below).is_empty()
+                || (c.w.water)(below)
+                || c.w.cell.is_some() && !path::cell(c.w, below).has(path::Cell::AIR)
+        }
+        _ => path::cell(c.w, below).has(path::Cell::RENDERS),
+    }
 }
 
 /// `GoalUtils.hasMalus`.
 pub(crate) fn has_malus(m: &Mob, c: &Ctx, p: [i32; 3]) -> bool {
     let walk = crate::walker(m, c.w, c.s.difficulty, false);
-    walk.malus(path::type_static(c.w, &walk, p)) != 0.0
+    let kind = path::type_static(c.w, &walk, p);
+    // Штрафы `AmphibiousNodeEvaluator` живут только пока строится путь.
+    if m.nav.kind == path::NavKind::Amphibious
+        && matches!(kind, path::PathType::Walkable | path::PathType::WaterBorder)
+    {
+        return kind.malus() != 0.0;
+    }
+    walk.malus(kind) != 0.0
 }
 
 /// `RandomPos.generateRandomPos`: 10 попыток, лучшая по `getWalkTargetValue`.
@@ -455,28 +475,40 @@ pub fn land_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32) -> Option<[f64; 3]> {
     })
 }
 
-/// `BehaviorUtils.getRandomSwimmablePos`: `DefaultRandomPos.getPos` до 10 раз,
-/// пока точка не окажется в воде (`WaterBoundPathNavigation.isStableDestination`
-/// — блок не цельный).
+/// `BehaviorUtils.getRandomSwimmablePos`: `DefaultRandomPos.getPos`, пока
+/// точка не окажется в воде; после десяти повторов сойдёт и последняя.
 pub fn swim_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32) -> Option<[f64; 3]> {
+    let mut pos = default_pos(m, c, h, v)?;
     for _ in 0..10 {
-        let p = generate(m, c, |m, c| {
-            let d = random_dir(c, h, v);
-            let p = toward(m, d);
-            (!outside(c, p) && !path::cell(c.w, p).has(path::Cell::SOLID)).then_some(p)
-        });
-        if let Some(p) = p {
-            let at = [
-                p[0].floor() as i32,
-                p[1].floor() as i32,
-                p[2].floor() as i32,
-            ];
-            if (c.w.water)(at) {
-                return Some(p);
+        if (c.w.water)(pos.map(|v| v.floor() as i32)) {
+            break;
+        }
+        pos = default_pos(m, c, h, v)?;
+    }
+    Some(pos)
+}
+
+/// `RandomStroll.getTargetSwimPos` мобов с «мозгом»: всё более дальние точки
+/// в одну сторону, пока там вода.
+pub(super) fn brain_swim_pos(m: &Mob, c: &mut Ctx) -> Option<[f64; 3]> {
+    const TIERS: [[i32; 2]; 6] = [[1, 1], [3, 3], [5, 5], [6, 5], [7, 7], [10, 7]];
+    let mut last: Option<[f64; 3]> = None;
+    for [h, v] in TIERS {
+        let next = match last {
+            None => swim_pos(m, c, h, v),
+            Some(p) => {
+                let d: [f64; 3] = std::array::from_fn(|i| p[i] - m.pos[i]);
+                let len = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let k = [h, v, h].map(f64::from);
+                (len > 1.0e-5).then(|| std::array::from_fn(|i| m.pos[i] + d[i] / len * k[i]))
             }
+        };
+        match next.filter(|p| (c.w.water)(p.map(|v| v.floor() as i32))) {
+            Some(p) => last = Some(p),
+            None => return last,
         }
     }
-    None
+    last
 }
 
 // --- Сами цели ------------------------------------------------------------

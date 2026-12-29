@@ -622,28 +622,51 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         // `travelInWater` пловцов: нейтральная плавучесть и сопротивление 0.9.
         m.vel = m.vel.map(|v| v * 0.9);
         // Рыба, головастик и дельфин без цели потихоньку тонут.
-        let sinks = m.species.is_schooling_fish()
-            || matches!(m.species, Species::Tadpole | Species::Dolphin);
+        let sinks = match m.species {
+            Species::Tadpole | Species::Dolphin => true,
+            Species::Guardian | Species::ElderGuardian => !m.guardian_moving,
+            Species::Turtle => !m.turtle_going_home || !m.near_home(20.0),
+            s => s.is_schooling_fish(),
+        };
         if sinks && m.target.is_none() {
             m.vel[1] -= 0.005;
         }
     } else if water || bogged {
         // `travelInWater`/`travelInLava`. Всплывают сами только с `FloatGoal`
         // (прыжок в жидкости, `tick`).
-        let k = if water { f64::from(0.8f32) } else { 0.5 };
-        m.vel = m.vel.map(|v| v * k);
-        m.vel[1] = if water {
-            sink(m.vel[1], pull(m.vel[1]), falling)
+        if water {
+            // `getWaterSlowDown`.
+            let k = f64::from(match m.species {
+                Species::PolarBear => 0.98f32,
+                Species::SkeletonHorse => 0.96,
+                _ => 0.8,
+            });
+            m.vel = [m.vel[0] * k, m.vel[1] * f64::from(0.8f32), m.vel[2] * k];
+            m.vel[1] = sink(m.vel[1], pull(m.vel[1]), falling);
         } else {
-            m.vel[1] - pull(m.vel[1]) / 4.0
-        };
-        // `jumpOutOfFluid`: у берега выпрыгивает.
+            // Мелкая лава держит по высоте слабее.
+            let deep = crate::goals::deep_water(m, w)
+                || (w.cell.is_some_and(|f| {
+                    let y = (m.pos[1] + m.float_threshold()).floor() as i32;
+                    f([m.pos[0].floor() as i32, y, m.pos[2].floor() as i32]).kind
+                        == path::PathType::Lava
+                }));
+            let up = if deep { 0.5 } else { f64::from(0.8f32) };
+            m.vel = [m.vel[0] * 0.5, m.vel[1] * up, m.vel[2] * 0.5];
+            let g = pull(m.vel[1]);
+            if !deep {
+                m.vel[1] = sink(m.vel[1], g, falling);
+            }
+            m.vel[1] -= g / 4.0;
+        }
+        // `jumpOutOfFluid`: у берега выпрыгивает тот, кто всплывает сам.
+        let lifts = m.jump || m.swims || m.steered();
         let ahead = [
             m.pos[0] + m.vel[0],
             old_y + m.vel[1] + f64::from(0.6f32),
             m.pos[2] + m.vel[2],
         ];
-        if blocked && is_free(ahead, half, h, w) {
+        if lifts && blocked && is_free(ahead, half, h, w) {
             m.vel[1] = f64::from(0.3f32);
         }
     } else {
@@ -684,6 +707,12 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
 fn swim_drive(m: &Mob) -> Option<f64> {
     if m.swims || m.species.is_schooling_fish() || m.species == Species::Tadpole {
         return Some(f64::from(0.01f32));
+    }
+    if matches!(
+        m.species,
+        Species::Guardian | Species::ElderGuardian | Species::Turtle
+    ) {
+        return Some(f64::from(0.1f32));
     }
     (m.species.is_nautilus()
         || matches!(
@@ -738,7 +767,7 @@ pub(super) fn navigation_for(species: Species) -> Navigation {
         }
         Species::Bee | Species::Wither => Navigation::flying(),
         Species::Drowned => Navigation::amphibious(),
-        Species::Axolotl | Species::Frog => Navigation::amphibious(),
+        Species::Axolotl | Species::Frog | Species::Turtle => Navigation::amphibious(),
         _ => Navigation::new(matches!(species, Species::Spider | Species::CaveSpider)),
     }
 }
@@ -754,21 +783,6 @@ pub fn walker(m: &Mob, w: &World, difficulty: u8, in_water: bool) -> path::Walke
 
 pub(crate) fn own_walker(m: &Mob, min_y: i32, difficulty: u8, in_water: bool) -> path::Walker {
     let (width, height) = m.size();
-    let animal = m.species.is_animal();
-    let aquatic = matches!(
-        m.species,
-        Species::Cod
-            | Species::Nautilus
-            | Species::ZombieNautilus
-            | Species::Salmon
-            | Species::GlowSquid
-            | Species::Squid
-            | Species::Dolphin
-            | Species::TropicalFish
-            | Species::Pufferfish
-            | Species::Guardian
-            | Species::ElderGuardian
-    );
     path::Walker {
         pos: m.pos,
         width,
@@ -783,22 +797,109 @@ pub(crate) fn own_walker(m: &Mob, min_y: i32, difficulty: u8, in_water: bool) ->
         can_pass_doors: true,
         can_walk_over_fences: false,
         frog: m.species == Species::Frog,
-        malus: if aquatic {
-            path::WATER_MALUS
-        } else if matches!(
-            m.species,
-            Species::Drowned | Species::Axolotl | Species::Frog
-        ) {
-            path::AMPHIBIOUS_MALUS
-        } else if m.species == Species::Frostbite {
-            path::FROSTBITE_MALUS
-        } else if m.species == Species::Strider {
-            path::STRIDER_MALUS
-        } else if animal {
-            path::ANIMAL_MALUS
-        } else {
-            &[]
-        },
+        malus: malus(m.species),
         min_y,
+    }
+}
+
+/// `setPathfindingMalus` из конструкторов видов. У `Animal` общий запас: огонь
+/// непроходим, клетка рядом с ним стоит 16.
+fn malus(species: Species) -> &'static [(path::PathType, f32)] {
+    use path::PathType::*;
+    match species {
+        Species::Cod
+        | Species::Salmon
+        | Species::TropicalFish
+        | Species::Pufferfish
+        | Species::Tadpole
+        | Species::Squid
+        | Species::GlowSquid
+        | Species::Dolphin
+        | Species::Guardian
+        | Species::ElderGuardian => path::WATER_MALUS,
+        Species::Nautilus | Species::ZombieNautilus | Species::Chicken => {
+            &[(FireInNeighbor, 16.0), (Fire, -1.0), (Water, 0.0)]
+        }
+        Species::Drowned => path::AMPHIBIOUS_MALUS,
+        Species::Axolotl | Species::Frog => &[
+            (Water, 0.0),
+            (Walkable, 6.0),
+            (WaterBorder, 4.0),
+            (FireInNeighbor, 16.0),
+            (Fire, -1.0),
+        ],
+        Species::Turtle => &[
+            (Water, 0.0),
+            (Walkable, 6.0),
+            (WaterBorder, 4.0),
+            (FireInNeighbor, 16.0),
+            (Fire, -1.0),
+            (DoorIronClosed, -1.0),
+            (DoorWoodClosed, -1.0),
+            (DoorOpen, -1.0),
+        ],
+        Species::Bee => &[
+            (FireInNeighbor, 16.0),
+            (Fire, -1.0),
+            (Water, -1.0),
+            (WaterBorder, 16.0),
+            (Fence, -1.0),
+        ],
+        Species::Fox => &[
+            (FireInNeighbor, 16.0),
+            (Fire, -1.0),
+            (DamagingInNeighbor, 0.0),
+            (Damaging, 0.0),
+        ],
+        Species::Goat | Species::Wolf => &[
+            (FireInNeighbor, 16.0),
+            (Fire, -1.0),
+            (PowderSnow, -1.0),
+            (OnTopOfPowderSnow, -1.0),
+        ],
+        Species::Parrot => &[(FireInNeighbor, -1.0), (Fire, -1.0)],
+        Species::Sniffer => &[
+            (FireInNeighbor, 16.0),
+            (Fire, -1.0),
+            (Water, -1.0),
+            (OnTopOfPowderSnow, -1.0),
+            (DamageCautious, -1.0),
+        ],
+        Species::CopperGolem => &[
+            (FireInNeighbor, 16.0),
+            (DamagingInNeighbor, 16.0),
+            (Fire, -1.0),
+        ],
+        Species::Blaze => &[
+            (Water, -1.0),
+            (Lava, 8.0),
+            (FireInNeighbor, 0.0),
+            (Fire, 0.0),
+        ],
+        Species::Breeze => &[(Fire, -1.0)],
+        Species::Creaking => &[
+            (Damaging, 8.0),
+            (PowderSnow, 8.0),
+            (Lava, 8.0),
+            (Fire, 0.0),
+            (FireInNeighbor, 0.0),
+        ],
+        Species::Warden => &[
+            (UnpassableRail, 0.0),
+            (Damaging, 8.0),
+            (PowderSnow, 8.0),
+            (Lava, 8.0),
+            (Fire, 0.0),
+            (FireInNeighbor, 0.0),
+        ],
+        Species::Enderman => &[(Water, -1.0)],
+        Species::Ravager => &[(Leaves, 0.0)],
+        Species::WitherSkeleton | Species::ZombifiedPiglin => &[(Lava, 8.0)],
+        Species::Strider => path::STRIDER_MALUS,
+        Species::Frostbite => path::FROSTBITE_MALUS,
+        Species::Piglin | Species::PiglinBrute => path::ANIMAL_MALUS,
+        Species::IronGolem | Species::SnowGolem | Species::Bat | Species::Allay => &[],
+        s if s.is_animal() => path::ANIMAL_MALUS,
+        _ => &[],
     }
 }

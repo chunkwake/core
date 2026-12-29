@@ -550,8 +550,12 @@ impl Overworld {
     /// Ближайший биом для `/locate biome`. Имя — `plains` или `minecraft:plains`.
     ///
     /// `LocateCommand.locateBiome`: до 6400 блоков, высота — самой клетки.
+    /// С `=` впереди проверяется только столбец самой точки.
     pub fn locate_biome(&self, name: &str, origin: [i32; 3]) -> Option<[i32; 3]> {
-        self.noise.find_biome(name, origin, 6400)
+        match name.strip_prefix('=') {
+            Some(name) => self.noise.find_biome(name, origin, 0),
+            None => self.noise.find_biome(name, origin, 6400),
+        }
     }
 
     /// Ближайшая поставленная структура для `/locate structure`. Чанк не

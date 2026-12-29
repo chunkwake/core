@@ -191,6 +191,7 @@ fn feed(
             return None;
         }
         m.age = feed_baby(m.age);
+        m.fed();
         return Some(Feeding::Grow);
     }
     if m.health < m.max_health() {

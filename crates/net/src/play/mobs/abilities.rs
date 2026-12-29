@@ -551,6 +551,67 @@ impl PlayPlan {
         );
     }
 
+    /// `AbstractSchoolingFish.addFollowers`: свободные рыбы встают за вожаком.
+    pub(super) fn join_school(&self, leader: i32, joined: &[i32]) {
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        // Вожак сам за кем-то поплыл или исчез в этом же тике.
+        if mobs
+            .get(&leader)
+            .is_none_or(|e| e.mob.school_leader.is_some_and(|l| mobs.contains_key(&l)))
+        {
+            for id in joined {
+                if let Some(e) = mobs.get_mut(id)
+                    && e.mob.school_leader == Some(leader)
+                {
+                    e.mob.school_leader = None;
+                }
+            }
+            return;
+        }
+        for id in joined {
+            let free = mobs.get(id).is_some_and(|e| {
+                e.mob
+                    .school_leader
+                    .is_none_or(|l| l == leader || !mobs.contains_key(&l))
+            });
+            if free && let Some(e) = mobs.get_mut(id) {
+                e.mob.school_leader = Some(leader);
+            }
+        }
+        let size = mobs
+            .values()
+            .filter(|e| e.mob.school_leader == Some(leader))
+            .count() as i32;
+        if let Some(e) = mobs.get_mut(&leader) {
+            e.mob.school_size = 1 + size;
+        }
+    }
+
+    /// `DolphinSwimToTreasureGoal.start`: ближайшие руины или корабль в 50
+    /// чанках. Не нашлось — дельфин забывает про рыбу.
+    pub(super) fn dolphin_treasure(&self, id: i32) {
+        let at = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+        let Some(at) = at.map(|p| p.map(|v| v.floor() as i32)) else {
+            return;
+        };
+        let found = ["#minecraft:ocean_ruin", "#minecraft:shipwreck"]
+            .iter()
+            .filter_map(|tag| self.locate_structure(tag, at))
+            .filter(|p| (p[0] - at[0]).abs().max((p[2] - at[2]).abs()) <= 50 * 16)
+            .min_by_key(|p| {
+                let d = |i: usize| i64::from(p[i] - at[i]);
+                d(0) * d(0) + d(2) * d(2)
+            });
+        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            e.mob.treasure = found;
+            e.mob.got_fish = found.is_some();
+        }
+        if found.is_some() {
+            self.hub
+                .send_about(id, inv::entity_event(self.ids.entity_event, id, 38));
+        }
+    }
+
     /// `Llama.joinCaravan`: у головы каравана появляется хвост, у ламы — голова.
     pub(in crate::play) fn llama_join_caravan(&self, id: i32, head: i32) {
         let mut mobs = self.sim().mobs.lock().unwrap();

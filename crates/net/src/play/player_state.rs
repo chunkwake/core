@@ -192,6 +192,9 @@ impl PlayPlan {
         }
         let names: std::collections::BTreeSet<&String> = now.keys().chain(last.keys()).collect();
         for name in names {
+            if !crate::attributes::synced(name) {
+                continue;
+            }
             let mods = now.get(name).map_or(&[][..], Vec::as_slice);
             if last.get(name).map_or(&[][..], Vec::as_slice) == mods {
                 continue;

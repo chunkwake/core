@@ -37,7 +37,8 @@ impl PlayPlan {
             .or_else(|| sess.eating.map(|(slot, ..)| slot))
             .or_else(|| sess.drinking.map(|(slot, _, _, _)| slot))
             .or_else(|| sess.spear_use.as_ref().map(|s| s.slot))
-            .or_else(|| sess.brush_use.as_ref().map(|b| b.slot));
+            .or_else(|| sess.brush_use.as_ref().map(|b| b.slot))
+            .or_else(|| sess.bundle_use.as_ref().map(|b| b.slot));
         let gear = Outfit {
             slots: [
                 state.inv.held(),
@@ -47,8 +48,10 @@ impl PlayPlan {
                 slots[5],
                 slots[survival::OFFHAND],
             ],
-            using: using.map_or(0, |slot| if slot == survival::OFFHAND { 3 } else { 1 })
-                | if state.vitals.spin > 0 { 4 } else { 0 },
+            // `stopUsingItem` снимает только «пользуется», рука остаётся.
+            using: using.map_or(sess.gear.using & 2, |slot| {
+                if slot == survival::OFFHAND { 3 } else { 1 }
+            }) | if state.vitals.spin > 0 { 4 } else { 0 },
         };
         let riding = sess.in_boat || sess.in_cart || sess.in_horse.is_some();
         if let Some(p) = self.hub.players.lock().unwrap().get_mut(&me.entry.uuid) {
@@ -60,6 +63,17 @@ impl PlayPlan {
         for packet in self.gear_packets(me.entity_id, &sess.gear, &gear) {
             self.hub
                 .send_about_except(Some(me.entry.uuid), me.entity_id, packet);
+        }
+        // Общие данные сущности приходят и самому игроку.
+        if sess.gear.using != gear.using {
+            self.send_to(
+                me.entry.uuid,
+                play::entity_meta(
+                    self.ids.set_entity_data,
+                    me.entity_id,
+                    &[(8, play::Meta::Byte(gear.using))],
+                ),
+            );
         }
         sess.gear = gear;
         if let Some(p) = self.hub.players.lock().unwrap().get_mut(&me.entry.uuid) {
@@ -78,6 +92,12 @@ impl PlayPlan {
         let uuid = me.entry.uuid;
         let ids = &self.ids;
         sess.game_ticks += 1;
+        self.end_cooldowns(uuid);
+        // Рог гудит, пока не кончится его `use_duration`.
+        if sess.horn_ends == Some(sess.game_ticks) {
+            sess.horn_ends = None;
+            sess.spyglass = None;
+        }
         // Внешний сброс (брыкание дикой лошади): сервер уже снял
         // всадника, локальный флаг не должен разрешать управление.
         if let Some(hid) = sess.in_horse {
@@ -1049,30 +1069,12 @@ impl PlayPlan {
         }
         if stop_spear {
             sess.spear_use = None;
-            self.hub.send(
-                None,
-                play::entity_meta(
-                    ids.set_entity_data,
-                    me.entity_id,
-                    &[(8, play::Meta::Byte(0))],
-                ),
-            );
         }
         // Предмет щита сменился или игрок умер — `stopUsingItem`.
         if let Some((slot, item, _)) = state.vitals.block_use
             && (state.vitals.dead || state.inv.slots[slot].is_none_or(|s| s.item != item))
         {
             state.vitals.stop_blocking();
-            if sess.spear_use.is_none() {
-                self.hub.send(
-                    None,
-                    play::entity_meta(
-                        ids.set_entity_data,
-                        me.entity_id,
-                        &[(8, play::Meta::Byte(0))],
-                    ),
-                );
-            }
         }
         let (spent, omen) =
             self.player_omens(uuid, sess.login.spawn.game_mode == 3, &state.vitals.effects);

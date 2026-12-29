@@ -9,6 +9,9 @@ type Parked = Vec<([i32; 3], Due)>;
 /// Срок и приоритет (`TickPriority`: меньше — раньше внутри тика).
 type Due = (u64, i8);
 
+/// Тик в сохранении чанка: место, остаток тиков и приоритет.
+pub type SavedTick = ([i32; 3], u64, i8);
+
 #[derive(Default)]
 pub struct TickQueue {
     /// Срок тика по позиции — истина; в `by_time` могут остаться устаревшие записи.
@@ -45,6 +48,23 @@ impl TickQueue {
     /// Все запланированные тики: `(позиция, абсолютный тик)`.
     pub fn iter(&self) -> impl Iterator<Item = ([i32; 3], u64)> + '_ {
         self.at.iter().map(|(&pos, &(at, _))| (pos, at))
+    }
+
+    /// Все тики по чанкам для записи: остаток до срока и приоритет, в порядке
+    /// выполнения. Просроченные (чанк не тикал) пишутся с нулём, а не
+    /// пропускаются: иначе механизм после загрузки стоит.
+    pub fn by_chunk(&self, now: u64) -> HashMap<(i32, i32), Vec<SavedTick>> {
+        let mut out: HashMap<(i32, i32), Vec<SavedTick>> = HashMap::new();
+        let mut all: Vec<_> = self.at.iter().map(|(&p, &due)| (due, p)).collect();
+        all.sort_unstable();
+        for ((at, priority), p) in all {
+            out.entry((p[0] >> 4, p[2] >> 4)).or_default().push((
+                p,
+                at.saturating_sub(now),
+                priority,
+            ));
+        }
+        out
     }
 
     /// Снимает запланированный тик: блок сломали, воронку убрали. Устаревшая
@@ -233,6 +253,19 @@ mod tests {
         q.unpark(|_| true);
         assert!(q.take_due(5).is_empty());
         assert_eq!(q.take_due(8), vec![[101, 0, 0]]);
+    }
+
+    /// Просроченный тик нетикающего чанка записывается с нулевым остатком.
+    #[test]
+    fn overdue_ticks_are_saved() {
+        let mut q = TickQueue::default();
+        q.schedule_as([100, 0, 0], 1, -1);
+        q.schedule([101, 0, 0], 9, false);
+        q.schedule([0, 0, 0], 7, false);
+        assert!(q.take_due_in(5, |_| false).is_empty());
+        let saved = q.by_chunk(5);
+        assert_eq!(saved[&(6, 0)], [([100, 0, 0], 0, -1), ([101, 0, 0], 4, 0)]);
+        assert_eq!(saved[&(0, 0)], [([0, 0, 0], 2, 0)]);
     }
 
     #[test]

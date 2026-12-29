@@ -682,6 +682,7 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
             c.insert("life_ticks".into(), Tag::Int(m.limited_life));
         }
         Species::Dolphin => {
+            c.insert("GotFish".into(), Tag::Byte(i8::from(m.got_fish)));
             c.insert("Moistness".into(), Tag::Int(m.moistness));
         }
         // `Bat.addAdditionalSaveData`.
@@ -1186,6 +1187,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         m.limited_life = int("life_ticks").map_or(0, |v| v.max(1));
     }
     m.moistness = int("Moistness").unwrap_or(2400);
+    m.got_fish = int("GotFish").is_some_and(|v| v != 0);
     if species == Species::Shulker {
         // `Shulker.setPos`: всегда по середине клетки.
         let [x, y, z] = m.pos;

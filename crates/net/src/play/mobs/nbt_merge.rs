@@ -60,6 +60,9 @@ pub(super) fn merge_species_state(m: &mut Mob, nbt: &Compound) {
             }
         }
         Species::Dolphin => {
+            if let Some(v) = int("GotFish") {
+                m.got_fish = v != 0;
+            }
             if let Some(v) = int("Moistness") {
                 m.moistness = v;
             }

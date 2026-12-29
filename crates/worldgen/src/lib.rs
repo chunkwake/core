@@ -1648,23 +1648,30 @@ impl Generator {
         const LEVEL: i32 = 64;
         /// Столбцов за один заход потока.
         const BATCH: usize = 64;
-        let want = if name.contains(':') {
-            name.to_owned()
-        } else {
-            format!("minecraft:{name}")
+        // Имён может быть несколько через запятую: биомы одного тега.
+        let known = |want: &String| match &self.fixed_biome {
+            Some(fixed) => fixed == want,
+            None => self.biomes.names().contains(want),
         };
-        let known = match &self.fixed_biome {
-            Some(fixed) => *fixed == want,
-            None => self.biomes.names().contains(&want),
-        };
-        if !known {
+        let want: Vec<String> = name
+            .split(',')
+            .map(|name| match name.contains(':') {
+                true => name.to_owned(),
+                false => format!("minecraft:{name}"),
+            })
+            .filter(known)
+            .collect();
+        if want.is_empty() {
             return None;
         }
         let levels = out_from(origin[1], self.min_y + 1, self.min_y + self.height, LEVEL);
         let columns = spiral(radius.div_euclid(COLUMN));
         let hit = |&(dx, dz): &(i32, i32)| {
             let (x, z) = (origin[0] + dx * COLUMN, origin[2] + dz * COLUMN);
-            let there = |&&y: &&i32| self.biome_name_at(x, y, z).is_some_and(|n| n == want);
+            let there = |&&y: &&i32| {
+                self.biome_name_at(x, y, z)
+                    .is_some_and(|n| want.contains(&n))
+            };
             levels.iter().find(there).map(|&y| [x, y, z])
         };
         let next = std::sync::atomic::AtomicUsize::new(0);

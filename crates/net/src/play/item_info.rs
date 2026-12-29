@@ -50,6 +50,15 @@ pub(super) fn charged_extra(extra: u32, charged: Vec<Stack>) -> u32 {
 /// Предел `/give` за раз.
 pub(super) const MAX_GIVE: i32 = 6400;
 
+/// Инструмент рога (`Instrument`): что и как далеко слышно, сколько тиков
+/// длится и на сколько изнашивает предмет.
+pub(super) struct Horn {
+    pub(super) sound: String,
+    pub(super) range: f32,
+    pub(super) ticks: u32,
+    pub(super) wear: i32,
+}
+
 #[own_unit]
 impl PlayPlan {
     /// Предметы для плагинов: строки `minecraft:stone 64`.
@@ -90,11 +99,31 @@ impl PlayPlan {
         cooldown_choice(base, stored.use_cooldown.as_ref(), self.item_name(item))
     }
 
+    /// `InstrumentItem.getInstrument`: компонент стопки или рог по умолчанию.
+    pub(super) fn horn_of(&self, stack: Stack) -> Option<Horn> {
+        let name = chunkwake_protocol::components::get(stack.extra)
+            .instrument
+            .and_then(chunkwake_protocol::components::instrument_name)
+            .unwrap_or("minecraft:ponder_goat_horn");
+        let json = super::commands::compute::read_data(self, "instrument", name)?;
+        let sound = &json["sound_event"];
+        Some(Horn {
+            sound: sound
+                .as_str()
+                .or_else(|| sound["sound_id"].as_str())?
+                .to_owned(),
+            range: json["range"].as_f64()? as f32,
+            ticks: (json["use_duration"].as_f64()? as f32 * 20.0).floor() as u32,
+            wear: json["durability_damage"].as_i64().unwrap_or(0) as i32,
+        })
+    }
+
     /// `ItemCooldowns.isOnCooldown`.
     pub(super) fn item_use_blocked(&self, uuid: Uuid, item: i32, extra: u32) -> bool {
-        let Some((group, _)) = self.item_cooldown(item, extra) else {
-            return false;
-        };
+        // `getCooldownGroup`: без компонента группа — сам предмет (рог).
+        let group = self
+            .item_cooldown(item, extra)
+            .map_or_else(|| self.item_name(item).to_owned(), |(group, _)| group);
         let now = self.game_time.load(Ordering::Relaxed);
         self.item_use_cooldown
             .lock()
@@ -112,9 +141,38 @@ impl PlayPlan {
         item: i32,
         extra: u32,
     ) -> Result<(), NetError> {
-        let Some((group, mut ticks)) = self.item_cooldown(item, extra) else {
+        let Some((group, ticks)) = self.item_cooldown(item, extra) else {
             return Ok(());
         };
+        self.start_cooldown(conn, uuid, item, group, ticks).await
+    }
+
+    /// `ItemCooldowns.addCooldown(stack, ticks)`: срок задаёт не предмет.
+    pub(super) async fn arm_cooldown(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        stack: Stack,
+        ticks: i32,
+    ) -> Result<(), NetError> {
+        if ticks <= 0 {
+            return Ok(());
+        }
+        let group = self
+            .item_cooldown(stack.item, stack.extra)
+            .map_or_else(|| self.item_name(stack.item).to_owned(), |(group, _)| group);
+        self.start_cooldown(conn, uuid, stack.item, group, ticks)
+            .await
+    }
+
+    async fn start_cooldown(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        item: i32,
+        group: String,
+        mut ticks: i32,
+    ) -> Result<(), NetError> {
         let reply = self.sync_player_event(Event::ItemCooldown, uuid, || {
             format!("{} {group} {ticks}", self.item_name(item))
         });
@@ -137,6 +195,26 @@ impl PlayPlan {
         conn.send(&play::cooldown(self.ids.cooldown, &group, ticks))
             .await?;
         Ok(())
+    }
+
+    /// `ItemCooldowns.tick`: перезарядка кончилась — клиент узнаёт об этом
+    /// отдельным пакетом с нулём.
+    pub(super) fn end_cooldowns(&self, uuid: Uuid) {
+        let now = self.game_time.load(Ordering::Relaxed);
+        let mut all = self.item_use_cooldown.lock().unwrap();
+        let Some(groups) = all.get_mut(&uuid) else {
+            return;
+        };
+        groups.retain(|group, until| {
+            let runs = now < *until;
+            if !runs {
+                self.send_to(uuid, play::cooldown(self.ids.cooldown, group, 0));
+            }
+            runs
+        });
+        if groups.is_empty() {
+            all.remove(&uuid);
+        }
     }
 
     /// Имя предмета для сообщений команды (`/item`).

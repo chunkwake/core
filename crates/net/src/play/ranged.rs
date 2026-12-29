@@ -310,7 +310,10 @@ impl PlayPlan {
             return Ok(());
         };
         let mut next = stack;
-        next.extra = charged_extra(stack.extra, vec![projectile]);
+        // `ProjectileWeaponItem.draw`: многострел закладывает три снаряда.
+        let multi =
+            chunkwake_protocol::components::stack_level(stack.extra, "minecraft:multishot") > 0;
+        next.extra = charged_extra(stack.extra, vec![projectile; if multi { 3 } else { 1 }]);
         inv.slots[slot] = Some(next);
         let mut changed = vec![slot];
         if let Some(i) = ammo.filter(|_| !creative) {
@@ -421,19 +424,13 @@ impl PlayPlan {
             return Ok(());
         };
         self.advancement_shot_crossbow(uuid, self.item_name(stack.item));
-        let multi =
-            chunkwake_protocol::components::stack_level(stack.extra, "minecraft:multishot") > 0;
         let pierce = chunkwake_protocol::components::stack_level(stack.extra, "minecraft:piercing");
-        let offsets: &[f64] = if multi {
-            &crate::arrows::MULTISHOT_YAW
-        } else {
-            &[0.0]
-        };
         let eye = eye_of(feet);
         // `ProjectileWeaponItem.shoot`: прочность тратит каждый снаряд
         // (ракета — 3), отмена обрывает залп, а арбалет уже разряжен.
         let mut wear = 0;
-        'volley: for ammo in &loaded {
+        for (i, ammo) in loaded.iter().enumerate() {
+            let off = crate::arrows::volley_yaw(i, loaded.len());
             let name = self.item_name(ammo.item);
             let rocket = name == "minecraft:firework_rocket";
             let speed = if rocket {
@@ -441,42 +438,40 @@ impl PlayPlan {
             } else {
                 crate::arrows::CROSSBOW_ARROW
             };
-            for (i, &off) in offsets.iter().enumerate() {
-                let (shot, ty) = self.hold_owned(OwnedShot {
-                    uuid,
-                    eye,
-                    yaw,
-                    pitch,
-                    yaw_offset: off,
-                    speed,
-                    base: crate::arrows::BASE_DAMAGE,
-                    crit: false,
-                    punch: 0,
-                    pierce: if rocket { 0 } else { pierce },
-                    rocket,
-                    rocket_stack: rocket.then_some(*ammo),
-                    ammo: (!rocket).then_some(*ammo),
-                    // Мультивыстрел: боковые стрелы не подбираются (`Projectile.pickup`).
-                    creative_only: off != 0.0 || mode == 1,
-                    weapon: Some(stack),
-                });
-                // Снаряд потрачен при зарядке: `setConsumeItem` ни на что не влияет.
-                if self
-                    .shoot_bow_event(uuid, stack, Some(*ammo), 1.0, slot, true, shot)
-                    .is_none()
-                {
-                    self.drop_shot(shot);
-                    break 'volley;
-                }
-                self.release_shot(shot, ty);
-                self.player_sound(
-                    uuid,
-                    "minecraft:item.crossbow.shoot",
-                    1.0,
-                    crossbow_pitch(i),
-                );
-                wear += if rocket { 3 } else { 1 };
+            let (shot, ty) = self.hold_owned(OwnedShot {
+                uuid,
+                eye,
+                yaw,
+                pitch,
+                yaw_offset: off,
+                speed,
+                base: crate::arrows::BASE_DAMAGE,
+                crit: false,
+                punch: 0,
+                pierce: if rocket { 0 } else { pierce },
+                rocket,
+                rocket_stack: rocket.then_some(*ammo),
+                ammo: (!rocket).then_some(*ammo),
+                // Мультивыстрел: боковые стрелы не подбираются (`Projectile.pickup`).
+                creative_only: i > 0 || mode == 1,
+                weapon: Some(stack),
+            });
+            // Снаряд потрачен при зарядке: `setConsumeItem` ни на что не влияет.
+            if self
+                .shoot_bow_event(uuid, stack, Some(*ammo), 1.0, slot, true, shot)
+                .is_none()
+            {
+                self.drop_shot(shot);
+                break;
             }
+            self.release_shot(shot, ty);
+            self.player_sound(
+                uuid,
+                "minecraft:item.crossbow.shoot",
+                1.0,
+                crossbow_pitch(i),
+            );
+            wear += if rocket { 3 } else { 1 };
         }
         let mut next = stack;
         next.extra = charged_extra(stack.extra, Vec::new());

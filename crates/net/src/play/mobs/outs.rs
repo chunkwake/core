@@ -84,25 +84,27 @@ impl PlayPlan {
                 // `CubeMobMoveControl.tick` и `Slime.tick`: прыжок (`getSoundPitch`:
                 // ×1.4 у маленького, ×0.8 у большого) и шлепок при приземлении.
                 Out::CubeSound { jump } => {
-                    let mob = self
-                        .sim()
-                        .mobs
-                        .lock()
-                        .unwrap()
-                        .get(&id)
-                        .map(|e| (e.mob.pos, e.mob.cube_size, e.mob.volume()));
-                    let Some((pos, size, volume)) = mob else {
+                    let mob = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+                        let kind = if jump { "jump" } else { "squish" };
+                        (
+                            e.mob.pos,
+                            e.mob.cube_size,
+                            e.mob.volume(),
+                            e.mob.sound(kind),
+                            e.mob.species == Species::SulfurCube,
+                        )
+                    });
+                    let Some((pos, size, volume, name, neutral)) = mob else {
                         continue;
                     };
-                    let small = if size <= 1 { "_small" } else { "" };
-                    let r = (rand::random::<f32>() - rand::random::<f32>()) * 0.2 + 1.0;
-                    let name = if jump {
-                        format!("minecraft:entity.slime.jump{small}")
+                    let source = if neutral {
+                        crate::sounds::NEUTRAL
                     } else {
-                        format!("minecraft:entity.slime.squish{small}")
+                        crate::sounds::HOSTILE
                     };
+                    let r = (rand::random::<f32>() - rand::random::<f32>()) * 0.2 + 1.0;
                     let pitch = mb::cube::sound_pitch(jump, size, r);
-                    self.play_sound(None, &name, crate::sounds::HOSTILE, pos, volume, pitch);
+                    self.play_sound(None, &name, source, pos, volume, pitch);
                     if !jump {
                         self.emit_vibration(pos, "minecraft:bounce");
                     }
@@ -115,6 +117,16 @@ impl PlayPlan {
                 }
                 Out::Crossbow(pull) => self.mob_crossbow(id, pull),
                 Out::LlamaSpit { target } => self.mob_llama_spit(id, Uuid::from_u128(target)),
+                Out::JoinSchool { leader, joined } => self.join_school(leader, &joined),
+                Out::LeaveSchool { leader } => {
+                    if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&leader) {
+                        e.mob.school_size = (e.mob.school_size - 1).max(1);
+                    }
+                }
+                Out::DolphinTreasure => self.dolphin_treasure(id),
+                Out::DolphinSparkle => self
+                    .hub
+                    .send_about(id, inv::entity_event(self.ids.entity_event, id, 38)),
                 Out::LlamaJoinCaravan { head } => self.llama_join_caravan(id, head),
                 Out::LlamaLeaveCaravan { head } => self.llama_leave_caravan(id, head),
                 Out::Reinforce { attacker } => {
@@ -476,11 +488,11 @@ impl PlayPlan {
                     }
                     self.refresh_mob(id);
                 }
-                Out::AgeLockParticle { locked, pos } => {
-                    let name = if locked {
-                        "minecraft:pause_mob_growth"
-                    } else {
-                        "minecraft:reset_mob_growth"
+                Out::AgeLockParticle { pos, .. } | Out::GrowSparkle(pos) => {
+                    let name = match out {
+                        Out::GrowSparkle(_) => "minecraft:happy_villager",
+                        Out::AgeLockParticle { locked: true, .. } => "minecraft:pause_mob_growth",
+                        _ => "minecraft:reset_mob_growth",
                     };
                     if let Some(particle) = self.particle_id(name) {
                         self.hub.send(

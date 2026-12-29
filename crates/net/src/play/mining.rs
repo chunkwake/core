@@ -89,6 +89,13 @@ impl PlayPlan {
             .items
             .get(held.item as usize)
             .and_then(|info| info.equip)
+            .filter(|_| {
+                // `swappable: false` у предмета по умолчанию.
+                let item = self.item_name(held.item);
+                !matches!(item, "minecraft:carved_pumpkin" | "minecraft:shield")
+                    && !item.ends_with("_head")
+                    && !item.ends_with("_skull")
+            })
         {
             name
         } else {
@@ -459,41 +466,102 @@ impl PlayPlan {
             .map_or("minecraft:air", |n| &**n)
     }
 
-    /// Предмет средней кнопки: блок в досягаемости, тот же предмет, что у блока.
-    /// `include_data` — `getCloneItemStack(..., includeData)`: у знамени
-    /// добавляет узоры и имя из блок-сущности, настенное отдаёт стоячим.
+    /// Предмет средней кнопки (`handlePickItemFromBlock`): блок в
+    /// досягаемости, предмет — [`crate::clone_item`]. `include_data` — Ctrl в
+    /// креативе: содержимое блок-сущности переходит в предмет.
     pub(super) fn clone_item(
         &self,
         uuid: Uuid,
         pos: [i32; 3],
-        _include_data: bool,
+        include_data: bool,
     ) -> Option<Stack> {
         let (feet, _, _) = self.player_at(uuid)?;
-        // `handlePickItemFromBlock`: `isWithinBlockInteractionRange(pos, 1.0)`.
+        // `isWithinBlockInteractionRange(pos, 1.0)`.
         if !block_reach(eye_of(feet), pos, self.block_interaction_range(uuid) + 1.0) {
             return None;
         }
-        let state_name = self.state_name(self.block(pos)?).to_owned();
-        // `AbstractBannerBlock.getCloneItemStack` → `BannerBlockEntity.getItem`:
-        // цвет даёт предмет, узоры/имя — `copy_components`.
-        if let Some(color) = banners::banner_color(&state_name) {
-            let dye = chunkwake_protocol::components::DYE_COLORS.get(color as usize)?;
-            let item = self.item_id(&format!("minecraft:{dye}_banner"))?;
-            // `AbstractBannerBlock.getCloneItemStack` не смотрит `includeData`:
-            // `BannerBlockEntity.getItem` отдаёт узоры и имя всегда.
-            let be = self.block_entity(pos);
-            return self
-                .dress_banner_loot(be.as_ref(), vec![Stack::new(item, 1)])
-                .pop();
-        }
-        let name = match state_name.as_str() {
-            "minecraft:water" => "minecraft:water_bucket",
-            "minecraft:lava" => "minecraft:lava_bucket",
-            "minecraft:powder_snow" => "minecraft:powder_snow_bucket",
-            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" => return None,
-            name => name,
+        let state = self.block(pos)?;
+        let prop = |k: &str| self.survival.placement.prop(state, k);
+        let name = self.state_name(state).to_owned();
+        let item = crate::clone_item::clone_item(&name, prop("type") == Some("sticky"))?;
+        let mut stack = Stack::new(self.item_id(&item)?, 1);
+        let shown = match name.as_str() {
+            // `LightBlock.setLightOnStack`.
+            "minecraft:light" => Some("level"),
+            n if n.ends_with("copper_golem_statue") => Some("copper_golem_pose"),
+            _ => None,
         };
-        self.item_id(name).map(|id| Stack::new(id, 1))
+        if let Some((key, value)) = shown.and_then(|k| Some((k, prop(k)?))) {
+            stack.extra =
+                chunkwake_protocol::components::intern(chunkwake_protocol::components::Extra {
+                    block_state: Some(vec![(key.to_owned(), value.to_owned())]),
+                    ..Default::default()
+                });
+        }
+        // Знамя, ваза и статуя отдают своё и без `includeData`.
+        let own = name.ends_with("_banner")
+            || name == "minecraft:decorated_pot"
+            || shown == Some("copper_golem_pose");
+        if (own || include_data)
+            && let Some(be) = self.block_entity(pos)
+        {
+            self.copy_block_entity(&mut stack, state, &be, include_data);
+        }
+        Some(stack)
+    }
+
+    /// `addBlockDataToItem`: компоненты блок-сущности ложатся на предмет, а
+    /// остаток NBT — в `block_entity_data`.
+    fn copy_block_entity(&self, stack: &mut Stack, state: u32, be: &BlockEntity, rest: bool) {
+        let copy = serde_json::json!({
+            "function": "minecraft:copy_components",
+            "source": "block_entity",
+        });
+        let name = self.item_name(stack.item).to_owned();
+        let (_, _, _, extra) = commands::loot_cmd::apply_block_drop(
+            self,
+            &copy,
+            &name,
+            1,
+            0,
+            stack.extra,
+            Some(state),
+            Some(&be.nbt),
+        );
+        stack.extra = extra;
+        if !rest {
+            return;
+        }
+        // `removeComponentsFromTag`: это уже перешло в компоненты.
+        const MOVED: [&str; 14] = [
+            "id",
+            "components",
+            "CustomName",
+            "custom_name",
+            "Items",
+            "lock",
+            "LootTable",
+            "LootTableSeed",
+            "patterns",
+            "profile",
+            "note_block_sound",
+            "sherds",
+            "bees",
+            "Bees",
+        ];
+        let mut data = be.nbt.clone();
+        data.retain(|k, _| !MOVED.contains(&k.as_str()));
+        if data.is_empty() {
+            return;
+        }
+        if let Some(kind) = chunkwake_protocol::components::block_entity_type_id(&be.id) {
+            let mut extra = (*chunkwake_protocol::components::get(stack.extra)).clone();
+            extra.block_entity_data = Some(chunkwake_protocol::components::BlockEntityData {
+                kind,
+                tag: crate::stack_nbt::compound_to_net(&data),
+            });
+            stack.extra = chunkwake_protocol::components::intern(extra);
+        }
     }
 
     /// Центр сущности, с которой клиент просит взаимодействовать.

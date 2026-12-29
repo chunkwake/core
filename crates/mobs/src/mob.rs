@@ -463,6 +463,20 @@ pub struct Mob {
     pub turtle_has_egg: bool,
     pub turtle_laying: bool,
     pub turtle_home: Option<[i32; 3]>,
+    /// `Turtle.goingHome` и `travelPos`.
+    pub turtle_going_home: bool,
+    pub turtle_travel: Option<[i32; 3]>,
+    /// `AbstractSchoolingFish.leader` и `schoolSize`.
+    pub school_leader: Option<i32>,
+    pub school_size: i32,
+    /// `Dolphin`: `gotFish`, место сокровища и запас воздуха.
+    pub got_fish: bool,
+    pub treasure: Option<[i32; 3]>,
+    pub air: i32,
+    /// `RandomStrollGoal.trigger`: прогулка без ожидания.
+    pub stroll_now: bool,
+    /// `Guardian.isMoving`.
+    pub guardian_moving: bool,
     /// `Turtle.layEggCounter` до следующего яйца.
     pub turtle_egg_counter: i32,
     /// `Allay.DATA_DANCING`/`DATA_CAN_DUPLICATE` и кулдаун дублирования.
@@ -479,6 +493,8 @@ pub struct Mob {
     pub allay_throw_cooldown: i32,
     /// `AgeableMob`/`Tadpole`: `AgeLocked` — золотой одуванчик остановил рост.
     pub age_locked: bool,
+    /// `AgeableMob.forcedAgeTimer`: сколько тиков ещё искрит после еды.
+    pub fed_timer: i32,
     /// `AgeableMob.ageLockParticleTimer`: анимация и кулдаун одуванчика (40 тиков).
     pub age_lock_particle_timer: i32,
     /// `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
@@ -1023,6 +1039,15 @@ impl Mob {
             turtle_has_egg: false,
             turtle_laying: false,
             turtle_home: None,
+            turtle_going_home: false,
+            turtle_travel: None,
+            school_leader: None,
+            school_size: 1,
+            got_fish: false,
+            treasure: None,
+            air: 4800,
+            stroll_now: false,
+            guardian_moving: false,
             turtle_egg_counter: 0,
             allay_dancing: false,
             allay_can_duplicate: true,
@@ -1032,6 +1057,7 @@ impl Mob {
             allay_note_block_until: 0,
             allay_throw_cooldown: 0,
             age_locked: false,
+            fed_timer: 0,
             age_lock_particle_timer: 0,
             camel_dash: false,
             camel_last_pose_tick: 0,
@@ -1893,7 +1919,15 @@ impl Mob {
             armadillo_scared: self.species == Species::Armadillo
                 && self.armadillo_state == ARMADILLO_SCARED,
             hunted_recently: self.piglin_hunted_recently > 0,
+            school_leader: self.school_leader,
+            school_size: self.school_size,
         }
+    }
+
+    /// `homePos.closerToCenterThan(position, d)` черепахи.
+    pub fn near_home(&self, d: f64) -> bool {
+        self.turtle_home
+            .is_none_or(|h| super::dist2(h.map(|v| f64::from(v) + 0.5), self.pos) < d * d)
     }
 
     /// `LivingEntity.DATA_HEALTH_ID`: у кристалла Края на этом месте другое
@@ -2332,10 +2366,19 @@ impl Mob {
                 return "minecraft:entity.sulfur_cube.bounce".into();
             }
         }
-        if self.species.is_cube() && self.cube_size <= 1 {
+        // `MagmaCube.getJumpSound` одинаков для всех размеров.
+        let same = self.species == Species::MagmaCube && kind == "jump";
+        if self.species.is_cube() && self.cube_size <= 1 && !same {
             format!("{}.{kind}_small", self.species.sound())
         } else {
             format!("{}.{kind}", self.species.sound())
+        }
+    }
+
+    /// `AgeableMob.ageUp(…, forced)`: накормленный детёныш две секунды искрит.
+    pub fn fed(&mut self) {
+        if self.fed_timer == 0 {
+            self.fed_timer = 40;
         }
     }
 
@@ -2360,7 +2403,11 @@ impl Mob {
                 1.0,
                 0.8 + rand::random::<f32>() * 0.4,
             ),
-            _ => ("minecraft:entity.generic.eat".to_owned(), 1.0, 1.0),
+            Species::Cat | Species::Nautilus | Species::ZombieNautilus => {
+                (self.sound("eat"), 1.0, 1.0)
+            }
+            // `Animal.playEatingSound` пуст: корова, овца, волк едят молча.
+            _ => (String::new(), 1.0, 1.0),
         }
     }
 

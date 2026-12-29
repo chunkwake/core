@@ -518,14 +518,8 @@ impl PlayPlan {
         state: &mut PlayerState,
         swing: &mut (crate::swing::SwingState, Instant),
     ) {
-        let held = Self::hand_index(&state.inv, hand).and_then(|i| state.inv.slots[i]);
         if self.swing_use(entity_id, uuid, (hand, to_self), &state.vitals, swing) {
             state.vitals.reset_attack();
-        }
-        if held.is_some_and(|s| self.item_name(s.item).ends_with("goat_horn"))
-            && let Some((feet, _, _)) = self.player_at(uuid)
-        {
-            self.emit_vibration_from(feet, "minecraft:instrument_play", uuid);
         }
     }
 

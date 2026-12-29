@@ -314,6 +314,9 @@
   памяти или паузе, поэтому житель возвращается к `WorkAtPoi`); проверки
   `gossip_merge_decay_and_reputation`, `replenish_event_payload_has_offer_and_entity`
   и `NewEventsTest.villagerReplenishTradeEvent`.
+- Утопленник, который видит цель у поверхности (жителя в соседнем бассейне),
+  держится у верха воды; ваниль на том же стенде `vanilla_pool.py` оставляет его
+  ближе ко дну. Без цели они совпадают.
 - Полной поведенческой parity для всех 90 видов нет; статус вида смотрите в
   [фич-матрице](feature-matrix.md).
 

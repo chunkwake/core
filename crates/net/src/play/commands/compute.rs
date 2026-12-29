@@ -190,6 +190,11 @@ fn holder_name(target: &Target) -> String {
     }
 }
 
+/// Запись датапака или ванили: `folder` — реестр (`instrument`).
+pub(crate) fn read_data(plan: &PlayPlan, folder: &str, id: &str) -> Option<Value> {
+    load_json(&data_roots(plan), folder, id).ok()
+}
+
 fn data_roots(plan: &PlayPlan) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(dir) = plan.world_dir.as_deref() {

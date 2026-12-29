@@ -40,7 +40,8 @@ impl PlayPlan {
                     && let Some((feet, _, _)) = self.player_at(me)
                 {
                     let pitch = 0.8 + rand::random::<f32>() * 0.4;
-                    self.play_sound(None, name, crate::sounds::PLAYERS, feet, 0.8, pitch);
+                    // `Player.playSound`: свой клиент играет звук сам.
+                    self.play_sound(Some(me), name, crate::sounds::PLAYERS, feet, 0.8, pitch);
                 }
                 true
             }
@@ -70,7 +71,7 @@ impl PlayPlan {
                 None,
                 bundles::DROP,
                 crate::sounds::PLAYERS,
-                feet,
+                block_centre(feet),
                 0.8,
                 pitch,
             );

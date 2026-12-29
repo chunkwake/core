@@ -1112,7 +1112,18 @@ impl PlayPlan {
                     1.0,
                 );
             }
-            // `FireworkRocketEntity.explode` шлёт 17 (частицы взрыва), снаряды — 3.
+            // `FireworkRocketEntity.explode` шлёт 17 (частицы взрыва), снежок, яйцо
+            // и ледышка — 3; бутылки и жемчуг исчезают без события.
+            let silent = impacts.iter().any(|(kind, .., it)| {
+                *it == id
+                    && !matches!(
+                        kind,
+                        ar::ThrownKind::Snowball | ar::ThrownKind::Egg | ar::ThrownKind::IceBall
+                    )
+            });
+            if silent {
+                continue;
+            }
             let event = if rocket {
                 crate::arrows::EVENT_FIREWORK_EXPLODE
             } else {

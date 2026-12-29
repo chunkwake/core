@@ -90,10 +90,13 @@ impl Selector {
             }
             let flags = self.goals[i].goal.flags();
             let priority = self.goals[i].priority;
-            // `goalCanBeReplacedForAllFlags`: у всех целей прерываемо.
-            let free = (0..4)
-                .filter(|b| flags & (1 << b) != 0)
-                .all(|b| self.locked[b].is_none_or(|j| priority < self.goals[j].priority));
+            // `goalCanBeReplacedForAllFlags`.
+            let free = (0..4).filter(|b| flags & (1 << b) != 0).all(|b| {
+                self.locked[b].is_none_or(|j| {
+                    let held = &self.goals[j];
+                    held.goal.interruptable() && priority < held.priority
+                })
+            });
             if !free || !can_use(&mut self.goals[i].goal, m, c) {
                 continue;
             }

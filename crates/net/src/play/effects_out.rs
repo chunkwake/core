@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Середина блока, где стоит `at`: `playSound(…, blockPosition(), …)`.
+pub(super) fn block_centre(at: [f64; 3]) -> [f64; 3] {
+    at.map(|v| v.floor() + 0.5)
+}
+
 #[own_unit]
 impl PlayPlan {
     /// `Level.playSound(except, …)`: звук всем, кроме `skip`.
@@ -82,6 +87,59 @@ impl PlayPlan {
         if let Some((feet, _, _)) = self.player_at(uuid) {
             self.play_sound(None, name, crate::sounds::PLAYERS, feet, volume, pitch);
         }
+    }
+
+    /// `Level.playSound(null, player, …)`: звук, привязанный к игроку, слышат
+    /// все в радиусе и он сам.
+    pub(super) fn player_entity_sound(&self, uuid: Uuid, name: &str, volume: f32, pitch: f32) {
+        let who = {
+            let players = self.hub.players.lock().unwrap();
+            players.get(&uuid).map(|p| (p.entity_id, p.pos))
+        };
+        let (Some((entity, pos)), Some(&id)) = (who, self.survival.sounds.get(name)) else {
+            return;
+        };
+        let source = crate::sounds::PLAYERS;
+        self.hub.send_entity(
+            None,
+            play::sound_entity(
+                self.ids.sound_entity,
+                id,
+                source,
+                entity,
+                volume,
+                pitch,
+                rand::random(),
+            ),
+            Some(super::hub::EntityEvent::Near(pos, 16.0 * volume.max(1.0))),
+        );
+    }
+
+    /// `InstrumentItem.play`: рог слышат все, кроме самого игрока.
+    pub(super) fn blow_horn(
+        &self,
+        uuid: Uuid,
+        entity: i32,
+        feet: [f64; 3],
+        horn: &item_info::Horn,
+    ) {
+        if let Some(&id) = self.survival.sounds.get(horn.sound.as_str()) {
+            let volume = horn.range / 16.0;
+            self.hub.send_entity(
+                Some(uuid),
+                play::sound_entity(
+                    self.ids.sound_entity,
+                    id,
+                    crate::sounds::RECORDS,
+                    entity,
+                    volume,
+                    1.0,
+                    rand::random(),
+                ),
+                Some(super::hub::EntityEvent::Near(feet, 16.0 * volume.max(1.0))),
+            );
+        }
+        self.emit_vibration_from(feet, "minecraft:instrument_play", uuid);
     }
 
     /// `Player.playSound`: свой звук игроку играет его клиент, сервер — остальным.

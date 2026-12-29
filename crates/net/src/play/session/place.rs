@@ -251,6 +251,18 @@ impl PlayPlan {
                 if crate::redstone::is_tripwire(&name) {
                     place = pl.tripwire_placement(place, &ctx);
                 }
+                // `GrowingPlantHeadBlock.getStateForPlacement`: верхушка
+                // случайного возраста.
+                if matches!(
+                    name.as_str(),
+                    "minecraft:kelp"
+                        | "minecraft:twisting_vines"
+                        | "minecraft:weeping_vines"
+                        | "minecraft:cave_vines"
+                ) {
+                    let age = (rand::random::<u32>() % 25).to_string();
+                    place = pl.with_prop(place, "age", &age).unwrap_or(place);
+                }
                 // Нотный блок берёт инструмент у соседей
                 // (`NoteBlock.getStateForPlacement`).
                 if crate::redstone::is_note_block(&name) {
@@ -329,9 +341,11 @@ impl PlayPlan {
                         }
                         contents = apply_container_components(&e, &name, &mut nbt);
                         // `DecoratedPotBlockEntity.applyImplicitComponents`:
-                        // `pot_decorations` становится `sherds`.
+                        // `pot_decorations` становится `sherds`; у предмета по
+                        // умолчанию это четыре кирпича.
+                        let brick = self.item_id("minecraft:brick");
                         if name == "minecraft:decorated_pot"
-                            && let Some(sides) = e.pot_decorations
+                            && let sides = e.pot_decorations.unwrap_or([brick; 4])
                             && let Some(tag) = crate::stack_nbt::sherds_tag(&sides, &|id| {
                                 Some(self.item_name(id).to_owned())
                             })
@@ -343,6 +357,16 @@ impl PlayPlan {
                     if let Some(contents) = contents {
                         self.set_container_slots(target, &contents);
                     }
+                }
+                // Пустые блок-сущности, которые ваниль тоже рассылает при установке.
+                if matches!(
+                    name.as_str(),
+                    "minecraft:creaking_heart"
+                        | "minecraft:suspicious_sand"
+                        | "minecraft:suspicious_gravel"
+                ) && self.block_entity(target).is_none()
+                {
+                    self.set_block_entity(target, crate::play::generated_block_entity(&name));
                 }
                 // `BeehiveBlockEntity`: пчёлы с предмета возвращаются в улей.
                 if matches!(name.as_str(), "minecraft:beehive" | "minecraft:bee_nest")

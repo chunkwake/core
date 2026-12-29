@@ -75,6 +75,27 @@ impl PlayPlan {
             .and_then(|f| f(name, origin, &HashSet::new()))
     }
 
+    /// То же для `#тега`: ближайший из его биомов и имя найденного.
+    pub(crate) fn locate_biome_tag(
+        &self,
+        tag: &str,
+        origin: [i32; 3],
+    ) -> Option<(String, [i32; 3])> {
+        let mut names: Vec<&str> = self
+            .survival
+            .biome_tags
+            .get(tag.trim_start_matches('#'))?
+            .iter()
+            .map(|n| &**n)
+            .collect();
+        names.sort_unstable();
+        let found = self.locate_biome(&names.join(","), origin)?;
+        let name = names
+            .iter()
+            .find(|n| self.locate_biome(&format!("={n}"), found) == Some(found))?;
+        Some(((*name).to_owned(), found))
+    }
+
     /// `/locate structure`: ближайший старт или `None` (плоский мир, такой структуры нет).
     pub(crate) fn locate_structure(&self, name: &str, origin: [i32; 3]) -> Option<[i32; 3]> {
         self.locate_structure_excluding(name, origin, &HashSet::new())

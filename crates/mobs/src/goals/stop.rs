@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
     match g {
+        Goal::Aqua(a) => a.stop(m),
         // `LlamaFollowCaravanGoal.stop`: покинуть караван.
         Goal::LlamaCaravan { speed, .. } => {
             if let Some(head) = m.caravan_head.take() {
@@ -101,19 +102,9 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 *cooldown = 600;
             }
         }
-        Goal::TurtleGoWater { target } => {
-            *target = None;
-            m.nav.stop();
-        }
-        Goal::TurtleGoHome { target, .. } => {
-            *target = None;
-            m.nav.stop();
-        }
-        Goal::TurtleTravel { target, tries } => {
-            *target = None;
-            *tries = 0;
-            m.nav.stop();
-        }
+        Goal::TurtleGoWater { target, .. } => *target = None,
+        Goal::TurtleGoHome { .. } => m.turtle_going_home = false,
+        Goal::TurtleTravel { .. } => m.turtle_travel = None,
         Goal::PandaIdle { .. } => {
             m.set_panda_flag(crate::PANDA_SITTING, false);
             m.set_panda_flag(crate::PANDA_ON_BACK, false);

@@ -154,27 +154,29 @@ impl PathType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub kind: PathType,
-    pub flags: u8,
+    pub flags: u16,
 }
 
 #[chunkwake_units::own_unit]
 impl Cell {
     /// `isAir() || isPathfindable(LAND)`.
-    pub const LAND: u8 = 1;
+    pub const LAND: u16 = 1;
     /// `isAir()`.
-    pub const AIR: u8 = 2;
+    pub const AIR: u16 = 2;
     /// `isSolid()`.
-    pub const SOLID: u8 = 4;
+    pub const SOLID: u16 = 4;
     /// Тег `cauldrons` (`PathNavigation.trimPath`).
-    pub const CAULDRON: u8 = 8;
+    pub const CAULDRON: u16 = 8;
     /// Тег `doors` (`MoveControl`: в двери не прыгают).
-    pub const DOOR: u8 = 16;
+    pub const DOOR: u16 = 16;
     /// Тег `fences` (`MoveControl`).
-    pub const FENCE: u8 = 32;
+    pub const FENCE: u16 = 32;
     /// Тег `happy_ghast_avoids` (`Ghast.GhastMoveControl`).
-    pub const GHAST_AVOIDS: u8 = 64;
+    pub const GHAST_AVOIDS: u16 = 64;
     /// Тег `frog_prefer_jump_to`: кувшинка и большой капельник.
-    pub const FROG_PERCH: u8 = 128;
+    pub const FROG_PERCH: u16 = 128;
+    /// `isSolidRender()`: стекло и листва опорой для прогулок не считаются.
+    pub const RENDERS: u16 = 256;
 
     /// Воздух.
     pub const AIR_CELL: Cell = Cell {
@@ -182,7 +184,7 @@ impl Cell {
         flags: Self::LAND | Self::AIR,
     };
 
-    pub fn has(self, flag: u8) -> bool {
+    pub fn has(self, flag: u16) -> bool {
         self.flags & flag != 0
     }
 }
@@ -203,7 +205,7 @@ pub fn cell(w: &World, p: [i32; 3]) -> Cell {
     } else {
         Cell {
             kind: PathType::Blocked,
-            flags: Cell::SOLID,
+            flags: Cell::SOLID | Cell::RENDERS,
         }
     }
 }
@@ -221,12 +223,16 @@ pub fn load_cells(
     tags: &chunkwake_data::world::TagMap,
 ) -> Option<Vec<Cell>> {
     let text = std::fs::read_to_string(data_dir.join("reports/path_types.csv")).ok()?;
+    // `BlockBehaviour.getLightDampening`: 15 — это `isSolidRender` (кроме
+    // тонированного стекла).
+    let light = std::fs::read_to_string(data_dir.join("reports/light.csv")).unwrap_or_default();
+    let mut dampening = light.lines().map(|l| l.split(',').nth(1) == Some("15"));
     let tag = |name: &str, block: &str| tags.get(name).is_some_and(|t| t.contains(block));
     let mut out = Vec::new();
     for (id, line) in text.lines().enumerate() {
         let mut f = line.split(',');
         let mut kind = PathType::from_name(f.next()?)?;
-        let mut bit = |b: u8| if f.next() == Some("1") { b } else { 0 };
+        let mut bit = |b: u16| if f.next() == Some("1") { b } else { 0 };
         let mut flags = bit(Cell::LAND) | bit(Cell::AIR) | bit(Cell::SOLID);
         let s = id as u32;
         let name = pl.name(s).unwrap_or("");
@@ -257,6 +263,9 @@ pub fn load_cells(
         } else if kind == PathType::Open && fluid == Some(chunkwake_mechanics::fluids::Kind::Water)
         {
             kind = PathType::Water;
+        }
+        if dampening.next() == Some(true) && name != "minecraft:tinted_glass" {
+            flags |= Cell::RENDERS;
         }
         if tag("minecraft:cauldrons", name) {
             flags |= Cell::CAULDRON;
@@ -309,12 +318,19 @@ pub struct Walker {
 pub const ANIMAL_MALUS: &[(PathType, f32)] =
     &[(PathType::FireInNeighbor, 16.0), (PathType::Fire, -1.0)];
 
-/// `Strider`: лава — обычная поверхность (`StriderPathNavigation` +
-/// `setPathfindingMalus(LAVA, 0)`).
-pub const STRIDER_MALUS: &[(PathType, f32)] = &[(PathType::Lava, 0.0)];
+/// `Strider`: лава и огонь — обычная поверхность, вода непроходима.
+pub const STRIDER_MALUS: &[(PathType, f32)] = &[
+    (PathType::Water, -1.0),
+    (PathType::Lava, 0.0),
+    (PathType::FireInNeighbor, 0.0),
+    (PathType::Fire, 0.0),
+];
 
 /// `Frostbite`: рыхлый снег не мешает.
-pub const FROSTBITE_MALUS: &[(PathType, f32)] = &[(PathType::PowderSnow, 0.0)];
+pub const FROSTBITE_MALUS: &[(PathType, f32)] = &[
+    (PathType::PowderSnow, 0.0),
+    (PathType::OnTopOfPowderSnow, 0.0),
+];
 
 /// `WaterAnimal`: вода проходима бесплатно (по умолчанию у `PathType.WATER`
 /// штраф 8, он остаётся только у наземных мобов).
@@ -942,7 +958,7 @@ impl<'q, 'a, 's, 'r> Search<'q, 'a, 's, 'r> {
 
     /// `WalkNodeEvaluator.getFloorLevel`.
     fn floor_level(&self, p: [i32; 3]) -> f64 {
-        if self.m.can_float && (self.w.water)(p) {
+        if (self.m.can_float || self.kind == NavKind::Amphibious) && (self.w.water)(p) {
             return p[1] as f64 + 0.5;
         }
         floor_level(self.w, p)
@@ -1062,7 +1078,7 @@ impl<'q, 'a, 's, 'r> Search<'q, 'a, 's, 'r> {
             && t != PathType::PowderSnow
         {
             node = self.try_jump_on(p, jump, floor, dir, cur);
-        } else if t == PathType::Water && !self.m.can_float {
+        } else if t == PathType::Water && !self.m.can_float && self.kind != NavKind::Amphibious {
             node = self.first_non_water_below(p, node);
         } else if t == PathType::Open {
             node = Some(self.first_ground_below(p));
@@ -1832,7 +1848,7 @@ impl Navigation {
     fn temp_pos(&self, m: &Walker, w: &World) -> [f64; 3] {
         match self.kind {
             NavKind::Water { .. } | NavKind::Amphibious => {
-                return [m.pos[0], m.pos[1] + 0.5, m.pos[2]];
+                return [m.pos[0], m.pos[1] + m.height * 0.5, m.pos[2]];
             }
             NavKind::Fly => return m.pos,
             NavKind::Ground => {}
@@ -1964,8 +1980,7 @@ impl Navigation {
             return false;
         }
         self.speed = speed;
-        self.last_stuck_check = self.tick;
-        self.last_stuck_pos = self.temp_pos(m, w);
+        self.reset_stuck_check(m, w);
         true
     }
 
@@ -2078,6 +2093,7 @@ impl Navigation {
                 && temp[2].floor() == next[2].floor()
             {
                 path.next += 1;
+                self.reset_stuck_check(m, w);
             }
         }
         if self.is_done() {
@@ -2108,13 +2124,36 @@ impl Navigation {
         let dx = (m.pos[0] - (next[0] as f64 + 0.5)).abs();
         let dy = (m.pos[1] - next[1] as f64).abs();
         let dz = (m.pos[2] - (next[2] as f64 + 0.5)).abs();
-        let close = dx < max_d as f64 && dz < max_d as f64 && dy < 1.0;
+        // `getMaxVerticalDistanceToWaypoint`: в воде точнее по высоте.
+        let max_dy = match self.kind {
+            NavKind::Water { .. } => 0.5,
+            _ => 1.0,
+        };
+        let close = dx < max_d as f64 && dz < max_d as f64 && dy < max_dy;
+        // `canMoveDirectly`: пловцу до следующей точки ничего не мешает.
+        let swims = match self.kind {
+            NavKind::Water { .. } => true,
+            NavKind::Amphibious => m.in_water,
+            _ => false,
+        };
+        let direct = |path: &Path| {
+            swims && {
+                let to = path.entity_pos_at(path.next, m.width);
+                let d = [
+                    to[0] - temp[0],
+                    to[1] + m.height * 0.5 - temp[1],
+                    to[2] - temp[2],
+                ];
+                chunkwake_mechanics::ray::clip(temp, d, |p| (w.shape)(p)).is_none()
+            }
+        };
         if close
             || (can_cut_corner(kind)
                 && !(m.frog && kind == PathType::WaterBorder)
-                && target_next_in_direction(path, temp))
+                && target_next_in_direction(path, temp, direct))
         {
             path.next += 1;
+            self.reset_stuck_check(m, w);
         }
         self.stuck_detection(temp, m);
     }
@@ -2161,6 +2200,19 @@ impl Navigation {
         }
     }
 
+    /// `resetStuckCheck`: путь продвинулся — срок считается заново.
+    fn reset_stuck_check(&mut self, m: &Walker, w: &World) {
+        self.last_stuck_check = self.tick;
+        self.last_stuck_pos = self.temp_pos(m, w);
+    }
+
+    /// `closeToNextPos`: конец пути ближе `within`.
+    pub fn near_end(&self, pos: [f64; 3], within: f64) -> bool {
+        self.path
+            .as_ref()
+            .is_some_and(|p| d2(p.target.map(|v| f64::from(v) + 0.5), pos) < within * within)
+    }
+
     fn reset_stuck_timeout(&mut self) {
         self.timeout_node = [0; 3];
         self.timeout_timer = 0;
@@ -2178,7 +2230,7 @@ fn can_cut_corner(t: PathType) -> bool {
 }
 
 /// `shouldTargetNextNodeInDirection`.
-fn target_next_in_direction(path: &Path, temp: [f64; 3]) -> bool {
+fn target_next_in_direction(path: &Path, temp: [f64; 3], direct: impl Fn(&Path) -> bool) -> bool {
     if path.next + 1 >= path.nodes.len() {
         return false;
     }
@@ -2186,7 +2238,9 @@ fn target_next_in_direction(path: &Path, temp: [f64; 3]) -> bool {
     if d2(temp, next) >= 4.0 {
         return false;
     }
-    // `canMoveDirectly` у наземной навигации всегда `false`.
+    if direct(path) {
+        return true;
+    }
     let after = bottom_center(path.nodes[path.next + 1].0);
     let a = [next[0] - temp[0], next[1] - temp[1], next[2] - temp[2]];
     let b = [after[0] - temp[0], after[1] - temp[1], after[2] - temp[2]];
@@ -2485,6 +2539,76 @@ fn fish_move_control(m: &mut Mob) {
     }
 }
 
+/// `Guardian.GuardianMoveControl`: плавный разгон, покачивание и взгляд вперёд.
+fn guardian_move_control(m: &mut Mob) {
+    m.guardian_moving = m.move_ctl.op == MoveOp::MoveTo && !m.nav.is_done();
+    if !m.guardian_moving {
+        m.set_speed(0.0);
+        return;
+    }
+    let d: [f64; 3] = std::array::from_fn(|i| m.move_ctl.wanted[i] - m.pos[i]);
+    let len = d.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0e-9);
+    let [xd, yd, zd] = d.map(|v| v / len);
+    let course = (atan2(d[2], d[0]) * 57.2957763671875) as f32 - 90.0;
+    m.yaw = rotlerp(m.yaw, course, 90.0);
+    let speed = m.move_speed as f32;
+    let speed = speed + 0.125 * ((m.move_ctl.speed * m.speed()) as f32 - speed);
+    m.set_speed(speed);
+    // У каждого стража своя фаза: в ванили её даёт номер сущности.
+    let phase = f64::from(m.tick_count) + (m.uuid & 0xffff) as f64;
+    let push = (phase * 0.5).sin() * 0.05;
+    let (sin, cos) = f64::from(m.yaw * 0.017453292f32).sin_cos();
+    let lift = (phase * 0.75).sin() * 0.05;
+    m.vel[0] += push * cos;
+    m.vel[1] += lift * (sin + cos) * 0.25 + f64::from(speed) * yd * 0.1;
+    m.vel[2] += push * sin;
+    let ahead = [
+        m.pos[0] + xd * 2.0,
+        m.eye()[1] + yd / len,
+        m.pos[2] + zd * 2.0,
+    ];
+    let old = if m.look_ctl.cooldown > 0 {
+        m.look_ctl.wanted
+    } else {
+        ahead
+    };
+    let at = std::array::from_fn(|i| old[i] + 0.125 * (ahead[i] - old[i]));
+    m.look_ctl.set(at, 10.0, 40.0);
+}
+
+/// `Turtle.TurtleMoveControl`: в воде далеко от дома и детёныш гребут не
+/// медленнее своего минимума.
+fn turtle_move_control(m: &mut Mob, in_water: bool) {
+    let mut speed = m.move_speed as f32;
+    if in_water {
+        m.vel[1] += 0.005;
+        if !m.near_home(16.0) {
+            speed = (speed / 2.0).max(0.08);
+        }
+        if m.is_baby() {
+            speed = (speed / 3.0).max(0.06);
+        }
+    } else if m.on_ground {
+        speed = (speed / 2.0).max(0.06);
+    }
+    m.set_speed(speed);
+    if m.move_ctl.op != MoveOp::MoveTo || m.nav.is_done() {
+        m.set_speed(0.0);
+        return;
+    }
+    let d: [f64; 3] = std::array::from_fn(|i| m.move_ctl.wanted[i] - m.pos[i]);
+    let len = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if len < f64::from(1.0e-5f32) {
+        m.set_speed(0.0);
+        return;
+    }
+    let course = (atan2(d[2], d[0]) * 57.2957763671875) as f32 - 90.0;
+    m.yaw = rotlerp(m.yaw, course, 90.0);
+    let speed = speed + 0.125 * ((m.move_ctl.speed * m.speed()) as f32 - speed);
+    m.set_speed(speed);
+    m.vel[1] += f64::from(speed) * (d[1] / len) * 0.1;
+}
+
 /// `MoveControl.tick`: поворот к точке, скорость и прыжок на ступень.
 pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
     if m.species == super::Species::Phantom {
@@ -2521,6 +2645,17 @@ pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
     if m.species.is_schooling_fish() {
         fish_move_control(m);
         return;
+    }
+    match m.species {
+        super::Species::Guardian | super::Species::ElderGuardian => {
+            guardian_move_control(m);
+            return;
+        }
+        super::Species::Turtle => {
+            turtle_move_control(m, in_water);
+            return;
+        }
+        _ => {}
     }
     match m.move_ctl.op {
         MoveOp::MoveTo => {

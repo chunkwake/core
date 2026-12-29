@@ -1,0 +1,348 @@
+# Предметы в руке: `vanilla_packets.py --items`. Уборка и место — как у блоков
+# (`blocks.txt`): игрок в выживании стоит в 4.5 -60 2.5 лицом на юг, {D} — земля
+# перед ним. После этих сцен каждый предмет реестра берётся в руку: в воздух,
+# отпустить, на землю; съедобное доедается.
+# `= имя` убирает предмет из общих сцен.
+
+# Случайный исход или чужой мир: у каждого сервера свой.
+= chorus_fruit
+= suspicious_stew
+= filled_map
+= knowledge_book
+= debug_stick
+= end_crystal
+= tnt_minecart
+= command_block
+= chain_command_block
+= repeating_command_block
+= structure_block
+= structure_void
+= jigsaw
+= barrier
+= light
+= test_block
+= test_instance_block
+= air
+
+# --- стрельба
+@ bow
+item replace entity @s hotbar.0 with bow
+item replace entity @s hotbar.1 with arrow 3
+.item 0 0
+wait 1200
+.release
+wait 600
+.item 0 60
+wait 100
+.release
+wait 400
+@ bow без стрел
+item replace entity @s hotbar.0 with bow
+.item
+wait 300
+.release
+@ bow, пламя и бесконечность
+item replace entity @s hotbar.0 with bow[enchantments={flame:1,infinity:1,punch:2,power:3}]
+item replace entity @s hotbar.1 with arrow
+.item 0 60
+wait 1200
+.release
+wait 600
+@ crossbow
+item replace entity @s hotbar.0 with crossbow
+item replace entity @s hotbar.1 with arrow 3
+.item 0 60
+wait 1500
+.release
+wait 100
+.item 0 60
+wait 600
+@ crossbow, залп и быстрая зарядка
+item replace entity @s hotbar.0 with crossbow[enchantments={multishot:1,quick_charge:3}]
+item replace entity @s hotbar.1 with arrow 3
+.item 0 60
+wait 800
+.release
+.item 0 60
+wait 600
+@ crossbow с ракетой
+item replace entity @s hotbar.0 with crossbow
+item replace entity @s weapon.offhand with firework_rocket[fireworks={explosions:[{shape:"star",colors:[255]}],flight_duration:1}] 2
+.item 0 0
+wait 1500
+.release
+.item 0 0
+wait 1500
+@ trident
+item replace entity @s hotbar.0 with trident
+.item 0 60
+wait 700
+.release
+wait 800
+@ trident, верность
+item replace entity @s hotbar.0 with trident[enchantments={loyalty:3}]
+.item 0 60
+wait 700
+.release
+wait 1500
+@ iron_spear
+item replace entity @s hotbar.0 with iron_spear
+.item 0 0
+wait 600
+.release
+.stab
+wait 300
+@ shield
+item replace entity @s weapon.offhand with shield
+.off
+wait 400
+damage @s 4 arrow at 4.5 -60 6.5
+wait 200
+damage @s 4 mob_attack at 4.5 -60 0.5
+wait 200
+.release
+@ fishing_rod
+item replace entity @s hotbar.0 with fishing_rod
+.item 0 30
+wait 800
+.item 0 30
+wait 200
+@ fishing_rod за корову
+summon cow 4.5 -60 6.5 {NoAI:1b,Tags:["mark"]}
+item replace entity @s hotbar.0 with fishing_rod
+.item 0 5
+wait 800
+.item 0 5
+wait 300
+
+# --- бросаемое
+@ snowball в моба
+summon cow 4.5 -60 5.5 {NoAI:1b}
+item replace entity @s hotbar.0 with snowball 2
+.item 0 20
+wait 500
+@ splash_potion
+item replace entity @s hotbar.0 with splash_potion[potion_contents="minecraft:swiftness"]
+.item 0 80
+wait 700
+@ lingering_potion
+item replace entity @s hotbar.0 with lingering_potion[potion_contents="minecraft:swiftness"]
+.item 0 80
+wait 1500
+@ splash_potion с водой по огню
+setblock {P} netherrack
+setblock {U} fire
+item replace entity @s hotbar.0 with splash_potion[potion_contents="minecraft:water"]
+.item 0 10
+wait 500
+@ wind_charge под ноги
+item replace entity @s hotbar.0 with wind_charge 2
+.item 0 90
+wait 600
+@ ender_pearl
+item replace entity @s hotbar.0 with ender_pearl 2
+.item 0 40
+wait 1500
+
+# --- еда и питьё
+@ milk_bucket
+effect give @s speed 30 1
+item replace entity @s hotbar.0 with milk_bucket
+.item
+wait 1900
+@ potion
+item replace entity @s hotbar.0 with potion[potion_contents="minecraft:strength"]
+.item
+wait 1900
+@ honey_bottle от яда
+effect give @s poison 30
+effect give @s hunger 1 255
+item replace entity @s hotbar.0 with honey_bottle 2
+.item
+wait 2300
+@ mushroom_stew
+effect give @s hunger 1 255
+wait 1300
+item replace entity @s hotbar.0 with mushroom_stew
+.item
+wait 1900
+@ suspicious_stew
+item replace entity @s hotbar.0 with suspicious_stew[suspicious_stew_effects=[{id:"minecraft:night_vision",duration:100}]]
+.item
+wait 1900
+@ сытому еда не идёт
+item replace entity @s hotbar.0 with bread
+.item
+wait 300
+@ прервать еду
+effect give @s hunger 1 255
+wait 1300
+item replace entity @s hotbar.0 with bread
+.item
+wait 500
+.release
+wait 300
+@ сменить слот во время еды
+effect give @s hunger 1 255
+wait 1300
+item replace entity @s hotbar.0 with bread
+.item
+wait 500
+.slot 3
+wait 300
+
+# --- вёдра
+@ bucket и источник
+setblock {P} water
+item replace entity @s hotbar.0 with bucket 2
+.item 0 45
+wait 200
+@ cod_bucket
+item replace entity @s hotbar.0 with cod_bucket
+.use {D}
+wait 300
+@ axolotl_bucket
+item replace entity @s hotbar.0 with axolotl_bucket[axolotl/variant=gold]
+.use {D}
+wait 300
+@ tadpole_bucket
+item replace entity @s hotbar.0 with tadpole_bucket
+.use {D}
+wait 300
+@ sulfur_cube_bucket
+item replace entity @s hotbar.0 with sulfur_cube_bucket
+.use {D}
+wait 300
+@ water_bucket в плиту
+setblock {P} oak_slab
+item replace entity @s hotbar.0 with water_bucket
+.use {P}
+wait 300
+@ glass_bottle
+setblock {P} water
+item replace entity @s hotbar.0 with glass_bottle 2
+.item 0 45
+wait 200
+
+# --- сумки, книги, карты
+@ bundle
+item replace entity @s hotbar.0 with bundle[bundle_contents=[{id:"minecraft:stone",count:3},{id:"minecraft:dirt",count:2}]]
+.item
+wait 700
+.release
+@ bundle в окне
+item replace entity @s hotbar.0 with bundle
+item replace entity @s hotbar.1 with stone 5
+.click 37 0
+.click 36 0
+.click 36 1
+.click 38 0
+@ writable_book
+item replace entity @s hotbar.0 with writable_book
+.item
+@ written_book
+item replace entity @s hotbar.0 with written_book[written_book_content={title:"a",author:"b",pages:["раз"]}]
+.item
+@ map
+item replace entity @s hotbar.0 with map 2
+.item
+wait 300
+
+# --- броня
+@ iron_chestplate надеть и сменить
+item replace entity @s hotbar.0 with iron_chestplate
+.item
+wait 100
+item replace entity @s hotbar.0 with leather_chestplate
+.item
+wait 100
+@ carved_pumpkin
+item replace entity @s hotbar.0 with carved_pumpkin
+.item
+@ проклятие несъёмности
+item replace entity @s armor.head with iron_helmet[enchantments={binding_curse:1}]
+item replace entity @s hotbar.0 with leather_helmet
+.item
+@ totem_of_undying
+item replace entity @s weapon.offhand with totem_of_undying
+damage @s 5000 generic
+wait 300
+@ damage по броне
+item replace entity @s armor.chest with iron_chestplate
+damage @s 20 mob_attack
+wait 300
+@ thorns
+summon zombie 4.5 -60 4.5 {NoAI:1b,Tags:["mark"]}
+item replace entity @s armor.chest with iron_chestplate[enchantments={thorns:3}]
+damage @s 4 mob_attack by @e[tag=mark,limit=1]
+wait 300
+
+# --- окно и руки
+@ swap и drop
+item replace entity @s hotbar.0 with stone 5
+.swap
+.swap
+.drop 0
+wait 200
+.drop 1
+wait 200
+@ клики в инвентаре
+item replace entity @s hotbar.0 with stone 10
+item replace entity @s hotbar.1 with stone 60
+item replace entity @s inventory.0 with dirt 4
+.click 36 0
+.click 37 0
+.click 9 0
+.click 10 1
+.click -999 1
+.click 9 0 1
+.click 37 3 2
+.click 37 1 4
+.click 36 0 6
+.close
+@ сетка крафта 2×2
+item replace entity @s hotbar.0 with oak_log 2
+.click 36 0
+.click 1 0
+.click 0 0
+.click 38 0
+.click 0 0 1
+.close
+wait 200
+@ recovery_compass и goat_horn
+item replace entity @s hotbar.0 with goat_horn[instrument="minecraft:ponder_goat_horn"]
+.item
+wait 400
+.item
+@ firework_rocket с элитрами
+item replace entity @s armor.chest with elytra
+item replace entity @s hotbar.0 with firework_rocket 2
+.item
+.use {D}
+wait 1500
+@ experience_bottle
+item replace entity @s hotbar.0 with experience_bottle
+.item 0 80
+wait 700
+@ ender_eye
+item replace entity @s hotbar.0 with ender_eye
+.item
+wait 300
+@ brush
+setblock {P} suspicious_sand
+item replace entity @s hotbar.0 with brush
+.use {P} 2
+wait 1500
+.release
+@ spyglass
+item replace entity @s hotbar.0 with spyglass
+.item
+wait 400
+.release
+@ mace с высоты
+summon cow 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with mace
+.fall 4.5 -55 2.5
+.fall 4.5 -58 2.5
+.hit cow
+wait 400

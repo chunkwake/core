@@ -228,6 +228,7 @@ use consumables::*;
 pub use containers::*;
 pub(crate) use dim_state::*;
 pub use dimensions::*;
+use effects_out::block_centre;
 use end_fight::*;
 use furnaces::*;
 use growth::*;

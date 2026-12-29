@@ -13,6 +13,7 @@ pub(in crate::play) use abilities::clear_way;
 pub(in crate::play) use entry::camel_seat_pos;
 mod plugin_extra;
 pub(in crate::play) use plugin_extra::{read_mob_extra, write_mob_extra};
+mod bucket;
 mod chunk_mobs;
 mod combat;
 mod conversions;

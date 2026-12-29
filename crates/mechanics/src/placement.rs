@@ -174,6 +174,8 @@ fn faces_away(name: &str) -> bool {
         || name == "minecraft:observer"
         || name == "minecraft:campfire"
         || name == "minecraft:soul_campfire"
+        || name == "minecraft:decorated_pot"
+        || name == "minecraft:calibrated_sculk_sensor"
 }
 
 /// Шестисторонний `facing` по грани клика (стержни, кристаллы).
@@ -500,7 +502,10 @@ impl Placement {
             return vec![([0; 3], s)];
         }
         if self.prop(s, "rotation").is_some() {
-            let r = (((c.yaw + 180.0) * 16.0 / 360.0) + 0.5).floor() as i32 & 15;
+            // `SkullBlock` берёт поворот игрока, таблички и знамёна — обратный.
+            let head = name.ends_with("_head") || name.ends_with("_skull");
+            let turn = if head { c.yaw } else { c.yaw + 180.0 };
+            let r = ((turn * 16.0 / 360.0) + 0.5).floor() as i32 & 15;
             self.set(&mut s, "rotation", &r.to_string());
         }
         if self.prop(s, "axis").is_some() {
@@ -569,6 +574,8 @@ impl Placement {
                 if c.face == DOWN { "true" } else { "false" },
             );
         }
+        // `LeavesBlock.getStateForPlacement`.
+        self.set(&mut s, "persistent", "true");
         let top = c.top_half();
         if self.prop(s, "type").is_some() && name.ends_with("_slab") {
             self.set(&mut s, "type", if top { "top" } else { "bottom" });

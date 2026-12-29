@@ -124,14 +124,6 @@ impl PlayPlan {
                     last_pos: feet,
                     recent: HashMap::new(),
                 });
-                self.hub.send(
-                    None,
-                    play::entity_meta(
-                        ids.set_entity_data,
-                        me.entity_id,
-                        &[(8, play::Meta::Byte(1))],
-                    ),
-                );
                 if let Some(s) = kinetic.sound {
                     self.play_sound(None, s, crate::sounds::PLAYERS, feet, 1.0, 1.0);
                 }
@@ -188,6 +180,42 @@ impl PlayPlan {
             sess.drinking = None;
             sess.drawing = None;
             sess.spyglass = Some(slot);
+            sess.horn_ends = None;
+            conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence))
+                .await?;
+            return Ok(Flow::Done);
+        }
+        // `InstrumentItem.use`: рог слышно на `range` блоков, сам игрок
+        // проигрывает его у себя.
+        if !state.vitals.dead
+            && sess.login.spawn.game_mode != 3
+            && let Some(slot) = Self::hand_index(&state.inv, hand)
+            && let Some(mut held) = state.inv.slots[slot]
+            && self.item_name(held.item) == "minecraft:goat_horn"
+        {
+            // `ServerPlayerGameMode.useItem`: пока рог остывает, клик пуст.
+            if !self.item_use_blocked(uuid, held.item, held.extra)
+                && let Some(horn) = self.horn_of(held)
+                && let Some((feet, _, _)) = self.player_at(uuid)
+            {
+                sess.eating = None;
+                sess.drinking = None;
+                sess.drawing = None;
+                sess.spyglass = Some(slot);
+                sess.horn_ends = Some(sess.game_ticks + u64::from(horn.ticks.max(1)));
+                self.blow_horn(uuid, me.entity_id, feet, &horn);
+                if horn.wear > 0 {
+                    let broke = self.wear_player(uuid, &mut held, horn.wear);
+                    state.inv.slots[slot] = (!broke).then_some(held);
+                    if broke {
+                        self.break_in_hand(me.entity_id, hand != 0);
+                    }
+                    self.send_slots(conn, &mut state.inv, &[slot]).await?;
+                }
+                self.arm_cooldown(conn, uuid, held, horn.ticks as i32)
+                    .await?;
+                self.award_stat(uuid, "minecraft:used", "minecraft:goat_horn", 1);
+            }
             conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence))
                 .await?;
             return Ok(Flow::Done);
@@ -209,14 +237,6 @@ impl PlayPlan {
             sess.drawing = None;
             if state.vitals.block_use.is_none() {
                 state.vitals.start_blocking(slot, held.item);
-                self.hub.send(
-                    None,
-                    play::entity_meta(
-                        ids.set_entity_data,
-                        me.entity_id,
-                        &[(8, play::Meta::Byte(if hand == 0 { 1 } else { 3 }))],
-                    ),
-                );
             }
             conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence))
                 .await?;
@@ -592,14 +612,16 @@ impl PlayPlan {
                 if kind != crate::arrows::ThrownKind::WindCharge {
                     origin[1] -= f64::from(0.1f32);
                 }
-                // `ThrownExperienceBottle`: угол -20°, сила 0.7.
-                let (speed, offset) = if kind == crate::arrows::ThrownKind::Experience {
-                    (0.7, -20.0)
-                } else {
-                    (1.5, 0.0)
+                // Бутылочка опыта и зелья летят вверх на 20° и слабее.
+                let (speed, offset) = match kind {
+                    crate::arrows::ThrownKind::Experience => (0.7, -20.0),
+                    crate::arrows::ThrownKind::Potion | crate::arrows::ThrownKind::Lingering => {
+                        (0.5, -20.0)
+                    }
+                    _ => (1.5, 0.0),
                 };
                 let mut vel = crate::arrows::shoot(
-                    crate::arrows::aim(yaw as f64, pitch as f64 + offset, 0.0),
+                    crate::arrows::aim_lifted(yaw as f64, pitch as f64, offset),
                     speed,
                     1.0,
                     rand::random(),
@@ -619,7 +641,15 @@ impl PlayPlan {
                         .await?;
                     return Ok(Flow::Done);
                 }
-                self.player_sound(uuid, sound, 0.5, crate::sounds::pitch_throw());
+                // Источник звука у каждого предмета свой.
+                let source = match kind {
+                    crate::arrows::ThrownKind::Egg
+                    | crate::arrows::ThrownKind::IceBall
+                    | crate::arrows::ThrownKind::Potion => crate::sounds::PLAYERS,
+                    _ => crate::sounds::NEUTRAL,
+                };
+                let throw = crate::sounds::pitch_throw();
+                self.play_sound(None, sound, source, feet, 0.5, throw);
                 if sess.login.spawn.game_mode != 1 && spend == Some(true) {
                     state.inv.consume_at(slot);
                     self.send_slots(conn, &mut state.inv, &[slot]).await?;

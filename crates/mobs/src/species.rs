@@ -2066,20 +2066,57 @@ impl Species {
         self.info().follow_range
     }
 
-    /// `FloatGoal` ставит `PathNavigation.setCanFloat(true)`; его нет у
-    /// зомби, скелета, летучей мыши и фантома.
+    /// `FloatGoal` ставит `PathNavigation.setCanFloat(true)`; часть видов
+    /// ставит его сама. Остальные ищут путь по дну: голем, утопленник, скелеты,
+    /// конь-скелет.
     pub fn can_float(self) -> bool {
-        !matches!(
+        matches!(
             self,
-            Species::Zombie
-                | Species::ZombieVillager
-                | Species::Husk
-                | Species::Frostbite
-                | Species::ZombifiedPiglin
-                | Species::Skeleton
-                | Species::Bat
-                | Species::Phantom
-                | Species::Bee
+            Species::Allay
+                | Species::Armadillo
+                | Species::Camel
+                | Species::CamelHusk
+                | Species::Chicken
+                | Species::Cow
+                | Species::Mooshroom
+                | Species::Horse
+                | Species::Donkey
+                | Species::Mule
+                | Species::Llama
+                | Species::TraderLlama
+                | Species::ZombieHorse
+                | Species::Cat
+                | Species::Ocelot
+                | Species::Fox
+                | Species::Goat
+                | Species::HappyGhast
+                | Species::Panda
+                | Species::Parrot
+                | Species::Pig
+                | Species::PolarBear
+                | Species::Rabbit
+                | Species::Sheep
+                | Species::Sniffer
+                | Species::Wolf
+                | Species::Wither
+                | Species::Creaking
+                | Species::Creeper
+                | Species::Slime
+                | Species::MagmaCube
+                | Species::SulfurCube
+                | Species::Enderman
+                | Species::Endermite
+                | Species::Evoker
+                | Species::Illusioner
+                | Species::Pillager
+                | Species::Vindicator
+                | Species::Ravager
+                | Species::Silverfish
+                | Species::Spider
+                | Species::CaveSpider
+                | Species::Vex
+                | Species::Warden
+                | Species::Witch
         )
     }
 

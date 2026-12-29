@@ -517,11 +517,7 @@ impl PlayPlan {
             && let Some(species) = crate::mobs::Species::from_name(mob)
         {
             let at = [center[0], f64::from(front[1]), center[2]];
-            if species == crate::mobs::Species::SulfurCube {
-                self.spawn_sulfur_from_bucket(at, st.extra);
-            } else {
-                self.spawn_mob(species, at, 0.0, false, Some("BUCKET"));
-            }
+            self.spawn_from_bucket(species, at, st);
             self.emit_vibration(center, "minecraft:entity_place");
         }
         self.dispense_remainder(me, st, self.plain_stack("minecraft:bucket"), src)

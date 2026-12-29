@@ -602,6 +602,7 @@ impl PlayPlan {
             let text = crate::stack_nbt::text_json(name);
             nbt.insert("CustomName".into(), crate::stack_nbt::json_to_tag(&text));
         }
+        nbt.extend(bucket::variant_nbt(&e.other, kind));
         // `EntityType.onlyOpCanSetNbt`.
         let guarded = matches!(
             kind,

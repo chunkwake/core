@@ -1085,6 +1085,7 @@ fn registered(species: Species) -> (Selector, Selector) {
         Species::Enderman => {
             return (
                 Selector::new(vec![
+                    (0, Goal::Float),
                     (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                     stroll_at(5, 1.0),
                     look(6, 8.0),
@@ -1123,11 +1124,14 @@ fn registered(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
-        // Дельфин: `RandomSwimmingGoal(1.0, 10)` и взгляд по сторонам
-        // (`RandomLookAroundGoal`/`LookAtPlayerGoal(6)`).
+        // `Dolphin.registerGoals`. Предметы (`MoveToItemGoal`) ведёт
+        // `dolphin_ai_step`.
         Species::Dolphin => {
             return (
                 Selector::new(vec![
+                    (0, Goal::Aqua(Aqua::BreathAir)),
+                    (1, Goal::Aqua(Aqua::Treasure { stuck: false })),
+                    (2, Goal::Aqua(Aqua::SwimWithPlayer { player: None })),
                     (
                         4,
                         Goal::Stroll {
@@ -1140,8 +1144,24 @@ fn registered(species: Species) -> (Selector, Selector) {
                     ),
                     around(4),
                     look(5, 6.0),
+                    (5, Goal::Aqua(Aqua::Jump { breached: false })),
+                    (
+                        6,
+                        Goal::Melee(Box::new(Melee::new(f64::from(1.2f32), true))),
+                    ),
+                    (
+                        9,
+                        Goal::AvoidKin {
+                            walk: 1.0,
+                            sprint: 1.0,
+                            range: 8.0,
+                            kind: AvoidKind::Guardian,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
                 ]),
-                Selector::default(),
+                Selector::new(vec![hurt_by(1, true)]),
             );
         }
         // `TadpoleAi`: плавание и приманка слизнем.
@@ -1228,10 +1248,27 @@ fn registered(species: Species) -> (Selector, Selector) {
         Species::Squid | Species::GlowSquid => {
             return (Selector::default(), Selector::default());
         }
-        // Рыба: `FishSwimGoal` (`RandomSwimmingGoal(1.0, 40)`); без целей.
+        // `AbstractFish.registerGoals`; стая — у `AbstractSchoolingFish`.
         Species::Cod | Species::Salmon | Species::TropicalFish | Species::Pufferfish => {
-            return (
-                Selector::new(vec![(
+            let mut goals = vec![
+                (
+                    0,
+                    Goal::Panic {
+                        speed: 1.25,
+                        to: [0.0; 3],
+                    },
+                ),
+                (
+                    2,
+                    Goal::AvoidPlayer {
+                        walk: 1.6,
+                        sprint: 1.4,
+                        range: 8.0,
+                        from: [0.0; 3],
+                        to: [0.0; 3],
+                    },
+                ),
+                (
                     4,
                     Goal::Stroll {
                         speed: 1.0,
@@ -1240,12 +1277,21 @@ fn registered(species: Species) -> (Selector, Selector) {
                         swim: true,
                         to: [0.0; 3],
                     },
-                )]),
-                Selector::default(),
-            );
+                ),
+            ];
+            if shoals(species) {
+                goals.push((
+                    5,
+                    Goal::Aqua(Aqua::School {
+                        wait: None,
+                        recalc: 0,
+                    }),
+                ));
+            }
+            return (Selector::new(goals), Selector::default());
         }
         // Летучая мышь и пчела: движение отдельной строкой.
-        // `Guardian.registerGoals`: RandomStrollGoal(1.0, 80) на 1,
+        // `Guardian.registerGoals`: RandomStrollGoal(1.0, 80) на 7,
         // GuardianAttackGoal(4) ведёт `guardian_ai_step`, взгляд на игрока
         // (8) и RandomLookAround(9); цель — `NearestAttackableTargetGoal`
         // по GuardianAttackSelector (без HurtByTargetGoal).
@@ -1253,12 +1299,12 @@ fn registered(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (
-                        1,
+                        7,
                         Goal::Stroll {
                             speed: 1.0,
                             interval: 80,
                             avoid_water: false,
-                            swim: true,
+                            swim: false,
                             to: [0.0; 3],
                         },
                     ),
@@ -2199,29 +2245,22 @@ fn registered(species: Species) -> (Selector, Selector) {
                             anchor: None,
                         },
                     ),
-                    (3, Goal::TurtleGoWater { target: None }),
+                    (
+                        3,
+                        Goal::TurtleGoWater {
+                            target: None,
+                            wait: 0,
+                            tries: 0,
+                        },
+                    ),
                     (
                         4,
                         Goal::TurtleGoHome {
-                            target: None,
+                            stuck: false,
                             tries: 0,
                         },
                     ),
-                    (
-                        5,
-                        Goal::FollowParent {
-                            speed: info.follow_parent_speed,
-                            parent: None,
-                            recalc: 0,
-                        },
-                    ),
-                    (
-                        7,
-                        Goal::TurtleTravel {
-                            target: None,
-                            tries: 0,
-                        },
-                    ),
+                    (7, Goal::TurtleTravel { stuck: false }),
                     (
                         8,
                         Goal::LookAtPlayer {
@@ -2236,7 +2275,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             speed: 1.0,
                             interval: 100,
                             avoid_water: false,
-                            swim: true,
+                            swim: false,
                             to: [0.0; 3],
                         },
                     ),

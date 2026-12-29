@@ -344,7 +344,8 @@ impl PlayPlan {
         if !creative {
             inv.consume_at(slot);
         }
-        self.player_sound(uuid, "minecraft:ui.cartography_table.take_result", 1.0, 1.0);
+        // `level.playSound(null, player, …)`: звук едет вместе с игроком.
+        self.player_entity_sound(uuid, "minecraft:ui.cartography_table.take_result", 1.0, 1.0);
         let id = self.create_map(
             feet[0].floor() as i32,
             feet[2].floor() as i32,

@@ -342,7 +342,7 @@ pub(super) fn guardian_attack_tick(
     d2: f64,
     target: u128,
 ) -> (bool, bool, bool) {
-    if !seen || d2 <= 9.0 {
+    if !seen || d2 <= 9.0 && m.species != Species::ElderGuardian {
         let stop = m.guardian_beam;
         m.guardian_beam = false;
         m.guardian_attack_time = -10;
@@ -389,7 +389,10 @@ pub(super) fn guardian_ai_step(m: &mut Mob, s: &Senses) {
     let Some(p) = s.prey.iter().find(|p| p.uuid == target).copied() else {
         return;
     };
+    m.nav.stop();
+    m.look_ctl.set(p.eye(), 90.0, 90.0);
     let seen = (s.sight)(m.eye(), p.eye());
+    let far = m.species == Species::ElderGuardian || dist2(m.pos, p.pos) > 9.0;
     let (start, hit, stop) = guardian_attack_tick(m, seen, dist2(m.pos, p.pos), target);
     if start {
         m.out.push(goals::Out::GuardianTarget {
@@ -404,9 +407,11 @@ pub(super) fn guardian_ai_step(m: &mut Mob, s: &Senses) {
     if stop {
         m.out.push(goals::Out::GuardianTarget { target: None });
     }
-    if !seen {
+    if !seen || !far {
         m.target = None;
     }
+    // `GuardianAttackGoal.stop`.
+    m.stroll_now = m.target.is_none();
 }
 
 /// `Shulker`: стоит на месте, открывает крышку и стреляет снарядами.

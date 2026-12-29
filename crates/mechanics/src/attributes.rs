@@ -61,6 +61,21 @@ impl Bounds {
     }
 }
 
+/// `Attribute.isClientSyncable`: остальные клиенту не посылают.
+pub fn synced(name: &str) -> bool {
+    !matches!(
+        name,
+        "minecraft:attack_damage"
+            | "minecraft:attack_knockback"
+            | "minecraft:follow_range"
+            | "minecraft:knockback_resistance"
+            | "minecraft:spawn_reinforcements"
+            | "minecraft:tempt_range"
+            | "minecraft:waypoint_transmit_range"
+            | "minecraft:waypoint_receive_range"
+    )
+}
+
 pub fn bounds(name: &str) -> Option<Bounds> {
     let (base, min, max) = match name {
         "minecraft:air_drag_modifier" => (1.0, 0.0, 2048.0),

@@ -30,6 +30,7 @@ mod stop;
 mod targets;
 mod tick;
 mod village;
+mod water;
 mod weapons;
 
 use can_continue::*;
@@ -49,4 +50,5 @@ pub(crate) use targets::should_panic;
 use targets::*;
 use tick::*;
 use village::*;
+pub use water::*;
 pub use weapons::*;

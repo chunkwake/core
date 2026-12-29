@@ -93,10 +93,24 @@ USUAL = '.use {P};.use {P};setblock {W} redstone_block;setblock {W} air;' \
         'summon arrow 4.5 -57.5 4.5 {Motion:[0.0,-1.5,0.0]};wait 200;.walk 4.5 -60 3.2;.walk 4.5 -60 2.5;.dig {P};wait 100'
 
 
-def scenes(only, part):
-    """Сцены с блоками: команды подряд и номер сцены у каждой."""
+# Предметы, что различаются только материалом, рисунком или видом моба.
+SAME_ITEM = re.compile(r'^(?!iron|leather)\w+_(axe|hoe|pickaxe|shovel|sword|spear|helmet|chestplate|leggings|boots|horse_armor|nautilus_armor)$'
+                       r'|_(spawn_egg|pottery_sherd|armor_trim_smithing_template|banner_pattern)$|^music_disc_(?!cat$)'
+                       r'|(_village|_pyramid|_ruins|_hut|_mansion|_monument|_city|_mineshaft|_chambers|_camp|_treasure)_map$')
+# Не мобы, хотя их и можно вызвать; `player` и боссы — отдельно.
+MOB_SKIP = {'ender_dragon', 'wither', 'warden', 'elder_guardian'}
+
+
+# Установка: на землю, на стену, под потолок, в воду — и каждый раз с новым поворотом.
+PLACE = '.use {D};wait 50;!fill 3 -60 3 5 -58 5 air;!setblock 4 -60 5 stone;!tp @s 4.5 -60 2.5 -30 40;.use 4 -60 5 2;wait 50;' \
+        '!fill 3 -60 3 5 -58 5 air;!setblock {U} stone;!tp @s 4.5 -60 2.5 60 -40;.use {U} 0;wait 50;' \
+        '!fill 3 -60 3 5 -58 5 air;!setblock {P} water;!tp @s 4.5 -60 2.5 170 0;.use {D};wait 50'
+
+
+def read_scenes(name, usual):
+    """Файл сцен: `@ заголовок` начинает сцену, `= имя` убирает её из общих."""
     skip, listed, now = set(), [], None
-    for line in (HERE / 'blocks.txt').read_text('utf8').splitlines():
+    for line in (HERE / name).read_text('utf8').splitlines():
         line = line.strip()
         if line.startswith('= '):
             skip.add(line[2:])
@@ -104,29 +118,85 @@ def scenes(only, part):
             now = []
             listed.append((line[2:], now))
         elif line and not line.startswith('#'):
-            now += USUAL.split(';') if line == '*' else [line]
+            now += usual.split(';') if line == '*' else [line]
+    return skip, listed
+
+
+def block_scenes():
+    skip, listed = read_scenes('blocks.txt', USUAL)
+    listed = [(state, [f'setblock {{P}} {state}'] + lines) for state, lines in listed]
     registry = json.loads((GENERATED / VERSION / 'reports/registries.json').read_text('utf8'))
     for name in sorted(registry['minecraft:block']['entries']):
         if name[10:] not in skip and not COPIES.search(name[10:]):
-            listed.append((name[10:], USUAL.split(';')))
+            listed.append((name[10:], [f'setblock {{P}} {name[10:]}'] + USUAL.split(';')))
+    return listed
+
+
+def item_scenes():
+    """Каждый предмет: в воздух, на землю, а съедобное — до конца."""
+    skip, listed = read_scenes('items.txt', '')
+    registry = json.loads((GENERATED / VERSION / 'reports/registries.json').read_text('utf8'))
+    for name in sorted(registry['minecraft:item']['entries']):
+        name = name[10:]
+        if name in skip or COPIES.search(name) or SAME_ITEM.search(name):
+            continue
+        give = f'item replace entity @s hotbar.0 with {name}'
+        parts = json.loads((GENERATED / VERSION / f'reports/minecraft/components/item/{name}.json').read_text('utf8'))
+        eaten = parts.get('components', {}).get('minecraft:consumable')
+        if eaten is not None:
+            pause = int(eaten.get('consume_seconds', 1.6) * 1000) + 300
+            listed.append((name, ['effect give @s hunger 1 255', 'wait 1300', give, '.item', f'wait {pause}']))
+        elif 'minecraft:' + name in registry['minecraft:block']['entries']:
+            listed.append((name, [give, *PLACE.split(';')]))
+        else:
+            listed.append((name, [give, '.item 0 40', 'wait 200', '.release', 'wait 200', '.use {D}', 'wait 200']))
+    return listed
+
+
+def mob_scenes():
+    """Каждый моб: пустая рука, корм, ножницы, бирка, поводок, седло, меч."""
+    skip, listed = read_scenes('mobs.txt', '')
+    registry = json.loads((GENERATED / VERSION / 'reports/registries.json').read_text('utf8'))
+    for egg in sorted(registry['minecraft:item']['entries']):
+        name = egg[10:].removesuffix('_spawn_egg')
+        if name == egg[10:] or name in skip | MOB_SKIP:
+            continue
+        tag = GENERATED / VERSION / f'data/minecraft/tags/item/{name}_food.json'
+        food = next((v for v in json.loads(tag.read_text('utf8'))['values'] if v[0] != '#'), None) if tag.exists() else None
+        lines = ['gamerule mob_drops false', f'summon {name} 4.5 -60 4.5 {{NoAI:1b,PersistenceRequired:1b}}', f'.touch {name}', '.close']
+        for item in [food, 'shears', 'name_tag[custom_name="Боб"]', 'lead', 'saddle', 'bucket', 'water_bucket']:
+            if item:
+                lines += [f'item replace entity @s hotbar.0 with {item}', f'.touch {name}', '.close']
+        lines += ['item replace entity @s hotbar.0 with iron_sword', 'wait 700', f'.hit {name}', 'wait 700', f'.hit {name}',
+                  f'kill @e[type={name}]', 'wait 1200']
+        listed.append((name, lines))
+    return listed
+
+
+def scenes(listed, only, part):
+    """Сцены подряд: команды, номер сцены у каждой и заголовки."""
+    # Уходит без добычи и опыта, а тело лежит ещё секунду.
+    night = ['time set midnight'] if any(t == 'zombie' for t, _ in listed) else []
+    quiet = ['gamerule mob_drops false', 'kill @e[type=!player]', 'gamerule mob_drops true']
     listed = [s for s in listed if not only or any(o in s[0] for o in only)]
     if part:
         i, n = map(int, part.split('/'))
         listed = listed[i - 1::n]
     out = ['gamemode survival', 'attribute @s max_health base set 1024', 'attribute @s block_break_speed base set 1024',
-           'gamerule spawn_mobs false']
+           'gamerule spawn_mobs false', 'gamerule natural_health_regeneration false'] + night
     owner = [0] * len(out)
-    for i, (state, lines) in enumerate(listed, 1):
-        clean = ['kill @e[type=!player]', 'fill 1 -60 2 7 -50 7 air', 'fill 1 -61 1 7 -61 7 grass_block', '.close', '.slot 0',
+    for i, (_, lines) in enumerate(listed, 1):
+        alive = i > 1 and any(c.startswith('summon ') and 'arrow' not in c for c in listed[i - 2][1])
+        clean = quiet + ['fill 1 -60 2 7 -50 7 air', 'fill 1 -61 1 7 -61 7 grass_block', '.close', '.slot 0',
                  'clear @s', 'effect clear @s', 'effect give @s instant_health 1 10', 'tp @s 4.5 -60 2.5 0 0']
-        scene = ['!' + c for c in clean] + ['wait 100'] + [f'setblock {{P}} {state}'] + lines
+        scene = ['!' + c for c in clean] + ['wait 1100' if alive else 'wait 100'] + lines
         for name, cell in CELLS.items():
             scene = [line.replace(f'{{{name}}}', cell) for line in scene]
         # Хвост сцены (упавшее, отложенное) — её же, а не следующей.
         scene.append('wait 100')
         out += scene
         owner += [i] * len(scene)
-    return out, owner
+    return out, owner, [''] + [title for title, _ in listed]
 
 
 def offline(name):
@@ -259,6 +329,11 @@ def advancements(line):
             (('+', added), ('-', removed), ('=', progress)) for x in all] + ([head] if 'Reset=true' in head else [])
 
 
+def speed(m):
+    """Скорость брошенного с точностью до одной десятой."""
+    return f"{m[1]}, movement≈{' '.join(str(round(float(v), 1) + 0.0) for v in m[2].split(','))}"
+
+
 # Случайное или своё у каждого сервера: на поведение клиента не влияет.
 NOISE = [
     # Детей узла ваниль держит в наборе по адресам в памяти: высота случайна.
@@ -276,6 +351,14 @@ NOISE = [
      r'|item\.crossbow\.(?:hit|loading_end)|item\.flintandsteel\.use'
      r'|block\.[\w.]*(?:chest|barrel|shulker_box|door|trapdoor|fence_gate|piston|amethyst_block|big_dripleaf)\.\w+)'
      r',.*, pitch=)[\d.]+\)', r'\1~)'),
+    # Брошенное летит со случайным отклонением: важна сама скорость.
+    (r'(type=entity\.minecraft\.(?:snowball|egg|ice_ball|ender_pearl|splash_potion|lingering_potion|experience_bottle'
+     r'|wind_charge|fishing_bobber|firework_rocket|arrow|spectral_arrow|trident),.*), movement=\(([^)]*)\), .*', speed),
+    # Новый моб смотрит в случайную сторону; всегда ноль — расхождение.
+    (r'(add_entity .*[yY](?:Head)?Rot=)(?!0,)-?\d+(?=.*data=0\))', r'\1~'),
+    (r'particles=\[\{.*\}\]', lambda m: ' '.join(sorted(re.findall(r'\{[^{}]*\}', m[0])))),
+    (r'(level_particles .*type:"(?:happy_villager|pause_mob_growth|heart|angry_villager|splash|smoke|poof)".*?), x=.*?(?=, xDist)', r'\1'),
+    (r'\b(sourceId|itemId|vehicle|experience_orb #8 int)=\d+', r'\1'),
     # Голова снаряда: клиент её не рисует.
     (r'(type=entity\.minecraft\.(?:spectral_)?arrow,.*, yHeadRot=)-?\d+', r'\1~'),
     # Случайная высота звука: три знака после запятой. Одинаковая каждый раз
@@ -424,7 +507,7 @@ def moved(rows, owner):
                     break
 
 
-def compare(script, vanilla, ours, known, owner=None):
+def compare(script, vanilla, ours, known, owner=None, titles=None):
     rows, scene = [], []
     for i, command in enumerate(script):
         if command.startswith('wait '):
@@ -448,8 +531,7 @@ def compare(script, vanilla, ours, known, owner=None):
         bad += 1
         if scene[at] != shown:
             shown = scene[at]
-            first = next(c for c, s in zip(script, owner) if s == shown and c.startswith('setblock'))
-            print(f'\n@ {first[17:]}')
+            print(f'\n@ {titles[shown]}')
         print(f'/{command}')
         for sign, lines in (('ваниль', a), ('наше  ', b)):
             for line in lines[:6]:
@@ -502,12 +584,15 @@ def main():
     p.add_argument('--only', action='append', help='часть команды; можно несколько раз')
     p.add_argument('--section', help='только раздел `# ---` с этими словами в заголовке')
     p.add_argument('--blocks', action='store_true', help='сцены с блоками вместо команд')
+    p.add_argument('--items', action='store_true', help='сцены с предметами в руке')
+    p.add_argument('--mobs', action='store_true', help='сцены с мобами и транспортом')
     p.add_argument('--part', help='доля сцен: 1/3, 2/3…')
     p.add_argument('--gap', type=int, default=100, help='мс после команды')
     p.add_argument('--again', action='store_true', help='только сравнить записи, оставшиеся в --work')
     p.add_argument('--work', type=Path, help='каталог серверов; без него временный')
     a = p.parse_args()
-    script, owner = scenes(a.only, a.part) if a.blocks else (commands(a.only, a.section), None)
+    listed = (a.blocks and block_scenes() or []) + (a.items and item_scenes() or []) + (a.mobs and mob_scenes() or [])
+    script, owner, titles = scenes(listed, a.only, a.part) if listed else (commands(a.only, a.section), None, None)
     work = a.work or Path(tempfile.mkdtemp(prefix='cw-packets-'))
     started = time.monotonic()
     dumps = [work / name / 'packets.bin' for name in ('vanilla', 'ours')]
@@ -516,7 +601,7 @@ def main():
     code = packet_check.run(a.jar, dumps, coverage=True, trace=True)
     vanilla, ours = (settle(segments(d.with_suffix('.trace'))) for d in dumps)
     known = json.loads((HERE / 'known.json').read_text('utf8')) if (HERE / 'known.json').exists() else {}
-    bad = compare(script, vanilla, ours, known, owner)
+    bad = compare(script, vanilla, ours, known, owner, titles)
     print(f'команд {len(script)}: отличается {bad}, известно {len(known)}; время {time.monotonic() - started:.0f} с')
     if not a.work:
         shutil.rmtree(work, ignore_errors=True)

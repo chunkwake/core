@@ -295,11 +295,14 @@ impl PlayPlan {
         let mut kin: Option<(Species, i32)> = None;
         let mut zombie_baby = false;
         let mut tried_camel = false;
+        // `SchoolSpawnGroupData`: первая рыба группы — вожак.
+        let mut school: Option<(Species, i32)> = None;
         for (species, at, first) in plan {
             let zombie = species.is_zombie_like();
             member = if first { 0 } else { member + 1 };
             if first {
                 kin = None;
+                school = None;
                 tried_camel = false;
                 zombie_baby = zombie && rng.r#gen::<f64>() < 0.05;
             }
@@ -348,7 +351,7 @@ impl PlayPlan {
                 }
             } else {
                 let mut own = None;
-                self.spawn_mob_with(species, pos, yaw, baby, Some("NATURAL"), |m| {
+                let born = self.spawn_mob_with(species, pos, yaw, baby, Some("NATURAL"), |m| {
                     let shared = kin.filter(|k| k.0 == species).map(|k| k.1);
                     match species {
                         Species::Rabbit => {
@@ -375,6 +378,12 @@ impl PlayPlan {
                     }
                 });
                 kin = own.map(|v| (species, v)).or(kin);
+                if let Some(id) = born.filter(|_| mb::goals::shoals(species)) {
+                    match school.filter(|s| s.0 == species) {
+                        Some((_, leader)) => self.join_school(leader, &[id]),
+                        None => school = Some((species, id)),
+                    }
+                }
             }
         }
     }

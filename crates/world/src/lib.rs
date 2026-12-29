@@ -967,8 +967,10 @@ pub struct ChunkColumn {
     /// `simple_block` с `schedule_tick`): сервер тикнет их через 1 тик.
     pub block_ticks: Vec<[i32; 3]>,
     /// Запланированные block ticks, попавшие в сохранение (`LevelChunkTicks`):
-    /// позиция и остаток тиков до срабатывания.
-    pub saved_ticks: Vec<([i32; 3], u64)>,
+    /// позиция, остаток тиков до срабатывания и приоритет.
+    pub saved_ticks: Vec<([i32; 3], u64, i8)>,
+    /// То же для жидкостей (`fluid_ticks`).
+    pub saved_fluids: Vec<([i32; 3], u64, i8)>,
     /// Сущности, созданные генерацией чанка (`StructureTemplate.placeEntities`
     /// и мобы кусков структур). Сервер разбирает их при вставке столбца в мир;
     /// в сохранение чанка они не попадают и после переноса пусты.
@@ -1066,6 +1068,7 @@ impl ChunkColumn {
             fluid_posts: Vec::new(),
             block_ticks: Vec::new(),
             saved_ticks: Vec::new(),
+            saved_fluids: Vec::new(),
             entities: Vec::new(),
             skip_initial_mobs: self.skip_initial_mobs,
             marks: self.marks.clone(),
@@ -1124,6 +1127,7 @@ impl ChunkColumn {
             fluid_posts: Vec::new(),
             block_ticks: Vec::new(),
             saved_ticks: Vec::new(),
+            saved_fluids: Vec::new(),
             entities: Vec::new(),
             skip_initial_mobs: false,
             marks: SectionMarks::default(),
@@ -1190,6 +1194,7 @@ impl ChunkColumn {
             fluid_posts: Vec::new(),
             block_ticks: Vec::new(),
             saved_ticks: Vec::new(),
+            saved_fluids: Vec::new(),
             entities: Vec::new(),
             skip_initial_mobs: false,
             marks: SectionMarks::default(),

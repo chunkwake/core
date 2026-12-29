@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Чанк за краем мира: держит набор непустым, пока живых чанков нет.
+const NOWHERE: (i32, i32) = (1 << 26, 1 << 26);
+
 #[own_unit]
 impl PlayPlan {
     /// Пересобирает набор чанков, которые тикают: квадрат радиуса
@@ -24,11 +27,18 @@ impl PlayPlan {
         let mut forced: Vec<(i32, i32)> =
             self.sim().forced.lock().unwrap().iter().copied().collect();
         forced.sort_unstable();
+        // Столбцы читаются и выгружаются между тиками: счёт выдаёт перемену.
+        let state = self.dim_state();
+        let seen = (
+            state.edited.read().unwrap().len(),
+            state
+                .region_epoch
+                .load(std::sync::atomic::Ordering::Acquire),
+        );
         let mut last = self.sim().simulated_key.lock().unwrap();
-        if last
-            .as_ref()
-            .is_some_and(|(lr, lk, lf)| *lr == r && lk == &key && lf == &forced)
-        {
+        if last.as_ref().is_some_and(|(lr, lk, lf, absent)| {
+            *lr == r && lk == &key && lf == &forced && absent.is_none_or(|was| was == seen)
+        }) {
             return;
         }
         let mut set = FastSet::default();
@@ -39,8 +49,6 @@ impl PlayPlan {
             }
         }
         set.extend(forced.iter().copied());
-        *last = Some((r, key, forced));
-        drop(last);
         // `ChunkLevel`: тикет 31 (entity ticking) даёт соседям уровень 32
         // (block ticking). Без кольца redstone/поршни/observer'ы на границе
         // симуляции замирают, хотя у Paper работают.
@@ -48,6 +56,28 @@ impl PlayPlan {
         for &(cx, cz) in set.iter() {
             chunk_square((cx, cz), 1, &mut block);
         }
+        // `ServerLevel.isPositionEntityTicking`: чанк, которого ещё нет в
+        // памяти, не живёт. Без этого после возвращения игрока лодки и
+        // вагонетки проваливались сквозь непрочитанные с диска блоки.
+        let absent = {
+            let evicted = state.evicted.lock().unwrap().clone();
+            let world = state.edited.read().unwrap();
+            let flat = !self.has_terrain();
+            let here = |c: &(i32, i32)| {
+                world.contains_key(c) || flat && !evicted.contains(&(c.0 >> 5, c.1 >> 5))
+            };
+            let all = block.len();
+            block.retain(here);
+            set.retain(here);
+            block.len() < all
+        };
+        if absent {
+            // Пустой набор значит «фильтра нет»: тикало бы всё подряд.
+            set.insert(NOWHERE);
+            block.insert(NOWHERE);
+        }
+        *last = Some((r, key, forced, absent.then_some(seen)));
+        drop(last);
         *self.dim_state().simulated.lock().unwrap() = Arc::new(set);
         *self.dim_state().block_ticking.lock().unwrap() = Arc::new(block);
     }

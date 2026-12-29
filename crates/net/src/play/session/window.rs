@@ -93,9 +93,9 @@ impl PlayPlan {
         let pos = play::unpack_block_pos(r.i64()?);
         let include_data = r.bool()?;
         if !state.vitals.dead
-            && let Some(item) = self.clone_item(uuid, pos, include_data)
+            && let creative = sess.login.spawn.game_mode == 1
+            && let Some(item) = self.clone_item(uuid, pos, creative && include_data)
         {
-            let creative = sess.login.spawn.game_mode == 1;
             let head = |source, target| {
                 format!(
                     "{} {} {} {} {source} {target}",

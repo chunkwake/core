@@ -286,8 +286,11 @@ impl PlayPlan {
                     }
                 }
                 chunkwake_data::world::ConsumeKind::Sound => {
-                    if let Some(sound) = effect.sound {
-                        self.player_sound(me.entry.uuid, sound, 1.0, 1.0);
+                    if let Some(sound) = effect.sound
+                        && let Some((feet, _, _)) = self.player_at(me.entry.uuid)
+                    {
+                        let at = block_centre(feet);
+                        self.play_sound(None, sound, crate::sounds::PLAYERS, at, 1.0, 1.0);
                     }
                 }
                 chunkwake_data::world::ConsumeKind::Teleport => {
@@ -360,8 +363,11 @@ impl PlayPlan {
                     }
                 }
                 ConsumeFx::SOUND => {
-                    if let Some(sound) = effect.sound.as_deref() {
-                        self.player_sound(me.entry.uuid, sound, 1.0, 1.0);
+                    if let Some(sound) = effect.sound.as_deref()
+                        && let Some((feet, _, _)) = self.player_at(me.entry.uuid)
+                    {
+                        let at = block_centre(feet);
+                        self.play_sound(None, sound, crate::sounds::PLAYERS, at, 1.0, 1.0);
                     }
                 }
                 ConsumeFx::TELEPORT if self.chorus_teleport(me.entry.uuid, effect.diameter()) => {

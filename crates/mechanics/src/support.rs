@@ -1394,6 +1394,36 @@ impl Support {
             let n: u8 = pl.prop(old, key)?.parse().ok()?;
             return one(pl.with_prop(old, key, &(n + 1).min(max).to_string())?);
         }
+        match pl.name(item) {
+            // `KelpBlock` и `SeagrassBlock`: только в полную воду.
+            Some("minecraft:kelp" | "minecraft:seagrass") => {
+                crate::fluids::state_fluid(pl, old)
+                    .filter(|f| f.kind == crate::fluids::Kind::Water && f.amount == 8)?;
+            }
+            // `BambooStalkBlock.getStateForPlacement`.
+            Some("minecraft:bamboo") => {
+                if crate::fluids::state_fluid(pl, old).is_some() || !ok(item) {
+                    return None;
+                }
+                let (below, above) = (at(add(p, DOWN)), at(add(p, UP)));
+                let bamboo = |s: u32| pl.name(s) == Some("minecraft:bamboo");
+                let age = if pl.name(below) == Some("minecraft:bamboo_sapling") {
+                    "0"
+                } else if bamboo(below) {
+                    if pl.prop(below, "age") == Some("0") {
+                        "0"
+                    } else {
+                        "1"
+                    }
+                } else if bamboo(above) {
+                    pl.prop(above, "age").unwrap_or("0")
+                } else {
+                    return one(pl.default_state("minecraft:bamboo_sapling")?);
+                };
+                return one(pl.with_prop(item, "age", age)?);
+            }
+            _ => {}
+        }
         let order = c.order(clicked_self);
         let walls = || order.into_iter().filter(|d| *d > UP);
         let faced = |s: u32, f: usize| pl.with_prop(s, "facing", DIRS[f]);
@@ -1411,9 +1441,16 @@ impl Support {
                     _ => on_wall,
                 })
             }
-            Rule::Behind if pl.name(item).is_some_and(|n| !n.contains("amethyst")) => walls()
-                .filter_map(|d| faced(item, opposite(d)))
-                .find(|s| ok(*s)),
+            // Кристаллы растут на любой грани, остальные — только на стене.
+            Rule::Behind
+                if pl
+                    .name(item)
+                    .is_some_and(|n| !n.contains("amethyst") && n != "minecraft:ice_crystal") =>
+            {
+                walls()
+                    .filter_map(|d| faced(item, opposite(d)))
+                    .find(|s| ok(*s))
+            }
             Rule::Cocoa => walls().filter_map(|d| faced(item, d)).find(|s| ok(*s)),
             Rule::Lantern => order
                 .into_iter()

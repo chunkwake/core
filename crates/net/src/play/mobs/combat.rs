@@ -984,7 +984,7 @@ impl PlayPlan {
         let extra = 0.5 * f64::from(level("minecraft:knockback"))
             + hit.push
             + if sprint_knock { 0.5 } else { 0.0 };
-        let (result, mpos, species, target_ground, dealt) = {
+        let (result, mpos, species, target_ground, dealt, high) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let e = mobs.get_mut(&target)?;
             let health_before = e.mob.health;
@@ -1012,6 +1012,7 @@ impl PlayPlan {
                 e.mob.species,
                 e.mob.on_ground,
                 (health_before - e.mob.health).max(0.0),
+                e.mob.size().1,
             )
         };
         // `hurt` вернул None — урон не прошёл, триггер не шлём.
@@ -1028,6 +1029,25 @@ impl PlayPlan {
                 "minecraft:custom",
                 "minecraft:damage_dealt",
                 (dealt * 10.0).round() as i32,
+            );
+        }
+        // `Player.damageStatsAndHearts`: сердечки от удара больше двух.
+        if dealt > 2.0
+            && let Some(id) = self.particle_id("minecraft:damage_indicator")
+        {
+            let middle = [mpos[0], mpos[1] + high * 0.5, mpos[2]];
+            self.hub.send_entity(
+                None,
+                play::level_particles(
+                    self.ids.level_particles,
+                    id,
+                    false,
+                    middle,
+                    [0.1, 0.0, 0.1],
+                    0.2,
+                    (dealt * 0.5) as i32,
+                ),
+                Some(hub::EntityEvent::Near(middle, 32.0)),
             );
         }
         let strikes = match held {

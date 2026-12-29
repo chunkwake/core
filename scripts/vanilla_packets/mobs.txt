@@ -1,0 +1,375 @@
+# Мобы и транспорт: `vanilla_packets.py --mobs`. Уборка и место — как у
+# блоков. После этих сцен каждый моб с яйцом призыва встречает пустую руку,
+# корм, ножницы, бирку, поводок, седло, вёдра и меч.
+# `= имя` убирает моба из общих сцен.
+
+# --- стрижка, дойка, краска
+@ sheep: стрижка и краска
+summon sheep 4.5 -60 4.5 {NoAI:1b,Color:3b}
+item replace entity @s hotbar.0 with blue_dye 2
+.touch sheep
+item replace entity @s hotbar.0 with shears
+.touch sheep
+.touch sheep
+wait 200
+@ cow: дойка
+summon cow 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with bucket 2
+.touch cow
+@ mooshroom: суп и стрижка
+summon mooshroom 4.5 -60 4.5 {NoAI:1b,Type:"red"}
+item replace entity @s hotbar.0 with bowl 2
+.touch mooshroom
+item replace entity @s hotbar.0 with shears
+.touch mooshroom
+wait 200
+@ goat: дойка
+summon goat 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with bucket
+.touch goat
+@ snow_golem: стрижка
+summon snow_golem 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with shears
+.touch snow_golem
+wait 200
+@ bogged: стрижка
+summon bogged 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with shears
+.touch bogged
+wait 200
+@ iron_golem: починка
+summon iron_golem 4.5 -60 4.5 {NoAI:1b,Health:30f}
+item replace entity @s hotbar.0 with iron_ingot 2
+.touch iron_golem
+@ armadillo: щётка
+summon armadillo 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with brush
+.touch armadillo
+wait 200
+@ creeper: огниво
+summon creeper 4.5 -60 4.5 {NoAI:1b,Fuse:200s}
+item replace entity @s hotbar.0 with flint_and_steel
+.touch creeper
+wait 200
+@ axolotl: ведро
+setblock {P} water
+summon axolotl 4.5 -60 4.5 {NoAI:1b,Variant:2}
+item replace entity @s hotbar.0 with water_bucket
+.touch axolotl
+wait 200
+
+# --- питомцы
+@ wolf: хозяин
+summon wolf 4.5 -60 4.5 {NoAI:1b,Tags:["mark"]}
+data modify entity @e[tag=mark,limit=1] Owner set from entity @s UUID
+.touch wolf
+.touch wolf
+item replace entity @s hotbar.0 with lime_dye
+.touch wolf
+item replace entity @s hotbar.0 with wolf_armor
+.touch wolf
+item replace entity @s hotbar.0 with shears
+.touch wolf
+wait 200
+@ cat: хозяин
+summon cat 4.5 -60 4.5 {NoAI:1b,variant:"minecraft:tabby",Tags:["mark"]}
+data modify entity @e[tag=mark,limit=1] Owner set from entity @s UUID
+.touch cat
+item replace entity @s hotbar.0 with red_dye
+.touch cat
+item replace entity @s hotbar.0 with cod
+.touch cat
+@ parrot: печенье
+summon parrot 4.5 -60 4.5 {NoAI:1b,Variant:1}
+item replace entity @s hotbar.0 with cookie
+.touch parrot
+wait 1200
+@ allay: предмет
+summon allay 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with stone 2
+.touch allay
+item replace entity @s hotbar.0 with air
+.touch allay
+
+# --- размножение и детёныши
+@ cow: пара
+summon cow 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with wheat 4
+.touch cow
+.touch cow
+@ cow: телёнок
+summon cow 4.5 -60 4.5 {NoAI:1b,Age:-24000}
+item replace entity @s hotbar.0 with wheat 4
+.touch cow
+item replace entity @s hotbar.0 with golden_dandelion 2
+.touch cow
+@ cow: яйцо призыва
+summon cow 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with cow_spawn_egg 2
+.touch cow
+wait 200
+
+# --- торговля
+@ villager: сделка
+summon villager 4.5 -60 4.5 {NoAI:1b,VillagerData:{profession:"minecraft:farmer",level:2,type:"minecraft:plains"},Offers:{Recipes:[{buy:{id:"minecraft:wheat",count:20},sell:{id:"minecraft:emerald",count:1},maxUses:16,xp:2,rewardExp:1b}]}}
+item replace entity @s hotbar.0 with wheat 45
+.touch villager
+.trade 0
+.click 2 0
+.click 38 0
+.click 2 0 1
+.close
+wait 200
+@ villager: без работы
+summon villager 4.5 -60 4.5 {NoAI:1b,VillagerData:{profession:"minecraft:none",level:1,type:"minecraft:plains"}}
+.touch villager
+wait 200
+@ wandering_trader
+summon wandering_trader 4.5 -60 4.5 {NoAI:1b,Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:fern",count:1},maxUses:2}]}}
+item replace entity @s hotbar.0 with emerald 3
+.touch wandering_trader
+.trade 0
+.click 2 0
+.click 38 0
+.close
+@ zombie_villager: лечение
+summon zombie_villager 4.5 -60 4.5 {NoAI:1b,active_effects:[{id:"minecraft:weakness",duration:2000}],VillagerData:{profession:"minecraft:none",level:1,type:"minecraft:plains"}}
+item replace entity @s hotbar.0 with golden_apple 2
+.touch zombie_villager
+wait 300
+@ piglin: обмен
+summon piglin 4.5 -60 4.5 {IsImmuneToZombification:1b,NoAI:1b}
+item replace entity @s hotbar.0 with gold_ingot 2
+.touch piglin
+wait 300
+
+# --- скакуны
+@ horse: седло, броня, посадка
+summon horse 4.5 -60 4.5 {Tame:1b,Variant:0,NoAI:1b,Tags:["mark"]}
+item replace entity @s hotbar.0 with saddle
+.touch horse
+item replace entity @s hotbar.0 with iron_horse_armor
+.touch horse
+item replace entity @s hotbar.0 with air
+.touch horse
+wait 200
+.drive 4.5 -60 4.5 4.5 -60 6.5
+.keys 32
+wait 300
+.keys 0
+@ horse: окно
+summon horse 4.5 -60 4.5 {Tame:1b,Variant:0,NoAI:1b}
+.sneak 1
+.touch horse 1
+.sneak 0
+.close
+@ donkey: сундук
+summon donkey 4.5 -60 4.5 {Tame:1b,NoAI:1b}
+item replace entity @s hotbar.0 with chest
+.touch donkey
+.sneak 1
+.touch donkey 1
+.sneak 0
+.close
+@ pig: седло и удочка
+summon pig 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with saddle
+.touch pig
+item replace entity @s hotbar.0 with carrot_on_a_stick
+.touch pig
+wait 200
+.item
+.keys 32
+wait 300
+.keys 0
+@ strider
+summon strider 4.5 -60 4.5 {NoAI:1b,equipment:{saddle:{id:"minecraft:saddle",count:1}}}
+.touch strider
+wait 200
+.keys 32
+wait 300
+.keys 0
+@ camel
+summon camel 4.5 -60 4.5 {NoAI:1b,equipment:{saddle:{id:"minecraft:saddle",count:1}}}
+.touch camel
+wait 200
+.keys 32
+wait 300
+.keys 0
+@ llama: ковёр
+summon llama 4.5 -60 4.5 {Tame:1b,NoAI:1b,Variant:0,Strength:3}
+item replace entity @s hotbar.0 with red_carpet
+.sneak 1
+.touch llama 1
+.sneak 0
+.close
+item replace entity @s hotbar.0 with chest
+.touch llama
+@ happy_ghast: упряжь
+summon happy_ghast 4.5 -60 6.5 {NoAI:1b}
+item replace entity @s hotbar.0 with blue_harness
+.touch happy_ghast
+item replace entity @s hotbar.0 with air
+.touch happy_ghast
+wait 200
+.keys 32
+wait 300
+.keys 0
+
+# --- лодки и вагонетки
+@ oak_boat: поездка
+summon oak_boat 4.5 -60 4.5
+.touch oak_boat
+wait 200
+.paddle 1 1
+.drive 4.5 -60 4.5 4.5 -60 7.5
+.paddle 0 0
+.keys 32
+wait 300
+.keys 0
+@ oak_boat: сломать
+summon oak_boat 4.5 -60 4.5
+.hit oak_boat
+wait 100
+.hit oak_boat
+.hit oak_boat
+.hit oak_boat
+.hit oak_boat
+wait 200
+@ oak_boat из рук
+item replace entity @s hotbar.0 with oak_boat
+.item 0 50
+wait 300
+@ oak_chest_boat: окно
+summon oak_chest_boat 4.5 -60 4.5 {Items:[{Slot:0b,id:"minecraft:stone",count:3}]}
+.sneak 1
+.touch oak_chest_boat 1
+.sneak 0
+.close
+.touch oak_chest_boat
+.keys 32
+wait 200
+.keys 0
+@ minecart: посадка
+setblock {P} rail
+summon minecart 4.5 -60 4.5
+.touch minecart
+wait 200
+.keys 32
+wait 300
+.keys 0
+@ minecart: сломать
+summon minecart 4.5 -60 4.5
+.hit minecart
+.hit minecart
+.hit minecart
+.hit minecart
+.hit minecart
+wait 200
+@ chest_minecart
+summon chest_minecart 4.5 -60 4.5 {Items:[{Slot:0b,id:"minecraft:stone",count:3}]}
+.touch chest_minecart
+.close
+@ hopper_minecart
+summon hopper_minecart 4.5 -60 4.5
+.touch hopper_minecart
+.close
+@ furnace_minecart
+setblock {P} rail
+summon furnace_minecart 4.5 -60 4.5
+item replace entity @s hotbar.0 with coal 2
+.touch furnace_minecart
+wait 300
+
+# --- неживое
+@ armor_stand: одеть и раздеть
+summon armor_stand 4.5 -60 4.5 {ShowArms:1b}
+item replace entity @s hotbar.0 with iron_helmet
+.touch armor_stand
+item replace entity @s hotbar.0 with air
+.touch armor_stand
+.hit armor_stand
+wait 100
+.hit armor_stand
+wait 200
+@ item_frame
+setblock 4 -60 5 stone
+item replace entity @s hotbar.0 with item_frame
+.use 4 -60 5 2
+item replace entity @s hotbar.0 with stone 2
+.touch item_frame
+.touch item_frame
+.hit item_frame
+.hit item_frame
+wait 200
+@ glow_item_frame
+setblock 4 -60 5 stone
+item replace entity @s hotbar.0 with glow_item_frame
+.use 4 -60 5 2
+wait 100
+@ painting: сломать
+setblock 4 -60 5 stone
+summon painting 4 -60 4 {facing:2b,variant:"minecraft:kebab"}
+.hit painting
+wait 200
+@ leash_knot
+setblock {P} oak_fence
+summon cow 4.5 -60 5.5 {NoAI:1b}
+item replace entity @s hotbar.0 with lead 2
+.touch cow
+.use {P}
+wait 200
+.touch leash_knot
+wait 200
+@ interaction
+summon interaction 4.5 -60 4.5 {response:1b}
+.touch interaction
+.hit interaction
+wait 100
+@ end_crystal
+summon end_crystal 4.5 -60 6.5
+.hit end_crystal
+wait 300
+@ cushion
+item replace entity @s hotbar.0 with red_cushion
+.use {D}
+wait 200
+item replace entity @s hotbar.0 with air
+.touch cushion
+wait 200
+.keys 32
+wait 200
+.keys 0
+.hit cushion
+wait 200
+
+# --- удары
+@ zombie: критический и размах
+summon zombie 4.5 -60 4.5 {NoAI:1b}
+summon cow 5.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with iron_sword
+wait 800
+.hit zombie
+wait 700
+.fall 4.5 -59 2.5
+.fall 4.5 -59.4 2.5
+.hit zombie
+wait 300
+@ zombie: огонь и отбрасывание
+summon zombie 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with iron_sword[enchantments={fire_aspect:1,knockback:2,sharpness:3}]
+wait 800
+.hit zombie
+wait 1200
+@ iron_axe по щиту
+summon zombie 4.5 -60 4.5 {NoAI:1b}
+item replace entity @s hotbar.0 with iron_axe
+wait 1200
+.hit zombie
+wait 200
+@ slime: деление
+summon slime 4.5 -60 4.5 {NoAI:1b,Size:1}
+item replace entity @s hotbar.0 with netherite_sword[enchantments={sharpness:5}]
+wait 800
+.hit slime
+wait 1300

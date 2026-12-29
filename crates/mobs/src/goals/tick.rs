@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
     match g {
+        Goal::Aqua(a) => a.tick(m, c),
         Goal::Spellcast => {
             if let Some(p) = m.target.and_then(|t| c.prey(t).or_else(|| c.player(t))) {
                 m.look_ctl.set(p.eye(), 30.0, 30.0);
@@ -385,47 +386,24 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *attack_time = 20;
             m.strike = Some(p.uuid);
         }
-        Goal::TurtleGoWater { target } => {
-            if let Some(p) = *target {
-                let to = [
-                    f64::from(p[0]) + 0.5,
-                    f64::from(p[1]),
-                    f64::from(p[2]) + 0.5,
-                ];
-                move_to(m, c, to, 1, 1.0);
+        Goal::TurtleGoWater { target, tries, .. } => {
+            *tries += 1;
+            if *tries % 160 == 0 {
+                turtle_to_water(m, c, *target);
             }
         }
-        Goal::TurtleGoHome { target, tries } => {
-            *tries += 1;
-            if let Some(p) = *target {
-                let to = [
-                    f64::from(p[0]) + 0.5,
-                    f64::from(p[1]),
-                    f64::from(p[2]) + 0.5,
-                ];
-                move_to(m, c, to, 1, 1.0);
+        Goal::TurtleGoHome { stuck, tries } => {
+            let near = m.near_home(16.0);
+            if near {
+                *tries += 1;
+            }
+            if let (true, Some(home)) = (m.nav.is_done(), m.turtle_home) {
+                *stuck = !turtle_leg(m, c, home, !near);
             }
         }
-        Goal::TurtleTravel { target, tries } => {
-            *tries += 1;
-            if m.nav.is_done() {
-                let Some(p) = swim_pos(m, c, 16, 4) else {
-                    *tries = 100;
-                    return;
-                };
-                *target = Some([
-                    p[0].floor() as i32,
-                    p[1].floor() as i32,
-                    p[2].floor() as i32,
-                ]);
-            }
-            if let Some(p) = *target {
-                let to = [
-                    f64::from(p[0]) + 0.5,
-                    f64::from(p[1]),
-                    f64::from(p[2]) + 0.5,
-                ];
-                move_to(m, c, to, 1, 1.0);
+        Goal::TurtleTravel { stuck } => {
+            if let (true, Some(to)) = (m.nav.is_done(), m.turtle_travel) {
+                *stuck = !turtle_leg(m, c, to, false);
             }
         }
         Goal::TurtleLayEgg { time, cooldown } => {

@@ -698,7 +698,12 @@ impl PlayPlan {
         let mut pull = Vec::new();
         let mut live = Vec::new();
         for packed in packed {
-            if !chunks.contains(&packed.chunk) {
+            // Лодка и вагонетка остаются в памяти, и пассажир остаётся с ними:
+            // поднятый с диска он получил бы новый номер и стоял бы рядом.
+            let rides = mobs
+                .get(&packed.ids[0])
+                .is_some_and(|e| e.vehicle.is_some());
+            if rides || !chunks.contains(&packed.chunk) {
                 continue;
             }
             pull.extend(packed.ids.iter().copied());

@@ -458,6 +458,17 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         }
         m.love = (m.love - 1).max(0);
     }
+    if m.fed_timer > 0 {
+        if m.fed_timer % 4 == 0 {
+            let (width, height) = m.size();
+            let side = || (rand::random::<f64>() * 2.0 - 1.0) * width;
+            let (dx, dz) = (side(), side());
+            let dy = height * rand::random::<f64>() + 0.5;
+            let pos = [m.pos[0] + dx, m.pos[1] + dy, m.pos[2] + dz];
+            m.out.push(goals::Out::GrowSparkle(pos));
+        }
+        m.fed_timer -= 1;
+    }
     // `AgeableMob.aiStep`/`Tadpole.aiStep`: `makeAgeLockedParticle` каждый тик,
     // пока идёт 40-тиковая анимация; частица на чётных значениях таймера.
     if m.species.can_age_lock() && m.age_lock_particle_timer > 0 {
@@ -617,12 +628,8 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     if m.species == Species::Pufferfish {
         pufferfish_tick(m, s);
     }
-    if m.species == Species::Dolphin && m.alive() {
-        for p in s.players {
-            if p.swimming && dist2(p.pos, m.pos) <= 16.0 * 16.0 {
-                m.out.push(goals::Out::DolphinGrace { target: p.uuid });
-            }
-        }
+    if m.alive() && !m.no_ai {
+        out_of_water(m, w, s);
     }
     // Прыжок: в воде — всплытие (`jumpInLiquid`, +0.04), с земли — не чаще
     // раза в 10 тиков подряд.
@@ -717,4 +724,53 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         }
     }
     false
+}
+
+/// На суше водный моб бьётся: `AbstractFish.aiStep`, `Dolphin.tick` и
+/// `Guardian.aiStep`. Здесь же случайный распад стаи.
+fn out_of_water(m: &mut Mob, w: &World, s: &mut Senses) {
+    if m.school_size > 1 && ((s.rand)() * 200.0) as i32 == 1 {
+        let (wd, h) = m.size();
+        let near = s
+            .kin
+            .iter()
+            .filter(|k| {
+                k.species == m.species
+                    && (k.pos[0] - m.pos[0]).abs() < 8.0 + wd
+                    && (k.pos[1] - m.pos[1]).abs() < 8.0 + h
+                    && (k.pos[2] - m.pos[2]).abs() < 8.0 + wd
+            })
+            .count();
+        if near <= 1 {
+            m.school_size = 1;
+        }
+    }
+    let (side, up, turns) = match m.species {
+        Species::Dolphin if m.moistness < 2400 => (0.2, 0.5, true),
+        Species::Guardian | Species::ElderGuardian => (0.4, 0.5, true),
+        Species::Tadpole => (0.05, f64::from(0.4f32), false),
+        s if s.is_schooling_fish() => (0.05, f64::from(0.4f32), false),
+        _ => return,
+    };
+    if !m.on_ground || in_water(m, w) {
+        return;
+    }
+    m.vel[0] += ((s.rand)() * 2.0 - 1.0) * side;
+    m.vel[1] += up;
+    m.vel[2] += ((s.rand)() * 2.0 - 1.0) * side;
+    m.on_ground = false;
+    if turns {
+        m.yaw = ((s.rand)() * 360.0) as f32;
+    }
+    let flop = match m.species {
+        Species::Cod => "minecraft:entity.cod.flop",
+        Species::Salmon => "minecraft:entity.salmon.flop",
+        Species::TropicalFish => "minecraft:entity.tropical_fish.flop",
+        Species::Pufferfish => "minecraft:entity.puffer_fish.flop",
+        Species::Tadpole => "minecraft:entity.tadpole.flop",
+        Species::Guardian => "minecraft:entity.guardian.flop",
+        Species::ElderGuardian => "minecraft:entity.elder_guardian.flop",
+        _ => return,
+    };
+    m.out.push(Out::Sound(flop, 1.0));
 }

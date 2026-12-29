@@ -713,6 +713,8 @@ pub(super) struct MobMeta {
     pub(super) sulfur_fuse: i32,
     /// `SulfurCube.FROM_BUCKET` (20).
     pub(super) sulfur_bucket: bool,
+    /// `Bucketable.fromBucket` рыбы, головастика и аксолотля.
+    pub(super) bucket: bool,
     /// `EndCrystal`: луч (8) и подставка (9).
     pub(super) crystal_beam: Option<[i32; 3]>,
     pub(super) crystal_bottom: bool,
@@ -820,6 +822,7 @@ impl Default for MobMeta {
             warden_anger: 0,
             sulfur_fuse: -1,
             sulfur_bucket: false,
+            bucket: false,
             crystal_beam: None,
             crystal_bottom: true,
             piglin_dancing: false,
@@ -942,6 +945,7 @@ impl MobMeta {
             warden_anger: m.warden_client_anger,
             sulfur_fuse: m.sulfur.max_fuse,
             sulfur_bucket: m.sulfur.from_bucket,
+            bucket: m.from_bucket,
             crystal_beam: m.crystal_beam,
             crystal_bottom: !m.crystal_no_bottom,
             piglin_dancing: m.piglin_dancing,
@@ -1097,6 +1101,9 @@ impl MobMeta {
                     out.push((17, Meta::GolemState(self.golem)));
                 }
             }
+            Species::Cod if old.is_none_or(|m| m.bucket != self.bucket) => {
+                out.push((16, Meta::Bool(self.bucket)));
+            }
             // `Pufferfish.PUFF_STATE`: 17 после `AbstractFish.FROM_BUCKET` (16) —
             // рыбы не `AgeableMob`.
             Species::Pufferfish if old.is_none_or(|m| m.puff != self.puff) => {
@@ -1125,6 +1132,10 @@ impl MobMeta {
                 }
                 if old.is_none_or(|m| m.axolotl_dead != self.axolotl_dead) {
                     out.push((19, Meta::Bool(self.axolotl_dead)));
+                }
+                // `Axolotl.FROM_BUCKET`.
+                if old.is_none_or(|m| m.bucket != self.bucket) {
+                    out.push((20, Meta::Bool(self.bucket)));
                 }
             }
             // `Blaze.DATA_FLAGS_ID`: 16, байт 1 — `isCharged`.

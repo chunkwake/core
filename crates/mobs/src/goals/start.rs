@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
     match g {
+        Goal::Aqua(a) => a.start(m, c),
         Goal::Spellcast => m.nav.stop(),
         Goal::Panic { speed, to } => {
             let (speed, to) = (*speed, *to);
@@ -234,37 +235,24 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
         }
         Goal::TurtleLayEgg { time, .. } => *time = 0,
-        Goal::TurtleGoWater { target } => {
-            if let Some(p) = *target {
-                let to = [
-                    f64::from(p[0]) + 0.5,
-                    f64::from(p[1]),
-                    f64::from(p[2]) + 0.5,
-                ];
-                move_to(m, c, to, 1, 1.0);
-            }
-        }
-        Goal::TurtleGoHome { target, tries } => {
+        Goal::TurtleGoWater { target, tries, .. } => {
             *tries = 0;
-            if let Some(p) = *target {
-                let to = [
-                    f64::from(p[0]) + 0.5,
-                    f64::from(p[1]),
-                    f64::from(p[2]) + 0.5,
-                ];
-                move_to(m, c, to, 1, 1.0);
-            }
+            turtle_to_water(m, c, *target);
         }
-        Goal::TurtleTravel { target, tries } => {
+        Goal::TurtleGoHome { stuck, tries } => {
+            *stuck = false;
             *tries = 0;
-            if let Some(p) = *target {
-                let to = [
-                    f64::from(p[0]) + 0.5,
-                    f64::from(p[1]),
-                    f64::from(p[2]) + 0.5,
-                ];
-                move_to(m, c, to, 1, 1.0);
+            m.turtle_going_home = true;
+        }
+        Goal::TurtleTravel { stuck } => {
+            *stuck = false;
+            let mut dy = c.next_int(9) - 4;
+            let at = m.pos.map(|v| v.floor() as i32);
+            if f64::from(dy) + m.pos[1] > f64::from(c.info(at).sea_level - 1) {
+                dy = 0;
             }
+            let d = [c.next_int(1025) - 512, dy, c.next_int(1025) - 512];
+            m.turtle_travel = Some(std::array::from_fn(|i| at[i] + d[i]));
         }
         Goal::PandaIdle { action, .. } => {
             m.nav.stop();

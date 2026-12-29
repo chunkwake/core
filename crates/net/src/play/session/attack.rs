@@ -344,16 +344,8 @@ impl PlayPlan {
                     self.send_slots(conn, &mut state.inv, &[slot]).await?;
                     state.vitals.reset_attack();
                 }
-                if sess.spear_use.take().is_some() | state.vitals.stop_blocking() {
-                    self.hub.send(
-                        None,
-                        play::entity_meta(
-                            ids.set_entity_data,
-                            me.entity_id,
-                            &[(8, play::Meta::Byte(0))],
-                        ),
-                    );
-                }
+                sess.spear_use = None;
+                state.vitals.stop_blocking();
                 sess.eating = None;
                 sess.drinking = None;
                 sess.bundle_use = None;
@@ -367,25 +359,15 @@ impl PlayPlan {
                 if let Some((main, off)) = self.swap_hands_event(uuid, main, off).await {
                     state.inv.slots[held] = main;
                     state.inv.slots[survival::OFFHAND] = off;
-                    let using = sess.eating.take().is_some()
-                        | sess.drinking.take().is_some()
-                        | sess.drawing.take().is_some()
-                        | sess.trident_use.take().is_some()
-                        | sess.spear_use.take().is_some()
-                        | sess.bundle_use.take().is_some()
-                        | state.vitals.stop_blocking();
+                    sess.eating = None;
+                    sess.drinking = None;
+                    sess.drawing = None;
+                    sess.trident_use = None;
+                    sess.spear_use = None;
+                    sess.bundle_use = None;
+                    state.vitals.stop_blocking();
                     sess.spyglass = None;
                     sess.brush_use = None;
-                    if using {
-                        self.hub.send(
-                            None,
-                            play::entity_meta(
-                                ids.set_entity_data,
-                                me.entity_id,
-                                &[(8, play::Meta::Byte(0))],
-                            ),
-                        );
-                    }
                 }
                 self.send_slots(conn, &mut state.inv, &[held, survival::OFFHAND])
                     .await?;

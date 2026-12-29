@@ -13,6 +13,26 @@ pub(super) fn fluid_key(p: [i32; 3], f: crate::fluids::Fluid) -> [i32; 3] {
     [p[0], p[1] + kind * KEY_STEP, p[2]]
 }
 
+/// Отложенные тики измерения по чанкам, как их пишет `LevelChunkTicks.save`.
+pub(super) struct PendingTicks {
+    blocks: HashMap<(i32, i32), Vec<crate::ticks::SavedTick>>,
+    fluids: HashMap<(i32, i32), Vec<crate::ticks::SavedTick>>,
+}
+
+#[own_unit]
+impl PendingTicks {
+    pub(super) fn has(&self, chunk: (i32, i32)) -> bool {
+        self.blocks.contains_key(&chunk) || self.fluids.contains_key(&chunk)
+    }
+
+    /// Кладёт тики чанка в столбец, который сейчас пишут на диск.
+    pub(super) fn stamp(&self, chunk: (i32, i32), c: &mut ChunkColumn) {
+        c.saved_ticks = self.blocks.get(&chunk).cloned().unwrap_or_default();
+        let fluids = self.fluids.get(&chunk).into_iter().flatten();
+        c.saved_fluids = fluids.map(|&(k, t, p)| (key_cell(k), t, p)).collect();
+    }
+}
+
 /// Клетка по записи очереди.
 fn key_cell(k: [i32; 3]) -> [i32; 3] {
     let half = KEY_STEP / 2;
@@ -21,6 +41,36 @@ fn key_cell(k: [i32; 3]) -> [i32; 3] {
 
 #[own_unit]
 impl PlayPlan {
+    pub(super) fn pending_ticks(&self) -> PendingTicks {
+        let now = self.server_ticks.load(Ordering::Relaxed);
+        let blocks = self.sim().redstone_ticks.lock().unwrap().by_chunk(now);
+        let fluids = self.sim().fluid_ticks.lock().unwrap().by_chunk(now);
+        PendingTicks { blocks, fluids }
+    }
+
+    /// Тики столбцов, прочитанных с диска. Пережившие выгрузку точнее
+    /// записанных и остаются.
+    pub(super) fn adopt_ticks(
+        &self,
+        blocks: &[crate::ticks::SavedTick],
+        fluids: &[crate::ticks::SavedTick],
+    ) {
+        if blocks.is_empty() && fluids.is_empty() {
+            return;
+        }
+        let now = self.server_ticks.load(Ordering::Relaxed);
+        {
+            let mut queue = self.sim().redstone_ticks.lock().unwrap();
+            for &(p, left, priority) in blocks {
+                queue.schedule_as(p, now + left, priority);
+            }
+        }
+        for &(p, left, _) in fluids {
+            self.schedule_fluid(p, now + left);
+        }
+        self.mark_work();
+    }
+
     /// Тик жидкости клетки, если она там есть.
     pub(super) fn schedule_fluid(&self, p: [i32; 3], at: u64) {
         let Some(f) = self
@@ -134,13 +184,12 @@ impl PlayPlan {
         // звук опустошения. Ведро серного куба воду не ставит.
         let dry = bucket == "minecraft:sulfur_cube_bucket";
         let mob = block_items::mob_bucket(&bucket)
-            .filter(|&(_, _, water)| water)
             .and_then(|(name, sound, _)| Some((crate::mobs::Species::from_name(name)?, sound)));
         let pour = match bucket.as_str() {
             "minecraft:bucket" => None,
             "minecraft:water_bucket" => Some(fl::Kind::Water),
             "minecraft:lava_bucket" => Some(fl::Kind::Lava),
-            _ if mob.is_some() || dry => Some(fl::Kind::Water),
+            _ if mob.is_some() => Some(fl::Kind::Water),
             _ => return Ok(false),
         };
         let Some((feet, yaw, pitch)) = self.player_at(uuid) else {
@@ -230,21 +279,21 @@ impl PlayPlan {
             target[1] as f64,
             target[2] as f64 + 0.5,
         ];
-        let sound = if dry {
-            self.spawn_sulfur_from_bucket(at, held.extra);
+        if let Some((species, empty)) = mob {
+            // `playEmptySound`: свой звук игрок уже сыграл сам.
+            self.play_sound(
+                Some(uuid),
+                empty,
+                crate::sounds::NEUTRAL,
+                target.map(|v| v as f64 + 0.5),
+                1.0,
+                1.0,
+            );
+            self.spawn_from_bucket(species, at, held);
             self.emit_vibration(target.map(|v| v as f64 + 0.5), "minecraft:entity_place");
-            "minecraft:item.bucket.empty_sulfur_cube"
         } else {
-            match mob {
-                Some((species, empty)) => {
-                    self.spawn_mob(species, at, 0.0, false, Some("BUCKET"));
-                    self.emit_vibration(target.map(|v| v as f64 + 0.5), "minecraft:entity_place");
-                    empty
-                }
-                None => sound,
-            }
-        };
-        self.block_sound(None, sound, target, 1.0, 1.0);
+            self.block_sound(Some(uuid), sound, target, 1.0, 1.0);
+        }
         if survival {
             let Some(item) = self.item_id(result) else {
                 return Ok(true);

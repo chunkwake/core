@@ -148,27 +148,32 @@ pub fn chunk_to_nbt(
     root.insert("block_entities".into(), Tag::List(block_entities));
     // `LevelChunkTicks.save`: запланированные тики переживают перезапуск.
     let min_y = f.min_section * 16;
-    let block_ticks = c
-        .saved_ticks
-        .iter()
-        .filter_map(|&([x, y, z], delay)| {
+    let ticks = |list: &[([i32; 3], u64, i8)], fluid: bool| {
+        let one = |&([x, y, z], delay, priority): &([i32; 3], u64, i8)| {
             let ry = y - min_y;
             if ry < 0 || ry as usize >= c.height() {
                 return None;
             }
             let state = c.block((x & 15) as usize, ry as usize, (z & 15) as usize);
             let (name, _) = names.block_name(state)?;
+            let id = match (fluid, name) {
+                (false, _) => name,
+                (true, "minecraft:lava") => name,
+                (true, _) => "minecraft:water",
+            };
             let mut t = Compound::new();
-            t.insert("i".into(), string(name));
+            t.insert("i".into(), string(id));
             t.insert("x".into(), Tag::Int(x));
             t.insert("y".into(), Tag::Int(y));
             t.insert("z".into(), Tag::Int(z));
             t.insert("t".into(), Tag::Int(delay.min(i32::MAX as u64) as i32));
-            t.insert("p".into(), Tag::Int(0));
+            t.insert("p".into(), Tag::Int(priority.into()));
             Some(Tag::Compound(t))
-        })
-        .collect();
-    root.insert("block_ticks".into(), Tag::List(block_ticks));
+        };
+        Tag::List(list.iter().filter_map(one).collect())
+    };
+    root.insert("block_ticks".into(), ticks(&c.saved_ticks, false));
+    root.insert("fluid_ticks".into(), ticks(&c.saved_fluids, true));
     Ok(root)
 }
 
@@ -342,6 +347,7 @@ pub fn chunk_from_nbt(
         fluid_posts: Vec::new(),
         block_ticks: Vec::new(),
         saved_ticks: Vec::new(),
+        saved_fluids: Vec::new(),
         entities: Vec::new(),
         skip_initial_mobs: false,
         marks: Default::default(),
@@ -485,20 +491,22 @@ pub fn chunk_from_nbt(
             },
         );
     }
-    for tick in root
-        .get("block_ticks")
-        .and_then(Tag::as_list)
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(Tag::as_compound)
-    {
-        let int = |k: &str| tick.get(k).and_then(Tag::as_i64).map(|v| v as i32);
-        let (Some(x), Some(y), Some(z)) = (int("x"), int("y"), int("z")) else {
-            continue;
-        };
-        let delay = int("t").unwrap_or(0).max(0) as u64;
-        c.saved_ticks.push(([x, y, z], delay));
-    }
+    let ticks = |key: &str| -> Vec<([i32; 3], u64, i8)> {
+        let list = root.get(key).and_then(Tag::as_list).unwrap_or(&[]);
+        list.iter()
+            .filter_map(Tag::as_compound)
+            .filter_map(|tick| {
+                let int = |k: &str| tick.get(k).and_then(Tag::as_i64).map(|v| v as i32);
+                Some((
+                    [int("x")?, int("y")?, int("z")?],
+                    int("t").unwrap_or(0).max(0) as u64,
+                    int("p").unwrap_or(0).clamp(-3, 3) as i8,
+                ))
+            })
+            .collect()
+    };
+    c.saved_ticks = ticks("block_ticks");
+    c.saved_fluids = ticks("fluid_ticks");
     Ok((c, lit))
 }
 
@@ -1127,7 +1135,8 @@ mod tests {
     #[test]
     fn saved_block_ticks_roundtrip() {
         let mut c = sample();
-        c.saved_ticks.push(([5, -61, 7], 2));
+        c.saved_ticks.push(([5, -61, 7], 2, -1));
+        c.saved_fluids.push(([6, -61, 7], 5, 0));
         let nbt = chunk_to_nbt(&c, (0, 0), F, &Test).unwrap();
         let ticks = nbt["block_ticks"].as_list().unwrap();
         assert_eq!(ticks.len(), 1);
@@ -1137,7 +1146,8 @@ mod tests {
         assert_eq!(tick["y"], Tag::Int(-61));
         assert_eq!(tick["t"], Tag::Int(2));
         let (back, _) = chunk_from_nbt(&nbt, &c, F, &Test).unwrap();
-        assert_eq!(back.saved_ticks, vec![([5, -61, 7], 2)]);
+        assert_eq!(back.saved_ticks, vec![([5, -61, 7], 2, -1)]);
+        assert_eq!(back.saved_fluids, vec![([6, -61, 7], 5, 0)]);
     }
 
     #[test]

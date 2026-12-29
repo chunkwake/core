@@ -32,6 +32,14 @@ pub enum CrossbowPull {
 pub enum Out {
     /// `ResetUniversalAngerTargetGoal`: сородичи тоже забывают цель.
     ResetAnger,
+    /// `FollowFlockLeaderGoal`: рыбы, вставшие за вожаком (`-1` — пусто).
+    JoinSchool { leader: i32, joined: [i32; 8] },
+    /// `AbstractSchoolingFish.stopFollowing`.
+    LeaveSchool { leader: i32 },
+    /// `DolphinSwimToTreasureGoal.start`: где ближайшее сокровище.
+    DolphinTreasure,
+    /// Событие сущности 38: искры дельфина.
+    DolphinSparkle,
     /// `DragonStrafePlayerPhase`: выстрел драконьим шаром.
     DragonFireball { target: u128 },
     /// `Bat` сорвалась с потолка (`levelEvent 1025`).
@@ -109,6 +117,8 @@ pub enum Out {
     ArmadilloScute,
     /// `Turtle.ageBoundaryReached`: выросшая черепаха роняет `turtle_scute`.
     TurtleGrow,
+    /// `AgeableMob.aiStep`: зелёная искра накормленного детёныша.
+    GrowSparkle([f64; 3]),
     /// `AgeableMob.makeAgeLockedParticle`: частица заморозки/возобновления роста.
     AgeLockParticle { locked: bool, pos: [f64; 3] },
     /// `ArmadilloBallUp.tick`: `ServerLevel.broadcastEntityEvent(64)`.
@@ -265,6 +275,9 @@ pub struct Kin {
     pub armadillo_scared: bool,
     /// `PiglinAi.huntedRecently`: взрослый пиглин уже недавно охотился.
     pub hunted_recently: bool,
+    /// `AbstractSchoolingFish.leader` и `schoolSize`.
+    pub school_leader: Option<i32>,
+    pub school_size: i32,
 }
 
 /// Клетка для случайных точек прогулки (`getWalkTargetValue`) и еды овцы.
@@ -341,11 +354,15 @@ pub enum AvoidKind {
     Creaking,
     /// `Spider`: `AvoidEntityGoal<Armadillo>`.
     Armadillo,
+    /// `Dolphin`: `AvoidEntityGoal<Guardian>`.
+    Guardian,
 }
 
 /// Цель и её состояние.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Goal {
+    /// Стая рыб и дельфин ([`Aqua`]).
+    Aqua(Aqua),
     /// `FloatGoal`.
     Float,
     /// `SpellcasterIllager.SpellcasterCastingSpellGoal`: пока идёт каст, стоит
@@ -630,17 +647,15 @@ pub enum Goal {
     /// `Turtle.TurtleLayEggGoal`: вернуться домой и отложить яйцо.
     TurtleLayEgg { time: i32, cooldown: i32 },
     /// `Turtle.TurtleGoToWaterGoal`: детёныш/не несущая яйцо черепаха идёт к воде.
-    TurtleGoWater { target: Option<[i32; 3]> },
+    TurtleGoWater {
+        target: Option<[i32; 3]>,
+        wait: i32,
+        tries: i32,
+    },
     /// `Turtle.TurtleGoHomeGoal`: возвращение к `home_pos`.
-    TurtleGoHome {
-        target: Option<[i32; 3]>,
-        tries: i32,
-    },
+    TurtleGoHome { stuck: bool, tries: i32 },
     /// `Turtle.TurtleTravelGoal`: дальнее плавание без яйца.
-    TurtleTravel {
-        target: Option<[i32; 3]>,
-        tries: i32,
-    },
+    TurtleTravel { stuck: bool },
     /// `LeapAtTargetGoal`.
     Leap { y: f64, target: Option<u128> },
     /// `CubeMobFloatGoal`: всплывать прыжками.
@@ -693,6 +708,7 @@ impl Goal {
             Goal::FloatAround { .. } => MOVE,
             Goal::Spellcast | Goal::GhastTempt { .. } => MOVE | LOOK,
             Goal::Panic { .. } | Goal::Stroll { .. } | Goal::SilverfishMerge { .. } => MOVE,
+            Goal::Aqua(a) => a.flags(),
             Goal::Breed { .. } | Goal::Tempt { .. } | Goal::Melee(_) => MOVE | LOOK,
             Goal::FollowParent { .. } => 0,
             Goal::FollowOwner { .. } => MOVE | LOOK,
@@ -741,10 +757,10 @@ impl Goal {
             | Goal::PandaIdle { .. }
             | Goal::FrogTongue { .. }
             | Goal::SnifferDig { .. }
-            | Goal::TurtleLayEgg { .. }
-            | Goal::TurtleGoWater { .. }
-            | Goal::TurtleGoHome { .. }
-            | Goal::TurtleTravel { .. } => MOVE | LOOK,
+            | Goal::TurtleLayEgg { .. } => MOVE | LOOK,
+            Goal::TurtleGoWater { .. } => MOVE | JUMP,
+            // Флагов у них в ванили нет: идут вместе с любыми другими.
+            Goal::TurtleGoHome { .. } | Goal::TurtleTravel { .. } => 0,
             Goal::RangedBow(_)
             | Goal::RangedCrossbow(_)
             | Goal::LlamaSpit { .. }
@@ -766,6 +782,11 @@ impl Goal {
         }
     }
 
+    /// `Goal.isInterruptable`: прыжок дельфина и путь за воздухом не бросают.
+    pub fn interruptable(&self) -> bool {
+        !matches!(self, Goal::Aqua(a) if !a.interruptable())
+    }
+
     pub fn every_tick(&self) -> bool {
         matches!(
             self,
@@ -785,6 +806,7 @@ impl Goal {
                 | Goal::FrogTongue { .. }
                 | Goal::SnifferDig { .. }
                 | Goal::TurtleLayEgg { .. }
+                | Goal::TurtleGoWater { .. }
                 | Goal::FoxEatBerries { .. }
                 | Goal::RabbitRaidGarden { .. }
                 | Goal::Swell { .. }

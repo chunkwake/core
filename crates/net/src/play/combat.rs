@@ -386,14 +386,6 @@ impl PlayPlan {
                         0.8 + rand::random::<f32>() * 0.4,
                     );
                 }
-                self.hub.send(
-                    None,
-                    play::entity_meta(
-                        self.ids.set_entity_data,
-                        me.entity_id,
-                        &[(8, play::Meta::Byte(0))],
-                    ),
-                );
             }
         }
         if matches!(cause, Cause::Mob("minecraft:ravager")) {

@@ -50,6 +50,7 @@ public class Drive {
       case "list": { StringBuilder b=new StringBuilder(); for(Entity e:mc.level.entitiesForRendering()) if(e!=p&&(r.isEmpty()||type(e).equals(r))) b.append(desc(e)).append(" | "); return b.toString(); }
       case "interact": { for(Entity e:mc.level.entitiesForRendering()) if(type(e).equals(r)){ var res=mc.gameMode.interact(p,e,new EntityHitResult(e,e.position()),InteractionHand.MAIN_HAND); return "ok "+res; } return "none"; }
       case "attack": { for(Entity e:mc.level.entitiesForRendering()) if(e!=p&&type(e).equals(r)){ mc.gameMode.attack(p,e); return "ok"; } return "none"; }
+      case "pick": { try { var f=Minecraft.class.getDeclaredMethod("pickBlockOrEntity"); f.setAccessible(true); f.invoke(mc); } catch(ReflectiveOperationException e){ return "fail "+e; } return "ok "+mc.hitResult.getType(); }
       case "use": return "ok "+mc.gameMode.useItem(p,InteractionHand.MAIN_HAND);
       case "f3": mc.debugEntries.setOverlayVisible(r.equals("on")); return "ok "+mc.debugEntries.isOverlayVisible()+" brand="+p.connection.serverBrand();
       case "block": { String[] v=r.split(" "); var pos=new BlockPos(Integer.parseInt(v[0]),Integer.parseInt(v[1]),Integer.parseInt(v[2])); return ""+mc.level.getBlockState(pos)+" fluid="+mc.level.getFluidState(pos)+" hasFluid="+mc.level.getChunkAt(pos).getSection(mc.level.getChunkAt(pos).getSectionIndex(pos.getY())).hasFluid(); }
