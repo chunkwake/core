@@ -167,6 +167,7 @@ mod sculk;
 mod section_order;
 mod session;
 mod shared;
+mod shelves;
 mod shots;
 mod shrieker;
 mod signs;

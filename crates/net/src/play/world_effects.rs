@@ -158,6 +158,41 @@ impl PlayPlan {
         }
     }
 
+    /// `PowderSnowBlock.entityInside`: идущий в снегу поднимает снежинки.
+    pub(super) fn snow_flurry(&self, feet: [f64; 3]) {
+        let cell = feet.map(|v| v.floor() as i32);
+        let snow = |p: [i32; 3]| {
+            self.block(p)
+                .is_some_and(|s| self.state_name(s) == "minecraft:powder_snow")
+        };
+        if !snow(cell) {
+            return;
+        }
+        let Some(id) = self.particle_id("minecraft:snowflake") else {
+            return;
+        };
+        let top = (feet[1] + 1.8).floor() as i32;
+        for y in cell[1]..=top {
+            if !rand::random::<bool>() || !snow([cell[0], y, cell[2]]) {
+                continue;
+            }
+            let drift = || (rand::random::<f32>() * 2.0 - 1.0) * 0.083_333_336;
+            let pos = [feet[0], f64::from(y + 1), feet[2]];
+            let packet = self.particle_packet(&ParticleRequest {
+                id,
+                pos,
+                delta: [0.0; 3],
+                speeds: [drift(), 0.05, drift()],
+                count: 1,
+                force: false,
+                randomization: 1,
+                body: None,
+            });
+            self.hub
+                .send_entity(None, packet, Some(hub::EntityEvent::Near(pos, 32.0)));
+        }
+    }
+
     /// Пакет `level_particles` по разобранному запросу.
     pub(super) fn particle_packet(&self, request: &ParticleRequest) -> Vec<u8> {
         play::level_particles_full(

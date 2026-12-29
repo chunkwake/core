@@ -717,7 +717,7 @@ pub(super) struct MobMeta {
     pub(super) crystal_beam: Option<[i32; 3]>,
     pub(super) crystal_bottom: bool,
     pub(super) piglin_dancing: bool,
-    pub(super) piglin_charging: bool,
+    pub(super) crossbow_charging: bool,
     pub(super) wither_invul: i32,
     /// `DATA_TARGET_A..C`: номера сущностей.
     pub(super) wither_targets: [i32; 3],
@@ -823,7 +823,7 @@ impl Default for MobMeta {
             crystal_beam: None,
             crystal_bottom: true,
             piglin_dancing: false,
-            piglin_charging: false,
+            crossbow_charging: false,
             wither_invul: 0,
             wither_targets: [0; 3],
         }
@@ -945,7 +945,7 @@ impl MobMeta {
             crystal_beam: m.crystal_beam,
             crystal_bottom: !m.crystal_no_bottom,
             piglin_dancing: m.piglin_dancing,
-            piglin_charging: m.piglin_charging,
+            crossbow_charging: m.crossbow_charging,
             wither_invul: m.wither_invul,
             wither_targets: m.wither_target_ids,
         }
@@ -956,6 +956,21 @@ impl MobMeta {
         use play::Meta;
         let mut out = Vec::new();
         let changed = |f: fn(&Self) -> bool| old.is_none_or(|o| f(&o) != f(&self));
+        // `DATA_LIVING_ENTITY_FLAGS`: бит 1 — тянет лук или арбалет, замахнулся
+        // трезубцем. У кристалла Края поле 8 своё.
+        if species != Species::EndCrystal
+            && old.map_or(self.using_item, |m| m.using_item != self.using_item)
+        {
+            out.push((8, Meta::Byte(u8::from(self.using_item))));
+        }
+        // `Pillager.IS_CHARGING_CROSSBOW`: 17 после флага Raider.
+        if species == Species::Pillager
+            && old.map_or(self.crossbow_charging, |m| {
+                m.crossbow_charging != self.crossbow_charging
+            })
+        {
+            out.push((17, Meta::Bool(self.crossbow_charging)));
+        }
         // `Raider.IS_CELEBRATING`: 16 после полей `Mob`/`LivingEntity`.
         if species.is_raider()
             && old.is_none_or(|m| m.raider_celebrating != self.raider_celebrating)
@@ -1014,10 +1029,6 @@ impl MobMeta {
             // `Zombie.DATA_DROWNED_CONVERSION_ID` (18).
             // и `DATA_FROSTBITE_CONVERSION_ID` (19).
             Species::Zombie | Species::Husk | Species::Drowned | Species::Frostbite => {
-                // `DATA_LIVING_ENTITY_FLAGS`: утопленник замахнулся трезубцем.
-                if changed(|m| m.using_item) {
-                    out.push((8, Meta::Byte(u8::from(self.using_item))));
-                }
                 if old.is_none_or(|m| m.drowned_converting != self.drowned_converting) {
                     out.push((18, Meta::Bool(self.drowned_converting)));
                 }
@@ -1035,9 +1046,6 @@ impl MobMeta {
             // `Skeleton.DATA_STRAY_CONVERSION_ID` (16) и
             // `LivingEntity.DATA_LIVING_ENTITY_FLAGS`: 1 — тянет предмет.
             Species::Skeleton => {
-                if changed(|m| m.using_item) {
-                    out.push((8, Meta::Byte(u8::from(self.using_item))));
-                }
                 if old.is_none_or(|m| m.stray_converting != self.stray_converting) {
                     out.push((16, Meta::Bool(self.stray_converting)));
                 }
@@ -1056,10 +1064,10 @@ impl MobMeta {
             }
             // `Piglin.DATA_IS_CHARGING_CROSSBOW` (18) и `DATA_IS_DANCING` (19).
             Species::Piglin => {
-                if old.map_or(self.piglin_charging, |m| {
-                    m.piglin_charging != self.piglin_charging
+                if old.map_or(self.crossbow_charging, |m| {
+                    m.crossbow_charging != self.crossbow_charging
                 }) {
-                    out.push((18, Meta::Bool(self.piglin_charging)));
+                    out.push((18, Meta::Bool(self.crossbow_charging)));
                 }
                 if old.map_or(self.piglin_dancing, |m| {
                     m.piglin_dancing != self.piglin_dancing

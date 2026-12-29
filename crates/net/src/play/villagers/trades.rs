@@ -519,7 +519,7 @@ impl PlayPlan {
             let (name, provider) = &def.stew[rand::random::<usize>() % def.stew.len()];
             let effect = chunkwake_protocol::components::effect_id(name)?;
             let mut duration = sample_int(provider, &mut rng);
-            if !is_instant_effect(name) {
+            if !crate::survival::is_instant_effect(name) {
                 duration *= 20;
             }
             extra.suspicious = vec![chunkwake_protocol::components::PotionEffect {
@@ -972,13 +972,4 @@ pub(super) fn mix_dyes(existing: Option<i32>, dyes: &[i32]) -> Option<i32> {
     let scale = if f1 > 0.0 { f / f1 } else { 0.0 };
     let channel = |c: i32| (c as f32 * scale) as i32;
     Some((channel(avg[0]) << 16) | (channel(avg[1]) << 8) | channel(avg[2]))
-}
-
-/// `MobEffect.isInstantaneous`: у мгновенных эффектов длительность в секундах
-/// не переводится в тики.
-pub(super) fn is_instant_effect(name: &str) -> bool {
-    matches!(
-        name,
-        "minecraft:instant_health" | "minecraft:instant_damage" | "minecraft:saturation"
-    )
 }

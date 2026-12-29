@@ -18,10 +18,9 @@ impl PlayPlan {
         let ids = &self.ids;
         let u = &on.u;
         let clicked = &on.clicked;
-        // `EndCrystalItem.useOn`: кристалл на обсидиан/бедрок в Крае.
+        // `EndCrystalItem.useOn`: кристалл на обсидиан/бедрок.
         if !state.vitals.dead
             && sess.login.spawn.game_mode != 3
-            && self.active_dim() == Dimension::End
             && matches!(clicked.as_str(), "minecraft:obsidian" | "minecraft:bedrock")
             && self.player_at(uuid).is_some_and(|(p, _, _)| {
                 block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0)
@@ -180,7 +179,22 @@ impl PlayPlan {
                 )
                 && self.ignite_at(place, 0)
             {
-                self.block_sound(None, "minecraft:item.flintandsteel.use", target, 1.0, 1.0);
+                let (sound, source, pitch) = match self.item_name(held.item) {
+                    // `FireChargeItem.playSound`.
+                    "minecraft:fire_charge" => (
+                        "minecraft:item.firecharge.use",
+                        crate::sounds::BLOCKS,
+                        (rand::random::<f32>() - rand::random::<f32>()) * 0.2 + 1.0,
+                    ),
+                    // `FlintAndSteelItem.playSound`.
+                    _ => (
+                        "minecraft:item.flintandsteel.use",
+                        crate::sounds::PLAYERS,
+                        rand::random::<f32>() * 0.4 + 0.8,
+                    ),
+                };
+                let at = place.map(|c| f64::from(c) + 0.5);
+                self.play_sound(None, sound, source, at, 1.0, pitch);
                 if sess.login.spawn.game_mode != 1 {
                     if self.item_name(held.item) == "minecraft:fire_charge" {
                         state.inv.consume_at(slot);
@@ -240,7 +254,12 @@ impl PlayPlan {
             if let Some((feet, _, _)) = self.player_at(uuid) {
                 self.emit_vibration_from(feet, "minecraft:item_interact_finish", uuid);
             }
-            self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+            // `BoneMealItem.useOn`: рост клиент не предсказывает, подводный — да.
+            if grown == u.pos {
+                self.server_swing(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+            } else {
+                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+            }
             conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
                 .await?;
             return Ok(Flow::Done);

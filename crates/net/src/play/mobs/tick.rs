@@ -2653,7 +2653,7 @@ impl PlayPlan {
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
                                 {
-                                    packets.extend(self.hurt_packet(id, &mut e.mob));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -2664,13 +2664,6 @@ impl PlayPlan {
                                             None,
                                             None,
                                         ),
-                                    ));
-                                    sounds.push((
-                                        e.mob.sound(if died { "death" } else { "hurt" }),
-                                        e.mob.pos,
-                                        e.mob.volume(),
-                                        e.mob.is_baby(),
-                                        sound_source(species),
                                     ));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
@@ -2756,7 +2749,7 @@ impl PlayPlan {
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
                                 {
-                                    packets.extend(self.hurt_packet(id, &mut e.mob));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -2767,13 +2760,6 @@ impl PlayPlan {
                                             None,
                                             None,
                                         ),
-                                    ));
-                                    sounds.push((
-                                        e.mob.sound(if died { "death" } else { "hurt" }),
-                                        e.mob.pos,
-                                        e.mob.volume(),
-                                        e.mob.is_baby(),
-                                        sound_source(species),
                                     ));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
@@ -3395,7 +3381,7 @@ impl PlayPlan {
                                 if damage > 0.0
                                     && let Some(died) = mb::hurt(&mut e.mob, damage, harm, 0.0)
                                 {
-                                    packets.extend(self.hurt_packet(id, &mut e.mob));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -3406,13 +3392,6 @@ impl PlayPlan {
                                             None,
                                             None,
                                         ),
-                                    ));
-                                    sounds.push((
-                                        e.mob.sound(if died { "death" } else { "hurt" }),
-                                        e.mob.pos,
-                                        e.mob.volume(),
-                                        e.mob.is_baby(),
-                                        sound_source(species),
                                     ));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
@@ -3486,7 +3465,7 @@ impl PlayPlan {
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, 1.0, mb::Source::of(kind), 0.0)
                                 {
-                                    packets.extend(self.hurt_packet(id, &mut e.mob));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -3497,13 +3476,6 @@ impl PlayPlan {
                                             None,
                                             None,
                                         ),
-                                    ));
-                                    sounds.push((
-                                        e.mob.sound(if died { "death" } else { "hurt" }),
-                                        e.mob.pos,
-                                        e.mob.volume(),
-                                        e.mob.is_baby(),
-                                        sound_source(species),
                                     ));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
@@ -3524,7 +3496,7 @@ impl PlayPlan {
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, 1.0, mb::Source::of("melting"), 0.0)
                                 {
-                                    packets.extend(self.hurt_packet(id, &mut e.mob));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -3535,13 +3507,6 @@ impl PlayPlan {
                                             None,
                                             None,
                                         ),
-                                    ));
-                                    sounds.push((
-                                        e.mob.sound(if died { "death" } else { "hurt" }),
-                                        e.mob.pos,
-                                        e.mob.volume(),
-                                        e.mob.is_baby(),
-                                        sound_source(species),
                                     ));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {
@@ -3802,7 +3767,7 @@ impl PlayPlan {
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
                                 {
-                                    packets.extend(self.hurt_packet(id, &mut e.mob));
+                                    packets.extend(self.hurt_packet(id, &mut e.mob, &mut sounds));
                                     packets.push((
                                         id,
                                         play::mob_data(
@@ -3813,13 +3778,6 @@ impl PlayPlan {
                                             None,
                                             None,
                                         ),
-                                    ));
-                                    sounds.push((
-                                        e.mob.sound(if died { "death" } else { "hurt" }),
-                                        e.mob.pos,
-                                        e.mob.volume(),
-                                        e.mob.is_baby(),
-                                        sound_source(species),
                                     ));
                                     vibrations.push((e.mob.pos, "minecraft:entity_damage"));
                                     if died {

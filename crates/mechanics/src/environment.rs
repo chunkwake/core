@@ -225,6 +225,14 @@ impl Default for State {
     }
 }
 
+/// `LivingEntity.updateFrozenEffectMovementSpeedPenalty`: чем сильнее
+/// замёрз, тем медленнее идёт.
+pub fn frost_modifier(frozen: u32) -> Option<(String, f64, i32)> {
+    let part = frozen.min(MAX_FROZEN) as f32 / MAX_FROZEN as f32;
+    let slow = f64::from(-0.05f32 * part);
+    (frozen > 0).then(|| ("minecraft:powder_snow".into(), slow, 0))
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pulse {
     pub drown: bool,

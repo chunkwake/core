@@ -588,19 +588,23 @@ impl PlayPlan {
                 && let Some((feet, yaw, pitch)) = self.player_at(uuid)
             {
                 let mut origin = eye_of(feet);
-                origin[1] -= 0.1;
+                // `WindChargeItem.use`: заряд летит от самых глаз.
+                if kind != crate::arrows::ThrownKind::WindCharge {
+                    origin[1] -= f64::from(0.1f32);
+                }
                 // `ThrownExperienceBottle`: угол -20°, сила 0.7.
                 let (speed, offset) = if kind == crate::arrows::ThrownKind::Experience {
                     (0.7, -20.0)
                 } else {
                     (1.5, 0.0)
                 };
-                let vel = crate::arrows::shoot(
+                let mut vel = crate::arrows::shoot(
                     crate::arrows::aim(yaw as f64, pitch as f64 + offset, 0.0),
                     speed,
                     1.0,
                     rand::random(),
                 );
+                self.add_shooter_motion(uuid, &mut vel);
                 let mut shot = crate::arrows::Arrow::flight(origin, vel, true);
                 shot.thrown_kind = Some(kind);
                 self.set_shot_item(&mut shot, stack);
@@ -743,8 +747,10 @@ impl PlayPlan {
     ) -> Handled {
         let uuid = me.entry.uuid;
         let ids = &self.ids;
+        // `Player.canEat`: в креативе есть можно всегда, даже сытому.
+        let mode = sess.login.spawn.game_mode;
         let food_slot =
-            Self::hand_index(&state.inv, hand).filter(|_| sess.survival && !state.vitals.dead);
+            Self::hand_index(&state.inv, hand).filter(|_| mode != 3 && !state.vitals.dead);
         let held = food_slot.and_then(|i| state.inv.slots[i]);
         let food = held
             .and_then(|s| {
@@ -756,7 +762,7 @@ impl PlayPlan {
                     s.extra,
                 )
             })
-            .filter(|f| f.can_always_eat || state.vitals.food < survival::MAX_FOOD);
+            .filter(|f| mode == 1 || f.can_always_eat || state.vitals.food < survival::MAX_FOOD);
         let raw_food = held.and_then(|s| {
             effective_food(
                 self.survival

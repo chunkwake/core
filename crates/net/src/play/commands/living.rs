@@ -31,7 +31,7 @@ pub(super) fn tag(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 .filter(|target| ctx.plan.add_tag(target, name))
                 .collect();
             if changed.is_empty() {
-                return Outcome::Feedback(translate("commands.tag.add.failed", Vec::new()));
+                return failed("commands.tag.add.failed", Vec::new());
             }
             tag_result(
                 "commands.tag.add.success.single",
@@ -49,7 +49,7 @@ pub(super) fn tag(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 .filter(|target| ctx.plan.remove_tag(target, name))
                 .collect();
             if changed.is_empty() {
-                return Outcome::Feedback(translate("commands.tag.remove.failed", Vec::new()));
+                return failed("commands.tag.remove.failed", Vec::new());
             }
             tag_result(
                 "commands.tag.remove.success.single",
@@ -126,7 +126,7 @@ pub(super) fn swing(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         match self_target(ctx, call) {
             Some(target) => vec![target],
             None => {
-                return Outcome::Feedback(translate("commands.swing.failed.notliving", Vec::new()));
+                return failed("commands.swing.failed.notliving", Vec::new());
             }
         }
     };
@@ -163,7 +163,7 @@ pub(super) fn swing(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         .filter(|target| ctx.plan.is_living(target))
         .collect();
     if living.is_empty() {
-        return Outcome::Feedback(translate("commands.swing.failed.notliving", Vec::new()));
+        return failed("commands.swing.failed.notliving", Vec::new());
     }
     for target in &living {
         let _there = ctx.plan.enter(target);
@@ -299,10 +299,10 @@ fn mount(ctx: &Context<'_>, target: &Target, vehicle: &Target) -> Outcome {
 /// `/trigger <objective> [add|set <value>]`.
 pub(super) fn trigger(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let Some(uuid) = call.source.uuid else {
-        return Outcome::Feedback(translate("commands.trigger.failed.invalid", Vec::new()));
+        return failed("commands.trigger.failed.invalid", Vec::new());
     };
     if ctx.pose(uuid).is_none() && ctx.plan.command_target(uuid).is_none() {
-        return Outcome::Feedback(translate("commands.trigger.failed.invalid", Vec::new()));
+        return failed("commands.trigger.failed.invalid", Vec::new());
     }
     let mut input = call.t();
     let Some(objective) = input.word() else {

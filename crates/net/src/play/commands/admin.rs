@@ -31,7 +31,7 @@ fn set_op(ctx: &Context<'_>, call: &Call<'_>, grant: bool) -> Outcome {
     };
     let targets = match ctx.plan.command_targets_named(token) {
         Some(list) if !list.is_empty() => list,
-        _ => return Outcome::Feedback(translate("argument.player.unknown", Vec::new())),
+        _ => return failed("argument.player.unknown", Vec::new()),
     };
     // Сообщение и обновление прав у клиента — в `op_command`: там же запись
     // `ops.json` и рассылка нового дерева команд.
@@ -518,12 +518,8 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
             "ban-ip",
             ADMINS,
             vec![
-                args_group("target", ADMINS, word(), ban_ip).with_children(vec![Spec::arg_leaf(
-                    "reason",
-                    ADMINS,
-                    message(),
-                    ban_ip,
-                )]),
+                Spec::arg_leaf("target", ADMINS, word(), ban_ip)
+                    .with_children(vec![Spec::arg_leaf("reason", ADMINS, message(), ban_ip)]),
             ],
         ),
         Spec::exec(

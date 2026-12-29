@@ -32,6 +32,9 @@ pub(super) const SCAFFOLD: u16 = 1 << 8;
 /// `#washed_away_by_fluids`: блок, на место которого течёт жидкость.
 pub(super) const WASHED: u16 = 1 << 9;
 
+/// Полка (`ShelfBlock`).
+pub(super) const SHELF: u16 = 1 << 10;
+
 /// Что тик мобов спрашивает о состоянии блока: вид среды
 /// (`environment::block_kind`), вода (`fluids::state_fluid`) и
 /// `#edible_for_sheep`. Без таблицы каждый вопрос — сравнение строк.
@@ -186,6 +189,9 @@ impl PlayPlan {
                     if self.survival.transforms.weathering.contains_key(name) {
                         k |= WEATHERING;
                     }
+                    if name.ends_with("_shelf") {
+                        k |= SHELF;
+                    }
                     if name == "minecraft:lava" {
                         k |= LAVA;
                     }
@@ -251,6 +257,40 @@ impl PlayPlan {
         {
             self.set_block(pos, next);
         }
+    }
+
+    /// `ScaffoldingBlockItem.updatePlacementContext`: леса по лесам
+    /// наращиваются вверх, а клик по верху тянет их туда, куда смотрит игрок;
+    /// вприсядку — в сторону грани. `None` — ставить некуда.
+    pub(super) fn scaffolding_target(
+        &self,
+        clicked: [i32; 3],
+        face: i32,
+        yaw: f32,
+        sneaking: bool,
+    ) -> Option<[i32; 3]> {
+        let dir = if sneaking {
+            face.clamp(0, 5) as usize
+        } else if face == 1 {
+            // `Direction.fromYRot`: юг, запад, север, восток.
+            [3, 4, 2, 5][((yaw / 90.0 + 0.5).floor() as i32 & 3) as usize]
+        } else {
+            1
+        };
+        let pl = &self.survival.placement;
+        let mut at = crate::redstone::step(clicked, dir);
+        let mut across = 0;
+        while across < 7 {
+            let here = self.block(at)?;
+            if !self.is_kind(here, SCAFFOLD) {
+                let fluid = crate::fluids::fluid_of(self.state_name(here), None).is_some();
+                let free = here == super::AIR || fluid || pl.support.replaceable(pl, here);
+                return free.then_some(at);
+            }
+            at = crate::redstone::step(at, dir);
+            across += i32::from(dir >= 2);
+        }
+        None
     }
 
     /// `ScaffoldingBlock.getDistance`: сколько блоков лесов до опоры, 7 — её нет.

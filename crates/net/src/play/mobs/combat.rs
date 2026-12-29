@@ -410,27 +410,16 @@ impl PlayPlan {
                     hit = true;
                 }
                 if hit {
-                    hits.push((
-                        id,
-                        died,
-                        e.mob.pos,
-                        e.mob.sound(if died { "death" } else { "hurt" }),
-                        e.mob.volume(),
-                        e.mob.is_baby(),
-                        sound_source(e.mob.species),
-                    ));
+                    hits.push((id, died, e.mob.pos));
                 }
             }
         }
-        for (id, died, pos, sound, volume, baby, source) in &hits {
+        for (id, died, pos) in &hits {
             self.show_hurt(*id);
             self.refresh_mob(*id);
-            self.play_sound(None, sound, *source, *pos, *volume, mob_pitch(sound, *baby));
             self.emit_vibration_from(*pos, "minecraft:entity_damage", uuid);
             if *died {
                 self.emit_vibration_from(*pos, "minecraft:entity_die", uuid);
-                self.hub
-                    .send_about(*id, inv::entity_event(self.ids.entity_event, *id, 3));
             }
         }
         hits.len()
@@ -636,27 +625,16 @@ impl PlayPlan {
                     hit = true;
                 }
                 if hit {
-                    hits.push((
-                        id,
-                        died,
-                        e.mob.pos,
-                        e.mob.sound(if died { "death" } else { "hurt" }),
-                        e.mob.volume(),
-                        e.mob.is_baby(),
-                        sound_source(e.mob.species),
-                    ));
+                    hits.push((id, died, e.mob.pos));
                 }
             }
         }
-        for (id, died, pos, sound, volume, baby, source) in &hits {
+        for (id, died, pos) in &hits {
             self.show_hurt(*id);
             self.refresh_mob(*id);
-            self.play_sound(None, sound, *source, *pos, *volume, mob_pitch(sound, *baby));
             self.emit_vibration_from(*pos, "minecraft:entity_damage", uuid);
             if *died {
                 self.emit_vibration_from(*pos, "minecraft:entity_die", uuid);
-                self.hub
-                    .send_about(*id, inv::entity_event(self.ids.entity_event, *id, 3));
             }
         }
         if !hits.is_empty() {
@@ -1006,7 +984,7 @@ impl PlayPlan {
         let extra = 0.5 * f64::from(level("minecraft:knockback"))
             + hit.push
             + if sprint_knock { 0.5 } else { 0.0 };
-        let (result, mpos, species, baby, sound, target_ground, dealt) = {
+        let (result, mpos, species, target_ground, dealt) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let e = mobs.get_mut(&target)?;
             let health_before = e.mob.health;
@@ -1028,17 +1006,10 @@ impl PlayPlan {
             if r == Some(true) {
                 e.killer = Some((uuid, slot as i32));
             }
-            let died = r == Some(true);
-            let sound = (
-                e.mob.sound(if died { "death" } else { "hurt" }),
-                e.mob.volume(),
-            );
             (
                 r,
                 e.mob.pos,
                 e.mob.species,
-                e.mob.is_baby(),
-                sound,
                 e.mob.on_ground,
                 (health_before - e.mob.health).max(0.0),
             )
@@ -1082,14 +1053,6 @@ impl PlayPlan {
         if let Some(data) = packets.and_then(|p| p.into_iter().nth(2)) {
             self.hub.send_about(target, data);
         }
-        self.play_sound(
-            None,
-            &sound.0,
-            sound_source(species),
-            mpos,
-            sound.1,
-            mob_pitch(&sound.0, baby),
-        );
         if sprint_knock {
             self.play_sound(
                 None,
@@ -1156,10 +1119,6 @@ impl PlayPlan {
             self.hub
                 .send_about(target, play::animate(self.ids.animate, target, 2));
         }
-        if died {
-            self.hub
-                .send_about(target, inv::entity_event(self.ids.entity_event, target, 3));
-        }
         if creative {
             return None;
         }
@@ -1204,7 +1163,8 @@ impl PlayPlan {
             let Some(entry) = mobs.get_mut(&id) else {
                 return false;
             };
-            if !entry.mob.alive() {
+            // Зелья и `/effect` действуют на живых, кристалл Края не из них.
+            if !entry.mob.alive() || entry.mob.synced_health().is_none() {
                 return false;
             }
             let undead = entry.mob.species.is_undead();
@@ -1249,7 +1209,7 @@ impl PlayPlan {
                 }
             }
             if let Some(died) = died_now {
-                hit = Some((died, entry.mob.sound(if died { "death" } else { "hurt" })));
+                hit = Some((died, entry.mob.pos));
             }
         }
         if healed {
@@ -1257,30 +1217,12 @@ impl PlayPlan {
             // `LivingEntity.setHealth` синхронизирует `DATA_HEALTH_ID`.
             self.refresh_mob(id);
         }
-        if let Some((died, sound)) = hit {
-            let mobs = self.sim().mobs.lock().unwrap();
-            if let Some(entry) = mobs.get(&id) {
-                let pos = entry.mob.pos;
-                let volume = entry.mob.volume();
-                let baby = entry.mob.is_baby();
-                let species = entry.mob.species;
-                drop(mobs);
-                self.play_sound(
-                    None,
-                    &sound,
-                    sound_source(species),
-                    pos,
-                    volume,
-                    mob_pitch(&sound, baby),
-                );
-                self.show_hurt(id);
-                self.refresh_mob(id);
-                self.emit_vibration(pos, "minecraft:entity_damage");
-                if died {
-                    self.emit_vibration(pos, "minecraft:entity_die");
-                    self.hub
-                        .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));
-                }
+        if let Some((died, pos)) = hit {
+            self.show_hurt(id);
+            self.refresh_mob(id);
+            self.emit_vibration(pos, "minecraft:entity_damage");
+            if died {
+                self.emit_vibration(pos, "minecraft:entity_die");
             }
         }
         true
@@ -1345,17 +1287,7 @@ impl PlayPlan {
                             let amount = crate::potions::splash_instant_amount(amount, strength);
                             if undead {
                                 if let Some(died) = hurt(entry, amount) {
-                                    hits.push((
-                                        id,
-                                        (
-                                            entry.mob.sound(if died { "death" } else { "hurt" }),
-                                            entry.mob.pos,
-                                            entry.mob.volume(),
-                                            entry.mob.is_baby(),
-                                            sound_source(entry.mob.species),
-                                        ),
-                                        died,
-                                    ));
+                                    hits.push((id, entry.mob.pos, died));
                                 }
                             } else {
                                 entry.mob.health =
@@ -1369,17 +1301,7 @@ impl PlayPlan {
                                 entry.mob.health =
                                     (entry.mob.health + amount).min(entry.mob.max_health());
                             } else if let Some(died) = hurt(entry, amount) {
-                                hits.push((
-                                    id,
-                                    (
-                                        entry.mob.sound(if died { "death" } else { "hurt" }),
-                                        entry.mob.pos,
-                                        entry.mob.volume(),
-                                        entry.mob.is_baby(),
-                                        sound_source(entry.mob.species),
-                                    ),
-                                    died,
-                                ));
+                                hits.push((id, entry.mob.pos, died));
                             }
                             continue;
                         }
@@ -1397,15 +1319,12 @@ impl PlayPlan {
                 }
             }
         }
-        for (id, (name, p, volume, baby, source), died) in hits {
+        for (id, p, died) in hits {
             self.show_hurt(id);
             self.refresh_mob(id);
-            self.play_sound(None, &name, source, p, volume, mob_pitch(&name, baby));
             self.emit_vibration(p, "minecraft:entity_damage");
             if died {
                 self.emit_vibration(p, "minecraft:entity_die");
-                self.hub
-                    .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));
             }
         }
     }
@@ -1479,24 +1398,13 @@ impl PlayPlan {
                         e.killer = Some((uuid, slot as i32));
                         e.killer_damage = None;
                     }
-                    hits.push((
-                        id,
-                        (
-                            e.mob.sound(if died { "death" } else { "hurt" }),
-                            p,
-                            e.mob.volume(),
-                            e.mob.is_baby(),
-                            sound_source(e.mob.species),
-                        ),
-                        died,
-                    ));
+                    hits.push((id, p, died));
                 }
             }
         }
-        for (id, (name, p, volume, baby, source), died) in hits {
+        for (id, p, died) in hits {
             self.show_hurt(id);
             self.refresh_mob(id);
-            self.play_sound(None, &name, source, p, volume, mob_pitch(&name, baby));
             self.emit_vibration_from(p, "minecraft:entity_damage", uuid);
             if died {
                 self.emit_vibration_from(p, "minecraft:entity_die", uuid);
@@ -1700,7 +1608,7 @@ impl PlayPlan {
             .attacker
             .map(Uuid::from_u128)
             .filter(|u| self.hub.players.lock().unwrap().contains_key(u));
-        let (pos, sound, volume, baby, source, died) = {
+        let (pos, died) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let Some(e) = mobs.get_mut(&id) else {
                 return false;
@@ -1716,18 +1624,10 @@ impl PlayPlan {
                 e.killer = Some((uuid, -1));
                 e.killer_damage = (!src.kind.is_empty()).then_some(src.kind);
             }
-            (
-                e.mob.pos,
-                e.mob.sound(if died { "death" } else { "hurt" }),
-                e.mob.volume(),
-                e.mob.is_baby(),
-                sound_source(e.mob.species),
-                died,
-            )
+            (e.mob.pos, died)
         };
         self.show_hurt(id);
         self.refresh_mob(id);
-        self.play_sound(None, &sound, source, pos, volume, mob_pitch(&sound, baby));
         self.emit_vibration(pos, "minecraft:entity_damage");
         if died {
             self.emit_vibration(pos, "minecraft:entity_die");

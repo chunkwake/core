@@ -293,6 +293,9 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
             "PersistenceRequired".into(),
             Tag::Byte(i8::from(m.persistent)),
         );
+        if let Some(table) = &m.loot_table {
+            c.insert("DeathLootTable".into(), Tag::String(table.to_string()));
+        }
     }
     mb::write_mannequin(m, &mut c);
     if m.can_pick_up_loot {
@@ -1020,6 +1023,17 @@ pub(super) fn read_anger(m: &mut Mob, c: &Compound) {
     }
 }
 
+/// `DeathLootTable`: ключ с пространством имён.
+pub(super) fn loot_table_key(c: &Compound) -> Option<std::sync::Arc<str>> {
+    let Some(Tag::String(key)) = c.get("DeathLootTable") else {
+        return None;
+    };
+    Some(match key.contains(':') {
+        true => key.as_str().into(),
+        false => format!("minecraft:{key}").into(),
+    })
+}
+
 #[cfg(test)]
 pub(in crate::play) fn mob_from_nbt(
     c: &Compound,
@@ -1355,6 +1369,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         m.chicken_jockey = byte("IsChickenJockey").is_some_and(|b| b != 0);
     }
     m.persistent = byte("PersistenceRequired").is_some_and(|b| b != 0);
+    m.loot_table = loot_table_key(c);
     m.no_ai = species != Species::Mannequin && byte("NoAI").is_some_and(|b| b != 0);
     if species.is_raider() {
         if let Some(Tag::IntArray(t)) = c.get("patrol_target")

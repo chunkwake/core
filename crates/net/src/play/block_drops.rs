@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Таблица требует сломавшую сущность (`entity_properties` с `this`): без
+/// опоры или командой цветок хоруса пропадает.
+pub(super) fn needs_breaker(block: &str) -> bool {
+    block == "minecraft:chorus_flower"
+}
+
 #[own_unit]
 impl PlayPlan {
     /// `Items` из NBT блок-сущности: слоты 0..`size`, только занятые.

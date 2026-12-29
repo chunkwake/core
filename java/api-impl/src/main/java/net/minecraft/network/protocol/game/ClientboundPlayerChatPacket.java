@@ -16,6 +16,7 @@ public class ClientboundPlayerChatPacket implements Packet {
     /** Поле, которое ищет CraftEngine (getBody). */
     private Object body;
 
+    private int globalIndex;
     private UUID sender;
     private int index;
     private byte[] signature;
@@ -30,9 +31,10 @@ public class ClientboundPlayerChatPacket implements Packet {
     public ClientboundPlayerChatPacket() {
     }
 
-    public ClientboundPlayerChatPacket(UUID sender, int index, byte[] signature, String content,
+    public ClientboundPlayerChatPacket(int globalIndex, UUID sender, int index, byte[] signature, String content,
             long timestamp, long salt, List<Seen> lastSeen, Component unsignedContent,
             int filterMaskType, ChatTypeBound chatType) {
+        this.globalIndex = globalIndex;
         this.sender = sender;
         this.index = index;
         this.signature = signature;
@@ -43,6 +45,11 @@ public class ClientboundPlayerChatPacket implements Packet {
         this.unsignedContent = unsignedContent;
         this.filterMaskType = filterMaskType;
         this.chatType = chatType;
+    }
+
+    /** Сквозной номер у получателя; настоящий ставит сервер при отправке. */
+    public int globalIndex() {
+        return this.globalIndex;
     }
 
     public UUID sender() {

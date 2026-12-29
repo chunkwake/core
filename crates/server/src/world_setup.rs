@@ -3459,6 +3459,52 @@ mod tests {
         }
     }
 
+    /// Клетки пути берут теги `pathfinding/*`: мобы обходят кактус и ягоды,
+    /// не ломятся сквозь листву и рыхлый снег, а кувшинка — опора лягушки.
+    #[test]
+    fn path_cells_follow_the_block_tags() {
+        use chunkwake_net::mobs::path::{Cell, PathType, load_cells};
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).expect("blocks.json");
+        let tags = chunkwake_net::play::load_registry_tags(&data, "block");
+        let placement = chunkwake_net::placement::Placement::with_states(
+            blocks.states(),
+            Vec::new(),
+            Default::default(),
+        );
+        let cells = load_cells(&data, &placement, &tags).expect("path_types.csv");
+        let cell = |name: &str| cells[blocks.default_state(name).unwrap() as usize];
+        for (name, kind) in [
+            ("minecraft:air", PathType::Open),
+            ("minecraft:stone", PathType::Blocked),
+            ("minecraft:cactus", PathType::Damaging),
+            ("minecraft:sweet_berry_bush", PathType::Damaging),
+            ("minecraft:powder_snow", PathType::PowderSnow),
+            ("minecraft:honey_block", PathType::StickyHoney),
+            ("minecraft:oak_leaves", PathType::Leaves),
+            ("minecraft:rail", PathType::Rail),
+            ("minecraft:cocoa", PathType::Cocoa),
+            ("minecraft:wither_rose", PathType::DamageCautious),
+            ("minecraft:lily_pad", PathType::Trapdoor),
+            ("minecraft:oak_trapdoor", PathType::Trapdoor),
+            ("minecraft:oak_fence", PathType::Fence),
+            ("minecraft:cobblestone_wall", PathType::Fence),
+            ("minecraft:oak_door", PathType::DoorWoodClosed),
+            ("minecraft:iron_door", PathType::DoorIronClosed),
+            ("minecraft:fire", PathType::Fire),
+            ("minecraft:lava", PathType::Lava),
+            ("minecraft:water", PathType::Water),
+            ("minecraft:short_grass", PathType::Open),
+        ] {
+            assert_eq!(cell(name).kind, kind, "{name}");
+        }
+        assert!(cell("minecraft:lily_pad").has(Cell::FROG_PERCH));
+        assert!(cell("minecraft:big_dripleaf").has(Cell::FROG_PERCH));
+        assert!(!cell("minecraft:oak_trapdoor").has(Cell::FROG_PERCH));
+    }
+
     /// Динамические миры: тот же генератор/настройки, но свой сид. Два разных
     /// сида дают разный рельеф в одних координатах, один сид — одинаковый.
     /// Без `CHUNKWAKE_DATA` тест пропускается, как в `chunkwake-worldgen`.

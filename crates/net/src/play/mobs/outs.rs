@@ -113,6 +113,7 @@ impl PlayPlan {
                 Out::ShootCrossbow { target } => {
                     self.mob_shoot(id, Uuid::from_u128(target), 1.0, true)
                 }
+                Out::Crossbow(pull) => self.mob_crossbow(id, pull),
                 Out::LlamaSpit { target } => self.mob_llama_spit(id, Uuid::from_u128(target)),
                 Out::LlamaJoinCaravan { head } => self.llama_join_caravan(id, head),
                 Out::LlamaLeaveCaravan { head } => self.llama_leave_caravan(id, head),
@@ -241,30 +242,20 @@ impl PlayPlan {
                     }
                 }
                 // `Armadillo.customServerAiStep`: подарок из `armadillo_shed`.
-                Out::GoatSound(name) => {
+                Out::Sound(name, volume) => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos {
-                        self.play_sound(None, name, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                        self.play_sound(None, name, crate::sounds::NEUTRAL, pos, volume, 1.0);
                     }
                 }
                 Out::SquidPulse => self
                     .hub
                     .send_about(id, inv::entity_event(self.ids.entity_event, id, 19)),
                 Out::FrogEat => {
-                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
-                    if let Some(pos) = pos {
-                        self.play_sound(
-                            None,
-                            "minecraft:entity.frog.eat",
-                            crate::sounds::NEUTRAL,
-                            pos,
-                            2.0,
-                            1.0,
-                        );
-                    }
+                    self.frog_sound(id, "minecraft:entity.frog.eat");
                 }
                 Out::FrogCatch(uuid) => {
-                    let pos = {
+                    {
                         let mut mobs = self.sim().mobs.lock().unwrap();
                         let pos = mobs.get(&id).map(|e| e.mob.pos);
                         // Добычу рвёт к лягушке со скоростью 0.75.
@@ -279,18 +270,8 @@ impl PlayPlan {
                                 d.map(|v| v / len * 0.75)
                             };
                         }
-                        pos
-                    };
-                    if let Some(pos) = pos {
-                        self.play_sound(
-                            None,
-                            "minecraft:entity.frog.tongue",
-                            crate::sounds::NEUTRAL,
-                            pos,
-                            2.0,
-                            1.0,
-                        );
                     }
+                    self.frog_sound(id, "minecraft:entity.frog.tongue");
                 }
                 Out::FrogTongue(uuid) => {
                     let mut mobs = self.sim().mobs.lock().unwrap();
@@ -521,22 +502,7 @@ impl PlayPlan {
                     if let Some(pos) = pos {
                         // `Frog.finalizeSpawn(CONVERSION)` ->
                         // `VariantUtils.selectVariantToSpawn` по тегам биома.
-                        let variant = self.biome_name_at(pos.map(|v| v.floor() as i32)).map_or(
-                            crate::mobs::FROG_TEMPERATE,
-                            |name| {
-                                let cold = self
-                                    .survival
-                                    .biome_tags
-                                    .get("minecraft:spawns_cold_variant_frogs")
-                                    .is_some_and(|tag| tag.contains(name.as_str()));
-                                let warm = self
-                                    .survival
-                                    .biome_tags
-                                    .get("minecraft:spawns_warm_variant_frogs")
-                                    .is_some_and(|tag| tag.contains(name.as_str()));
-                                crate::mobs::frog_variant_for_biome(cold, warm)
-                            },
-                        );
+                        let variant = self.frog_variant_at(pos);
                         self.spawn_mob_with(
                             Species::Frog,
                             pos,

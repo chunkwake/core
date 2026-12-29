@@ -19,6 +19,8 @@ pub const POSE_DIGGING: u8 = 14;
 /// это длится.
 pub const WARDEN_DIG_COOLDOWN: u32 = 1200;
 pub const WARDEN_DIG_TICKS: u32 = 100;
+/// `Pose.CROAKING`: лягушка квакает.
+pub const POSE_CROAKING: u8 = 8;
 /// `Pose.USING_TONGUE`: лягушка ловит добычу языком.
 pub const POSE_USING_TONGUE: u8 = 9;
 
@@ -111,12 +113,12 @@ pub const SNIFFER_DIGGING: u8 = 5;
 
 pub const SNIFFER_RISING: u8 = 6;
 
-/// `FrogVariant`: `temperate`, `warm`, `cold`.
-pub const FROG_TEMPERATE: u8 = 0;
+/// `FrogVariant` в порядке реестра (по алфавиту): `cold`, `temperate`, `warm`.
+pub const FROG_TEMPERATE: u8 = 1;
 
-pub const FROG_WARM: u8 = 1;
+pub const FROG_WARM: u8 = 2;
 
-pub const FROG_COLD: u8 = 2;
+pub const FROG_COLD: u8 = 0;
 
 pub fn frog_variant_name(variant: u8) -> &'static str {
     match variant {

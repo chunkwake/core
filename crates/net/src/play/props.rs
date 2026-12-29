@@ -140,7 +140,7 @@ fn anchors(shape: &[[f64; 6]], cell: [i32; 3], lo: [f64; 3], hi: [f64; 3]) -> bo
 }
 
 /// Контур состояния (`getShape`) из строки `reports/block_traits.csv`.
-fn outline(traits: &str) -> Vec<[f64; 6]> {
+pub(super) fn outline(traits: &str) -> Vec<[f64; 6]> {
     let boxes = traits.split(';').nth(6).unwrap_or("").split('|');
     boxes
         .filter_map(|b| {
@@ -182,27 +182,10 @@ fn clip(
     to: [f64; 3],
 ) -> Option<(i32, [f64; 3])> {
     let d: [f64; 3] = std::array::from_fn(|i| to[i] - from[i]);
-    let (mut best, mut face) = (1.0, None);
-    for b in boxes {
-        for axis in 0..3 {
-            if d[axis].abs() <= EPSILON {
-                continue;
-            }
-            let back = d[axis] < 0.0;
-            let base = |i: usize| f64::from(cell[i]);
-            let t = (base(axis) + b[axis + 3 * usize::from(back)] - from[axis]) / d[axis];
-            let inside = (0..3).filter(|&i| i != axis).all(|i| {
-                let v = from[i] + d[i] * t;
-                base(i) + b[i] - EPSILON < v && v < base(i) + b[i + 3] + EPSILON
-            });
-            if t > 0.0 && t < best && inside {
-                best = t;
-                // `Direction`: вниз, вверх, север, юг, запад, восток.
-                face = Some([4, 0, 2][axis] + i32::from(back));
-            }
-        }
-    }
-    face.map(|f| (f, std::array::from_fn(|i| from[i] + d[i] * best)))
+    let (t, axis) = crate::ray::clip_boxes(boxes, cell, from, d)?;
+    // `Direction`: вниз, вверх, север, юг, запад, восток.
+    let face = [4, 0, 2][axis] + i32::from(d[axis] < 0.0);
+    Some((face, std::array::from_fn(|i| from[i] + d[i] * t)))
 }
 
 /// `Direction.fromYRot(yaw).toYRot()`.

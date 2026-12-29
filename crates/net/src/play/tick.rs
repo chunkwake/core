@@ -333,6 +333,9 @@ impl PlayPlan {
             lap(PH_PISTONS, watch);
             self.tick_hoppers();
             self.tick_daylight();
+            if self.server_ticks.load(Ordering::Relaxed).is_multiple_of(5) {
+                self.recheck_lids();
+            }
             lap(PH_HOPPERS, watch);
         }
         self.tick_furnaces();
@@ -634,6 +637,24 @@ impl PlayPlan {
 
     /// Изменения блоков за тик: по кадру на секцию (`block_update` для одного
     /// блока, иначе `section_blocks_update`), одной рассылкой.
+    /// Последняя правка клетки без флага 2: клиенту её не шлют. Правленная за
+    /// тик раньше уйдёт со всеми.
+    pub(super) fn unsent_block(&self, [x, y, z]: [i32; 3]) {
+        let key = (self.active_dim(), [x >> 4, y >> 4, z >> 4]);
+        let local = ((x & 15) << 8 | (z & 15) << 4 | (y & 15)) as u16;
+        let mut pending = self.pending_blocks.lock().unwrap();
+        let Some(cells) = pending.get_mut(&key) else {
+            return;
+        };
+        let mut same = cells.iter().filter(|c| c.0 == local);
+        if same.next().is_some() && same.next().is_none() {
+            cells.retain(|c| c.0 != local);
+            if cells.is_empty() {
+                pending.remove(&key);
+            }
+        }
+    }
+
     pub(super) fn flush_blocks(&self) {
         let pending = std::mem::take(&mut *self.pending_blocks.lock().unwrap());
         if pending.is_empty() {

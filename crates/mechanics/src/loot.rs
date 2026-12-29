@@ -376,8 +376,42 @@ impl Eval<'_> {
                     _ => false,
                 })
             }
+            "minecraft:damage_source_properties" => self.damage_matches(c.get("predicate")),
             _ => false,
         }
+    }
+
+    /// `DamageSourcePredicate`: кто ударил, чем и какой это урон.
+    fn damage_matches(&self, p: Option<&Value>) -> bool {
+        let (Some(p), Some(this)) = (p.and_then(Value::as_object), self.c.entity) else {
+            return false;
+        };
+        let is = |key: String, want: &Value| {
+            let have = this(&key);
+            have.is_some() && have.as_deref() == want.as_str()
+        };
+        let entity = |who: &str, want: &Value| {
+            want.as_object().is_some_and(|fields| {
+                fields.iter().all(|(field, want)| match field.as_str() {
+                    "minecraft:entity_type" => list(Some(want)).any(|w| is(who.into(), w)),
+                    "minecraft:components" => want
+                        .as_object()
+                        .is_some_and(|m| m.iter().all(|(k, w)| is(format!("{who}:{k}"), w))),
+                    _ => false,
+                })
+            })
+        };
+        p.iter().all(|(field, want)| match field.as_str() {
+            "source_entity" => entity("source", want),
+            "direct_entity" => entity("direct", want),
+            "tags" => list(Some(want)).all(|t| {
+                let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+                let have = this(&format!("damage:{}", id.trim_start_matches('#')));
+                let expected = t.get("expected").and_then(Value::as_bool).unwrap_or(true);
+                have.is_some_and(|h| (h == "true") == expected)
+            }),
+            _ => false,
+        })
     }
 
     /// Предикат предмета: `items` (имена и `#теги`) и чары с минимальным уровнем.
@@ -793,6 +827,69 @@ mod tests {
             .sum();
         assert!((200..400).contains(&small), "{small}");
         assert!((0..50).all(|_| run("2", &mut rng).is_empty()));
+    }
+
+    /// `DamageSourcePredicate` из настоящих таблиц: жабий свет по виду лягушки,
+    /// пластинка с черепахи от молнии, диск с гаста от отбитого шара.
+    #[test]
+    fn damage_source_picks_the_drop() {
+        let item = |name: &str, predicate: Value| {
+            json!({"type": "minecraft:item", "name": name, "condition": {
+                "type": "minecraft:damage_source_properties", "predicate": predicate}})
+        };
+        let frog = |variant: &str| {
+            json!({"source_entity": {
+                "minecraft:components": {"minecraft:frog/variant": variant},
+                "minecraft:entity_type": "minecraft:frog"}})
+        };
+        let mut l = BlockLoot::default();
+        l.tables.insert(
+            "minecraft:entities/t".into(),
+            json!({"pools": [{"rolls": 1, "entries": [
+                item("warm", frog("minecraft:warm")),
+                item("cold", frog("minecraft:cold")),
+                item("bowl", json!({"tags": [
+                    {"expected": true, "id": "#minecraft:is_lightning"}]})),
+                item("disc", json!({
+                    "direct_entity": {"minecraft:entity_type": "minecraft:fireball"},
+                    "tags": [{"expected": true, "id": "#minecraft:is_projectile"}]})),
+            ]}]}),
+        );
+        let drop = |props: &[(&str, &str)]| {
+            let get = |k: &str| {
+                let have = props.iter().find(|(key, _)| *key == k);
+                have.map(|(_, v)| (*v).to_owned())
+                    .or_else(|| k.starts_with("damage:").then(|| "false".to_owned()))
+            };
+            let ctx = Ctx {
+                prop: &|_| None,
+                table: "minecraft:entities/t",
+                block: "",
+                tool: None,
+                level: &|_| 0,
+                entity: Some(&get),
+                killed_by_player: false,
+                smelt: &|_| None,
+                tagged: &|_| false,
+                location: &|_| false,
+            };
+            let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+            let names = roll(&l, &ctx, &mut rng);
+            names.into_iter().map(|d| d.name).collect::<Vec<_>>()
+        };
+        let variant = "source:minecraft:frog/variant";
+        assert_eq!(
+            drop(&[("source", "minecraft:frog"), (variant, "minecraft:cold")]),
+            ["cold"]
+        );
+        assert!(drop(&[("source", "minecraft:wolf")]).is_empty());
+        assert_eq!(drop(&[("damage:minecraft:is_lightning", "true")]), ["bowl"]);
+        let ball = ("direct", "minecraft:fireball");
+        assert_eq!(
+            drop(&[ball, ("damage:minecraft:is_projectile", "true")]),
+            ["disc"]
+        );
+        assert!(drop(&[ball]).is_empty());
     }
 
     #[test]

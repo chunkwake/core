@@ -522,6 +522,7 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             time,
             wait,
             left,
+            ..
         } => {
             *left -= 1;
             let Some(p) = target.and_then(|t| c.prey(t)) else {
@@ -547,6 +548,8 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
             *time += 1;
         }
+        Goal::LongJump(jump) => jump.tick(m, c),
+        Goal::Croak { left } => *left -= 1,
         Goal::PandaIdle { time, .. } => {
             *time -= 1;
             m.nav.stop();
@@ -569,11 +572,12 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *ram += 1;
             if crate::in_reach(m, &p) {
                 m.strike = Some(p.uuid);
-                m.out.push(Out::GoatSound(if m.goat_screaming {
+                let sound = if m.goat_screaming {
                     "minecraft:entity.goat.screaming.ram_impact"
                 } else {
                     "minecraft:entity.goat.ram_impact"
-                }));
+                };
+                m.out.push(Out::Sound(sound, 1.0));
                 // `RamTarget.hasRammedHornBreakingBlock` + `Goat.dropHorn`.
                 m.out.push(Out::GoatHornBreak);
                 *cooldown = goat_ram_cooldown(m, c);
@@ -818,7 +822,7 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::RestrictSun
         | Goal::FleeSun { .. }
         | Goal::PandaSneeze
-        | Goal::GoatLongJump { .. }
+        | Goal::Shore(_)
         | Goal::Leap { .. } => {}
     }
 }

@@ -715,6 +715,7 @@ final class ProtocolBridge {
             int id = readVarInt(data, pos);
             java.io.DataInputStream in = new java.io.DataInputStream(
                     new java.io.ByteArrayInputStream(data, pos[0], data.length - pos[0]));
+            int globalIndex = readVarInt(in);
             java.util.UUID sender = new java.util.UUID(in.readLong(), in.readLong());
             int index = readVarInt(in);
             byte[] signature = in.readBoolean() ? readFixed(in, 256) : null;
@@ -781,10 +782,10 @@ final class ProtocolBridge {
                     net.minecraft.network.chat.Component.class)
                     .newInstance(chatTypeId, chatName, targetName);
             Object packet = packetClass.getConstructor(
-                    java.util.UUID.class, int.class, byte[].class, String.class,
+                    int.class, java.util.UUID.class, int.class, byte[].class, String.class,
                     long.class, long.class, java.util.List.class,
                     net.minecraft.network.chat.Component.class, int.class, boundClass)
-                    .newInstance(sender, index, signature, content, timestamp, salt, lastSeen,
+                    .newInstance(globalIndex, sender, index, signature, content, timestamp, salt, lastSeen,
                             unsignedContent, filterMaskType, bound);
             Object container = containerConstructor.newInstance(type, packet);
             Object event = fromServer.invoke(null, plugin, container, player);
@@ -815,6 +816,7 @@ final class ProtocolBridge {
 
             java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(data.length);
             writeVarInt(bytes, id);
+            writeVarInt(bytes, globalIndex);
             java.io.DataOutputStream out = new java.io.DataOutputStream(bytes);
             out.writeLong(changedSender.getMostSignificantBits());
             out.writeLong(changedSender.getLeastSignificantBits());

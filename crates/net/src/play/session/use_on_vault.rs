@@ -44,7 +44,7 @@ impl PlayPlan {
             }
             self.send_slots(conn, &mut state.inv, &[slot]).await?;
         }
-        self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+        self.server_swing(me.entity_id, uuid, u.hand, state, &mut sess.swing);
         conn.send(&play::block_changed_ack(
             self.ids.block_changed_ack,
             u.sequence,

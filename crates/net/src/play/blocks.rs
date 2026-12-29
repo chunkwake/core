@@ -309,18 +309,28 @@ impl PlayPlan {
         if self.state_name(old) != self.state_name(state) {
             self.track_ticker([x, y, z], old, state);
         }
-        // `FrogspawnBlock.onPlace`: случайная задержка вылупления; если опора
-        // уже не подходит, тик через 1 проверит и уберёт икру. Снятая икра
-        // больше не ждёт своего тика: в ванили запись `LevelChunkTicks` для
+        // `ComposterBlock.onPlace`: полный компостер дозревает через секунду,
+        // кто бы его ни поставил.
+        if self.state_name(state) == "minecraft:composter"
+            && self.survival.placement.prop(state, "level") == Some("7")
+        {
+            self.schedule([x, y, z], 20);
+        }
+        // `BeaconBlockEntity.setRemoved`: снятый маяк гаснет вслух.
+        if self.state_name(old) == "minecraft:beacon"
+            && self.state_name(state) != "minecraft:beacon"
+        {
+            let sound = "minecraft:block.beacon.deactivate";
+            self.block_sound(None, sound, [x, y, z], 1.0, 1.0);
+        }
+        // `FrogspawnBlock.onPlace`: случайная задержка вылупления, есть вода
+        // снизу или нет: без неё икра исчезнет в свой тик или от соседа.
+        // Снятая икра больше не ждёт своего тика: в ванили запись `LevelChunkTicks` для
         // неё отсеивается по типу блока, а у нас очередь ключуется позицией.
         let frogspawn = self.state_name(state) == "minecraft:frogspawn";
         let was_frogspawn = self.state_name(old) == "minecraft:frogspawn";
         if frogspawn {
-            let delay = if self.frogspawn_survives([x, y, z]) {
-                crate::mobs::frogspawn_hatch_delay(rand::random())
-            } else {
-                1
-            };
+            let delay = crate::mobs::frogspawn_hatch_delay(rand::random());
             self.enqueue_tick([x, y, z], delay, true);
         } else if was_frogspawn {
             self.sim().redstone_ticks.lock().unwrap().remove([x, y, z]);
@@ -336,6 +346,9 @@ impl PlayPlan {
         if state != old && self.state_name(state) == "minecraft:frosted_ice" {
             self.schedule([x, y, z], rand::random::<u64>() % 61 + 60);
         }
+        if state != old && (self.is_kind(state, kinds::SHELF) || self.is_kind(old, kinds::SHELF)) {
+            self.relink_shelves([x, y, z], old, state);
+        }
         // `ScaffoldingBlock.onPlace`.
         if self.is_kind(state, kinds::SCAFFOLD) {
             self.schedule([x, y, z], 1);
@@ -350,14 +363,6 @@ impl PlayPlan {
                 self.leaves_shape(next, n, state);
             }
             if self.is_kind(n, kinds::SCAFFOLD) {
-                self.schedule(next, 1);
-            }
-            // `FrogspawnBlock.updateShape`: соседняя икра проверяет опору
-            // в ближайшем тике и ломается, если воды больше нет.
-            if self
-                .block(next)
-                .is_some_and(|s| self.state_name(s) == "minecraft:frogspawn")
-            {
                 self.schedule(next, 1);
             }
         }
@@ -704,6 +709,7 @@ impl PlayPlan {
         if let Some(source) = source {
             loot = self.break_block_block_event(p, source, loot);
         }
+        drops &= !block_drops::needs_breaker(self.state_name(s));
         for st in loot.into_iter().filter(|_| drops) {
             self.pop_resource(p, st);
         }

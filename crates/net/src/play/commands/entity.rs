@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 /// Ошибка «цель не найдена» ванильными ключами.
 fn no_targets() -> Outcome {
-    Outcome::Feedback(translate("argument.entity.notfound.player", Vec::new()))
+    failed("argument.entity.notfound.player", Vec::new())
 }
 
 /// Успех команды с одной целью или несколькими — ванильные ключи различаются.
@@ -573,7 +573,7 @@ pub(super) fn effect(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             })
             .collect();
         return match cleared.as_slice() {
-            [] => Outcome::translate("commands.effect.clear.everything.failed"),
+            [] => failed("commands.effect.clear.everything.failed", Vec::new()),
             [one] => Outcome::Feedback(translate(
                 "commands.effect.clear.everything.success.single",
                 vec![one.shown()],
@@ -611,15 +611,27 @@ pub(super) fn effect(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     }
     // `seconds | infinite`: `infinite` — литерал дерева, поэтому приходит в
     // путь, а не в аргументы; бесконечность у нас — отрицательная длительность.
-    let ticks = if call.path.get(1).is_some_and(|p| p == "infinite") {
-        -1
+    let seconds = if call.path.get(1).is_some_and(|p| p == "infinite") {
+        Some(-1)
     } else {
         match input.word() {
-            Some("infinite") => -1,
+            Some("infinite") => Some(-1),
             Some(token) => match args::int(token, 1, 1_000_000) {
-                Some(n) => n * 20,
+                Some(n) => Some(n),
                 None => return usage(GIVE),
             },
+            None => None,
+        }
+    };
+    // `giveEffect`: у мгновенных эффектов число — это тики, по умолчанию один.
+    let ticks = |id: i32| {
+        let name = ctx.plan.effect_name(id).unwrap_or_default();
+        let instant = crate::survival::is_instant_effect(name);
+        match seconds {
+            Some(-1) => -1,
+            Some(n) if instant => n,
+            Some(n) => n * 20,
+            None if instant => 1,
             None => 30 * 20,
         }
     };
@@ -648,7 +660,7 @@ pub(super) fn effect(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 .iter()
                 .filter(|&&id| {
                     ctx.plan
-                        .give_effect(t.uuid, id, amplifier as u8, ticks, particles)
+                        .give_effect(t.uuid, id, amplifier as u8, ticks(id), particles)
                 })
                 .count();
             total += given;
@@ -706,11 +718,11 @@ fn effects_result(
     match first {
         Some(name) if all == 1 => {
             asked.push(name);
-            Outcome::Feedback(translate(&key("failed.single"), asked))
+            failed(&key("failed.single"), asked)
         }
         _ => {
             asked.push(Value::from(all));
-            Outcome::Feedback(translate(&key("failed.multiple"), asked))
+            failed(&key("failed.multiple"), asked)
         }
     }
 }
@@ -1021,7 +1033,7 @@ pub(super) fn default_gamemode(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return usage("/defaultgamemode <mode>");
     };
     let Some(mode) = args::gamemode(token) else {
-        return Outcome::Feedback(translate("argument.gamemode.invalid", vec![json!(token)]));
+        return failed("argument.gamemode.invalid", vec![json!(token)]);
     };
     ctx.plan.set_default_game_mode(mode);
     Outcome::Feedback(translate(
@@ -1053,21 +1065,23 @@ pub(super) fn gamemode(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return usage("/gamemode <mode> [targets]");
     };
     let Some(mode) = args::gamemode(token) else {
-        return Outcome::Feedback(translate("argument.gamemode.invalid", vec![json!(token)]));
+        return failed("argument.gamemode.invalid", vec![json!(token)]);
     };
     let token = input.word().unwrap_or("@s");
     let targets = match ctx.select(call.source, token, false) {
         Ok(list) => list,
         Err(e) => return Outcome::Feedback(e.component()),
     };
-    let mut changed = 0;
-    for target in &targets {
-        if ctx.plan.push_control(target.uuid, Control::GameMode(mode)) {
-            changed += 1;
-        }
-    }
-    if changed == 0 {
+    if targets.is_empty() {
         return no_targets();
+    }
+    let mut targets = targets;
+    // `ServerPlayer.setGameMode`: тот же режим — не смена, и ответа нет.
+    targets.retain(|t| {
+        t.game_mode != Some(mode) && ctx.plan.push_control(t.uuid, Control::GameMode(mode))
+    });
+    if targets.is_empty() {
+        return Outcome::Silent;
     }
     let mode_text = translate(&format!("gameMode.{}", gamemode_name(mode)), Vec::new());
     // Себе — `success.self`, другому — `success.single` с именем.

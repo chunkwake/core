@@ -68,6 +68,18 @@ impl PlayPlan {
         if mob {
             return true;
         }
+        let (w, h) = redstone_ticks::ARROW_SIZE;
+        let arrow = self.sim().arrows.lock().unwrap().values().any(|a| {
+            let r = w / 2.0;
+            redstone_ticks::presses(a)
+                && hits(
+                    [a.pos[0] - r, a.pos[1], a.pos[2] - r],
+                    [a.pos[0] + r, a.pos[1] + h, a.pos[2] + r],
+                )
+        });
+        if arrow {
+            return true;
+        }
         // Предмет: куб 0.25 вокруг центра.
         self.sim().dropped.lock().unwrap().values().any(|d| {
             let at = d.pos;
@@ -282,6 +294,10 @@ impl PlayPlan {
             self.tripwire_hook_removed(old, pos);
         } else if self.state_name(old) != self.state_name(state) {
             self.piston_broken(pos, old);
+            // Печь на месте другой печи пуста: сырьё и время не переходят.
+            if furnace_kind(self.state_name(old)).is_some() {
+                self.sim().furnaces.lock().unwrap().remove(&pos);
+            }
         }
     }
 

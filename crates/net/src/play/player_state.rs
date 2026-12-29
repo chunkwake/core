@@ -81,6 +81,7 @@ impl PlayPlan {
             amp("minecraft:speed"),
             amp("minecraft:slowness"),
         );
+        mods.extend(crate::environment::frost_modifier(v.frozen));
         mods.extend(self.enchant_attribute_modifiers(uuid, "minecraft:movement_speed"));
         let mods = self.merge_attribute_modifiers(uuid, "minecraft:movement_speed", &mods);
         let base = self.attribute_base(
@@ -130,7 +131,9 @@ impl PlayPlan {
                 .all(|(a, e)| *a == (e.id, e.amplifier));
         let soul = state.vitals.soul_speed;
         let same_soul = std::mem::replace(&mut state.vitals.soul_sent, soul) == soul;
-        if gear_now == *gear && same_effects && same_soul && version == *seen {
+        let frozen = state.vitals.frozen;
+        let same_frost = std::mem::replace(&mut state.vitals.frost_sent, frozen) == frozen;
+        if gear_now == *gear && same_effects && same_soul && same_frost && version == *seen {
             return Ok(());
         }
         if !same_effects {
@@ -162,6 +165,11 @@ impl PlayPlan {
             if let Some(m) = crate::enchanting::soul_speed_modifier(name, soul) {
                 now.entry(name.to_owned()).or_default().push(m);
             }
+        }
+        if let Some(m) = crate::environment::frost_modifier(frozen) {
+            now.entry("minecraft:movement_speed".to_owned())
+                .or_default()
+                .push(m);
         }
         // `LivingEntity.onAttributeUpdated`: здоровье не выше нового максимума.
         let max =

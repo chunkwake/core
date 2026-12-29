@@ -193,7 +193,9 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 .is_some_and(|p| dist2(m.pos, p.pos) <= 256.0)
                 && (*prepare > 0 || *ram < 60)
         }
-        Goal::GoatLongJump { .. } => !m.on_ground,
+        Goal::LongJump(jump) => jump.can_continue(m, c),
+        Goal::Croak { left } => *left > 0,
+        Goal::Shore(_) => !m.nav.is_done(),
         Goal::StriderLava { target } => {
             let feet = m.pos.map(|v| v.floor() as i32);
             path::cell(c.w, feet).kind != path::PathType::Lava

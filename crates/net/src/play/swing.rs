@@ -6,7 +6,9 @@
 //! он уже махнул рукой у себя (`sendToTrackingPlayers`, не `AndSelf`).
 //!
 //! Успешный `use_item` (`Item.use`) тоже взмахивает рукой и через
-//! `swing_use` сбрасывает заряд атаки (`swingAndResetAttackStrength`).
+//! `swing_use` сбрасывает заряд атаки (`swingAndResetAttackStrength`). Если
+//! успех знает только сервер (`InteractionResult.SUCCESS_SERVER`: табличка,
+//! кровать, костёр), взмах получает и сам игрок.
 
 use super::*;
 use crate::swing::{SwingState, modified_duration};
@@ -20,7 +22,8 @@ impl PlayPlan {
         &self,
         entity_id: i32,
         uuid: Uuid,
-        held: Slot,
+        (kind, base): (u8, u8),
+        (hand, to_self): (i32, bool),
         vitals: &Vitals,
         swing: &mut (SwingState, Instant),
     ) -> bool {
@@ -29,9 +32,6 @@ impl PlayPlan {
         state.advance(ticks);
         *clock += TICK * ticks as u32;
 
-        let (kind, base) = held
-            .and_then(|s| self.survival.items.get(s.item as usize))
-            .map_or(chunkwake_data::world::DEFAULT_SWING, |i| i.swing);
         let amp = |name: &str| {
             self.survival
                 .effects
@@ -46,11 +46,11 @@ impl PlayPlan {
         }
         // Пакет несёт `SwingAnimation` предмета как есть: эффекты клиент учтёт сам.
         self.hub.send(
-            Some(uuid),
+            (!to_self).then_some(uuid),
             play::swing_animation(
                 self.ids.swing_animation,
                 entity_id,
-                0,
+                hand,
                 i32::from(kind),
                 i32::from(base),
             ),
@@ -66,19 +66,24 @@ impl PlayPlan {
         vitals: &Vitals,
         swing: &mut (SwingState, Instant),
     ) {
-        self.start_swing(entity_id, uuid, held, vitals, swing);
+        let kind = held
+            .and_then(|s| self.survival.items.get(s.item as usize))
+            .map_or(chunkwake_data::world::DEFAULT_SWING, |i| i.swing);
+        self.start_swing(entity_id, uuid, kind, (0, false), vitals, swing);
     }
 
     /// `ServerPlayer.swingAndResetAttackStrength` от успешного `use_item`:
     /// взмах уходит зрителям, заряд сбрасывается только если взмах начался.
+    /// Вид взмаха — `interact_animation`: у всех предметов он обычный.
     pub(super) fn swing_use(
         &self,
         entity_id: i32,
         uuid: Uuid,
-        held: Slot,
+        hand: (i32, bool),
         vitals: &Vitals,
         swing: &mut (SwingState, Instant),
     ) -> bool {
-        self.start_swing(entity_id, uuid, held, vitals, swing)
+        let kind = chunkwake_data::world::DEFAULT_SWING;
+        self.start_swing(entity_id, uuid, kind, hand, vitals, swing)
     }
 }

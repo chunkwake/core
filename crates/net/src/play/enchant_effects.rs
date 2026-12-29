@@ -294,7 +294,7 @@ impl PlayPlan {
     }
 
     /// Износ вещи моба: сломанная пропадает.
-    fn wear_mob(&self, id: i32, slot: usize, mut amount: i32) {
+    pub(super) fn wear_mob(&self, id: i32, slot: usize, mut amount: i32) {
         // `EntityDamageItemEvent` мобов: отмена или новый урон.
         if self.wants(Event::MobItemDamage) {
             let worn = self
@@ -608,14 +608,19 @@ impl PlayPlan {
 
     /// `Level.isUnobstructed`: игроки и мобы в клетке мешают льду.
     fn cell_occupied(&self, pos: [i32; 3]) -> bool {
-        let c = pos.map(f64::from);
+        let lo = pos.map(f64::from);
+        self.box_occupied(lo, lo.map(|v| v + 1.0))
+    }
+
+    /// Есть ли в рамке игрок (не наблюдатель) или моб.
+    pub(super) fn box_occupied(&self, lo: [f64; 3], hi: [f64; 3]) -> bool {
         let inside = |p: [f64; 3], w: f64, h: f64| {
-            p[0] + w / 2.0 > c[0]
-                && p[0] - w / 2.0 < c[0] + 1.0
-                && p[2] + w / 2.0 > c[2]
-                && p[2] - w / 2.0 < c[2] + 1.0
-                && p[1] + h > c[1]
-                && p[1] < c[1] + 1.0
+            p[0] + w / 2.0 > lo[0]
+                && p[0] - w / 2.0 < hi[0]
+                && p[2] + w / 2.0 > lo[2]
+                && p[2] - w / 2.0 < hi[2]
+                && p[1] + h > lo[1]
+                && p[1] < hi[1]
         };
         let dim = self.active_dim();
         let players = self.hub.players.lock().unwrap();
@@ -629,7 +634,7 @@ impl PlayPlan {
         let sim = self.sim();
         let mobs = sim.mobs.lock().unwrap();
         mobs.values().any(|e| {
-            let near = (e.mob.pos[0] - c[0]).abs() < 8.0 && (e.mob.pos[2] - c[2]).abs() < 8.0;
+            let near = (e.mob.pos[0] - lo[0]).abs() < 8.0 && (e.mob.pos[2] - lo[2]).abs() < 8.0;
             near && {
                 let (w, h) = e.mob.size();
                 inside(e.mob.pos, w, h)
@@ -695,7 +700,7 @@ impl PlayPlan {
             .collect();
         for (uuid, feet) in players {
             if let Some(v) = push(feet, crate::mobs::PLAYER_SIZE, EYE_HEIGHT) {
-                self.blast_push(uuid, v, None);
+                self.blast_push(uuid, v, None, false);
             }
         }
         let sim = self.sim();

@@ -3939,10 +3939,11 @@ fn bee_dies_after_sting() {
 /// Дельфин плывёт к цели-предмету (`Dolphin.ItemGoal`).
 #[test]
 fn dolphin_swims_to_item_target() {
-    let (shape, water) = flat_world(&floor);
+    let shape = |p: [i32; 3]| if floor(p) { FULL } else { &[][..] };
+    let water = |p: [i32; 3]| (64..=70).contains(&p[1]);
     let w = World {
-        shape: &*shape,
-        water: &*water,
+        shape: &shape,
+        water: &water,
         cell: None,
         info: None,
         surface: None,
@@ -3971,7 +3972,7 @@ fn dolphin_swims_to_item_target() {
         items: &[],
         trusted_hurts: &[],
     };
-    for _ in 0..40 {
+    for _ in 0..80 {
         tick(&mut m, &w, &mut s);
     }
     assert!(m.pos[0] > 2.0, "dolphin did not chase item: {:?}", m.pos);
@@ -4474,6 +4475,25 @@ fn pillager_charges_and_fires_crossbow() {
         let gap = pair[1] - pair[0];
         assert!((45..=70).contains(&gap), "{shots:?}");
     }
+    // Щелчки на 5-м и 13-м тиках из 25, затем готовый заряд.
+    let pulls: Vec<_> = outs
+        .iter()
+        .filter_map(|(t, o)| match o {
+            Out::Crossbow(pull) => Some((*t, *pull)),
+            _ => None,
+        })
+        .take(3)
+        .collect();
+    let start = pulls[0].0;
+    assert_eq!(
+        pulls,
+        [
+            (start, goals::CrossbowPull::Start),
+            (start + 8, goals::CrossbowPull::Middle),
+            (start + 20, goals::CrossbowPull::Loaded),
+        ]
+    );
+    assert!(shots[0] >= start + 40);
     assert!(m.aggressive);
     let mut rnd = lcg(3);
     let (_, outs) = monster_run(

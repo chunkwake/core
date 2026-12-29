@@ -12,6 +12,19 @@ pub const WATER_DRAG: f64 = 0.6f32 as f64;
 pub const TRIDENT_WATER_DRAG: f64 = 0.99f32 as f64;
 /// Воткнутая стрела исчезает через минуту (`tickDespawn`).
 pub const DESPAWN: u32 = 1200;
+/// `Arrow.EXPOSED_POTION_DECAY_TIME`: столько зелье держится на воткнутой стреле.
+pub const POTION_DECAY: u32 = 600;
+
+/// `AbstractArrow.doKnockback`: 0.6 по горизонтали полёта за уровень
+/// «Откидывания» и 0.1 вверх. Устойчивость цели считает вызывающий.
+pub fn punch_kick(level: i32, vel: [f64; 3]) -> Option<[f64; 3]> {
+    let len = vel[0].hypot(vel[2]);
+    if level <= 0 || len < 1.0e-5 {
+        return None;
+    }
+    let power = f64::from(level) * 0.6;
+    Some([vel[0] / len * power, 0.1, vel[2] / len * power])
+}
 /// Базовый урон (`baseDamage`).
 pub const BASE_DAMAGE: f64 = 2.0;
 /// Сила и разброс выстрела раздатчика (`ProjectileDispenseBehavior`: 1.1, 6).
@@ -73,6 +86,8 @@ pub struct Arrow {
     pub pos: [f64; 3],
     pub vel: [f64; 3],
     pub stuck: bool,
+    /// Уже втыкалась в блок: дальше звучит как обычная (`setSoundEvent(ARROW_HIT)`).
+    pub landed: bool,
     /// Тиков в блоке.
     pub age: u32,
     /// Снежок или яйцо (`ThrowableProjectile`): гравитация 0.03, без урона, бьётся о блок.
@@ -183,6 +198,12 @@ impl Arrow {
         )
     }
 
+    /// Разбивается о блок, как снежок или зелье. Заряд ветра и огненный шар из
+    /// руки или от моба тоже «брошены», но у них свой `onHitBlock`.
+    pub fn shatters(&self) -> bool {
+        self.thrown && !self.special()
+    }
+
     pub fn accelerates(&self) -> bool {
         matches!(
             self.thrown_kind,
@@ -223,6 +244,18 @@ impl Arrow {
 
     /// Тип сущности для `@e[type=…]` и `/summon` (`Projectile.getType`).
     /// У зельевой стрелы своего вида нет: это `minecraft:arrow` с зельем.
+    /// Зельевая стрела пролежала в блоке [`POTION_DECAY`] тиков.
+    pub fn fades(&self) -> bool {
+        self.stuck && self.age >= POTION_DECAY && self.entity == Some("minecraft:tipped_arrow")
+    }
+
+    /// `Arrow.tick`: `setPickupItemStack(new ItemStack(Items.ARROW))`.
+    pub fn fade(&mut self) {
+        self.entity = None;
+        self.pickup_item = None;
+        self.arrow_effect = None;
+    }
+
     pub fn entity_name(&self) -> &'static str {
         if self.entity == Some("minecraft:tipped_arrow") {
             return "minecraft:arrow";
@@ -270,6 +303,17 @@ impl Arrow {
         }
     }
 
+    /// `AbstractArrow.soundEvent`: чем звучит удар. Болт арбалета и трезубец
+    /// отличаются, пока ни разу не втыкались.
+    pub fn hit_sound(&self, crossbow: bool) -> &'static str {
+        match () {
+            () if self.landed || self.stuck => "minecraft:entity.arrow.hit",
+            () if self.trident => "minecraft:item.trident.hit_ground",
+            () if crossbow => "minecraft:item.crossbow.hit",
+            () => "minecraft:entity.arrow.hit",
+        }
+    }
+
     pub fn set_pickup(&mut self, status: i64) {
         self.creative_only = status == 2;
         self.unclaimed = status == 0;
@@ -280,6 +324,7 @@ impl Arrow {
             pos,
             vel,
             stuck: false,
+            landed: false,
             age: 0,
             thrown,
             thrown_kind: None,
@@ -344,6 +389,12 @@ impl Arrow {
         let h = (v[0] * v[0] + v[2] * v[2]).sqrt();
         let deg = |y, x| (crate::mth::atan2(y, x) * crate::mth::DEGREES) as f32;
         (deg(v[2], v[0]) + 90.0, deg(h, v[1]) - 90.0)
+    }
+
+    /// `ProjectileDeflection.REVERSE`: разворот на 170–190°.
+    fn reverse(&mut self) {
+        let (yaw, pitch) = self.facing();
+        self.rot = Some((yaw + 170.0 + rand::random::<f32>() * 20.0, pitch));
     }
 
     fn turn(&mut self, part: f32) {
@@ -428,6 +479,8 @@ pub enum Hit {
     Block(Option<[i32; 3]>, f64),
     /// Отскочила от границы мира.
     Border,
+    /// Опору убрали: воткнутая снова полетела.
+    Loose,
     /// Ракета кончилась или брошенный снаряд разбился.
     Pop,
     /// Попала в игрока `i`. Скорость — на момент удара, для отдачи.
@@ -497,18 +550,6 @@ pub fn shoot(dir: [f64; 3], power: f64, spread: f64, r: [f64; 3]) -> [f64; 3] {
         v[a] = (dir[a] / l + (r[a] - 0.5) * 2.0 * s) * power;
     }
     v
-}
-
-/// Где луч из `from` по `dir` входит в клетку `cell`; уже внутри — сам `from`.
-fn enter(from: [f64; 3], dir: [f64; 3], cell: [i32; 3]) -> [f64; 3] {
-    let t = (0..3)
-        .filter(|&i| dir[i] != 0.0)
-        .map(|i| {
-            let face = f64::from(cell[i]) + if dir[i] < 0.0 { 1.0 } else { 0.0 };
-            (face - from[i]) / dir[i]
-        })
-        .fold(0.0, f64::max);
-    std::array::from_fn(|i| from[i] + dir[i] * t)
 }
 
 /// `AABB.clip`: доля отрезка `from + dir`, где он входит в коробку снаружи.
@@ -659,8 +700,8 @@ fn shulker_select(a: &mut Arrow, target: [f64; 3], solid: &impl Fn([i32; 3]) -> 
     a.flight_steps = 10 + (rand::random::<i32>().rem_euclid(5)) * 10;
 }
 
-/// Тик летящей стрелы: путь пробегается мелкими шагами — первый твёрдый блок
-/// или игрок останавливают её. `solid` — есть ли коллизия у клетки, `water` — в воде ли.
+/// Тик летящей стрелы: первый твёрдый блок или игрок на пути останавливают её.
+/// `solid` — есть ли коллизия у клетки, `water` — в воде ли.
 /// `border` ограничивает подшаг лучом границы мира. Стрелок пропускается,
 /// пока снаряд внутри его хитбокса.
 pub fn step(
@@ -672,18 +713,21 @@ pub fn step(
     water: impl Fn([i32; 3]) -> bool,
     border: impl Fn([f64; 3], [f64; 3]) -> [f64; 3],
 ) -> Vec<Hit> {
-    step_fixtures(a, players, mobs, &[], can_harm, solid, water, border)
+    const FULL: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]];
+    let boxes = |c| if solid(c) { FULL } else { &[] };
+    step_fixtures(a, players, mobs, &[], can_harm, boxes, water, border)
 }
 
-/// [`step`] с неживыми мишенями: рамки, картины, стойки, лодки, вагонетки.
+/// [`step`] с неживыми мишенями (рамки, картины, стойки, лодки, вагонетки) и
+/// настоящей формой блоков: `boxes` — коробки столкновения клетки.
 #[allow(clippy::too_many_arguments)]
-pub fn step_fixtures(
+pub fn step_fixtures<'s>(
     a: &mut Arrow,
     players: &[(uuid::Uuid, [f64; 3])],
     mobs: &[(u128, [f64; 3], (f64, f64))],
     fixtures: &[Fixture],
     can_harm: impl Fn(uuid::Uuid, uuid::Uuid) -> bool,
-    solid: impl Fn([i32; 3]) -> bool,
+    boxes: impl Fn([i32; 3]) -> &'s [[f64; 6]],
     water: impl Fn([i32; 3]) -> bool,
     border: impl Fn([f64; 3], [f64; 3]) -> [f64; 3],
 ) -> Vec<Hit> {
@@ -694,6 +738,14 @@ pub fn step_fixtures(
         a.fire_ticks = 0;
     }
     if a.stuck {
+        // `AbstractArrow.shouldFall`: опору убрали — летит дальше.
+        if crate::ray::is_free(a.pos, 0.06, &boxes) {
+            a.stuck = false;
+            a.age = 0;
+            a.life = 0;
+            a.vel = a.vel.map(|v| v * f64::from(rand::random::<f32>() * 0.2));
+            return vec![Hit::Loose];
+        }
         a.age += 1;
         // `AbstractArrow.tickDespawn`.
         a.life = a.life.saturating_add(1);
@@ -741,7 +793,7 @@ pub fn step_fixtures(
             if a.flight_steps > 0 {
                 a.flight_steps -= 1;
                 if a.flight_steps == 0 {
-                    shulker_select(a, goal, &solid);
+                    shulker_select(a, goal, &|c| !boxes(c).is_empty());
                 }
             }
             a.target_delta = [
@@ -817,6 +869,10 @@ pub fn step_fixtures(
     let start = a.pos;
     let mut prev = start;
     let mut hits = Vec::new();
+    // `ProjectileUtil.getHitResultOnMoveVector`: по форме блоков, не по клеткам.
+    let wall = (a.thrown_kind != Some(ThrownKind::ShulkerBullet))
+        .then(|| crate::ray::clip(start, a.vel, &boxes))
+        .flatten();
     for i in 1..=n {
         let t = i as f64 / n as f64;
         let p = [
@@ -834,12 +890,14 @@ pub fn step_fixtures(
             } else {
                 // `ProjectileDeflection.REVERSE`: -0.5 × border power 0.2.
                 a.vel = a.vel.map(|v| v * -0.1);
+                a.reverse();
                 hits.push(Hit::Border);
             }
             return hits;
         }
         while let Some(&(at, body)) = meets.first()
             && at <= t
+            && wall.is_none_or(|w| at <= w.t)
         {
             meets.remove(0);
             let own = |id: uuid::Uuid| !a.left_owner && a.owner == Some(id);
@@ -872,6 +930,7 @@ pub fn step_fixtures(
                     // (−0.5) и пятая часть скорости.
                     a.pos = std::array::from_fn(|i| start[i] + a.vel[i] * at);
                     a.vel = a.vel.map(|v| v * -0.1);
+                    a.reverse();
                     hits.push(Hit::Border);
                     return hits;
                 }
@@ -896,6 +955,7 @@ pub fn step_fixtures(
                 // `onHitEntity` → `deflect(REVERSE, power 0.02/0.2/0.02)`.
                 a.dealt_damage = true;
                 a.vel = [a.vel[0] * -0.01, a.vel[1] * -0.1, a.vel[2] * -0.01];
+                a.reverse();
                 return hits;
             }
             // `piercingIgnoreEntityIds.size() < pierceLevel + 1`, только
@@ -907,34 +967,22 @@ pub fn step_fixtures(
             a.stopped = true;
             return hits;
         }
-        if a.thrown_kind != Some(ThrownKind::ShulkerBullet) && solid(p.map(|c| c.floor() as i32)) {
-            let cell = p.map(|c| c.floor() as i32);
+        if let Some(wall) = wall.filter(|w| w.t <= t) {
+            let cell = wall.cell;
             let speed = len(a.vel);
-            a.pos = prev;
-            // Взрывы считаются от точного места удара, порыв — ещё и на
-            // четверть блока от грани (`AbstractWindCharge.onHitBlock`).
-            if let Some(
-                ThrownKind::WitherSkull | ThrownKind::LargeFireball | ThrownKind::WindCharge,
-            ) = a.thrown_kind
-            {
-                a.pos = enter(prev, a.vel, cell);
-                if a.thrown_kind == Some(ThrownKind::WindCharge) {
-                    let vel = a.vel;
-                    let face = |i: usize| f64::from(cell[i]) + if vel[i] < 0.0 { 1.0 } else { 0.0 };
-                    let hit = a.pos;
-                    if let Some(i) = (0..3).find(|&i| vel[i] != 0.0 && hit[i] == face(i)) {
-                        a.pos[i] -= vel[i].signum() * 0.25;
-                    }
-                }
+            let hit: [f64; 3] = std::array::from_fn(|i| start[i] + a.vel[i] * wall.t);
+            a.pos = hit;
+            // `AbstractWindCharge.onHitBlock`: порыв — в четверти блока от грани.
+            if a.thrown_kind == Some(ThrownKind::WindCharge) {
+                a.pos[wall.axis] -= a.vel[wall.axis].signum() * 0.25;
             }
             if a.firework {
                 hits.push(Hit::Pop);
-            } else if a.thrown {
+            } else if a.thrown || a.special() {
                 hits.push(Hit::Block(Some(cell), speed));
             } else {
                 // `AbstractArrow.onHitBlock`: от точки входа в блок назад на
                 // 0.05 по каждой оси.
-                let hit = enter(prev, a.vel, cell);
                 a.pos = std::array::from_fn(|i| {
                     let back = if a.vel[i] == 0.0 {
                         0.0
@@ -945,6 +993,9 @@ pub fn step_fixtures(
                 });
                 a.vel = [0.0; 3];
                 a.stuck = true;
+                a.crit = false;
+                a.pierce = 0;
+                a.pierced_n = 0;
                 hits.push(Hit::Block(Some(cell), speed));
             }
             return hits;
@@ -1123,6 +1174,33 @@ mod tests {
         assert_eq!(arrow.arrow_effect, Some((7, 2, 200)));
     }
 
+    /// `Arrow.tick`: через 600 тиков в земле зелье выдыхается.
+    #[test]
+    fn potion_fades_from_a_stuck_arrow() {
+        let mut arrow = Arrow::flight([0.0; 3], [0.0; 3], false);
+        arrow.entity = Some("minecraft:tipped_arrow");
+        arrow.arrow_effect = Some((7, 0, 200));
+        arrow.stuck = true;
+        arrow.age = POTION_DECAY - 1;
+        assert!(!arrow.fades());
+        arrow.age += 1;
+        assert!(arrow.fades());
+        arrow.fade();
+        assert!(!arrow.fades());
+        assert_eq!((arrow.entity, arrow.arrow_effect), (None, None));
+        arrow.entity = Some("minecraft:spectral_arrow");
+        assert!(!arrow.fades());
+    }
+
+    /// `AbstractArrow.doKnockback`: по горизонтали полёта, вертикаль — 0.1.
+    #[test]
+    fn punch_kicks_along_the_flight() {
+        assert_eq!(punch_kick(0, [3.0, 0.0, 0.0]), None);
+        assert_eq!(punch_kick(1, [0.0, -2.0, 0.0]), None);
+        assert_eq!(punch_kick(1, [3.0, -1.0, 0.0]), Some([0.6, 0.1, 0.0]));
+        assert_eq!(punch_kick(2, [0.0, 0.5, -2.0]), Some([0.0, 0.1, -1.2]));
+    }
+
     #[test]
     fn tipped_arrow_is_arrow_for_selectors_but_tipped_for_plugins() {
         let mut tipped = Arrow::flight([0.0; 3], [0.0; 3], false);
@@ -1160,7 +1238,7 @@ mod tests {
                 &[],
                 std::slice::from_ref(target),
                 |_, _| true,
-                |_| false,
+                |_| &[][..],
                 |_| false,
                 |_, to| to,
             )
@@ -1660,12 +1738,53 @@ mod tests {
     }
 
     #[test]
-    fn ray_enters_the_cell_on_its_near_face() {
-        let up = enter([0.5, 0.5, 0.5], [2.0, 1.0, 0.0], [1, 0, 0]);
-        assert_eq!(up, [1.0, 0.75, 0.5]);
-        let down = enter([0.5, 1.5, 0.5], [0.0, -1.0, 0.0], [0, 0, 0]);
-        assert_eq!(down, [0.5, 1.0, 0.5]);
-        let inside = enter([0.5; 3], [1.0, 0.0, 0.0], [0, 0, 0]);
-        assert_eq!(inside, [0.5; 3]);
+    fn wind_charge_from_hand_bursts_near_the_block() {
+        for thrown in [true, false] {
+            let mut a = Arrow::flight([0.5, 65.0, 0.5], [0.0, -1.5, 0.0], thrown);
+            a.thrown_kind = Some(ThrownKind::WindCharge);
+            assert!(!a.shatters(), "порыв, а не осколки");
+            let hits = step(
+                &mut a,
+                &[],
+                &[],
+                |_, _| true,
+                |p| p[1] < 64,
+                |_| false,
+                |_, to| to,
+            );
+            assert!(matches!(hits[..], [Hit::Block(Some([0, 63, 0]), _)]));
+            assert!((a.pos[1] - 64.25).abs() < 1.0e-9, "{:?}", a.pos);
+        }
+        let mut egg = Arrow::flight([0.5, 65.0, 0.5], [0.0, -1.5, 0.0], true);
+        egg.thrown_kind = Some(ThrownKind::Egg);
+        assert!(egg.shatters());
+    }
+
+    /// Воткнувшаяся стрела стоит в 0.05 от точки входа и сохраняет наклон
+    /// полёта; на полублоке она останавливается на его высоте.
+    #[test]
+    fn stuck_arrow_keeps_its_slant() {
+        const SLAB: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]];
+        let mut a = Arrow::flight([0.5, 66.0, 0.5], [0.8, -0.9, 0.0], false);
+        for _ in 0..40 {
+            step_fixtures(
+                &mut a,
+                &[],
+                &[],
+                &[],
+                |_, _| true,
+                |p| if p[1] < 65 { SLAB } else { &[][..] },
+                |_| false,
+                |_, to| to,
+            );
+            if a.stuck {
+                break;
+            }
+        }
+        assert!(a.stuck);
+        assert!((a.pos[1] - 64.55).abs() < 1.0e-6, "{:?}", a.pos);
+        let (yaw, pitch) = a.facing();
+        assert!((yaw - 90.0).abs() < 1.0, "{yaw}");
+        assert!((-60.0..-40.0).contains(&pitch), "{pitch}");
     }
 }

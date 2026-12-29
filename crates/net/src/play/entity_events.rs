@@ -560,15 +560,10 @@ impl PlayPlan {
                     _ => None,
                 }
                 .map(|t| (t, self.mob_packets(id, &e.mob)))
-                .ok_or(now && !dead)
             };
-            match shown {
-                // Клиент уже повалил моба: только новое появление его поднимет.
-                Ok((tracked, packets)) => self.hub.reshow_tracked(tracked, packets),
-                Err(true) => self
-                    .hub
-                    .send_about(id, inv::entity_event(self.ids.entity_event, id, 3)),
-                Err(false) => {}
+            // Клиент уже повалил моба: только новое появление его поднимет.
+            if let Some((tracked, packets)) = shown {
+                self.hub.reshow_tracked(tracked, packets);
             }
             self.refresh_mob(id);
         }
@@ -601,7 +596,14 @@ impl PlayPlan {
     fn pay_deaths(&self, dead: impl IntoIterator<Item = (i32, MobEntry)>) {
         for (id, e) in dead {
             let Some(health) = self.mob_loot(id, &e) else {
-                // `LivingEntity.die`: поза умирающего.
+                // Кристалл Края не живой: просто исчезает (`burst_crystals`).
+                if e.mob.synced_health().is_none() {
+                    continue;
+                }
+                // `LivingEntity.die`: по событию 3 клиент валит тело, какой бы
+                // урон его ни убил. Другого места у него нет.
+                self.hub
+                    .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));
                 self.hub.send_about(
                     id,
                     play::entity_meta(

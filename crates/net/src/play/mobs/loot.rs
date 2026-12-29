@@ -85,14 +85,33 @@ impl PlayPlan {
         let sheared = m.sheared;
         let on_fire = e.environment.burning > 0;
         let size = m.cube_size;
+        // `DamageSource` последнего удара: лягушке слизни отдают жабий свет.
+        let blow = m.killing.unwrap_or_default();
+        let (source, frog) = blow.attacker.map_or((None, None), |by| {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let foe = mobs.values().map(|e| &e.mob).find(|m| m.uuid == by);
+            foe.map_or((Some("minecraft:player"), None), |m| {
+                let frog = (m.species == Species::Frog)
+                    .then(|| format!("minecraft:{}", mb::frog_variant_name(m.frog_variant)));
+                (Some(m.species.name()), frog)
+            })
+        });
+        let direct = blow.direct.map(|d| d.1).or(source);
+        let damage_tags = &self.survival.damage_tags;
         let props = move |k: &str| match k {
+            "source" => source.map(str::to_owned),
+            "source:minecraft:frog/variant" => frog.clone(),
+            "direct" => direct.map(str::to_owned),
             "color" => Some(color.to_owned()),
             "sheared" => Some(sheared.to_string()),
             "on_fire" => Some(on_fire.to_string()),
             "size" => Some(size.to_string()),
             "captain" => Some(captain.to_string()),
             "raid" => Some(raid.to_string()),
-            _ => None,
+            _ => {
+                let set = damage_tags.get(k.strip_prefix("damage:")?);
+                Some(set.is_some_and(|s| s.contains(blow.kind)).to_string())
+            }
         };
         let smelt = |name: &str| {
             let item = self.item_id(name)?;
@@ -103,7 +122,7 @@ impl PlayPlan {
         let origin = m.pos.map(|v| v.floor() as i32);
         let ctx = crate::loot::Ctx {
             prop: &no_prop,
-            table: m.species.loot(),
+            table: m.loot_table.as_deref().unwrap_or(m.species.loot()),
             block: "",
             tool,
             level: &level,

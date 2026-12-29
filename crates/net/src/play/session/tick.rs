@@ -205,6 +205,14 @@ impl PlayPlan {
                 None => {}
             }
         }
+        if let Some((slot, start)) = sess.drawing
+            && !state.vitals.dead
+        {
+            let held = sess.game_ticks.saturating_sub(start);
+            let mode = sess.login.spawn.game_mode;
+            self.pull_crossbow(conn, uuid, &mut state.inv, slot, held, mode)
+                .await?;
+        }
         if let Some(mut b) = sess.brush_use.take() {
             b.ticks += 1;
             let reach = self.block_interaction_range(uuid);
@@ -377,6 +385,7 @@ impl PlayPlan {
                 self.environment_kind(self.block(p))
             }
         });
+        state.vitals.tick_impulse();
         state.vitals.spin = state.vitals.spin.saturating_sub(1);
         let eye = self
             .update_pose(
@@ -437,6 +446,9 @@ impl PlayPlan {
             if worn {
                 self.send_slots(conn, &mut state.inv, &[8]).await?;
             }
+        }
+        if feet[0] != sess.last_environment_pos[0] || feet[2] != sess.last_environment_pos[2] {
+            self.snow_flurry(feet);
         }
         sess.last_environment_pos = feet;
         let leather = state.inv.slots[5..=8]
@@ -638,8 +650,8 @@ impl PlayPlan {
             let p = self.destroy_progress(
                 uuid,
                 block,
-                state.inv.held(),
-                state.inv.slots[5],
+                &state.inv.slots,
+                state.inv.held_slot(),
                 &state.vitals,
             );
             (block != AIR).then(|| {
@@ -669,6 +681,28 @@ impl PlayPlan {
             self.hub.send(Some(uuid), packet);
             sess.crack = now;
         }
+        if sess.delayed.is_none()
+            && let Some((pos, start)) = sess.digging
+        {
+            let block = self.block(pos).unwrap_or(AIR);
+            let spent = sess.game_ticks - start;
+            let p = self.destroy_progress(
+                uuid,
+                block,
+                &state.inv.slots,
+                state.inv.held_slot(),
+                &state.vitals,
+            ) * (spent + 1) as f32;
+            if block == AIR {
+                sess.digging = None;
+            } else if (0.0..=1.0).contains(&p) {
+                // Удары по блоку слышат и видят все, крошки летят с этой грани.
+                let event = if spent.is_multiple_of(4) { 2020 } else { 2019 };
+                let face = i32::from(sess.dig_face);
+                let packet = play::level_event(ids.level_event, event, pos, face, false);
+                self.hub.send(None, packet);
+            }
+        }
         if let Some((pos, start)) = sess.delayed {
             let block = self.block(pos).unwrap_or(AIR);
             if block == AIR {
@@ -677,8 +711,8 @@ impl PlayPlan {
                 let p = self.destroy_progress(
                     uuid,
                     block,
-                    state.inv.held(),
-                    state.inv.slots[5],
+                    &state.inv.slots,
+                    state.inv.held_slot(),
                     &state.vitals,
                 );
                 if p * (sess.game_ticks - start + 1) as f32 >= 1.0 {
@@ -844,6 +878,24 @@ impl PlayPlan {
     ) -> Result<(), NetError> {
         let uuid = me.entry.uuid;
         let ids = &self.ids;
+        let now = Instant::now();
+        // `ItemStack.onUseTick`: пока предмет в руке, остальные слышат, как едят.
+        let used = sess
+            .eating
+            .map(|(slot, item, extra, _, done)| (slot, item, extra, done))
+            .or(sess.drinking);
+        match used {
+            Some((slot, item, extra, done))
+                if done > now
+                    && !state.vitals.dead
+                    && state.inv.slots[slot].is_some_and(|s| s.item == item)
+                    && (slot == state.inv.held_slot() || slot == survival::OFFHAND) =>
+            {
+                self.consume_tick(uuid, item, extra, done - now, &mut sess.chewed);
+            }
+            Some(_) => {}
+            None => sess.chewed = 0,
+        }
         if let Some((slot, item, extra, done)) = sess.drinking
             && Instant::now() >= done
         {
@@ -855,7 +907,7 @@ impl PlayPlan {
                     .await?;
             }
         }
-        if sess.survival
+        if sess.login.spawn.game_mode != 3
             && let Some((slot, item, extra, food, done)) = sess.eating
             && Instant::now() >= done
         {
@@ -897,7 +949,10 @@ impl PlayPlan {
                     .use_remainder
                     .filter(|rest| rest.count > 0)
                     .or_else(|| (food.remainder >= 0).then(|| Stack::new(food.remainder, 1)));
-                if stack.count <= 1 {
+                // `ItemStack.consume`: в креативе стопка не убывает.
+                let remainder = remainder.filter(|_| sess.survival);
+                if !sess.survival {
+                } else if stack.count <= 1 {
                     state.inv.slots[slot] = remainder;
                 } else {
                     state.inv.slots[slot] = Some(Stack {
@@ -927,7 +982,9 @@ impl PlayPlan {
                         .await?;
                     }
                 }
-                self.apply_consume(conn, me, state, stack.item, stack.extra, true)
+                self.consume_sound(uuid, stack.item, stack.extra);
+                self.eaten_sounds(uuid, stack.item, stack.extra);
+                self.apply_consume(conn, me, state, stack.item, stack.extra, sess.survival)
                     .await?;
                 self.arm_item_cooldown(conn, uuid, stack.item, stack.extra)
                     .await?;
@@ -943,12 +1000,6 @@ impl PlayPlan {
                     chunkwake_protocol::inventory::ENTITY_EVENT_USE_ITEM_COMPLETE,
                 ))
                 .await?;
-                self.player_sound(
-                    uuid,
-                    "minecraft:entity.player.burp",
-                    0.5,
-                    crate::sounds::pitch_09(),
-                );
                 if let Some((feet, _, _)) = self.player_at(uuid) {
                     self.emit_vibration_from(feet, "minecraft:eat", uuid);
                 }

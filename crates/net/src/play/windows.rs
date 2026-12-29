@@ -533,12 +533,114 @@ impl PlayPlan {
         }
     }
 
+    /// Не даёт ли что-то открыть крышку: у сундуков полный блок сверху
+    /// (`ChestBlock.isChestBlockedAt`, у двойного — над любой половиной) или
+    /// сидящая кошка, у шалкера — блок в полуметре перед крышкой.
+    pub(super) fn lid_blocked(&self, pos: [i32; 3], name: &str) -> bool {
+        let pl = &self.survival.placement;
+        let ender = name == "minecraft:ender_chest";
+        if ender
+            || matches!(name, "minecraft:chest" | "minecraft:trapped_chest")
+            || is_copper_chest(name)
+        {
+            let second = (!ender).then(|| self.chest_partner(pos)).flatten();
+            let tops: Vec<[i32; 3]> = std::iter::once(pos)
+                .chain(second.map(|s| s.0))
+                .map(|p| [p[0], p[1] + 1, p[2]])
+                .collect();
+            if tops.iter().any(|&p| {
+                self.block(p)
+                    .is_some_and(|s| crate::redstone::conductor_block(pl, s, self.state_name(s)))
+            }) {
+                return true;
+            }
+            return !ender
+                && self.sim().mobs.lock().unwrap().values().any(|e| {
+                    let (width, height) = e.mob.size();
+                    e.mob.species == crate::mobs::Species::Cat
+                        && e.mob.sitting
+                        && tops.iter().any(|t| {
+                            let (at, lo) = (e.mob.pos, t.map(f64::from));
+                            at[1] < lo[1] + 1.0
+                                && at[1] + height > lo[1]
+                                && [0, 2].iter().all(|&i| {
+                                    at[i] - width / 2.0 < lo[i] + 1.0 && at[i] + width / 2.0 > lo[i]
+                                })
+                        })
+                });
+        }
+        if !name.ends_with("shulker_box") {
+            return false;
+        }
+        // Уже приоткрытый ящик открывается и второму.
+        if self
+            .sim()
+            .open_blocks
+            .lock()
+            .unwrap()
+            .get(&pos)
+            .is_some_and(|v| !v.is_empty())
+        {
+            return false;
+        }
+        let facing = self
+            .block(pos)
+            .and_then(|s| pl.prop(s, "facing"))
+            .and_then(crate::redstone::dir_index)
+            .unwrap_or(1);
+        let d = crate::placement::step(facing);
+        let mut lo = pos.map(f64::from);
+        let mut hi = lo.map(|v| v + 1.0);
+        for i in 0..3 {
+            match d[i] {
+                1 => (lo[i], hi[i]) = (hi[i], hi[i] + 0.5),
+                -1 => (lo[i], hi[i]) = (lo[i] - 0.5, lo[i]),
+                _ => {}
+            }
+        }
+        let lo = lo.map(|v| v + 1.0e-6);
+        let hi = hi.map(|v| v - 1.0e-6);
+        !crate::ray::is_box_free(lo, hi, |cell| self.shape_at(self.block(cell), cell))
+    }
+
+    /// `ContainerOpenersCounter.recheckOpeners`: раз в пять тиков открытая
+    /// крышка напоминает о себе — подошедший позже видит её поднятой.
+    pub(super) fn recheck_lids(&self) {
+        let open: Vec<([i32; 3], usize)> = {
+            let map = self.sim().open_blocks.lock().unwrap();
+            let shown = map.iter().filter(|(_, v)| !v.is_empty());
+            shown.map(|(&p, v)| (p, v.len())).collect()
+        };
+        for (pos, viewers) in open {
+            let Some(state) = self.block(pos) else {
+                continue;
+            };
+            let name = self.state_name(state);
+            if name == "minecraft:ender_chest" {
+                self.update_ender_lid(pos);
+            } else if (matches!(name, "minecraft:chest" | "minecraft:trapped_chest")
+                || is_copper_chest(name))
+                && let Some(&block) = self.survival.block_types.get(name)
+            {
+                self.hub.send(
+                    None,
+                    play::block_event(self.ids.block_event, pos, 1, viewers.min(255) as u8, block),
+                );
+            }
+        }
+    }
+
     /// Крышка сундука — `block_event`, бочка — свойство `open`.
     pub(super) fn show_container(&self, pos: [i32; 3], viewers: usize, opening: bool) {
         let Some(state) = self.block(pos) else { return };
         let name = self.state_name(state).to_owned();
         if name == "minecraft:ender_chest" {
             self.update_ender_lid(pos);
+            if (opening && viewers == 1) || (!opening && viewers == 0) {
+                let sound = if opening { "open" } else { "close" };
+                let sound = format!("minecraft:block.ender_chest.{sound}");
+                self.block_sound(None, &sound, pos, 0.5, crate::sounds::pitch_09());
+            }
             return;
         }
         // Звук — на первом открытии и последнем закрытии (`ContainerOpenersCounter`).
@@ -557,7 +659,37 @@ impl PlayPlan {
                 "minecraft:block.{kind}.{}",
                 if opening { "open" } else { "close" }
             );
-            self.block_sound(None, &sound, pos, 0.5, crate::sounds::pitch_09());
+            // `BarrelBlockEntity.playSound`: звук у крышки.
+            let mut at = pos.map(|c| f64::from(c) + 0.5);
+            // `ChestBlockEntity.playSound`: двойной сундук звучит раз, посередине.
+            let half = self.survival.placement.prop(state, "type");
+            if half == Some("right")
+                && let Some((partner, _)) = self.chest_partner(pos)
+            {
+                at = std::array::from_fn(|i| (at[i] + f64::from(partner[i]) + 0.5) / 2.0);
+            }
+            if kind == "barrel" {
+                let facing = self.survival.placement.prop(state, "facing");
+                let (axis, side) = match facing.unwrap_or("up") {
+                    "down" => (1, -0.5),
+                    "north" => (2, -0.5),
+                    "south" => (2, 0.5),
+                    "west" => (0, -0.5),
+                    "east" => (0, 0.5),
+                    _ => (1, 0.5),
+                };
+                at[axis] += side;
+            }
+            if half != Some("left") {
+                self.play_sound(
+                    None,
+                    &sound,
+                    crate::sounds::BLOCKS,
+                    at,
+                    0.5,
+                    crate::sounds::pitch_09(),
+                );
+            }
         }
         if name == "minecraft:barrel" {
             let value = if viewers > 0 { "true" } else { "false" };

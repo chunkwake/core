@@ -640,35 +640,16 @@ impl PlayPlan {
                     0.0,
                 )
                 .and_then(|died| died.then_some(entry.mob.pos))
-                .map(|pos| {
-                    // Звук — вместе с `broadcastDamageEvent`: не в пределах
-                    // `damageCooldownTime` прошлого удара.
-                    let m = &entry.mob;
-                    let loud = m.impact.is_some() && !m.silent;
-                    let voice = (m.sound("death"), m.volume(), m.is_baby(), m.species);
-                    (pos, loud.then_some(voice))
-                })
             })
         };
         // Уже мёртвое тело долёживает своё: второй `/kill` его не трогает.
         if let Some(killed) = killed {
-            let Some((pos, voice)) = killed else {
+            let Some(pos) = killed else {
                 return true;
             };
             self.show_hurt(target.entity_id);
-            if let Some((sound, volume, baby, species)) = voice {
-                self.play_mob_voice(&sound, species, pos, volume, baby);
-            }
             self.emit_vibration(pos, "minecraft:entity_damage");
             self.emit_vibration(pos, "minecraft:entity_die");
-            self.hub.send_about(
-                target.entity_id,
-                chunkwake_protocol::inventory::entity_event(
-                    self.ids.entity_event,
-                    target.entity_id,
-                    3,
-                ),
-            );
             self.drop_death(target.entity_id);
             return true;
         }
@@ -2456,18 +2437,10 @@ impl PlayPlan {
         {
             let arrows = self.sim().arrows.lock().unwrap();
             if let Some(a) = arrows.get(&target.entity_id) {
-                let (yaw, pitch) = a.facing();
-                insert_pos_rot(&mut root, a.pos, yaw, pitch);
-                if a.trident {
-                    if let Some(stack) = a.trident_item
-                        && let Some(item) =
-                            crate::stack_nbt::to_nbt(stack, self.item_name(stack.item))
-                    {
-                        root.insert("item".into(), Tag::Compound(item));
-                    }
-                    root.insert("DealtDamage".into(), Tag::Byte(i8::from(a.dealt_damage)));
-                }
-                return root;
+                // `saveWithoutId`.
+                let mut nbt = self.shot_nbt(target.entity_id, a);
+                nbt.remove("id");
+                return nbt;
             }
         }
         {

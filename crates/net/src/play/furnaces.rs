@@ -21,8 +21,13 @@ impl PlayPlan {
         pos: [i32; 3],
         f: impl FnOnce(&mut FurnaceEntry) -> R,
     ) -> Option<R> {
-        if !self.sim().furnaces.lock().unwrap().contains_key(&pos) {
-            let kind = furnace_kind(self.state_name(self.block(pos)?))?;
+        let kind = self
+            .block(pos)
+            .and_then(|s| furnace_kind(self.state_name(s)));
+        let fits = |e: &FurnaceEntry| kind.is_none_or(|kind| kind == e.f.kind);
+        // Коптильня, вставшая на место печи, начинает с нуля.
+        if !(self.sim().furnaces.lock().unwrap().get(&pos)).is_some_and(fits) {
+            let kind = kind?;
             let mut fur = Furnace::new(kind);
             if let Some(be) = self.block_entity(pos) {
                 let items = self.container_items(pos);
@@ -74,8 +79,13 @@ impl PlayPlan {
                 .lock()
                 .unwrap()
                 .entry(pos)
-                .or_insert(FurnaceEntry {
-                    f: fur,
+                .and_modify(|e| {
+                    if e.f.kind != kind {
+                        e.f = fur.clone();
+                    }
+                })
+                .or_insert_with(|| FurnaceEntry {
+                    f: fur.clone(),
                     viewers: Vec::new(),
                 });
         }
@@ -133,7 +143,9 @@ impl PlayPlan {
             let amount =
                 before.map_or(0, |r| r.count) - slots[furnace::RESULT].map_or(0, |r| r.count);
             let item = before.filter(|_| amount > 0).map(|r| (r.item, amount));
-            let taken = amount > 0;
+            // Команда или плагин результат не «забирает»: опыт остаётся в печи.
+            let taken = amount > 0 && !me.is_nil();
+            let item = item.filter(|_| taken);
             e.f.set_slots(slots, &env);
             let (xp, used) = if taken {
                 let used = std::mem::take(&mut e.f.used);

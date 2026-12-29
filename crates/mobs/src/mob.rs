@@ -79,7 +79,7 @@ pub struct Mob {
     pub crystal_no_bottom: bool,
     /// `Piglin.DATA_IS_DANCING` и `DATA_IS_CHARGING_CROSSBOW`.
     pub piglin_dancing: bool,
-    pub piglin_charging: bool,
+    pub crossbow_charging: bool,
     /// `WitherBoss.invulnerableTicks`.
     pub wither_invul: i32,
     /// `WitherBoss.destroyBlocksTick`: через сколько тиков после удара визер
@@ -627,6 +627,10 @@ pub struct Mob {
     pub strikes: Vec<(u128, bool)>,
     /// Удар, принятый целиком: клиенты о нём ещё не знают (`broadcastDamageEvent`).
     pub impact: Option<Source>,
+    /// Удар, который добил: его видят условия добычи.
+    pub killing: Option<Source>,
+    /// `Mob.lootTable` (`DeathLootTable`): своя таблица вместо видовой.
+    pub loot_table: Option<std::sync::Arc<str>>,
     /// `Warden.AngerManagement.highestAnger`.
     pub warden_highest_anger: u16,
     /// Синхронизируемый `Warden.CLIENT_ANGER_LEVEL` (16, INT).
@@ -832,7 +836,7 @@ impl Mob {
             crystal_beam: None,
             crystal_no_bottom: false,
             piglin_dancing: false,
-            piglin_charging: false,
+            crossbow_charging: false,
             wither_invul: 0,
             wither_break: 0,
             wither_burst: false,
@@ -855,6 +859,8 @@ impl Mob {
             last_hurt_by: None,
             last_damage_source: None,
             impact: None,
+            killing: None,
+            loot_table: None,
             last_damage_kind: "",
             out: Vec::new(),
             chicken_jockey: false,

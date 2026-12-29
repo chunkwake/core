@@ -20,6 +20,37 @@ pub(super) struct Snapshot {
     jockeys: Vec<Jockey>,
 }
 
+/// Метаданные стрелы, которых нет у новой: критическая (8), пронзание (9), в
+/// блоке (10), у трезубца — Верность (11) и блеск (12).
+fn arrow_marks(a: &crate::arrows::Arrow) -> Vec<(u8, play::Meta)> {
+    let mut marks = Vec::new();
+    if a.thrown || a.special() || a.firework {
+        return marks;
+    }
+    if a.crit {
+        marks.push((8, play::Meta::Byte(1)));
+    }
+    if a.pierce > 0 {
+        marks.push((9, play::Meta::Byte(a.pierce as u8)));
+    }
+    if a.stuck {
+        marks.push((10, play::Meta::Bool(true)));
+    }
+    if let Some(stack) = a.trident_item.filter(|_| a.trident) {
+        if a.loyalty > 0 {
+            marks.push((11, play::Meta::Byte(a.loyalty)));
+        }
+        let extra = chunkwake_protocol::components::get(stack.extra);
+        if extra
+            .glint_override
+            .unwrap_or(!extra.enchantments.is_empty())
+        {
+            marks.push((12, play::Meta::Bool(true)));
+        }
+    }
+    marks
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Jockey {
     pub vehicle: i32,
@@ -192,7 +223,7 @@ impl PlayPlan {
 
     /// `ServerEntity.sendPairingData` снаряда: `add_entity` и данные ракеты.
     pub(super) fn arrow_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
-        let (pos, motion, name, item, tipped, on_fire, attached) = {
+        let (pos, motion, name, item, tipped, on_fire, attached, marks, owner) = {
             let arrows = self.sim().arrows.lock().unwrap();
             let a = arrows.get(&id).filter(|a| !a.held)?;
             (
@@ -213,12 +244,30 @@ impl PlayPlan {
                         )
                     ),
                 a.attached,
+                arrow_marks(a),
+                a.owner,
             )
         };
         let attached = attached.and_then(|uuid| {
             let players = self.hub.players.lock().unwrap();
             players.get(&uuid).map(|p| p.entity_id)
         });
+        // `Projectile.getAddEntityPacket`: по номеру хозяина клиент не сталкивает
+        // снаряд со стрелком.
+        let owner = owner.and_then(|uuid| {
+            let player = {
+                let players = self.hub.players.lock().unwrap();
+                players.get(&uuid).map(|p| p.entity_id)
+            };
+            // Только мобы: сюда приходят и из-под замка жителей, а они не стреляют.
+            player.or_else(|| {
+                let mobs = self.sim().mobs.lock().unwrap();
+                let mut all = mobs.iter();
+                all.find(|(_, e)| e.mob.uuid == uuid.as_u128())
+                    .map(|(&id, _)| id)
+            })
+        });
+        let owner = owner.unwrap_or(0);
         // У зельевой стрелы нет своего вида сущности: это `arrow` с цветом зелья.
         let ty = *self.survival.entity_types.get(name)?;
         let (vel, (yaw, pitch)) = motion;
@@ -231,7 +280,7 @@ impl PlayPlan {
             vel,
             yaw,
             pitch,
-            0,
+            owner,
         )];
         // `DATA_ATTACHED_TO_TARGET`: по нему клиент разгоняет игрока на элитрах.
         if let Some(entity_id) = attached {
@@ -240,6 +289,9 @@ impl PlayPlan {
                 id,
                 entity_id,
             ));
+        }
+        if !marks.is_empty() {
+            packets.push(play::entity_meta(self.ids.set_entity_data, id, &marks));
         }
         if let Some(extra) = tipped {
             packets.push(chunkwake_protocol::inventory::set_arrow_effect_color(

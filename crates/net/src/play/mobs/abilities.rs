@@ -174,17 +174,7 @@ impl PlayPlan {
                 if e.mob.species == Species::Creeper && !uncharged.contains(&id) {
                     e.mob.powered = true;
                 }
-                hits.push((
-                    id,
-                    (
-                        e.mob.sound(if died { "death" } else { "hurt" }),
-                        mpos,
-                        e.mob.volume(),
-                        e.mob.is_baby(),
-                        sound_source(e.mob.species),
-                    ),
-                    died,
-                ));
+                hits.push((id, mpos, died));
             }
         }
         for (id, pos) in conversions {
@@ -198,10 +188,9 @@ impl PlayPlan {
             );
             self.refresh_mob_meta(id);
         }
-        for (id, (name, pos, volume, baby, source), died) in hits {
+        for (id, pos, died) in hits {
             self.show_hurt(id);
             self.refresh_mob(id);
-            self.play_sound(None, &name, source, pos, volume, mob_pitch(&name, baby));
             self.emit_vibration(pos, "minecraft:entity_damage");
             if died {
                 self.emit_vibration(pos, "minecraft:entity_die");
@@ -317,18 +306,32 @@ impl PlayPlan {
     /// `crossbow` — `CrossbowAttackMob.shootCrossbowProjectile`: тот же прицел
     /// и разброс, но урон стрелы обычный (2) и звук `item.crossbow.shoot`.
     pub(super) fn mob_shoot(&self, id: i32, target: Uuid, power: f32, crossbow: bool) {
-        let Some((eye, species, weapon)) = self
+        let Some((eye, pos, species, weapon)) = self
             .sim()
             .mobs
             .lock()
             .unwrap()
             .get(&id)
-            .map(|e| (e.mob.eye(), e.mob.species, e.mob.equipment[0]))
+            .map(|e| (e.mob.eye(), e.mob.pos, e.mob.species, e.mob.equipment[0]))
         else {
             return;
         };
         let Some((feet, height)) = self.shot_target(target) else {
             return;
+        };
+        // `CrossbowItem.performShooting`: без вложенного снаряда выстрела нет.
+        let level = |name| {
+            weapon.map_or(0, |w| {
+                chunkwake_protocol::components::stack_level(w.extra, name)
+            })
+        };
+        if crossbow && !self.set_mob_charge(id, None) {
+            return;
+        }
+        let turns: &[f64] = if crossbow && level("minecraft:multishot") > 0 {
+            &[0.0, 10.0, -10.0]
+        } else {
+            &[0.0]
         };
         let from = [eye[0], eye[1] - 0.1, eye[2]];
         let dx = feet[0] - from[0];
@@ -337,58 +340,148 @@ impl PlayPlan {
         let d = (dx * dx + dz * dz).sqrt();
         let difficulty = self.difficulty().id();
         let spread = f64::from(14 - i32::from(difficulty) * 4);
-        let vel = crate::arrows::shoot([dx, dy + d * 0.2, dz], 1.6, spread, rand::random());
-        let mut arrow = crate::arrows::Arrow::flight(from, vel, false);
-        let uuid = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.uuid);
-        arrow.owner = uuid.map(Uuid::from_u128);
-        arrow.left_owner = false;
-        let triangle = f64::from(difficulty) * 0.11
-            + 0.57425 * (rand::random::<f64>() - rand::random::<f64>());
-        arrow.base_damage = if crossbow {
-            2.0
-        } else {
-            f64::from(power) * 2.0 + triangle
-        };
-        // `Stray.getArrow`/`Bogged.getArrow`: замедление 30 с или яд 5 с.
-        let tipped = match species {
-            Species::Stray => Some(("minecraft:slowness", 600)),
-            Species::Bogged => Some(("minecraft:poison", 100)),
-            Species::Parched => Some(("minecraft:weakness", 600)),
-            _ => None,
-        };
-        if let Some((name, duration)) = tipped {
-            if let Some(effect) = self.survival.effects.get(name).copied() {
-                arrow.arrow_effect = Some((effect, 0, duration));
+        let mut worn = 0;
+        for (i, &turn) in turns.iter().enumerate() {
+            let vel = crate::arrows::shoot(
+                fan_out([dx, dy + d * 0.2, dz], turn),
+                1.6,
+                spread,
+                rand::random(),
+            );
+            let mut arrow = crate::arrows::Arrow::flight(from, vel, false);
+            let uuid = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.uuid);
+            arrow.owner = uuid.map(Uuid::from_u128);
+            arrow.left_owner = false;
+            let triangle = f64::from(difficulty) * 0.11
+                + 0.57425 * (rand::random::<f64>() - rand::random::<f64>());
+            arrow.base_damage = if crossbow {
+                2.0
+            } else {
+                f64::from(power) * 2.0 + triangle
+            };
+            // `Stray.getArrow`/`Bogged.getArrow`: замедление 30 с или яд 5 с.
+            let tipped = match species {
+                Species::Stray => Some(("minecraft:slowness", 600)),
+                Species::Bogged => Some(("minecraft:poison", 100)),
+                Species::Parched => Some(("minecraft:weakness", 600)),
+                _ => None,
+            };
+            if let Some((name, duration)) = tipped {
+                if let Some(effect) = self.survival.effects.get(name).copied() {
+                    arrow.arrow_effect = Some((effect, 0, duration));
+                }
+                arrow.entity = Some("minecraft:tipped_arrow");
             }
-            arrow.entity = Some("minecraft:tipped_arrow");
+            // `Pickup.DISALLOWED`: стрелу моба не подобрать.
+            arrow.creative_only = true;
+            arrow.weapon = weapon;
+            if crossbow {
+                arrow.pierce = level("minecraft:piercing");
+                worn += 1;
+            }
+            if species == Species::WitherSkeleton
+                || weapon.is_some_and(|w| {
+                    chunkwake_protocol::components::stack_level(w.extra, "minecraft:flame") > 0
+                })
+            {
+                arrow.fire_ticks = crate::arrows::FLAME_FIRE_TICKS;
+            }
+            let shot = self.hold_shot(arrow);
+            if self.shoot_bow_cancelled(id, species, power, weapon, shot) {
+                self.drop_shot(shot);
+                break;
+            }
+            self.release_shot(shot, self.survival.arrow_entity_type);
+            self.play_sound(
+                None,
+                match species {
+                    _ if crossbow => "minecraft:item.crossbow.shoot",
+                    _ => "minecraft:entity.skeleton.shoot",
+                },
+                crate::sounds::HOSTILE,
+                pos,
+                1.0,
+                if crossbow {
+                    crate::play::ranged::crossbow_pitch(i)
+                } else {
+                    1.0 / (rand::random::<f32>() * 0.4 + 0.8)
+                },
+            );
         }
-        // `Pickup.DISALLOWED`: стрелу моба не подобрать.
-        arrow.creative_only = true;
-        arrow.weapon = weapon;
-        if species == Species::WitherSkeleton
-            || weapon.is_some_and(|w| {
-                chunkwake_protocol::components::stack_level(w.extra, "minecraft:flame") > 0
-            })
-        {
-            arrow.fire_ticks = crate::arrows::FLAME_FIRE_TICKS;
+        if worn > 0 {
+            self.wear_mob(id, 0, worn);
         }
-        let shot = self.hold_shot(arrow);
-        if self.shoot_bow_cancelled(id, species, power, weapon, shot) {
-            self.drop_shot(shot);
-            return;
-        }
-        self.release_shot(shot, self.survival.arrow_entity_type);
-        self.play_sound(
-            None,
-            match species {
-                _ if crossbow => "minecraft:item.crossbow.shoot",
-                _ => "minecraft:entity.skeleton.shoot",
-            },
-            crate::sounds::HOSTILE,
-            from,
-            1.0,
-            1.0 / (rand::random::<f32>() * 0.4 + 0.8),
+    }
+
+    /// `ShootTongue`: звук едет вместе с лягушкой.
+    pub(super) fn frog_sound(&self, id: i32, name: &str) {
+        self.play_entity_sound(id, name, crate::sounds::NEUTRAL, 2.0, 1.0);
+    }
+
+    /// `FrogVariants.selectVariantToSpawn` по биому точки.
+    pub(super) fn frog_variant_at(&self, pos: [f64; 3]) -> u8 {
+        let biome = self.biome_name_at(pos.map(|v| v.floor() as i32));
+        let tag = |name: &str| {
+            let set = self.survival.biome_tags.get(name);
+            biome
+                .as_ref()
+                .is_some_and(|b| set.is_some_and(|s| s.contains(b.as_str())))
+        };
+        mb::frog_variant_for_biome(
+            tag("minecraft:spawns_cold_variant_frogs"),
+            tag("minecraft:spawns_warm_variant_frogs"),
+        )
+    }
+
+    /// Вложить снаряд в арбалет моба или вынуть его; `false` — вынимать
+    /// нечего. Клиенту уходит новый предмет: по нему он рисует тетиву.
+    fn set_mob_charge(&self, id: i32, load: Option<Stack>) -> bool {
+        let shown = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(bow) = mobs.get_mut(&id).and_then(|e| e.mob.equipment[0].as_mut()) else {
+                return false;
+            };
+            let empty = chunkwake_protocol::components::get(bow.extra)
+                .charged
+                .is_empty();
+            if empty != load.is_some() {
+                return false;
+            }
+            bow.extra =
+                crate::play::item_info::charged_extra(bow.extra, load.into_iter().collect());
+            *bow
+        };
+        self.hub.send_about(
+            id,
+            play::set_equipment(self.ids.set_equipment, id, &[(0, Some(shown))]),
         );
+        true
+    }
+
+    /// `CrossbowItem.onUseTick` у моба: щелчки тетивы и готовый заряд.
+    pub(super) fn mob_crossbow(&self, id: i32, pull: mb::goals::CrossbowPull) {
+        let Some((pos, species, bow)) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|e| Some((e.mob.pos, e.mob.species, e.mob.equipment[0]?)))
+        else {
+            return;
+        };
+        if pull == mb::goals::CrossbowPull::Loaded {
+            let Some(arrow) = self.item_id("minecraft:arrow") else {
+                return;
+            };
+            let token = super::super::entity_events::mob_token(id, species);
+            if self.crossbow_load(&token, "HAND", bow).is_none()
+                || !self.set_mob_charge(id, Some(Stack::new(arrow, 1)))
+            {
+                return;
+            }
+        }
+        self.crossbow_sound(pos, bow, pull, crate::sounds::HOSTILE);
     }
 
     /// `Llama.spit`: `LlamaSpit` из пасти (смещение по `yaw`), скорость
@@ -1550,7 +1643,6 @@ impl PlayPlan {
         }
         let mut hurt_anims = Vec::new();
         let mut refreshes = Vec::new();
-        let mut sounds = Vec::new();
         let mut vibrations = Vec::new();
         let mut impulses = Vec::new();
         {
@@ -1577,13 +1669,6 @@ impl PlayPlan {
                 {
                     hurt_anims.push(other);
                     refreshes.push(other);
-                    sounds.push((
-                        m.sound(if died { "death" } else { "hurt" }),
-                        m.pos,
-                        m.volume(),
-                        m.is_baby(),
-                        sound_source(m.species),
-                    ));
                     vibrations.push((
                         m.pos,
                         if died {
@@ -1611,9 +1696,6 @@ impl PlayPlan {
         }
         for id in refreshes {
             self.refresh_mob(id);
-        }
-        for (name, pos, vol, baby, source) in sounds {
-            self.play_sound(None, &name, source, pos, vol, mob_pitch(&name, baby));
         }
         for (pos, event) in vibrations {
             self.emit_vibration(pos, event);
@@ -2364,5 +2446,43 @@ impl PlayPlan {
             play::set_equipment(self.ids.set_equipment, id, &[(4, Some(stack))]),
         );
         self.refresh_mob(id);
+    }
+}
+
+/// `ProjectileWeaponItem.getProjectileShotVector`: прицел, повёрнутый на
+/// `angle` градусов вокруг своей вертикальной оси.
+fn fan_out(aim: [f64; 3], angle: f64) -> [f64; 3] {
+    let flat = aim[0].hypot(aim[2]);
+    if angle == 0.0 || flat < 1.0e-4 {
+        return aim;
+    }
+    let len = flat.hypot(aim[1]);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    [
+        aim[0] * cos - aim[2] / flat * len * sin,
+        aim[1] * cos,
+        aim[2] * cos + aim[0] / flat * len * sin,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Боковые болты залпа уходят ровно на 10° от прицела, в том числе
+    /// при стрельбе вверх, и не меняют скорости.
+    #[test]
+    fn volley_fans_out_by_ten_degrees() {
+        for aim in [[6.0, 0.0, 0.0], [3.0, 4.0, -2.0]] {
+            let len = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            for angle in [10.0, -10.0] {
+                let side = fan_out(aim, angle);
+                assert!((len(side) - len(aim)).abs() < 1.0e-9);
+                let dot: f64 = (0..3).map(|i| aim[i] * side[i]).sum();
+                let turn = (dot / len(aim).powi(2)).acos().to_degrees();
+                assert!((turn - 10.0).abs() < 1.0e-6, "{turn}");
+            }
+            assert_eq!(fan_out(aim, 0.0), aim);
+        }
     }
 }

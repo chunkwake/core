@@ -116,7 +116,7 @@ pub fn defaults() -> BTreeMap<String, RuleValue> {
         ("mob_griefing", true),
         ("natural_health_regeneration", true),
         ("player_movement_check", true),
-        ("projectiles_can_break_blocks", false),
+        ("projectiles_can_break_blocks", true),
         ("pvp", true),
         ("raids", true),
         ("reduced_debug_info", false),
@@ -133,7 +133,7 @@ pub fn defaults() -> BTreeMap<String, RuleValue> {
         ("spectators_generate_chunks", true),
         ("spread_vines", true),
         ("tnt_explodes", true),
-        ("tnt_explosion_drop_decay", true),
+        ("tnt_explosion_drop_decay", false),
         ("universal_anger", false),
         ("water_source_conversion", true),
     ];

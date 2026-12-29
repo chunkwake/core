@@ -883,7 +883,7 @@ fn post_list(ctx: &Context<'_>, call: &Call<'_>, input: &mut args::Input<'_>) ->
         Err(outcome) => return outcome,
     };
     if targets.len() != 1 {
-        return Outcome::Feedback(translate("argument.entity.toomany", Vec::new()));
+        return failed("argument.entity.toomany", Vec::new());
     }
     let target = &targets[0];
     let effects = ctx

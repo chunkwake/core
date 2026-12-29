@@ -52,6 +52,12 @@ impl OpList {
         })
     }
 
+    /// Имена операторов (`PlayerList.getOpNames`).
+    pub fn names(&self) -> Vec<String> {
+        let entries = self.entries.lock().unwrap();
+        entries.iter().map(|e| e.name.clone()).collect()
+    }
+
     /// Уровень прав игрока; 0 — не оператор.
     pub fn level(&self, uuid: Uuid) -> i32 {
         self.entries

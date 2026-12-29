@@ -641,7 +641,11 @@ impl PlayPlan {
             && !name.ends_with("dropper")
             && !name.ends_with("brewing_stand")
             && !name.ends_with("shulker_box")
-            && name != "minecraft:crafter"
+            && !name.ends_with("_shelf")
+            && !matches!(
+                name,
+                "minecraft:crafter" | "minecraft:decorated_pot" | "minecraft:chiseled_bookshelf"
+            )
         {
             return None;
         }
@@ -655,13 +659,19 @@ impl PlayPlan {
     pub(crate) fn set_container_slots(&self, pos: [i32; 3], slots: &[Slot]) -> Option<bool> {
         // Печь: слоты лежат в её записи, а сохранение — из неё же.
         if furnace_kind(self.state_name(self.block(pos)?)).is_some() {
-            let f = self.with_furnace(pos, |e| {
-                for (to, from) in e.f.slots.iter_mut().zip(slots) {
-                    *to = *from;
-                }
-                e.f.clone()
-            })?;
-            self.save_furnace(pos, &f);
+            let at = |i: usize| slots.get(i).copied().flatten();
+            // Новое сырьё начинает готовку заново (`setItem`).
+            self.set_furnace_slots(pos, [at(0), at(1), at(2)], Uuid::nil());
+            self.bump_container(&[pos]);
+            return Some(true);
+        }
+        // У вазы и книжной полки свой вид записи и свои состояния блока.
+        let name = self.state_name(self.block(pos)?);
+        if matches!(
+            name,
+            "minecraft:decorated_pot" | "minecraft:chiseled_bookshelf"
+        ) {
+            self.save_container(pos, slots);
             return Some(true);
         }
         // Свежий сундук ещё не имеет блок-сущности: её создаёт первая запись.
@@ -680,16 +690,25 @@ impl PlayPlan {
                 nbt: nbt.clone(),
             }),
         );
+        // `BlockEntity.setChanged`: компараторы и открытые окна.
+        self.contents_changed(pos);
+        self.bump_container(&self.container_positions(pos));
+        self.show_block_entity(pos, &BlockEntity { id, nbt });
+        Some(true)
+    }
+
+    /// `getUpdatePacket`: клиентам — то, что ваниль кладёт в `getUpdateTag`.
+    pub(super) fn show_block_entity(&self, pos: [i32; 3], be: &BlockEntity) {
         if let Some(types) = chunkwake_world::BLOCK_ENTITY_TYPES.get()
-            && let Some(&kind) = types.get(&id)
+            && let Some(&kind) = types.get(&be.id)
+            && let Some(tag) = chunkwake_world::update_tag(be)
         {
-            let bytes = chunkwake_world::nbt::write_network(&nbt);
+            let bytes = chunkwake_world::nbt::write_network(&tag);
             self.hub.send(
                 None,
                 play::block_entity_data(self.ids.block_entity_data, pos, kind, &bytes),
             );
         }
-        Some(true)
     }
 
     /// Добавляет предмет в контейнер: свободный слот или докладывает к стопке.
@@ -920,7 +939,12 @@ impl PlayPlan {
         let items = self.items_nbt(slots);
         let mut nbt = self.block_entity(pos).map(|b| b.nbt).unwrap_or_default();
         nbt.insert("Items".into(), Tag::List(items));
-        self.set_block_entity(pos, Some(BlockEntity { id: id.into(), nbt }));
+        let be = BlockEntity { id: id.into(), nbt };
+        // `ShelfBlockEntity.setChanged`: предметы на полке видны всем.
+        if id == "minecraft:shelf" {
+            self.show_block_entity(pos, &be);
+        }
+        self.set_block_entity(pos, Some(be));
         if id == "minecraft:brewing_stand" {
             self.update_brewing_bottles(pos, slots);
         }
@@ -1412,6 +1436,28 @@ impl PlayPlan {
     }
 
     /// `Items` контейнера: непустые слоты с номерами.
+    /// `DecoratedPotBlockEntity.wobble`: ваза качнулась; от вложенного ещё и пыль.
+    pub(super) fn pot_wobble(&self, pos: [i32; 3], accepted: bool) {
+        if let Some(&block) = self.survival.block_types.get("minecraft:decorated_pot") {
+            let style = u8::from(!accepted);
+            self.hub.send(
+                None,
+                play::block_event(self.ids.block_event, pos, 1, style, block),
+            );
+        }
+        if accepted && let Some(dust) = self.particle_id("minecraft:dust_plume") {
+            let at = [
+                f64::from(pos[0]) + 0.5,
+                f64::from(pos[1]) + 1.2,
+                f64::from(pos[2]) + 0.5,
+            ];
+            self.hub.send(
+                None,
+                play::level_particles(self.ids.level_particles, dust, false, at, [0.0; 3], 0.0, 7),
+            );
+        }
+    }
+
     pub(super) fn items_nbt(&self, slots: &[Slot]) -> Vec<Tag> {
         slots
             .iter()

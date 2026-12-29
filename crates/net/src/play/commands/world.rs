@@ -63,11 +63,11 @@ pub(super) fn setblock(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Some(_) => return usage("/setblock <x> <y> <z> <block> [destroy|keep|replace|strict]"),
     };
     if !ctx.plan.in_world(pos) {
-        return Outcome::Feedback(translate("argument.pos.outofworld", Vec::new()));
+        return failed("argument.pos.outofworld", Vec::new());
     }
     let before = ctx.plan.block_name_at(pos);
     if matches!(mode, SetMode::Keep) && before.as_deref().is_some_and(|n| !n.ends_with(":air")) {
-        return Outcome::Feedback(translate("commands.setblock.failed", Vec::new()));
+        return failed("commands.setblock.failed", Vec::new());
     }
     let broke =
         matches!(mode, SetMode::Destroy) && before.as_deref().is_some_and(|n| !n.ends_with(":air"));
@@ -98,7 +98,7 @@ pub(super) fn setblock(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             ],
         ))
     } else {
-        Outcome::Feedback(translate("commands.setblock.failed", Vec::new()))
+        failed("commands.setblock.failed", Vec::new())
     }
 }
 
@@ -171,7 +171,7 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         }
     };
     if !ctx.plan.in_world(from) || !ctx.plan.in_world(to) {
-        return Outcome::Feedback(translate("argument.pos.outofworld", Vec::new()));
+        return failed("argument.pos.outofworld", Vec::new());
     }
     let volume = (i64::from(to[0] - from[0]).abs() + 1)
         * (i64::from(to[1] - from[1]).abs() + 1)
@@ -469,7 +469,7 @@ pub(super) fn create(
     coords: [f64; 3],
     nbt: Option<&chunkwake_world::nbt::Compound>,
 ) -> Result<i32, Outcome> {
-    let refused = || Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
+    let refused = || failed("commands.summon.failed", Vec::new());
     // `/summon` в ванили принимает и не-живых: стрелу, лодку, вагонетку.
     let spawned = match name {
         "minecraft:wandering_trader" => ctx.plan.summon_wandering_trader(coords, nbt),
@@ -724,14 +724,10 @@ pub(super) fn clone(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             "commands.clone.toobig",
             vec![Value::from(limit), Value::from(volume)],
         )),
-        Err(CloneError::Unloaded) => {
-            Outcome::Feedback(translate("argument.pos.unloaded", Vec::new()))
-        }
-        Err(CloneError::OutOfBounds) => {
-            Outcome::Feedback(translate("argument.pos.outofworld", Vec::new()))
-        }
+        Err(CloneError::Unloaded) => failed("argument.pos.unloaded", Vec::new()),
+        Err(CloneError::OutOfBounds) => failed("argument.pos.outofworld", Vec::new()),
         Err(CloneError::Failed | CloneError::BadDimension) => {
-            Outcome::Feedback(translate("commands.clone.failed", Vec::new()))
+            failed("commands.clone.failed", Vec::new())
         }
     }
 }
@@ -788,7 +784,7 @@ pub(super) fn worldborder(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 return usage("/worldborder center <pos>");
             };
             let Some((x, z)) = column_xz(x, z, call, ctx) else {
-                return Outcome::Feedback(translate("argument.pos2d.incomplete", Vec::new()));
+                return failed("argument.pos2d.incomplete", Vec::new());
             };
             // `Math.abs(x) > 2.9999984E7`: центр за краем мира.
             if x.abs().max(z.abs()) > 29_999_984.0 {
@@ -882,7 +878,7 @@ fn resize_border(
             Vec::new(),
         )),
         super::state::BorderResize::TooBig => {
-            Outcome::Feedback(translate("commands.worldborder.set.failed.big", Vec::new()))
+            failed("commands.worldborder.set.failed.big", Vec::new())
         }
     }
 }

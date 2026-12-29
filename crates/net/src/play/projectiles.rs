@@ -69,6 +69,51 @@ impl PlayPlan {
         vetoed
     }
 
+    /// `playSound(…, 1, 1.2 / (random · 0.2 + 0.9))`; трезубец в теле звучит ровно.
+    pub(super) fn arrow_sound(&self, sound: &str, at: [f64; 3]) {
+        let pitch = match sound {
+            "minecraft:item.trident.hit" => 1.0,
+            _ => 1.2 / (rand::random::<f32>() * 0.2 + 0.9),
+        };
+        self.play_sound(None, sound, crate::sounds::NEUTRAL, at, 1.0, pitch);
+    }
+
+    /// `ServerEntity.sendChanges` при `needsSync`: скорость, затем место вместе
+    /// с поворотом. Без поворота клиент развернул бы стрелу на юг.
+    fn shot_sync(
+        &self,
+        id: i32,
+        pos: [f64; 3],
+        (yaw, pitch): (f32, f32),
+        vel: [f64; 3],
+    ) -> [(i32, Vec<u8>); 2] {
+        let sync = self.ids.entity_position_sync;
+        [
+            (
+                id,
+                play::set_entity_motion(self.ids.set_entity_motion, id, vel),
+            ),
+            (
+                id,
+                play::entity_position_sync(sync, id, pos, yaw, pitch, false),
+            ),
+        ]
+    }
+
+    /// `AbstractArrow.IN_GROUND` (10). Воткнувшись, стрела теряет след
+    /// критического удара (8) и пронзание (9).
+    fn arrow_grounded(&self, id: i32, stuck: bool, crit: bool, pierce: bool) -> Vec<u8> {
+        let mut meta = Vec::new();
+        if crit {
+            meta.push((8, play::Meta::Byte(0)));
+        }
+        if pierce {
+            meta.push((9, play::Meta::Byte(0)));
+        }
+        meta.push((10, play::Meta::Bool(stuck)));
+        play::entity_meta(self.ids.set_entity_data, id, &meta)
+    }
+
     /// `#minecraft:impact_projectiles`: эти снаряды ломают хрупкие блоки.
     pub(super) fn is_impact_projectile(arrow: &crate::arrows::Arrow) -> bool {
         if arrow.trident || arrow.firework {
@@ -214,19 +259,10 @@ impl PlayPlan {
         let fixtures = self.projectile_fixtures();
         // Подшаги стрел (~0.1 блока) много раз проверяют одни клетки: ответ — на тик.
         // Мир берётся один раз на фазу: `with_world` ниже держит один замок.
-        let solid_seen: std::cell::RefCell<FastMap<[i32; 3], bool>> = Default::default();
         let water_seen: std::cell::RefCell<FastMap<[i32; 3], bool>> = Default::default();
-        let solid = |w: &WorldView<'_>, c: [i32; 3]| {
-            if let Some(&v) = solid_seen.borrow().get(&c) {
-                return v;
-            }
-            let v = match w.block(c) {
-                None => c[1] < self.min_y(),
-                Some(s) => chunkwake_world::has_flag(s, chunkwake_world::flags::SOLID),
-            };
-            solid_seen.borrow_mut().insert(c, v);
-            v
-        };
+        // `ClipContext.Block.COLLIDER`: снаряд долетает до настоящей формы блока.
+        let boxes =
+            |w: &WorldView<'_>, c: [i32; 3]| w.block(c).map_or(&[][..], |s| self.collider(s));
         let water = |w: &WorldView<'_>, c: [i32; 3]| {
             if let Some(&v) = water_seen.borrow().get(&c) {
                 return v;
@@ -238,8 +274,22 @@ impl PlayPlan {
             water_seen.borrow_mut().insert(c, v);
             v
         };
+        let crossbow = |a: &ar::Arrow| {
+            a.weapon
+                .is_some_and(|s| self.item_name(s.item) == "minecraft:crossbow")
+        };
+        // `AbstractArrow.onHitEntity` и `ThrownTrident.onHitEntity`.
+        let body_sound = |a: &ar::Arrow| match a.trident {
+            true => "minecraft:item.trident.hit",
+            false => a.hit_sound(crossbow(a)),
+        };
         let mut gone = Vec::new();
         let mut stuck = Vec::new();
+        // Воткнутые, у которых убрали блок: клиент снова считает их полёт.
+        let mut loosened: Vec<(i32, [f64; 3])> = Vec::new();
+        // Чем звучит удар стрелы по телу и где: играет, только если ранила.
+        let mut hit_sounds: FastMap<i32, (&'static str, [f64; 3])> = FastMap::default();
+        let mut returning: Vec<[f64; 3]> = Vec::new();
         let mut bounced = Vec::new();
         let mut broken = Vec::new();
         // Ракеты без взрывов: событие есть, звука хлопка нет.
@@ -278,6 +328,8 @@ impl PlayPlan {
         // Попадания в мишень: `set_block` нельзя звать под `with_world`
         // (там уже держится чтение `edited`, а запись ждёт его же).
         let mut target_hits: Vec<TargetHit> = Vec::new();
+        // Блоки, в которые кто-то попал в этом тике.
+        let mut struck: Vec<[i32; 3]> = Vec::new();
         // `onProjectileHit`: горшок, цветок хоруса, сталактит.
         let mut fragile: Vec<(i32, [i32; 3], Option<Uuid>)> = Vec::new();
         // Горящая стрела у костра и ТНТ (`CampfireBlock`/`TntBlock.onProjectileHit`).
@@ -292,13 +344,19 @@ impl PlayPlan {
         // `tipped_arrow` моба: эффект после прошедшего урона.
         let mut arrow_effects: Vec<(Uuid, (i32, i32, i32), i32)> = Vec::new();
         let mut mob_arrow_effects: Vec<(i32, (i32, i32, i32), i32)> = Vec::new();
+        // Кого стрела ранила: огонь и зелье — только после прошедшего урона.
+        let mut wounded: Vec<(i32, i32)> = Vec::new();
+        // «Откидывание» лука у попавших в этом тике.
+        let mut punches: HashMap<i32, i32> = HashMap::new();
+        // Зельевые стрелы, выдохшиеся в земле.
+        let mut faded: Vec<i32> = Vec::new();
         let mut hurt_mobs = Vec::new();
         // `EvokerFangs`: попадания клыков по игрокам и мобам в момент атаки.
         let mut fang_players: Vec<(Uuid, [f64; 3], i32, Option<Uuid>)> = Vec::new();
         let mut fang_mobs: Vec<(i32, [f64; 3], Option<Uuid>)> = Vec::new();
         let mut fangs_up: Vec<i32> = Vec::new();
         // Вернувшиеся трезубцы: позиция для клиента и предмет для дропа.
-        let mut trident_syncs: Vec<(i32, [f64; 3], [f64; 3])> = Vec::new();
+        let mut trident_syncs = Vec::new();
         let mut trident_returns: Vec<(i32, Option<Stack>, [f64; 3], bool)> = Vec::new();
         let simulated = self.simulated_set();
         let now = self.game_time.load(Ordering::Relaxed);
@@ -391,6 +449,11 @@ impl PlayPlan {
                             gone.push(id);
                             continue;
                         }
+                        // `clientSideReturnTridentTickCount == 0`: раз за возврат.
+                        if a.flight_steps == 0 {
+                            a.flight_steps = 1;
+                            returning.push(a.pos);
+                        }
                         let loyalty = a.loyalty as f64;
                         a.pos[1] += d[1] * 0.015 * loyalty;
                         let accel = 0.05 * loyalty;
@@ -405,7 +468,7 @@ impl PlayPlan {
                             a.pos[1] + a.vel[1],
                             a.pos[2] + a.vel[2],
                         ];
-                        trident_syncs.push((id, a.pos, a.vel));
+                        trident_syncs.push((id, a.pos, a.facing(), a.vel));
                         continue;
                     }
                     // `Arrows::step` гасит скорость при попадании в блок.
@@ -436,7 +499,7 @@ impl PlayPlan {
                                 _ => true,
                             }
                         },
-                        |c| solid(w, c),
+                        |c| boxes(w, c),
                         |c| water(w, c),
                         |from, to| border.clip_projectile(now, from, to),
                     ) {
@@ -505,7 +568,7 @@ impl PlayPlan {
                                                     from[1] + d[1] * t,
                                                     from[2] + d[2] * t,
                                                 ];
-                                                !solid(w, p.map(|v| v.floor() as i32))
+                                                boxes(w, p.map(|v| v.floor() as i32)).is_empty()
                                             })
                                         })
                                     };
@@ -547,7 +610,8 @@ impl PlayPlan {
                                 }
                                 gone.push(id);
                             }
-                            ar::Hit::Block(cell, speed) if a.thrown => {
+                            ar::Hit::Block(cell, speed) if a.shatters() => {
+                                struck.extend(cell);
                                 self.note_projectile_break(&mut fragile, a, w, cell, speed, id);
                                 landed.push(a.pos);
                                 broken.push((id, false, a.pos));
@@ -560,6 +624,7 @@ impl PlayPlan {
                                 gone.push(id);
                             }
                             ar::Hit::Block(cell, speed) => {
+                                struck.extend(cell);
                                 self.note_projectile_break(&mut fragile, a, w, cell, speed, id);
                                 if a.special() {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
@@ -592,10 +657,19 @@ impl PlayPlan {
                                     owner: a.owner,
                                     direct: a.entity_name().to_owned(),
                                 });
-                                stuck.push((id, a.pos));
+                                let sound = before.hit_sound(crossbow(a));
+                                stuck.push((
+                                    id,
+                                    (a.pos, a.facing()),
+                                    sound,
+                                    before.crit,
+                                    before.pierce > 0,
+                                ));
+                                a.landed = true;
                             }
+                            ar::Hit::Loose => loosened.push((id, a.vel)),
                             ar::Hit::Border => {
-                                bounced.push((id, a.pos, a.vel));
+                                bounced.push((id, a.pos, a.facing(), a.vel));
                             }
                             ar::Hit::Player(k, d, vel) => {
                                 if a.thrown || a.special() {
@@ -660,6 +734,7 @@ impl PlayPlan {
                                         a.pos,
                                         (id, a.entity_name()),
                                     ));
+                                    hit_sounds.insert(id, (body_sound(a), a.pos));
                                     if a.on_fire() {
                                         burning_hits.push(id);
                                     }
@@ -672,6 +747,8 @@ impl PlayPlan {
                                     }
                                     if a.stopped {
                                         gone.push(id);
+                                    } else if a.trident {
+                                        bounced.push((id, a.pos, a.facing(), a.vel));
                                     }
                                 }
                             }
@@ -730,6 +807,12 @@ impl PlayPlan {
                                 if k < heads {
                                     head_shots.push(id);
                                 }
+                                if !a.thrown {
+                                    hit_sounds.insert(id, (body_sound(a), a.pos));
+                                }
+                                if punch > 0 {
+                                    punches.insert(id, punch);
+                                }
                                 hurt_mobs.push((
                                     mob_targets[k].3,
                                     d,
@@ -754,6 +837,8 @@ impl PlayPlan {
                                 }
                                 if a.stopped {
                                     gone.push(id);
+                                } else if a.trident {
+                                    bounced.push((id, a.pos, a.facing(), a.vel));
                                 }
                             }
                             ar::Hit::Fixture(k, d, push) => {
@@ -834,6 +919,10 @@ impl PlayPlan {
                         fire_flags.push((id, u8::from(a.on_fire())));
                     }
                     if a.stuck {
+                        if a.fades() {
+                            a.fade();
+                            faded.push(id);
+                        }
                         if a.age >= ar::DESPAWN || a.pos[1] < self.min_y() as f64 - 64.0 {
                             gone.push(id);
                         }
@@ -945,6 +1034,16 @@ impl PlayPlan {
             if flammable && self.projectile_owner_may_break(owner) {
                 self.ignite_at(cell, 0);
             }
+        }
+        for id in faded {
+            // `Arrow.tick`: облачко (`EVENT_POTION_PUFF`) цветом зелья, затем
+            // стрела становится обычной.
+            self.hub
+                .send_about(id, inv::entity_event(self.ids.entity_event, id, 0));
+            self.hub.send_about(
+                id,
+                inv::set_arrow_effect_color(self.ids.set_entity_data, id, -1),
+            );
         }
         for (id, flags) in fire_flags {
             self.hub.send_about(
@@ -1146,6 +1245,9 @@ impl PlayPlan {
             let blue = blues.contains(&id);
             self.special_projectile_hit(id, kind, owner, pos, direct, blast, vel, blue);
         }
+        for cell in struck {
+            self.amethyst_shot(cell);
+        }
         for hit in target_hits {
             if let Some(cell) = hit.cell {
                 self.bell_shot(cell, hit.pos, hit.vel, hit.owner);
@@ -1155,26 +1257,11 @@ impl PlayPlan {
         for hit in fixture_hits {
             self.hurt_fixture(hit);
         }
-        self.hub
-            .send_many_about(trident_syncs.into_iter().flat_map(|(id, pos, vel)| {
-                [
-                    (
-                        id,
-                        play::entity_position_sync(
-                            self.ids.entity_position_sync,
-                            id,
-                            pos,
-                            0.0,
-                            0.0,
-                            false,
-                        ),
-                    ),
-                    (
-                        id,
-                        play::set_entity_motion(self.ids.set_entity_motion, id, vel),
-                    ),
-                ]
-            }));
+        self.hub.send_many_about(
+            trident_syncs
+                .into_iter()
+                .flat_map(|(id, pos, facing, vel)| self.shot_sync(id, pos, facing, vel)),
+        );
         for (_, item, pos, creative_only) in trident_returns {
             if !creative_only && let Some(stack) = item {
                 self.drop_item(
@@ -1185,54 +1272,46 @@ impl PlayPlan {
                 );
             }
         }
-        self.hub.send_many_about(stuck.iter().flat_map(|(id, pos)| {
-            [
-                (
-                    *id,
-                    play::entity_position_sync(
-                        self.ids.entity_position_sync,
-                        *id,
-                        *pos,
-                        0.0,
-                        0.0,
-                        false,
-                    ),
-                ),
-                (
-                    *id,
-                    play::set_entity_motion(self.ids.set_entity_motion, *id, [0.0; 3]),
-                ),
-            ]
-        }));
-        for (_, pos) in stuck {
-            self.block_sound(
+        for pos in returning {
+            self.play_sound(
                 None,
-                "minecraft:entity.arrow.hit",
-                pos.map(|c| c.floor() as i32),
-                1.0,
+                "minecraft:item.trident.return",
+                crate::sounds::NEUTRAL,
+                pos,
+                10.0,
                 1.0,
             );
         }
         self.hub
-            .send_many_about(bounced.into_iter().flat_map(|(id, pos, vel)| {
+            .send_many_about(loosened.into_iter().flat_map(|(id, vel)| {
                 [
-                    (
-                        id,
-                        play::entity_position_sync(
-                            self.ids.entity_position_sync,
-                            id,
-                            pos,
-                            0.0,
-                            0.0,
-                            false,
-                        ),
-                    ),
+                    (id, self.arrow_grounded(id, false, false, false)),
                     (
                         id,
                         play::set_entity_motion(self.ids.set_entity_motion, id, vel),
                     ),
                 ]
             }));
+        self.hub.send_many_about(
+            stuck
+                .iter()
+                .flat_map(|(id, (pos, facing), _, crit, pierce)| {
+                    let [stop, place] = self.shot_sync(*id, *pos, *facing, [0.0; 3]);
+                    [
+                        stop,
+                        place,
+                        (*id, self.arrow_grounded(*id, true, *crit, *pierce)),
+                    ]
+                }),
+        );
+        for (_, (pos, _), sound, ..) in stuck {
+            self.arrow_sound(sound, pos);
+        }
+        self.hub.send_many_about(
+            bounced
+                .into_iter()
+                .flat_map(|(id, pos, facing, vel)| self.shot_sync(id, pos, facing, vel)),
+        );
         for id in fangs_up {
             self.hub
                 .send_about(id, inv::entity_event(self.ids.entity_event, id, 4));
@@ -1290,12 +1369,8 @@ impl PlayPlan {
                     }
                 }
             }
-            for (mob_id, died) in hits {
+            for (mob_id, _) in hits {
                 self.show_hurt(mob_id);
-                if died {
-                    self.hub
-                        .send_about(mob_id, inv::entity_event(self.ids.entity_event, mob_id, 3));
-                }
                 self.refresh_mob(mob_id);
             }
         }
@@ -1334,6 +1409,7 @@ impl PlayPlan {
                         flight: Some(survival::Flight {
                             dir: [vel[0], vel[2]],
                             punch,
+                            sound: hit_sounds.get(&arrow_id).map(|s| s.0),
                         }),
                         ..survival::Blame::owner(owner.map(|o| o.as_u128()))
                             .via(arrow_id, arrow_name)
@@ -1341,18 +1417,17 @@ impl PlayPlan {
                 ),
             );
             if burning_hits.contains(&arrow_id) {
-                self.push_control(uuid, Control::Ignite(ar::HIT_FIRE_TICKS));
+                let fire = Control::Ignite(ar::HIT_FIRE_TICKS);
+                self.push_control(uuid, Control::AfterShot(arrow_id, Box::new(fire)));
             }
         }
-        for (uuid, (effect, amplifier, duration), _) in arrow_effects {
-            let _ = self.push_control(
-                uuid,
-                Control::Effect {
-                    effect: survival::Effect::plain(effect, amplifier as u8, duration),
-                    force: false,
-                    command: false,
-                },
-            );
+        for (uuid, (effect, amplifier, duration), shot) in arrow_effects {
+            let effect = Control::Effect {
+                effect: survival::Effect::plain(effect, amplifier as u8, duration),
+                force: false,
+                command: false,
+            };
+            self.push_control(uuid, Control::AfterShot(shot, Box::new(effect)));
         }
         for hit in hurt_mobs.extract_if(.., |h| self.is_villager(h.0)) {
             let (id, damage, push, owner, trident, direct, _, arrow, ..) = hit;
@@ -1389,8 +1464,19 @@ impl PlayPlan {
             if blow.amount <= 0.0 && !soft || !self.strike_villager(id, blow) {
                 continue;
             }
+            wounded.push((id, arrow));
+            if let Some(kick) = ar::punch_kick(punches.get(&arrow).copied().unwrap_or(0), push)
+                && let Some(v) = self.sim().villagers.lock().unwrap().get_mut(&id)
+            {
+                for (v, k) in v.body.vel.iter_mut().zip(kick) {
+                    *v += k;
+                }
+            }
             if burning_hits.contains(&arrow) {
                 self.ignite_villager(id, ar::HIT_FIRE_TICKS);
+            }
+            if let Some(&(sound, at)) = hit_sounds.get(&arrow) {
+                self.arrow_sound(sound, at);
             }
             if trident.is_none() && !soft && !self.arrow_pierces(arrow) {
                 self.arrow_stuck(id);
@@ -1419,6 +1505,14 @@ impl PlayPlan {
                 Option<Stack>,
             );
             let mut arrow_kill_advancements: Vec<ArrowKillAdv> = Vec::new();
+            // Стрелы скелетов и разбойников достижений и убийств никому не дают.
+            let shooters: Vec<u128> = {
+                let players = self.hub.players.lock().unwrap();
+                let owners = hurt_mobs.iter().filter_map(|h| h.3);
+                owners
+                    .filter(|&o| players.contains_key(&Uuid::from_u128(o)))
+                    .collect()
+            };
             let mut mobs = self.sim().mobs.lock().unwrap();
             let mut damaged = Vec::new();
             let mut struck = Vec::new();
@@ -1497,7 +1591,18 @@ impl PlayPlan {
                     )
                 {
                     damaged.push(entry.mob.pos);
-                    if trident.is_none() && !soft && !dead {
+                    wounded.push((id, arrow_id));
+                    // `AbstractArrow.doKnockback`.
+                    let punch = punches.get(&arrow_id).copied().unwrap_or(0);
+                    if let Some(kick) = ar::punch_kick(punch, push) {
+                        let yields = (1.0 - entry.mob.knockback_resistance()).max(0.0);
+                        if yields > 0.0 {
+                            entry.mob.vel[0] += kick[0] * yields;
+                            entry.mob.vel[1] += kick[1];
+                            entry.mob.vel[2] += kick[2] * yields;
+                        }
+                    }
+                    if trident.is_none() && !soft {
                         stuck_in.push((id, arrow_id));
                     }
                     // `AbstractArrow.onHitEntity`: огонь остаётся, только если урон прошёл.
@@ -1505,7 +1610,8 @@ impl PlayPlan {
                         entry.environment.burning =
                             entry.environment.burning.max(ar::HIT_FIRE_TICKS);
                     }
-                    if let (Some(owner), Some(victim)) = (owner, victim) {
+                    let shooter = owner.filter(|o| shooters.contains(o));
+                    if let (Some(owner), Some(victim)) = (shooter, victim) {
                         hurt_advancements.push((
                             Uuid::from_u128(owner),
                             victim.name(),
@@ -1515,13 +1621,13 @@ impl PlayPlan {
                     }
                     if dead {
                         died.push(entry.mob.pos);
-                        if let Some(owner) = owner {
+                        if let Some(owner) = shooter {
                             killers.push((id, Uuid::from_u128(owner), damage_type));
                         }
                         // `KilledByArrowTrigger`: жертвы этой стрелы.
                         if trident.is_none()
                             && !soft
-                            && let Some(owner) = owner
+                            && let Some(owner) = shooter
                             && let Some(victim) = victim
                         {
                             arrow_kill_advancements.push((
@@ -1550,26 +1656,15 @@ impl PlayPlan {
                             ],
                         ));
                     }
-                    struck.push(id);
+                    struck.push((id, arrow_id));
                 }
             }
             drop(mobs);
-            for id in struck {
-                self.show_hurt(id);
-            }
-            for (id, (effect, amplifier, duration), _) in mob_arrow_effects {
-                let Some(name) = self.effect_name(effect) else {
-                    continue;
-                };
-                let instant = survival::instant_effect(name, amplifier as u8);
-                self.mob_potion_effect(
-                    id,
-                    survival::Effect::plain(effect, amplifier as u8, duration),
-                    instant,
-                    1.0,
-                    None,
-                    None,
-                );
+            for (id, arrow) in struck {
+                if let Some(&(sound, at)) = hit_sounds.get(&arrow) {
+                    self.arrow_sound(sound, at);
+                }
+                self.refresh_mob(id);
             }
             for (id, arrow) in stuck_in {
                 if !self.arrow_pierces(arrow) {
@@ -1622,6 +1717,22 @@ impl PlayPlan {
             for pos in died {
                 self.emit_vibration(pos, "minecraft:entity_die");
             }
+        }
+        // `Arrow.doPostHurtEffects`: зелье действует, только если урон прошёл.
+        mob_arrow_effects.retain(|e| wounded.contains(&(e.0, e.2)));
+        for (id, (effect, amplifier, duration), _) in mob_arrow_effects {
+            let Some(name) = self.effect_name(effect) else {
+                continue;
+            };
+            let instant = survival::instant_effect(name, amplifier as u8);
+            self.mob_potion_effect(
+                id,
+                survival::Effect::plain(effect, amplifier as u8, duration),
+                instant,
+                1.0,
+                None,
+                None,
+            );
         }
         self.hub.remove_tracked(&gone);
     }

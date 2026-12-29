@@ -151,6 +151,99 @@ fn time_and_seed_report_vanilla_text() {
     assert!(run(&plan, "seed").contains("42"));
 }
 
+fn hints(plan: &PlayPlan, line: &str) -> Vec<String> {
+    let mut out = commands::suggestions(plan, &Source::console(), line);
+    out.sort();
+    out
+}
+
+/// `SuggestionProviders.serverOnly`: клиент этого не знает и спрашивает сервер.
+#[test]
+fn server_side_arguments_are_suggested() {
+    let plan = world!();
+    assert_eq!(hints(&plan, "time set da"), ["minecraft:day"]);
+    assert_eq!(
+        hints(&plan, "time set "),
+        [
+            "minecraft:day",
+            "minecraft:midnight",
+            "minecraft:night",
+            "minecraft:noon",
+            "minecraft:roll_village_siege",
+            "minecraft:wake_up_from_sleep",
+        ]
+    );
+    assert!(hints(&plan, "time of minecraft:the_end set ").is_empty());
+    assert_eq!(hints(&plan, "time query mo"), ["minecraft:moon"]);
+
+    assert!(hints(&plan, "bossbar get ").is_empty());
+    run(&plan, "bossbar add demo:bar \"Bar\"");
+    assert_eq!(hints(&plan, "bossbar get "), ["demo:bar"]);
+    assert_eq!(
+        hints(&plan, "execute store result bossbar ba"),
+        ["demo:bar"]
+    );
+
+    run(&plan, "data merge storage demo:store {a:1}");
+    assert_eq!(hints(&plan, "data get storage "), ["demo:store"]);
+    run(&plan, "stopwatch create demo:watch");
+    assert_eq!(hints(&plan, "stopwatch query de"), ["demo:watch"]);
+    run(&plan, "random roll 1..5 demo:seq");
+    assert_eq!(hints(&plan, "random reset "), ["*", "demo:seq"]);
+    run(&plan, "schedule function demo:later 100t");
+    assert_eq!(hints(&plan, "schedule clear la"), ["demo:later"]);
+
+    run(&plan, "ban Griefer");
+    assert_eq!(hints(&plan, "pardon gri"), ["Griefer"]);
+    run(&plan, "ban-ip 10.1.2.3");
+    assert_eq!(hints(&plan, "pardon-ip 1"), ["10.1.2.3"]);
+    run(&plan, "whitelist add Friend");
+    let listed = hints(&plan, "whitelist remove ");
+    assert!(
+        listed.len() == 1 && listed[0].eq_ignore_ascii_case("friend"),
+        "{listed:?}"
+    );
+
+    run(&plan, "scoreboard objectives add pull trigger");
+    run(&plan, "scoreboard objectives add plain dummy");
+    assert_eq!(hints(&plan, "scoreboard players enable Someone "), ["pull"]);
+    run(&plan, "scoreboard players enable Someone pull");
+    assert!(hints(&plan, "scoreboard players enable Someone ").is_empty());
+    assert!(hints(&plan, "scoreboard players set @").contains(&"@a".to_owned()));
+
+    run(
+        &plan,
+        "summon minecraft:pig 4 200 4 {Tags:[\"alpha\",\"beta\"],NoAI:1b}",
+    );
+    assert_eq!(
+        hints(&plan, "tag @e[tag=alpha, limit=1] remove "),
+        ["alpha", "beta"]
+    );
+
+    assert_eq!(
+        hints(&plan, "recipe give @a oak_pl"),
+        [
+            "minecraft:dark_oak_planks",
+            "minecraft:oak_planks",
+            "minecraft:pale_oak_planks",
+        ]
+    );
+    assert_eq!(
+        hints(&plan, "advancement grant @a only minecraft:story/ro"),
+        ["minecraft:story/root"]
+    );
+    assert_eq!(
+        hints(&plan, "advancement grant @a only minecraft:story/root "),
+        ["crafting_table"]
+    );
+    assert!(
+        hints(&plan, "loot give @a loot chests/igl")
+            .contains(&"minecraft:chests/igloo_chest".into())
+    );
+    assert!(hints(&plan, "place template igloo/t").contains(&"minecraft:igloo/top".into()));
+    assert!(hints(&plan, "datapack disable ").contains(&"vanilla".into()));
+}
+
 #[test]
 fn gamerules_read_and_write() {
     let plan = world!();
@@ -1330,12 +1423,12 @@ fn locate_poi_finds_a_composter_and_mansion_is_missing() {
         missing.contains("commands.locate.structure.not_found"),
         "{missing}"
     );
-    let villages = commands::suggestions(&plan, "locate structure village", 4);
+    let villages = hints(&plan, "locate structure village");
     assert!(
         villages.iter().any(|s| s == "minecraft:village_plains"),
         "{villages:?}"
     );
-    let tags = commands::suggestions(&plan, "locate structure #vil", 4);
+    let tags = hints(&plan, "locate structure #vil");
     assert!(tags.iter().any(|s| s == "#minecraft:village"), "{tags:?}");
 }
 
@@ -2688,7 +2781,7 @@ fn item_replaces_slots_of_a_player_and_a_mob() {
         &format!("item replace block 0 {y} 0 container.0 with minecraft:stone 3"),
     );
     assert!(
-        filled.contains("commands.item.block.set.success"),
+        filled.contains("commands.item.block.replace.success.known_item"),
         "{filled}"
     );
     let missing = run(
@@ -2699,6 +2792,37 @@ fn item_replaces_slots_of_a_player_and_a_mob() {
         missing.contains("commands.item.target.no_such_slot"),
         "{missing}"
     );
+}
+
+/// `AbstractFurnaceBlockEntity.setItem`: сырьё из команды начинает готовку с
+/// полным временем рецепта, а не жарится за тик. Коптильню ускоряет топливо
+/// (`CookingFuel.speedMultiplier`), поэтому без него время обычное.
+#[test]
+fn item_replace_starts_the_furnace_timer() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    for block in ["furnace", "smoker"] {
+        run(&plan, &format!("setblock 3 {y} 3 minecraft:{block}"));
+        let put = run(
+            &plan,
+            &format!("item replace block 3 {y} 3 container.0 with minecraft:beef"),
+        );
+        assert!(put.contains("replace.success.known_item"), "{put}");
+        let time = run(&plan, &format!("data get block 3 {y} 3 cooking_total_time"));
+        assert!(time.contains("200s"), "{block}: {time}");
+    }
+    // `DecoratedPotBlockEntity` и `ShelfBlockEntity` — тоже `Container`.
+    for block in ["decorated_pot", "chiseled_bookshelf", "oak_shelf"] {
+        run(&plan, &format!("setblock 3 {y} 3 minecraft:{block}"));
+        let line = format!("item replace block 3 {y} 3 container.0 with minecraft:book");
+        let put = run(&plan, &line);
+        assert!(put.contains("replace.success.known_item"), "{block}: {put}");
+    }
+    let books = run(
+        &plan,
+        &format!("execute if block 3 {y} 3 minecraft:oak_shelf run seed"),
+    );
+    assert!(books.contains("commands.seed.success"), "{books}");
 }
 
 #[test]
@@ -2845,7 +2969,7 @@ fn item_replace_from_copies_slots_in_order() {
             &plan,
             &format!("item replace block 0 {y} 0 container.0 with minecraft:stone 3")
         )
-        .contains("commands.item.block.set.success")
+        .contains("commands.item.block.replace.success.known_item")
     );
     let from_chest = run(
         &plan,
@@ -3391,7 +3515,7 @@ fn item_modify_applies_a_loot_function_in_place() {
             &plan,
             &format!("item replace block 8 {y} 8 container.0 with minecraft:stone")
         )
-        .contains("commands.item.block.set.success")
+        .contains("commands.item.block.replace.success.known_item")
     );
     let chest = run(
         &plan,
@@ -4111,7 +4235,7 @@ fn loot_sources_cover_tables_kills_mining_and_fishing() {
         &format!("item replace block 6 {y} 6 container.0 with minecraft:diamond"),
     );
     assert!(
-        filled.contains("commands.item.block.set.success"),
+        filled.contains("commands.item.block.replace.success.known_item"),
         "{filled}"
     );
     let mined = run(&plan, &format!("loot give Ada mine 6 {y} 6"));
@@ -5389,9 +5513,8 @@ fn tnt_without_drop_decay_always_drops_the_block() {
         run(&plan, &format!("setblock 0 {y} 0 minecraft:dirt"))
             .contains("commands.setblock.success")
     );
-    assert!(
-        run(&plan, "gamerule tnt_explosion_drop_decay false").contains("commands.gamerule.set")
-    );
+    // У TNT потерь нет и без настройки (`GameRules.TNT_EXPLOSION_DROP_DECAY`).
+    assert!(run(&plan, "gamerule tnt_explosion_drop_decay").contains("false"));
     assert!(run(&plan, "scoreboard objectives add drops dummy").contains("success"));
     // Фитиль в 1 тик: сущность взрывается в блоке, не улетев с него.
     let summoned = run(
@@ -5647,7 +5770,10 @@ fn projectiles_break_pots_only_when_the_rule_allows_it() {
             .contains("commands.setblock.success")
     );
     let queried = run(&plan, "gamerule projectiles_can_break_blocks");
-    assert!(queried.contains("false"), "{queried}");
+    assert!(queried.contains("true"), "{queried}");
+    assert!(
+        run(&plan, "gamerule projectiles_can_break_blocks false").contains("commands.gamerule.set")
+    );
     let shot = run(
         &plan,
         &format!("summon minecraft:arrow -1.2 {ay} 0.5 {{Motion:[2.0d,0.0d,0.0d]}}"),
@@ -6047,6 +6173,153 @@ fn command_block_cart_nbt_round_trips_through_data() {
         "data get entity @e[type=minecraft:command_block_minecart,limit=1] SuccessCount",
     );
     assert!(count.contains('3'), "{count}");
+}
+
+/// `/data get` стрелы: воткнувшаяся лежит под углом полёта и знает об этом.
+#[test]
+fn arrow_in_the_ground_keeps_its_angle() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 16;
+    run(
+        &plan,
+        &format!("fill -3 {y} -3 3 {} 3 minecraft:air", y + 4),
+    );
+    run(&plan, &format!("fill -3 {y} -3 3 {y} 3 minecraft:stone"));
+    let shot = run(
+        &plan,
+        &format!(
+            "summon minecraft:arrow 0.5 {} 0.5 {{Motion:[0.3d,-0.6d,0.0d]}}",
+            f64::from(y) + 1.5
+        ),
+    );
+    assert!(shot.contains("commands.summon.success"), "{shot}");
+    let get = |path: &str| {
+        run(
+            &plan,
+            &format!("data get entity @e[type=minecraft:arrow,limit=1] {path}"),
+        )
+    };
+    for _ in 0..10 {
+        plan.tick_once();
+    }
+    assert!(get("inGround").contains("1b"), "{}", get("inGround"));
+    // Летит под 90° и −63.43°, но за единственный тик полёта поворачивается
+    // на пятую часть (`Projectile.lerpRotation`) — так и лежит.
+    let lies = get("Rotation");
+    assert!(lies.contains("[17.99") || lies.contains("[18.0"), "{lies}");
+    assert!(lies.contains("-12.68"), "{lies}");
+}
+
+/// `updateShape` смотрит только в сторону опоры: повешенное `/setblock` в
+/// воздухе держится, пока не сменится блок с той стороны.
+#[test]
+fn blocks_mind_only_the_side_that_holds_them() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 20;
+    let set = |x: i32, y: i32, z: i32, b: &str| run(&plan, &format!("setblock {x} {y} {z} {b}"));
+    let stays =
+        |b: &str| run(&plan, &format!("execute if block 0 {y} 0 {b}")).contains("conditional.pass");
+    run(&plan, &format!("fill -3 {} -3 3 {} 3 air", y - 2, y + 2));
+    // Блок, посторонний сосед и сторона опоры (факел смотрит на север).
+    for (b, support) in [
+        ("wall_torch[facing=north]", [0, 0, 1]),
+        ("lever[face=wall,facing=north]", [0, 0, 1]),
+        ("ladder[facing=north]", [0, 0, 1]),
+        ("oak_wall_sign[facing=north]", [0, 0, 1]),
+        ("torch", [0, -1, 0]),
+    ] {
+        let name = b.split('[').next().unwrap();
+        set(0, y, 0, b);
+        set(1, y, 0, "stone");
+        set(1, y, 0, "air");
+        assert!(stays(name), "{name}: сосед сбоку ни при чём");
+        let [dx, dy, dz] = support;
+        set(dx, y + dy, dz, "stone");
+        assert!(stays(name), "{name}: опора появилась");
+        set(dx, y + dy, dz, "air");
+        assert!(!stays(name), "{name}: опору сняли");
+        set(0, y, 0, "air");
+    }
+    // Печь, сменившая другую, пуста: сырьё к ней не переходит.
+    set(0, y, 0, "furnace");
+    run(
+        &plan,
+        &format!("item replace block 0 {y} 0 container.0 with beef"),
+    );
+    set(0, y, 0, "smoker");
+    let raw = run(
+        &plan,
+        &format!("execute if items block 0 {y} 0 container.0 beef"),
+    );
+    assert!(raw.contains("conditional.fail"), "{raw}");
+    set(0, y, 0, "air");
+    // Свеча в воздухе остаётся (`CandleBlock.updateShape`).
+    set(0, y - 1, 0, "stone");
+    set(0, y, 0, "candle");
+    set(0, y - 1, 0, "air");
+    assert!(stays("candle"));
+}
+
+/// Кристалл Края не живой: ни эффектов, ни атрибутов — клиент отключился бы.
+#[test]
+fn end_crystal_is_not_a_living_target() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 16;
+    run(&plan, &format!("summon minecraft:end_crystal 0.5 {y} 0.5"));
+    let on = "@e[type=minecraft:end_crystal,limit=1]";
+    let effect = run(&plan, &format!("effect give {on} minecraft:speed"));
+    assert!(effect.contains("commands.effect.give.failed"), "{effect}");
+    let speed = run(
+        &plan,
+        &format!("attribute {on} minecraft:movement_speed get"),
+    );
+    assert!(
+        speed.contains("commands.attribute.failed.entity"),
+        "{speed}"
+    );
+}
+
+/// `ItemInput.createItemStack`: торт стопкой не выдаётся.
+#[test]
+fn item_replace_refuses_too_large_stacks() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 16;
+    run(&plan, &format!("setblock 0 {y} 0 chest"));
+    let give = |what: &str| {
+        run(
+            &plan,
+            &format!("item replace block 0 {y} 0 container.0 with {what}"),
+        )
+    };
+    let cake = give("cake 9");
+    assert!(cake.contains("arguments.item.overstacked"), "{cake}");
+    let stone = give("stone 64");
+    assert!(stone.contains("success"), "{stone}");
+    let raised = give("cake[max_stack_size=16] 9");
+    assert!(raised.contains("success"), "{raised}");
+}
+
+/// `BoatItem.use`: лодке нужна только пустая рамка — полублок под ней не
+/// мешает, а забор на том же месте не пускает.
+#[test]
+fn boat_fits_on_a_slab_but_not_in_a_fence() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 16;
+    run(
+        &plan,
+        &format!("fill -3 {y} -3 3 {} 3 minecraft:air", y + 3),
+    );
+    let floor = |block: &str| run(&plan, &format!("fill -3 {y} -3 3 {y} 3 {block}"));
+    let fits = |up: f64| plan.boat_fits([0.5, f64::from(y) + up, 0.5]);
+    floor("minecraft:oak_slab[type=bottom]");
+    assert!(fits(0.5), "на нижнем полублоке");
+    assert!(!fits(0.25), "внутри полублока");
+    floor("minecraft:oak_slab[type=top]");
+    assert!(fits(1.0), "на верхнем полублоке");
+    assert!(!fits(0.5));
+    floor("minecraft:oak_fence");
+    assert!(!fits(1.0), "забор выше блока");
+    assert!(fits(1.5));
 }
 
 #[test]

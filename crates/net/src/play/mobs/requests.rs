@@ -692,7 +692,6 @@ impl PlayPlan {
                         .to_string();
                 }
                 let mut moved = None;
-                let mut died = false;
                 {
                     let mut mobs = self.sim().mobs.lock().unwrap();
                     let Some(e) = mobs.get_mut(&id) else {
@@ -704,9 +703,8 @@ impl PlayPlan {
                             let h = num(3).unwrap_or(0.0) as f32;
                             let max = m.max_health();
                             m.health = h.clamp(0.0, max.max(0.0));
-                            if m.health <= 0.0 && m.alive() {
+                            if m.health <= 0.0 && m.death_time == 0 {
                                 m.death_time = 1;
-                                died = true;
                             }
                         }
                         Some("pos") => {
@@ -775,10 +773,6 @@ impl PlayPlan {
                     );
                     self.hub
                         .send(None, play::rotate_head(self.ids.rotate_head, id, yaw));
-                }
-                if died {
-                    self.hub
-                        .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));
                 }
                 self.refresh_mob(id);
                 "1".into()

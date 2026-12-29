@@ -19,6 +19,8 @@ pub struct Tool {
     pub default_speed: f32,
     /// Износ за сломанный блок (`damage_per_block`, у мечей 2).
     pub damage_per_block: i32,
+    /// `can_destroy_blocks_in_creative`: мечи, трезубец и булава — нет.
+    pub creative: bool,
     pub rules: Vec<ToolRule>,
 }
 
@@ -52,6 +54,7 @@ struct RawRule {
 struct RawTool {
     default_speed: f32,
     damage_per_block: i32,
+    creative: bool,
     rules: Vec<RawRule>,
 }
 
@@ -91,14 +94,21 @@ fn parse_tool(c: &serde_json::Value) -> Option<RawTool> {
             .get("damage_per_block")
             .and_then(|v| v.as_i64())
             .map_or(1, |v| v as i32),
+        creative: t
+            .get("can_destroy_blocks_in_creative")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
         rules,
     })
 }
 
-/// Строка сводки: `item \t default \t damage_per_block \t blocks|speed|correct \t …`
+/// Строка сводки: `item \t default \t damage_per_block \t creative \t blocks|speed|correct \t …`
 /// (пусто — нет значения).
 fn tool_line(name: &str, t: &RawTool) -> String {
-    let mut line = format!("{name}\t{}\t{}", t.default_speed, t.damage_per_block);
+    let mut line = format!(
+        "{name}\t{}\t{}\t{}",
+        t.default_speed, t.damage_per_block, t.creative
+    );
     for r in &t.rules {
         let speed = r.speed.map(|s| s.to_string()).unwrap_or_default();
         let correct = r.correct.map(|c| c.to_string()).unwrap_or_default();
@@ -112,6 +122,7 @@ fn parse_tool_line(line: &str) -> Option<(&str, RawTool)> {
     let name = f.next()?;
     let default_speed = f.next()?.parse().ok()?;
     let damage_per_block = f.next()?.parse().ok()?;
+    let creative = f.next()?.parse().ok()?;
     let rules = f
         .map(|r| {
             let mut p = r.split('|');
@@ -136,6 +147,7 @@ fn parse_tool_line(line: &str) -> Option<(&str, RawTool)> {
         RawTool {
             default_speed,
             damage_per_block,
+            creative,
             rules,
         },
     ))
@@ -195,13 +207,13 @@ fn with_namespace(id: &str) -> String {
     }
 }
 
-/// Инструменты по ID предмета; сырые правила — через сводку `tools.tsv`,
+/// Инструменты по ID предмета; сырые правила — через сводку `tools.v2.tsv`,
 /// теги разворачиваются при каждом запуске (их немного).
 pub fn load_tools_cached(
     root: &Path,
     items: &HashMap<String, i32>,
 ) -> Result<Vec<Option<Tool>>, DataError> {
-    let path = crate::world::derived(root, "tools.tsv");
+    let path = crate::world::derived(root, "tools.v2.tsv");
     let raw: Vec<(String, RawTool)> = match std::fs::read_to_string(&path) {
         Ok(text) => text
             .lines()
@@ -239,6 +251,7 @@ pub fn load_tools_cached(
         out[id as usize] = Some(Tool {
             default_speed: t.default_speed,
             damage_per_block: t.damage_per_block,
+            creative: t.creative,
             rules,
         });
     }
@@ -293,6 +306,7 @@ mod tests {
         let tool = Tool {
             default_speed: 1.0,
             damage_per_block: 1,
+            creative: true,
             rules: vec![
                 ToolRule {
                     blocks: set(&["minecraft:obsidian"]),
@@ -314,6 +328,39 @@ mod tests {
         assert!(!tool.correct_for_drops("minecraft:dirt"));
     }
 
+    /// Кем нельзя ломать блоки в творческом — по отчётам ванили.
+    #[test]
+    fn weapons_break_nothing_in_creative() {
+        let Some(root) = std::env::var_os("CHUNKWAKE_DATA") else {
+            return;
+        };
+        let dir = Path::new(&root).join("reports/minecraft/components/item");
+        let mut weapons = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if parse_tool(&report["components"]).is_some_and(|t| !t.creative) {
+                weapons.push(path.file_stem().unwrap().to_string_lossy().into_owned());
+            }
+        }
+        weapons.sort();
+        assert_eq!(
+            weapons,
+            [
+                "copper_sword",
+                "diamond_sword",
+                "golden_sword",
+                "iron_sword",
+                "mace",
+                "netherite_sword",
+                "stone_sword",
+                "trident",
+                "wooden_sword"
+            ]
+        );
+    }
+
     #[test]
     fn list_blocks_and_empty_fields() {
         let json = serde_json::json!({"minecraft:tool": {"default_mining_speed": 2.0, "rules": [
@@ -321,7 +368,7 @@ mod tests {
         ]}});
         let raw = parse_tool(&json).unwrap();
         let line = tool_line("minecraft:x", &raw);
-        assert_eq!(line, "minecraft:x\t2\t1\tminecraft:cobweb,vine|15|");
+        assert_eq!(line, "minecraft:x\t2\t1\ttrue\tminecraft:cobweb,vine|15|");
         assert_eq!(parse_tool_line(&line).unwrap().1, raw);
         let mut tags = Tags {
             root: Path::new("."),

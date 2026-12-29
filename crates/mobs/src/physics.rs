@@ -499,17 +499,15 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
             gravity
         }
     };
+    let swims = swim_drive(m).filter(|_| water);
     let amount = if m.species == Species::Phantom {
         if water || lava { 0.02 } else { 0.2 }
     } else if m.species == Species::Ghast {
         AIR_ACCEL
     } else if m.species == Species::HappyGhast {
         m.flying_speed() * 5.0 / 3.0
-    } else if water && m.swims {
-        // `Drowned.travelInWater`.
-        f64::from(0.01f32)
-    } else if water && m.species.is_nautilus() {
-        m.move_speed
+    } else if let Some(drive) = swims {
+        drive
     } else if water || bogged {
         0.02
     } else if m.on_ground {
@@ -620,9 +618,15 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
             0.91
         };
         m.vel = m.vel.map(|v| v * drag);
-    } else if water && (m.swims || m.species.is_nautilus()) {
-        // `Drowned` и `AbstractNautilus.travelInWater`: нейтральная плавучесть и сопротивление 0.9.
+    } else if swims.is_some() {
+        // `travelInWater` пловцов: нейтральная плавучесть и сопротивление 0.9.
         m.vel = m.vel.map(|v| v * 0.9);
+        // Рыба, головастик и дельфин без цели потихоньку тонут.
+        let sinks = m.species.is_schooling_fish()
+            || matches!(m.species, Species::Tadpole | Species::Dolphin);
+        if sinks && m.target.is_none() {
+            m.vel[1] -= 0.005;
+        }
     } else if water || bogged {
         // `travelInWater`/`travelInLava`. Всплывают сами только с `FloatGoal`
         // (прыжок в жидкости, `tick`).
@@ -643,7 +647,14 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
             m.vel[1] = f64::from(0.3f32);
         }
     } else {
-        let f = f64::from(grip as f32 * 0.91f32);
+        // `setDiscardFriction`: в дальнем прыжке воздух не тормозит.
+        let leaps =
+            m.pose == POSE_LONG_JUMPING && matches!(m.species, Species::Frog | Species::Goat);
+        let f = if leaps {
+            1.0
+        } else {
+            f64::from(grip as f32 * 0.91f32)
+        };
         // `Allay.travel` -> `LivingEntity.travelFlying`: gravity is never
         // applied, even when the allay has no active MoveTo control.
         if m.species != Species::Allay {
@@ -652,7 +663,7 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
             m.vel[1] = match m.levitation {
                 Some(level) => vy + (0.05 * (f64::from(level) + 1.0) - vy) * 0.2,
                 None => vy - pull(vy),
-            } * AIR_DRAG;
+            } * if leaps { 1.0 } else { AIR_DRAG };
         }
         // Курица планирует (`Chicken.aiStep`).
         if m.species == Species::Chicken && !m.on_ground && m.vel[1] < 0.0 {
@@ -666,6 +677,20 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         m.vel[1] *= 0.6;
     }
     blocked
+}
+
+/// Тяга `travelInWater` у вида со своим плаванием: рыба и ныряющий утопленник
+/// гребут на 0.01, остальные — на скорость от `SmoothSwimmingMoveControl`.
+fn swim_drive(m: &Mob) -> Option<f64> {
+    if m.swims || m.species.is_schooling_fish() || m.species == Species::Tadpole {
+        return Some(f64::from(0.01f32));
+    }
+    (m.species.is_nautilus()
+        || matches!(
+            m.species,
+            Species::Frog | Species::Axolotl | Species::Dolphin
+        ))
+    .then_some(m.move_speed)
 }
 
 pub(super) fn wrap(a: f32) -> f32 {
@@ -713,7 +738,7 @@ pub(super) fn navigation_for(species: Species) -> Navigation {
         }
         Species::Bee | Species::Wither => Navigation::flying(),
         Species::Drowned => Navigation::amphibious(),
-        Species::Axolotl => Navigation::amphibious(),
+        Species::Axolotl | Species::Frog => Navigation::amphibious(),
         _ => Navigation::new(matches!(species, Species::Spider | Species::CaveSpider)),
     }
 }
@@ -757,9 +782,13 @@ pub(crate) fn own_walker(m: &Mob, min_y: i32, difficulty: u8, in_water: bool) ->
         can_open_doors: m.can_break_doors,
         can_pass_doors: true,
         can_walk_over_fences: false,
+        frog: m.species == Species::Frog,
         malus: if aquatic {
             path::WATER_MALUS
-        } else if matches!(m.species, Species::Drowned | Species::Axolotl) {
+        } else if matches!(
+            m.species,
+            Species::Drowned | Species::Axolotl | Species::Frog
+        ) {
             path::AMPHIBIOUS_MALUS
         } else if m.species == Species::Frostbite {
             path::FROSTBITE_MALUS

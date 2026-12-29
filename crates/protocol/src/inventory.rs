@@ -3040,10 +3040,11 @@ pub fn set_entity_frozen(id: i32, entity_id: i32, ticks: i32) -> Vec<u8> {
     set_entity_int(id, entity_id, 7, ticks)
 }
 
-/// `Player.DATA_PLAYER_ABSORPTION_ID` (индекс 15, `FLOAT` = 3): жёлтые
-/// сердца игрока (в 26.3 поле переехало из `LivingEntity` в `Player`).
+/// `Player.DATA_PLAYER_ABSORPTION_ID` (индекс 17, `FLOAT` = 3): жёлтые
+/// сердца игрока. Поля 15 и 16 — `Avatar`: ведущая рука и слои скина.
+/// Число на месте руки роняет клиент каждого, кто видит игрока.
 pub fn set_entity_absorption(id: i32, entity_id: i32, amount: f32) -> Vec<u8> {
-    set_entity_float(id, entity_id, 15, amount)
+    set_entity_float(id, entity_id, 17, amount)
 }
 
 fn set_entity_float(id: i32, entity_id: i32, index: u8, value: f32) -> Vec<u8> {
@@ -4409,6 +4410,14 @@ mod tests {
         let mut w = Writer::new();
         w.var_int(1).var_int(1).var_int(1000).var_int(0);
         assert!(read_stack_at(&mut Reader::new(&w.buf), 0).is_err());
+    }
+
+    /// `Player.DATA_PLAYER_ABSORPTION_ID`: 15 и 16 заняты `Avatar` (рука и
+    /// слои скина), сдвиг выкидывал всех, кто видит игрока.
+    #[test]
+    fn absorption_uses_index_seventeen() {
+        let bytes = set_entity_absorption(64, 7, 16.0);
+        assert_eq!(bytes, [0x40, 7, 17, 3, 0x41, 0x80, 0, 0, 0xff]);
     }
 
     #[test]

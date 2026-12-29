@@ -19,7 +19,10 @@ pub(in crate::play) fn write_mob_extra(m: &Mob, c: &mut Compound) {
     }
     put("cw.show_bottom", Tag::Byte(i8::from(!m.crystal_no_bottom)));
     put("cw.piglin_dancing", Tag::Byte(i8::from(m.piglin_dancing)));
-    put("cw.piglin_charging", Tag::Byte(i8::from(m.piglin_charging)));
+    put(
+        "cw.piglin_charging",
+        Tag::Byte(i8::from(m.crossbow_charging)),
+    );
     put("cw.wither_invul", Tag::Int(m.wither_invul));
     put("cw.weather_state", Tag::Int(m.weather_state.id()));
     put("cw.next_weather_age", Tag::Long(m.next_weather_age));
@@ -60,7 +63,7 @@ pub(in crate::play) fn read_mob_extra(m: &mut Mob, patch: &Compound) {
         m.crystal_no_bottom = !v;
     }
     m.piglin_dancing = flag("cw.piglin_dancing").unwrap_or(m.piglin_dancing);
-    m.piglin_charging = flag("cw.piglin_charging").unwrap_or(m.piglin_charging);
+    m.crossbow_charging = flag("cw.piglin_charging").unwrap_or(m.crossbow_charging);
     if let Some(v) = patch.get("cw.wither_invul").and_then(number) {
         m.wither_invul = (v as i32).max(0);
     }

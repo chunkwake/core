@@ -60,6 +60,18 @@ const MARKERS: [TimeMarker; 6] = [
     marker("minecraft:wake_up_from_sleep", 0),
 ];
 
+/// Метки часов для подсказок (`commandTimeMarkersForClock`).
+pub(crate) fn marker_names(clock: usize) -> Vec<&'static str> {
+    let shown = MARKERS.iter().filter(|_| clock == OVERWORLD);
+    shown.map(|marker| marker.name).collect()
+}
+
+/// Таймлайны часов.
+pub(crate) fn timeline_names(clock: usize) -> Vec<&'static str> {
+    let shown = TIMELINES.iter().filter(|_| clock == OVERWORLD);
+    shown.map(|(name, _)| *name).collect()
+}
+
 pub(crate) fn time_marker(clock: usize, name: &str) -> Option<TimeMarker> {
     (clock == OVERWORLD)
         .then(|| MARKERS.iter().find(|m| m.name == name).copied())

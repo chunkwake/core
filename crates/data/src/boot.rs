@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Версия формата. Меняется вместе с любым полем образа.
-const SCHEMA: u32 = 19;
+const SCHEMA: u32 = 20;
 const MAGIC: u32 = 0x434B_424F; // "CKBO"
 const FILE: &str = "boot.v13.bin";
 
@@ -534,6 +534,7 @@ fn w_tools(w: &mut W, tools: &[Option<Tool>]) {
                 w.u8(1);
                 w.f32(t.default_speed);
                 w.i32(t.damage_per_block);
+                w.bool(t.creative);
                 w.u32(t.rules.len() as u32);
                 for r in &t.rules {
                     w.set(&r.blocks);
@@ -1249,6 +1250,7 @@ fn r_tools(r: &mut R<'_>) -> Result<Vec<Option<Tool>>, DataError> {
         }
         let default_speed = r.f32()?;
         let damage_per_block = r.i32()?;
+        let creative = r.bool()?;
         let m = r.count()?;
         let mut rules = Vec::with_capacity(m);
         for _ in 0..m {
@@ -1264,6 +1266,7 @@ fn r_tools(r: &mut R<'_>) -> Result<Vec<Option<Tool>>, DataError> {
         out.push(Some(Tool {
             default_speed,
             damage_per_block,
+            creative,
             rules,
         }));
     }
@@ -1698,6 +1701,7 @@ mod tests {
             Some(Tool {
                 default_speed: 1.0,
                 damage_per_block: 1,
+                creative: false,
                 rules: vec![ToolRule {
                     blocks: Arc::new(HashSet::from(["minecraft:stone".to_owned()])),
                     speed: Some(4.0),

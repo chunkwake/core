@@ -565,7 +565,15 @@ impl PlayPlan {
         let uuid = me.entry.uuid;
         let ids = &self.ids;
         self.control_taken(uuid, &c);
+        let c = match c {
+            Control::AfterShot(shot, _) if sess.wounded_by != Some(shot) => {
+                return Ok(Flow::Done);
+            }
+            Control::AfterShot(_, then) => *then,
+            c => c,
+        };
         match c {
+            Control::AfterShot(..) => {}
             Control::Shutdown => return Ok(Flow::Close),
             Control::Wake if self.leaving_for_configuration(me.entry.uuid) => {
                 return Ok(Flow::Close);
@@ -608,6 +616,7 @@ impl PlayPlan {
                 }
             }
             Control::Hurt(d, cause, origin, disable, breach, blame) => {
+                sess.wounded_by = None;
                 if !state.vitals.dead && matches!(sess.login.spawn.game_mode, 0 | 2) {
                     let before = state.vitals.health + state.vitals.absorption;
                     self.hurt_at(
@@ -624,8 +633,25 @@ impl PlayPlan {
                         blame,
                     )
                     .await?;
+                    let hurt = state.vitals.health + state.vitals.absorption < before;
+                    if hurt {
+                        sess.wounded_by = blame.direct.map(|(id, _)| id);
+                    }
+                    if let Some(sound) = blame.flight.and_then(|f| f.sound)
+                        && let Some(at) = origin
+                        && (hurt || sound == "minecraft:item.trident.hit")
+                    {
+                        self.arrow_sound(sound, at);
+                        // `PLAY_ARROW_HIT_SOUND`: стрелок слышит своё попадание.
+                        if let Some(owner) = blame.by.map(Uuid::from_u128)
+                            && owner != uuid
+                            && !matches!(cause, Cause::Typed(_))
+                        {
+                            self.send_to(owner, play::game_event(self.ids.game_event, 6, 0.0));
+                        }
+                    }
                     // `AbstractArrow.onHitEntity`: застряла, если ранила.
-                    if state.vitals.health + state.vitals.absorption < before
+                    if hurt
                         && !state.vitals.dead
                         && matches!(cause, Cause::Arrow | Cause::MobArrow(_))
                         && !blame.direct.is_some_and(|(id, _)| self.arrow_pierces(id))
@@ -689,6 +715,7 @@ impl PlayPlan {
                         None,
                         self.damage_packet(me.entity_id, cause.damage_type(), None, None),
                     );
+                    self.player_cry(uuid, crate::play::combat::PLAYER_DEATH);
                     self.send_health(conn, &state.vitals).await?;
                     self.die(
                         conn,
@@ -937,8 +964,10 @@ impl PlayPlan {
                 ))
                 .await?;
             }
-            Control::Impulse(v) => {
+            Control::Impulse(v, wind) => {
                 sess.allow_impulse(v);
+                let at = self.player_at(uuid).map(|(pos, _, _)| pos[1]);
+                state.vitals.wind_impulse(at.filter(|_| wind));
                 conn.send(&play::add_entity_motion(
                     ids.add_entity_motion,
                     me.entity_id,

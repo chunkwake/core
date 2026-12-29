@@ -88,13 +88,18 @@ pub(super) enum AnchorUse {
 impl PlayPlan {
     /// Коробки коллизии; без `shapes.csv` твёрдое — полный куб.
     pub(super) fn collision_boxes(&self, state: u32) -> Vec<[f64; 6]> {
+        self.collider(state).to_vec()
+    }
+
+    /// Те же коробки без копии: для лучей и снарядов.
+    pub(super) fn collider(&self, state: u32) -> &[[f64; 6]] {
+        const FULL: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]];
         if let Some(p) = self.survival.physics.as_deref() {
-            return p.boxes_of(state).to_vec();
+            return p.boxes_of(state);
         }
-        if chunkwake_world::has_flag(state, chunkwake_world::flags::SOLID) {
-            vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
-        } else {
-            Vec::new()
+        match chunkwake_world::has_flag(state, chunkwake_world::flags::SOLID) {
+            true => FULL,
+            false => &[],
         }
     }
 

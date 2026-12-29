@@ -155,6 +155,8 @@ impl PlayPlan {
         if self.sim().block_events.lock().unwrap().is_empty() {
             return;
         }
+        // Правки тика клиент видит раньше движения (`ServerChunkCache.tick`).
+        self.flush_blocks();
         let ticking = self.block_ticking_set();
         let mut later = Vec::new();
         loop {
@@ -303,6 +305,7 @@ impl PlayPlan {
             due,
         };
         self.set_block(p, moving);
+        self.unsent_block(p);
         // Полный NBT пишем сами: иначе после сохранения и загрузки чанка
         // `moving_piston` останется навсегда.
         self.put_block_entity(p, Some(self.moving_be(&entry, 0.0)));

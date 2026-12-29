@@ -2,6 +2,20 @@
 
 use super::*;
 
+#[chunkwake_units::own_unit]
+impl Mob {
+    /// `Crackiness.GOLEM`: по ступени на каждую потерянную четверть здоровья.
+    fn golem_cracks(&self) -> u8 {
+        let part = self.health / self.max_health();
+        match self.species {
+            Species::IronGolem if part < 0.25 => 3,
+            Species::IronGolem if part < 0.5 => 2,
+            Species::IronGolem if part < 0.75 => 1,
+            _ => 0,
+        }
+    }
+}
+
 /// Источник урона (`DamageSource`): откуда и кто.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Source {
@@ -357,7 +371,16 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     m.absorption -= soaked;
     taken -= soaked;
     wound.lost = m.health.min(taken);
+    let cracks = m.golem_cracks();
     m.health = (m.health - taken).max(0.0);
+    if m.health <= 0.0 {
+        m.killing = Some(src);
+    }
+    // `IronGolem.hurtServer`: на теле прибавилось трещин.
+    if m.golem_cracks() != cracks {
+        m.out
+            .push(goals::Out::Sound("minecraft:entity.iron_golem.damage", 1.0));
+    }
     if dealt > 0.0 {
         // `Mob.playHurtSound` → `resetAmbientSoundTime`: таймер ambient
         // откатывается на `-getAmbientSoundInterval()`.

@@ -51,24 +51,32 @@ impl PlayPlan {
 
     /// Реакция блока `s` в `p` на изменившегося соседа. `own` — это сам
     /// изменённый блок: опору он не проверяет (`setBlock` её не требует).
+    /// `sides` — с каких сторон пришла перемена.
     pub(super) fn neighbour_reaction(
         &self,
         p: [i32; 3],
         s: u32,
         own: bool,
+        sides: u8,
         at: &dyn Fn([i32; 3]) -> u32,
     ) -> Reaction {
         let pl = &self.survival.placement;
         let sup = &pl.support;
         let mut now = s;
-        if own && let Some(Some(n)) = sup.faces_left(pl, s, p, at) {
+        // Только что поставленный блок ваниль проверяет со всех сторон.
+        let sides = if own || sup.minds_signal(s) {
+            crate::support::ALL_SIDES
+        } else {
+            sides
+        };
+        if own && let Some(Some(n)) = sup.faces_left(pl, s, p, sides, at) {
             return Reaction::Put(n);
         }
         if sup.picky(s) && (!own || sup.drops_when_placed(pl, s)) {
-            let gone = match sup.faces_left(pl, s, p, at) {
+            let gone = match sup.faces_left(pl, s, p, sides, at) {
                 Some(Some(n)) => return Reaction::Put(n),
                 Some(None) => true,
-                None => !sup.holds(pl, s, p, at),
+                None => sup.broken(pl, s, p, sides, at),
             };
             if gone {
                 match sup.loss(pl, s) {
@@ -88,7 +96,7 @@ impl PlayPlan {
             }
         }
         if let Some(n) = sup.reshape(pl, s, p, at) {
-            now = n;
+            now = self.fresh_vine_tip(s, n);
         }
         match sup.habit(s) {
             Habit::None
@@ -142,6 +150,19 @@ impl PlayPlan {
         } else {
             Reaction::Put(now)
         }
+    }
+
+    /// `GrowingPlantBodyBlock.updateShape`: стебель без верхушки сам становится
+    /// ею, со случайным возрастом (`getStateForPlacement`).
+    fn fresh_vine_tip(&self, old: u32, new: u32) -> u32 {
+        if !self.state_name(old).ends_with("_plant") || self.state_name(new).ends_with("_plant") {
+            return new;
+        }
+        let age = (rand::random::<u32>() % 25).to_string();
+        self.survival
+            .placement
+            .with_prop(new, "age", &age)
+            .unwrap_or(new)
     }
 
     /// `NetherPortalBlock.updateShape`: портал гаснет, когда сосед в его

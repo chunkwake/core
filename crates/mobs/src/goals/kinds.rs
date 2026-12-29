@@ -18,6 +18,14 @@ pub const MAX_HEAD_X: f32 = 40.0;
 
 pub const MAX_HEAD_Y: f32 = 75.0;
 
+/// Чем слышна зарядка арбалета: пятая часть, половина и конец.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrossbowPull {
+    Start,
+    Middle,
+    Loaded,
+}
+
 /// Что моб сообщает серверу за тик: события, которые трогают мир или
 /// других мобов.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +60,8 @@ pub enum Out {
     Shoot { target: u128, power: f32 },
     /// `CrossbowAttackMob.performCrossbowAttack`: болт из арбалета в цель.
     ShootCrossbow { target: u128 },
+    /// `CrossbowItem.onUseTick`: тетива натягивается.
+    Crossbow(CrossbowPull),
     /// `Llama.performRangedAttack`: плевок `LlamaSpit` в цель.
     LlamaSpit { target: u128 },
     /// `Llama.joinCaravan`: связать хвост головы с этой ламой.
@@ -117,7 +127,7 @@ pub enum Out {
     /// блок-хозяин (заменить на `infested_*`, событие 20 и удалить моба).
     SilverfishMerge { pos: [i32; 3] },
     /// `GoatAi`: звук подготовки/удара тарана.
-    GoatSound(&'static str),
+    Sound(&'static str, f32),
     /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.
     FrogTongue(Option<u128>),
     /// `ShootTongue`: выстрел языком — звук и рывок добычи к лягушке.
@@ -581,8 +591,12 @@ pub enum Goal {
         prepare: i32,
         ram: i32,
     },
-    /// `GoatAi.LONG_JUMP`: прыжок в случайную точку (`LONG_JUMPING`).
-    GoatLongJump { cooldown: i32 },
+    /// `Activity.LONG_JUMP` козы и лягушки.
+    LongJump(Box<LongJump>),
+    /// `Croak`: лягушка раздувает мешки 60 тиков.
+    Croak { left: i32 },
+    /// Лягушка ищет сушу, аксолотль — воду.
+    Shore(Shore),
     /// `StriderGoToLavaGoal`: идёт к ближайшей лаве, пока не окажется в ней.
     StriderLava { target: Option<[i32; 3]> },
     /// `Allay`: летит к предмету того же вида, что держит.
@@ -600,6 +614,8 @@ pub enum Goal {
     /// `wait` — до нового пути (или новой попытки), `left` — срок поведения.
     FrogTongue {
         target: Option<u128>,
+        /// `UNREACHABLE_TONGUE_TARGETS`: до этой добычи не дойти, пока `wait`.
+        shun: Option<u128>,
         time: i32,
         wait: i32,
         left: i32,
@@ -716,10 +732,12 @@ impl Goal {
             | Goal::AllayDeliver { .. }
             | Goal::AllayFollow { .. }
             | Goal::LlamaCaravan { .. }
+            | Goal::Shore(_)
             | Goal::StriderLava { .. } => MOVE,
             Goal::OcelotAttack { .. }
             | Goal::GoatRam { .. }
-            | Goal::GoatLongJump { .. }
+            | Goal::LongJump(_)
+            | Goal::Croak { .. }
             | Goal::PandaIdle { .. }
             | Goal::FrogTongue { .. }
             | Goal::SnifferDig { .. }
@@ -756,7 +774,8 @@ impl Goal {
                 | Goal::Melee(_)
                 | Goal::OcelotAttack { .. }
                 | Goal::GoatRam { .. }
-                | Goal::GoatLongJump { .. }
+                | Goal::LongJump(_)
+                | Goal::Croak { .. }
                 | Goal::AllayPickup { .. }
                 | Goal::AllayDeliver { .. }
                 | Goal::AllayFollow { .. }

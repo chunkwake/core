@@ -52,14 +52,26 @@ pub fn update_tag(be: &BlockEntity) -> Option<nbt::Compound> {
         | "test_instance_block"
         | "end_gateway" => drop(""),
         "mob_spawner" => drop("SpawnPotentials"),
-        "campfire" => keep(&["Items"]),
-        "shelf" => keep(&["Items", "align_items_to_bottom"]),
+        "campfire" => bare_items(keep(&["Items"])),
+        "shelf" => bare_items(keep(&["Items", "align_items_to_bottom"])),
         "decorated_pot" => keep(&["sherds"]),
         "brushable_block" => keep(&["item", "hit_direction"]),
         "trial_spawner" => keep(&["spawn_data", "next_mob_spawns_at"]),
         "vault" => keep(&["shared_data"]),
         _ => return None,
     })
+}
+
+/// `DataVersion` в стопках нужен только нашим файлам.
+fn bare_items(mut tag: nbt::Compound) -> nbt::Compound {
+    if let Some(nbt::Tag::List(items)) = tag.get_mut("Items") {
+        for item in items {
+            if let nbt::Tag::Compound(item) = item {
+                item.remove("DataVersion");
+            }
+        }
+    }
+    tag
 }
 
 /// Номера `block_entity_type` по имени (ставятся при старте): нужны пакету чанка.

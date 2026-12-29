@@ -317,6 +317,9 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
         damage: parsed.damage.unwrap_or(0),
         extra,
     };
+    if let Some(refused) = overstacked(ctx, stack) {
+        return refused;
+    }
     let shown = ctx.plan.item_shown(stack);
     if spread != Spread::Replace {
         return spread_with_entity(ctx, &targets, slot_token, stack, shown, spread);
@@ -402,68 +405,12 @@ fn replace_block(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome 
         return usage(BLOCK_USAGE);
     };
     match mode {
-        "from" => return replace_block_from(ctx, call, pos, slot_token, &mut input, spread),
-        "with" if spread != Spread::Replace => {
-            return spread_with_block(ctx, pos, slot_token, &mut input, spread);
-        }
-        "with" => {}
-        _ => {
-            return red(format!(
-                "item replace block ... {mode} is not supported yet; use \"with <item> [count]\" or \"from <block|entity> <slots>\""
-            ));
-        }
+        "from" => replace_block_from(ctx, call, pos, slot_token, &mut input, spread),
+        "with" => spread_with_block(ctx, pos, slot_token, &mut input, spread),
+        _ => red(format!(
+            "item replace block ... {mode} is not supported yet; use \"with <item> [count]\" or \"from <block|entity> <slots>\""
+        )),
     }
-    let Some((name, index)) = slot_token.split_once('.') else {
-        return red(format!("unknown slot \"{slot_token}\": use container.N"));
-    };
-    let Some(index) = index.parse::<usize>().ok().filter(|_| name == "container") else {
-        return red(format!("unknown slot \"{slot_token}\": use container.N"));
-    };
-    let Some(stack_token) = input.balanced() else {
-        return usage(BLOCK_USAGE);
-    };
-    let Some(parsed) = parse_item(stack_token, &ctx.plan.survival.item_ids) else {
-        return failed(
-            "argument.item.id.invalid",
-            vec![json!({"text": stack_token})],
-        );
-    };
-    let count = match input.word() {
-        Some(token) => match token.parse::<i32>() {
-            Ok(count) if (1..=99).contains(&count) => count,
-            _ => {
-                let e = super::args::int_error(token, 1, 99);
-                return failed(e.key, e.with);
-            }
-        },
-        None => 1,
-    };
-    let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.extra, p));
-    let stack = Stack {
-        item: parsed.id,
-        count,
-        damage: parsed.damage.unwrap_or(0),
-        extra,
-    };
-    let Some(mut slots) = ctx.plan.container_slots(pos) else {
-        return failed(
-            "commands.item.target.not_a_container",
-            vec![json!(pos[0]), json!(pos[1]), json!(pos[2])],
-        );
-    };
-    if index >= slots.len() {
-        return failed(
-            "commands.item.target.no_such_slot",
-            vec![json!({"text": slot_token})],
-        );
-    }
-    slots[index] = filled(stack);
-    ctx.plan.set_container_slots(pos, &slots);
-    let shown = ctx.plan.item_shown(stack);
-    Outcome::Feedback(translate(
-        "commands.item.block.set.success",
-        vec![json!(pos[0]), json!(pos[1]), json!(pos[2]), shown],
-    ))
 }
 
 /// `from` берёт снимок источника до записи.
@@ -705,8 +652,23 @@ fn read_stack(
         damage: parsed.damage.unwrap_or(0),
         extra,
     };
+    if let Some(refused) = overstacked(ctx, stack) {
+        return Err(refused);
+    }
     let shown = ctx.plan.item_shown(stack);
     Ok((stack, shown))
+}
+
+/// `ItemInput.createItemStack`: стопка больше, чем складывается предмет.
+fn overstacked(ctx: &Context<'_>, stack: Stack) -> Option<Outcome> {
+    let most =
+        chunkwake_protocol::components::max_stack(stack.extra, ctx.plan.max_stack(stack.item));
+    (stack.count > most).then(|| {
+        failed(
+            "arguments.item.overstacked",
+            vec![json!(ctx.plan.item_name(stack.item)), json!(most)],
+        )
+    })
 }
 
 /// Стопки, которые реально пишутся: индекс слота и новое содержимое.

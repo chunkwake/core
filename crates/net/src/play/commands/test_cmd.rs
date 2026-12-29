@@ -891,6 +891,11 @@ fn mark_failed(plan: &PlayPlan, pos: [i32; 3], failed_run: bool) {
     plan.set_block_entity(pos, Some(be));
 }
 
+/// Имена тестов для подсказок.
+pub(super) fn names(plan: &PlayPlan) -> Vec<String> {
+    catalog(plan).into_iter().map(|test| test.id).collect()
+}
+
 fn catalog(plan: &PlayPlan) -> Vec<TestDef> {
     let mut out = Vec::new();
     for root in data_roots(plan) {

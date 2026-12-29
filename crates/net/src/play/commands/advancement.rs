@@ -14,18 +14,14 @@ fn branch(mode: &str) -> Spec {
             "only",
             GAMEMASTERS,
             vec![
-                Spec::arg(
-                    "advancement",
-                    GAMEMASTERS,
-                    resource(),
+                Spec::arg_leaf("advancement", GAMEMASTERS, resource(), advancement).with_children(
                     vec![Spec::arg_leaf(
                         "criterion",
                         GAMEMASTERS,
                         greedy(),
                         advancement,
                     )],
-                )
-                .with_handler(advancement),
+                ),
             ],
         ),
         other => Spec::group(

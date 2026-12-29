@@ -17,6 +17,7 @@ mod settings;
 mod tick;
 mod use_item;
 mod use_on;
+mod use_on_cauldron;
 mod use_on_item;
 mod use_on_vault;
 mod window;
@@ -73,6 +74,10 @@ pub(super) struct Session {
     pub(super) client_dim: Dimension,
     /// Поедание: слот, id предмета, компоненты, еда и момент окончания.
     pub(super) eating: Option<(usize, i32, u32, chunkwake_data::world::Food, Instant)>,
+    /// Сколько тиков оставалось есть или пить в прошлый тик.
+    pub(super) chewed: i32,
+    /// Снаряд, который ранил последним ударом (`Control::AfterShot`).
+    pub(super) wounded_by: Option<i32>,
     pub(super) drawing: Option<(usize, u64)>,
     /// `SpyglassItem`: подзорная труба используется (для `using_item`).
     pub(super) spyglass: Option<usize>,
@@ -135,6 +140,8 @@ pub(super) struct Session {
     pub(super) lagged: bool,
     pub(super) resync_after: u64,
     pub(super) digging: Option<([i32; 3], u64)>,
+    /// Грань, по которой бьют (`destroyDirection`).
+    pub(super) dig_face: u8,
     pub(super) delayed: Option<([i32; 3], u64)>,
     /// Трещины, которые видят другие игроки (`destroyBlockProgress`).
     pub(super) crack: Option<([i32; 3], i8)>,
@@ -327,6 +334,8 @@ impl PlayPlan {
             packet_rate: PacketRate::default(),
             client_dim,
             eating: None,
+            chewed: 0,
+            wounded_by: None,
             drawing: None,
             spyglass: None,
             brush_use: None,
@@ -364,6 +373,7 @@ impl PlayPlan {
             lagged: false,
             resync_after: 0,
             digging: None,
+            dig_face: 0,
             delayed: None,
             crack: None,
         })

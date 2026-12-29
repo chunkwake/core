@@ -50,8 +50,10 @@ fn dyed_color_mixes_like_vanilla() {
         super::trades::sample_int(&IntProvider::Uniform { min: 2, max: 2 }, &mut rng),
         2
     );
-    assert!(super::trades::is_instant_effect("minecraft:instant_health"));
-    assert!(!super::trades::is_instant_effect("minecraft:poison"));
+    assert!(crate::survival::is_instant_effect(
+        "minecraft:instant_health"
+    ));
+    assert!(!crate::survival::is_instant_effect("minecraft:poison"));
 }
 
 #[test]

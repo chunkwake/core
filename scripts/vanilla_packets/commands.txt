@@ -50,6 +50,8 @@ tellraw @s {"text":"f","font":"minecraft:uniform","shadow_color":[1.0,0.0,0.0,0.
 tellraw @s {"object":"atlas","sprite":"block/stone"}
 tellraw @s {"object":"player","player":{"name":"Notch"}}
 say hello
+.chat hello
+.chat второе сообщение
 me waves
 msg @s hi
 teammsg hi
@@ -140,6 +142,7 @@ xp add @s 5 levels
 xp set @s 10 points
 effect give @s speed 30 1 true
 effect give @s night_vision infinite
+effect give @s absorption 120 3
 effect clear @s speed
 effect clear @s
 attribute @s max_health base set 30
@@ -655,6 +658,76 @@ kill @e[tag=heard]
 setblock 7 -60 7 air
 effect clear @s
 gamemode creative
+# --- стрелы, крики, арбалет и лягушка
+gamemode survival
+fill 1 -60 1 12 -55 9 air
+fill 4 -60 7 4 -58 7 stone
+summon arrow 2.5 -58.5 7.5 {Motion:[0.8d,-0.1d,0.0d],Tags:["wall"]}
+wait 800
+data get entity @e[tag=wall,limit=1] Rotation
+data get entity @e[tag=wall,limit=1] inGround
+kill @e[tag=wall]
+summon arrow 6.5 -58.0 7.5 {Motion:[0.3d,-0.6d,0.0d],Tags:["ground"]}
+wait 800
+data get entity @e[tag=ground,limit=1] Rotation
+kill @e[tag=ground]
+fill 4 -60 7 4 -58 7 air
+summon cow 6.5 -60 6.5 {Tags:["voice"],NoAI:1b,Silent:0b,DeathLootTable:"empty"}
+damage @e[tag=voice,limit=1] 1 generic
+wait 700
+damage @e[tag=voice,limit=1] 100 generic
+wait 1500
+summon cow 6.5 -60 6.5 {Tags:["shot"],NoAI:1b,Health:1f,DeathLootTable:"empty"}
+summon arrow 4.5 -59.2 6.5 {Motion:[1.5d,0.0d,0.0d]}
+wait 1500
+gamemode creative
+summon pillager 3.5 -60 8.5 {Tags:["archer"],PersistenceRequired:1b,Rotation:[-90f,0f],equipment:{mainhand:{id:"crossbow",count:1}}}
+summon iron_golem 9.5 -60 8.5 {Tags:["mark"],NoAI:1b}
+wait 5000
+kill @e[tag=archer]
+kill @e[tag=mark]
+kill @e[type=arrow]
+wait 1200
+summon frog 3.5 -60 5.5 {Tags:["frog"],PersistenceRequired:1b,variant:"cold"}
+summon magma_cube 6.5 -60 5.5 {Tags:["prey"],Size:0,NoAI:1b,PersistenceRequired:1b}
+wait 9000
+execute if entity @e[tag=prey]
+execute if items entity @e[type=item,limit=1] contents #froglights
+kill @e[tag=frog]
+kill @e[type=item]
+kill @e[type=experience_orb]
+wait 1200
 # --- смерть последней: дальше бот мёртв
 gamemode survival
 damage @s 1000 lava
+
+# --- опоры: важна только своя сторона
+fill 2 -60 2 6 -58 6 air
+setblock 4 -59 4 wall_torch[facing=north]
+setblock 3 -59 4 stone
+setblock 4 -59 5 stone
+setblock 4 -59 5 air
+setblock 4 -60 4 stone
+setblock 4 -59 4 candle
+setblock 4 -60 4 air
+setblock 4 -59 4 torch
+setblock 4 -59 3 stone
+setblock 4 -60 4 stone
+setblock 4 -60 4 air
+setblock 4 -59 4 ladder[facing=north]
+setblock 4 -58 4 stone
+setblock 4 -59 5 stone
+setblock 4 -59 5 air
+setblock 4 -59 5 stone
+setblock 4 -59 3 stone
+setblock 4 -59 4 bell[attachment=double_wall,facing=north]
+setblock 4 -59 5 air
+setblock 4 -59 3 air
+setblock 4 -60 4 water
+setblock 4 -59 4 frogspawn
+setblock 4 -60 4 stone
+fill 2 -60 2 6 -58 6 air
+summon end_crystal 4.5 -60 4.5 {Tags:["crystal"]}
+kill @e[tag=crystal]
+item replace entity @s hotbar.0 with cake 9
+item replace entity @s hotbar.0 with air

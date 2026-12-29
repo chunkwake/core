@@ -870,7 +870,7 @@ impl PlayPlan {
         Some(c)
     }
 
-    fn shot_nbt(&self, id: i32, a: &crate::arrows::Arrow) -> Compound {
+    pub(in crate::play) fn shot_nbt(&self, id: i32, a: &crate::arrows::Arrow) -> Compound {
         let (yaw, pitch) = a.facing();
         let mut c = entity_head(a.entity_name(), entity_uuid(id), a.pos, a.vel, (yaw, pitch));
         if let Some(owner) = a.owner {

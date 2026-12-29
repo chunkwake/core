@@ -494,8 +494,32 @@ impl PlayPlan {
         state: &mut PlayerState,
         swing: &mut (crate::swing::SwingState, Instant),
     ) {
+        self.swing_after_use(entity_id, uuid, (hand, false), state, swing);
+    }
+
+    /// То же, когда клиент исхода не предсказывает (`SUCCESS_SERVER`): руку
+    /// ему взмахивает сервер.
+    pub(super) fn server_swing(
+        &self,
+        entity_id: i32,
+        uuid: Uuid,
+        hand: i32,
+        state: &mut PlayerState,
+        swing: &mut (crate::swing::SwingState, Instant),
+    ) {
+        self.swing_after_use(entity_id, uuid, (hand, true), state, swing);
+    }
+
+    fn swing_after_use(
+        &self,
+        entity_id: i32,
+        uuid: Uuid,
+        (hand, to_self): (i32, bool),
+        state: &mut PlayerState,
+        swing: &mut (crate::swing::SwingState, Instant),
+    ) {
         let held = Self::hand_index(&state.inv, hand).and_then(|i| state.inv.slots[i]);
-        if self.swing_use(entity_id, uuid, held, &state.vitals, swing) {
+        if self.swing_use(entity_id, uuid, (hand, to_self), &state.vitals, swing) {
             state.vitals.reset_attack();
         }
         if held.is_some_and(|s| self.item_name(s.item).ends_with("goat_horn"))
@@ -511,7 +535,7 @@ impl PlayPlan {
         let reply = self
             .plugin_event(Event::Chat, uuid, || text.to_owned())
             .await;
-        let shown = match reply.as_deref().map(str::trim) {
+        let packet = match reply.as_deref().map(str::trim) {
             Some("c") => return,
             // Плагин изменил круг зрителей или рисует сообщение каждому своё.
             Some(own) if own.starts_with("each\n") => {
@@ -523,17 +547,14 @@ impl PlayPlan {
                     return;
                 };
                 tracing::info!("{}", log_line(&text::plain_text(&shown)));
-                shown
+                self.chat_packet(uuid, text, Err(&shown))
             }
             _ => {
                 tracing::info!("<{name}> {}", log_line(text));
-                serde_json::json!({
-                    "translate": "chat.type.text",
-                    "with": [self.player_component(uuid, name), {"text": text}],
-                })
+                self.chat_packet(uuid, text, Ok(&self.player_component(uuid, name)))
             }
         };
-        self.hub.send_global(self.chat_packet(uuid, text, &shown));
+        self.hub.send_global(packet);
     }
 
     /// Строки `<uuid или -> <json>`: `-` — журнал сервера.
@@ -546,15 +567,22 @@ impl PlayPlan {
                 continue;
             };
             match Uuid::parse_str(to) {
-                Ok(to) => self.send_to(to, self.chat_packet(from, text, &shown)),
+                Ok(to) => self.send_to(to, self.chat_packet(from, text, Err(&shown))),
                 Err(_) => tracing::info!("{}", log_line(&text::plain_text(&shown))),
             }
         }
     }
 
     /// Ванильный путь: player chat (unsigned) вместо system chat, чтобы
-    /// плагины видели `PLAYER_CHAT`.
-    pub(super) fn chat_packet(&self, uuid: Uuid, text: &str, shown: &serde_json::Value) -> Vec<u8> {
+    /// плагины видели `PLAYER_CHAT`. `shown`: имя отправителя — обычное
+    /// сообщение, обвязку «<имя> текст» рисует клиент; `Err` — готовая строка
+    /// плагина.
+    fn chat_packet(
+        &self,
+        uuid: Uuid,
+        text: &str,
+        shown: Result<&serde_json::Value, &serde_json::Value>,
+    ) -> Vec<u8> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
@@ -566,11 +594,14 @@ impl PlayPlan {
                 content: text,
                 timestamp: now,
                 salt: 0,
-                unsigned: shown,
+                unsigned: shown.err(),
                 // Строка уже собрана целиком: свой вид сообщения без обвязки,
                 // как `paper:raw`.
-                chat_type: play::ChatKind::Raw,
-                name: &serde_json::json!({ "text": "" }),
+                chat_type: match shown {
+                    Ok(_) => play::ChatKind::Registered(chat_type_id("chat")),
+                    Err(_) => play::ChatKind::Raw,
+                },
+                name: shown.unwrap_or(&serde_json::json!({ "text": "" })),
                 target: None,
             },
         )

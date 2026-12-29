@@ -81,7 +81,7 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         return;
     }
     if m.species == Species::Dolphin && m.item_target.is_some() {
-        dolphin_ai_step(m);
+        dolphin_ai_step(m, w, s.difficulty);
         path::move_control(m, w, in_water(m, w));
         goals::look_tick(m);
         return;

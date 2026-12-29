@@ -1105,13 +1105,13 @@ fn registered(species: Species) -> (Selector, Selector) {
             attack.follow = true;
             return (
                 Selector::new(vec![
-                    (1, Goal::Float),
                     (2, Goal::Melee(Box::new(attack))),
+                    (3, Goal::Shore(Shore::default())),
                     (
                         4,
                         Goal::Stroll {
                             speed: 0.5,
-                            interval: 40,
+                            interval: 1,
                             avoid_water: false,
                             swim: true,
                             to: [0.0; 3],
@@ -1168,8 +1168,8 @@ fn registered(species: Species) -> (Selector, Selector) {
                     (
                         4,
                         Goal::Stroll {
-                            speed: 1.0,
-                            interval: 40,
+                            speed: 0.5,
+                            interval: 1,
                             avoid_water: false,
                             swim: true,
                             to: [0.0; 3],
@@ -1839,7 +1839,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             ram: 0,
                         },
                     ),
-                    (2, Goal::GoatLongJump { cooldown: -1 }),
+                    (2, Goal::LongJump(Box::default())),
                     (
                         3,
                         Goal::FollowParent {
@@ -1951,12 +1951,12 @@ fn registered(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true)]),
             );
         }
-        // `FrogAi`: паника 1.3, размножение 1.0, приманка слизнем 1.0,
-        // язык по мелким кубам, родитель 1.25, плавание/прогулка 1.0.
+        // `FrogAi`: паника 2.0, размножение 1.0, приманка слизнем 1.25, язык по
+        // мелким кубам, дальний прыжок, выход на берег, кваканье и прогулка.
+        // Ни `FloatGoal`, ни следования за родителем у лягушки нет.
         Species::Frog => {
             return (
                 Selector::new(vec![
-                    (0, Goal::Float),
                     (
                         1,
                         Goal::Panic {
@@ -1986,24 +1986,20 @@ fn registered(species: Species) -> (Selector, Selector) {
                         2,
                         Goal::FrogTongue {
                             target: None,
+                            shun: None,
                             time: -1,
                             wait: 0,
                             left: 0,
                         },
                     ),
-                    (
-                        4,
-                        Goal::FollowParent {
-                            speed: info.follow_parent_speed,
-                            parent: None,
-                            recalc: 0,
-                        },
-                    ),
+                    (3, Goal::LongJump(Box::default())),
+                    (4, Goal::Shore(Shore::default())),
+                    (5, Goal::Croak { left: 0 }),
                     (
                         5,
                         Goal::Stroll {
                             speed: 1.0,
-                            interval: 120,
+                            interval: 1,
                             avoid_water: false,
                             swim: true,
                             to: [0.0; 3],

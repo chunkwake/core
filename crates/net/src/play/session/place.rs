@@ -52,7 +52,19 @@ impl PlayPlan {
                 sess.sneaking,
                 Some(u.face.clamp(0, 5) as usize),
             );
-            let mut target = if clicked_self {
+            let scaffold = clicked == "minecraft:scaffolding"
+                && self.state_name(item_state) == "minecraft:scaffolding";
+            let (feet_yaw, _) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
+            let climb = scaffold
+                .then(|| self.scaffolding_target(u.pos, u.face, feet_yaw, sess.sneaking))
+                .flatten();
+            if scaffold && climb.is_none() {
+                return Ok(Flow::Pass);
+            }
+            let clicked_self = clicked_self && !scaffold;
+            let mut target = if let Some(climb) = climb {
+                climb
+            } else if clicked_self {
                 u.pos
             } else {
                 [u.pos[0] + d[0], u.pos[1] + d[1], u.pos[2] + d[2]]
@@ -247,6 +259,14 @@ impl PlayPlan {
                 // `JukeboxBlock.getStateForPlacement`: сундук сверху — плейлист.
                 if name == jukebox::JUKEBOX {
                     place = self.jukebox_refreshed(target, place);
+                }
+                // `ShelfBlock` и `AbstractSkullBlock.getStateForPlacement`: сигнал
+                // виден сразу, без щелчка.
+                if (self.is_kind(place, kinds::SHELF) || redstone_ticks::is_head(&name))
+                    && self.powered_at(target)
+                    && let Some(on) = pl.with_prop(place, "powered", "true")
+                {
+                    place = on;
                 }
                 if self.is_kind(place, kinds::SCAFFOLD) {
                     let distance = self.scaffolding_distance(target);

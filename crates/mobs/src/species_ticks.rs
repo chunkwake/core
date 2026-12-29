@@ -467,16 +467,18 @@ pub(super) fn shulker_ai_step(m: &mut Mob, s: &mut Senses) {
     }
 }
 
-pub(super) fn dolphin_ai_step(m: &mut Mob) {
-    m.no_gravity = true;
+/// `Dolphin.PlayWithItemsGoal`: плывёт за предметом на 1.2.
+pub(super) fn dolphin_ai_step(m: &mut Mob, w: &World, difficulty: u8) {
     let Some(p) = m.item_target else {
         return;
     };
-    if dist2(p, m.pos) < 4.0 {
-        m.yya = 0.0;
-        m.zza = 0.0;
-    } else {
-        m.move_ctl.set_wanted(p, 1.0);
+    let walk = walker(m, w, difficulty, in_water(m, w));
+    if m.nav.is_done() || m.tick_count.is_multiple_of(10) {
+        let found = m.nav.path_to(w, &walk, p, 0, m.follow_range());
+        m.nav.move_to(w, &walk, found, f64::from(1.2f32));
+    }
+    if let Some((to, speed)) = m.nav.tick(w, &walk, m.follow_range()) {
+        m.move_ctl.set_wanted(to, speed);
     }
 }
 

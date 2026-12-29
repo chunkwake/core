@@ -128,6 +128,45 @@ impl PlayPlan {
                 }
                 Ok(true)
             }
+            // `DaylightDetectorBlock.useWithoutItem`: день ↔ ночь.
+            "minecraft:daylight_detector" => {
+                if !bare || click.mode == 2 {
+                    return Ok(false);
+                }
+                let on = pl.prop(s, "inverted") == Some("true");
+                if let Some(n) = pl.with_prop(s, "inverted", if on { "false" } else { "true" }) {
+                    self.set_block(pos, n);
+                    self.changed_by(click.uuid, pos);
+                    self.update_daylight(pos);
+                }
+                Ok(true)
+            }
+            // `CopperGolemStatueBlock.useItemOn`: любой предмет, кроме топора,
+            // меняет позу.
+            n if n.ends_with("copper_golem_statue") => {
+                if held.is_some_and(|h| self.item_tagged(h.item, "minecraft:axes")) {
+                    return Ok(false);
+                }
+                let next = match pl.prop(s, "copper_golem_pose") {
+                    Some("standing") => "sitting",
+                    Some("sitting") => "running",
+                    Some("running") => "star",
+                    _ => "standing",
+                };
+                self.block_sound(
+                    None,
+                    "minecraft:entity.copper_golem_become_statue",
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                if let Some(n) = pl.with_prop(s, "copper_golem_pose", next) {
+                    self.set_block(pos, n);
+                    self.wake_near(pos);
+                }
+                self.changed_by(click.uuid, pos);
+                Ok(true)
+            }
             "minecraft:composter" => self.use_composter(conn, click, state, s).await,
             "minecraft:cake" => {
                 if let Some(cake) = candle_cake(item)

@@ -232,7 +232,6 @@ impl PlayPlan {
         if let Some(EntityEvent::Info(id)) = b.entity {
             view.introduced.insert(id);
         }
-        let view = &*view;
         if let Some(batch) = &b.blocks {
             let dim = self.active_dim();
             let intercept = self.hooks().is_some_and(|h| h.packet_events());
@@ -260,6 +259,7 @@ impl PlayPlan {
         match &b.entity {
             Some(EntityEvent::Near(at, range)) if !view.hears(*at, *range) => {}
             None | Some(EntityEvent::Near(..) | EntityEvent::Info(_)) => {
+                let mut changed = None;
                 if let (Some(raw), Some(hooks)) = (&b.raw, self.hooks())
                     && hooks.packet_events()
                     && let Some(id) = packet_id(raw)
@@ -267,14 +267,23 @@ impl PlayPlan {
                 {
                     match hooks.packet(me, name, raw) {
                         None => return,
-                        Some(data) if data.as_slice() == raw.as_slice() => {
-                            out.extend_from_slice(&b.packet);
-                        }
-                        Some(data) => out.extend_from_slice(&self.hub.frame(&data)),
+                        Some(data) if data.as_slice() == raw.as_slice() => {}
+                        Some(data) => changed = Some(data),
                     }
+                }
+                let data = changed.as_ref().or(b.raw.as_deref());
+                if let Some(data) = data
+                    && packet_id(data) == Some(self.ids.player_chat)
+                    && let Ok(chat) = play::number_chat(data, view.chat_index)
+                {
+                    view.chat_index = view.chat_index.wrapping_add(1);
+                    out.extend(self.hub.frame(&chat));
                     return;
                 }
-                out.extend_from_slice(&b.packet)
+                match changed {
+                    Some(data) => out.extend(self.hub.frame(&data)),
+                    None => out.extend_from_slice(&b.packet),
+                }
             }
             Some(EntityEvent::Gone(id)) => {
                 if visible.remove(id) {

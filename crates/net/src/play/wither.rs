@@ -509,12 +509,8 @@ impl PlayPlan {
                 _ => rose = None,
             }
         }
-        if let Some((id, died)) = struck {
+        if let Some((id, _)) = struck {
             self.show_hurt(id);
-            if died {
-                self.hub
-                    .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));
-            }
             self.refresh_mob(id);
         }
         if let Some(at) = rose {

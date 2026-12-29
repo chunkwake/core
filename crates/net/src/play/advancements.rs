@@ -1505,6 +1505,15 @@ impl PlayPlan {
             .is_some_and(|def| def.criteria.iter().any(|c| c.name == name))
     }
 
+    pub(crate) fn advancement_criteria(&self, id: &str) -> Vec<String> {
+        let criteria = self.adv(id).map(|def| def.criteria.iter());
+        criteria
+            .into_iter()
+            .flatten()
+            .map(|c| c.name.clone())
+            .collect()
+    }
+
     pub(crate) fn advancement_index(&self, id: &str) -> Option<usize> {
         self.survival.advancements.index(id)
     }

@@ -139,7 +139,12 @@ impl PlayPlan {
         // добавляет то, что тот знать не может (имена плагинов
         // и цели от `ask_server`), поэтому его ответ не должен
         // затирать дерево пустым списком.
-        let mut matches = crate::play::commands::suggestions(self, &line, self.op_level(uuid));
+        let source = crate::play::commands::dispatch::Source::player(
+            uuid,
+            me.entry.name.as_str(),
+            self.op_level(uuid),
+        );
+        let mut matches = crate::play::commands::suggestions(self, &source, &line);
         let reply = self
             .plugin_event(Event::TabComplete, uuid, || line.clone())
             .await

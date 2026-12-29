@@ -43,15 +43,34 @@ pub(crate) fn rotate_if_necessary(current: f32, target: f32, max: f32) -> f32 {
 }
 
 /// `LookControl.rotateTowards`.
-pub(super) fn rotate_towards(from: f32, to: f32, max: f32) -> f32 {
+pub(crate) fn rotate_towards(from: f32, to: f32, max: f32) -> f32 {
     from + degrees_difference(from, to).clamp(-max, max)
 }
 
 /// `LookControl.tick`. Тело (`yBodyRot`) у нас — это `yaw`.
 pub fn look_tick(m: &mut Mob) {
-    // `resetXRotOnTick`.
-    m.pitch = 0.0;
-    let lc = m.look_ctl;
+    // `SmoothSwimmingLookControl`: на сколько голова отходит от тела.
+    let swim_turn = match m.species {
+        Species::Dolphin | Species::Tadpole | Species::Nautilus | Species::ZombieNautilus => {
+            Some(10.0)
+        }
+        Species::Axolotl => Some(20.0),
+        _ => None,
+    };
+    // `resetXRotOnTick`; `FrogLookControl` не трогает наклон, пока есть добыча.
+    if swim_turn.is_none() && !(m.species == Species::Frog && m.frog_tongue_target >= 0) {
+        m.pitch = 0.0;
+    }
+    let mut lc = m.look_ctl;
+    // `Frog.getHeadRotSpeed`.
+    if m.species == Species::Frog && lc.y_max == HEAD_ROT_SPEED {
+        lc.y_max = 35.0;
+    }
+    let (lead, tilt) = if swim_turn.is_some() {
+        (20.0, 10.0)
+    } else {
+        (0.0, 0.0)
+    };
     if lc.cooldown > 0 {
         m.look_ctl.cooldown -= 1;
         let eye = m.eye();
@@ -63,19 +82,36 @@ pub fn look_tick(m: &mut Mob) {
         const EPS: f64 = 9.999999747378752E-6;
         if d[2].abs() > EPS || d[0].abs() > EPS {
             let y = (path::atan2(d[2], d[0]) * 57.2957763671875) as f32 - 90.0;
-            m.head_yaw = rotate_towards(m.head_yaw, y, lc.y_max);
+            m.head_yaw = rotate_towards(m.head_yaw, y + lead, lc.y_max);
         }
         let h = (d[0] * d[0] + d[2] * d[2]).sqrt();
         if d[1].abs() > EPS || h.abs() > EPS {
             let x = -(path::atan2(d[1], h) * 57.2957763671875) as f32;
-            m.pitch = rotate_towards(m.pitch, x, lc.x_max);
+            m.pitch = rotate_towards(m.pitch, x + tilt, lc.x_max);
         }
+    } else if swim_turn.is_some() {
+        if m.nav.is_done() {
+            m.pitch = rotate_towards(m.pitch, 0.0, 5.0);
+        }
+        m.head_yaw = rotate_towards(m.head_yaw, m.yaw, lc.y_max);
     } else {
         m.head_yaw = rotate_towards(m.head_yaw, m.yaw, 10.0);
     }
+    if let Some(max) = swim_turn {
+        let off = degrees_difference(m.yaw, m.head_yaw);
+        if off.abs() > max {
+            m.yaw += 4.0f32.copysign(off);
+        }
+        return;
+    }
     // `clampHeadRotationToBody`.
     if !m.nav.is_done() {
-        m.head_yaw = rotate_if_necessary(m.head_yaw, m.yaw, MAX_HEAD_Y);
+        let max = if m.species == Species::Frog {
+            5.0
+        } else {
+            MAX_HEAD_Y
+        };
+        m.head_yaw = rotate_if_necessary(m.head_yaw, m.yaw, max);
     }
 }
 

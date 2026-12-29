@@ -644,7 +644,7 @@ final class SpeciesFacets {
     }
 
     static final class FrogFacet extends Facet {
-        private static final String[] IDS = {"temperate", "warm", "cold"};
+        private static final String[] IDS = {"cold", "temperate", "warm"};
 
         FrogFacet(Ctx c) { super(c); }
         public Frog.Variant getVariant() {

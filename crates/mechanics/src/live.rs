@@ -354,8 +354,9 @@ pub enum Control {
     Attack(i32),
     /// Задать скорость игрока (`Player.setVelocity`): `set_entity_motion`.
     Velocity([f64; 3]),
-    /// Добавить к скорости игрока толчок взрыва: `add_entity_motion`.
-    Impulse([f64; 3]),
+    /// Добавить к скорости игрока толчок взрыва: `add_entity_motion`; второе —
+    /// толкнул заряд ветра (`setIgnoreFallDamageFromCurrentImpulse`).
+    Impulse([f64; 3], bool),
     /// Разрешить/запретить полёт (`Player.setAllowFlight`).
     AllowFlight(bool),
     /// Включить/выключить полёт (`Player.setFlying`).
@@ -424,6 +425,9 @@ pub enum Control {
     ),
     /// Внутреннее: поджечь игрока на N тиков (`Entity.igniteForSeconds`).
     Ignite(u32),
+    /// Внутреннее: последствие стрелы (огонь, зелье) — только если её удар
+    /// ранил (`AbstractArrow.onHitEntity`). Число — id стрелы.
+    AfterShot(i32, Box<Control>),
     /// Мгновенное лечение от взрывного зелья с силой по расстоянию.
     Heal(f32),
     /// Внутреннее (не от плагинов): содержимое сундука изменил другой игрок.
@@ -789,8 +793,8 @@ impl Control {
             Control::Cursor(s) => live.extra.cursor = s,
             Control::Selected(s) => live.selected = s,
             Control::Inventory | Control::Top(..) => {}
-            Control::Velocity(_) | Control::Impulse(_) | Control::Attack(_) => {}
-            Control::Ignite(_) => {}
+            Control::Velocity(_) | Control::Impulse(..) | Control::Attack(_) => {}
+            Control::Ignite(_) | Control::AfterShot(..) => {}
             Control::Var(var, v) => var.apply(&mut live.extra, v),
             Control::EnchantSeed(seed) => live.xp.seed = seed,
             Control::CookieRequest(_) | Control::SaveData => {}

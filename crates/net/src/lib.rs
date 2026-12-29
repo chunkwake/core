@@ -13,8 +13,8 @@ pub use chunkwake_mechanics::{
     abilities, anvil, arrows, attributes, border, brewing, campfire, cause, click, component_wire,
     dimension, dispense, enchanting, environment, fire, fluids, furnace, grindstone, hoppers,
     items, leash, live, loot, maps, minecart, nbt_path, orbs, par, payload, pistons, placement,
-    player_nbt, potions, redstone, smithing, snbt, sounds, stack_nbt, support, survival, swing,
-    tags, team, ticks, tnt, transform, weather, xp,
+    player_nbt, potions, ray, redstone, side_chain, smithing, snbt, sounds, stack_nbt, support,
+    survival, swing, tags, team, ticks, tnt, transform, weather, xp,
 };
 use chunkwake_mechanics::{plants, soil};
 pub use chunkwake_mobs as mobs;

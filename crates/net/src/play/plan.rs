@@ -335,6 +335,8 @@ pub struct PlayPlan {
     /// Собственные UUID и общие поля немобовых сущностей.
     pub(super) registry: Mutex<shared::Registry>,
     /// Последовательности `/random`: имя → состояние `Xoroshiro128++`.
+    /// Имена ванильных файлов реестров для подсказок: папка → `namespace:path`.
+    pub(crate) data_names: Mutex<HashMap<&'static str, Vec<String>>>,
     pub(crate) random_seq: Mutex<HashMap<String, chunkwake_worldgen::random::Xoroshiro>>,
     /// Полоски `/bossbar`.
     pub(crate) boss_bars: Mutex<HashMap<String, crate::play::commands::extra::BossBar>>,
@@ -660,6 +662,7 @@ impl PlayPlan {
                 sound: cb("sound")?,
                 sound_entity: cb("sound_entity")?,
                 level_event: cb("level_event")?,
+                add_transient_block: cb("add_transient_block")?,
                 ticking_state: cb("ticking_state")?,
                 ticking_step: cb("ticking_step")?,
                 set_time: cb("set_time")?,
@@ -862,6 +865,7 @@ impl PlayPlan {
             entity_extra: Mutex::new(HashMap::new()),
             entity_tags: Mutex::new(HashMap::new()),
             registry: Mutex::default(),
+            data_names: Mutex::default(),
             random_seq: Mutex::new(HashMap::new()),
             boss_bars: Mutex::new(HashMap::new()),
             stopwatches: Mutex::new(HashMap::new()),

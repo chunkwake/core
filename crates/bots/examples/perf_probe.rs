@@ -370,12 +370,13 @@ async fn main() {
 /// Разбор `player_chat` до unsigned-компонента (наш сетевой формат).
 fn read_player_chat_unsigned(body: &[u8]) -> Option<String> {
     let mut r = Reader::new(body);
+    let _ = r.var_int().ok()?;
     let _ = r.uuid().ok()?;
     let _ = r.var_int().ok()?;
     if r.bool().ok()? {
         let _ = r.bytes(256).ok()?;
     }
-    let _ = r.string(256).ok()?;
+    let content = r.string(256).ok()?.to_owned();
     let _ = r.i64().ok()?;
     let _ = r.i64().ok()?;
     let seen = r.var_int().ok()?;
@@ -389,5 +390,5 @@ fn read_player_chat_unsigned(body: &[u8]) -> Option<String> {
         flatten(&component, &mut out);
         return Some(out);
     }
-    None
+    Some(content)
 }

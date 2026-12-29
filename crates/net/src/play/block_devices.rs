@@ -125,6 +125,35 @@ impl PlayPlan {
         }
     }
 
+    /// `AmethystSoundUtils.onProjectileHit`: аметист и друзы звенят от снаряда.
+    pub(super) fn amethyst_shot(&self, pos: [i32; 3]) {
+        let Some(state) = self.block(pos) else { return };
+        let name = self.state_name(state);
+        // `BigDripleafBlock.onProjectileHit`.
+        if name == "minecraft:big_dripleaf" {
+            self.tilt_dripleaf(pos, state, "full", Some("tilt_down"), None);
+            return;
+        }
+        if matches!(
+            name,
+            "minecraft:amethyst_block"
+                | "minecraft:budding_amethyst"
+                | "minecraft:amethyst_cluster"
+                | "minecraft:large_amethyst_bud"
+                | "minecraft:medium_amethyst_bud"
+                | "minecraft:small_amethyst_bud"
+        ) {
+            let pitch = 0.5 + rand::random::<f32>() * 1.2;
+            self.block_sound(
+                None,
+                "minecraft:block.amethyst_block.chime",
+                pos,
+                1.0,
+                pitch,
+            );
+        }
+    }
+
     /// `BellBlock.onProjectileHit`: снаряд звонит, если попал в нужный бок.
     pub(super) fn bell_shot(
         &self,
@@ -158,7 +187,8 @@ impl PlayPlan {
     ///
     /// Звук — `playSeededSound(…, SoundSource.RECORDS, NOTE_VOLUME, pitch, seed)`,
     /// где pitch для настраиваемых инструментов считается из `note`, а у
-    /// голов всегда 1. Сверху летит частица ноты (`ParticleTypes.NOTE`).
+    /// голов всегда 1. Частицу ноты рисует сам клиент по `block_event`
+    /// (`NoteBlock.triggerEvent`).
     pub(super) fn play_note(&self, pos: [i32; 3]) -> bool {
         let pl = &self.survival.placement;
         let Some(mut state) = self.block(pos) else {
@@ -225,6 +255,11 @@ impl PlayPlan {
             return false;
         }
         let sound = custom.unwrap_or_else(|| kind.sound().to_owned());
+        let block = self.survival.block_types.get("minecraft:note_block");
+        self.hub.send(
+            None,
+            play::block_event(self.ids.block_event, pos, 0, 0, block.copied().unwrap_or(0)),
+        );
         let center = crate::redstone::note_sound_pos(pos);
         self.play_sound(
             None,
@@ -235,25 +270,6 @@ impl PlayPlan {
             pitch,
         );
         self.alert_allays_note(pos);
-        // Частица ноты — только у настраиваемых инструментов.
-        if kind.tunable() {
-            let (at, delta) = crate::redstone::note_particle(note, pos);
-            if let Some(id) = self.particle_id("minecraft:note") {
-                self.hub.send(
-                    None,
-                    chunkwake_protocol::play::level_particles_with(
-                        self.ids.level_particles,
-                        id,
-                        None,
-                        true,
-                        at,
-                        delta,
-                        0.0,
-                        1,
-                    ),
-                );
-            }
-        }
         true
     }
 

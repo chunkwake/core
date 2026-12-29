@@ -82,7 +82,7 @@ impl PathType {
         "OPEN",
         "WALKABLE",
         "WALKABLE_DOOR",
-        "TRAPDOOR",
+        "DROP_DOWN",
         "POWDER_SNOW",
         "ON_TOP_OF_POWDER_SNOW",
         "FENCE",
@@ -100,11 +100,27 @@ impl PathType {
         "DOOR_IRON_CLOSED",
         "BREACH",
         "LEAVES",
-        "STICKY_HONEY",
-        "COCOA",
+        "STICKY",
+        "AVOID_IN_AIR",
         "DAMAGE_CAUTIOUS",
-        "ON_TOP_OF_TRAPDOOR",
+        "ON_TOP_OF_DROP_DOWN",
         "BIG_MOBS_CLOSE_TO_DANGER",
+    ];
+
+    /// `PathType.blockTag` в порядке констант.
+    const TAGS: [(&'static str, PathType); 9] = [
+        ("minecraft:pathfinding/open", PathType::Open),
+        ("minecraft:pathfinding/drop_down", PathType::Trapdoor),
+        ("minecraft:pathfinding/powder_snow", PathType::PowderSnow),
+        ("minecraft:pathfinding/rails", PathType::Rail),
+        ("minecraft:pathfinding/damaging", PathType::Damaging),
+        ("minecraft:pathfinding/leaves", PathType::Leaves),
+        ("minecraft:pathfinding/sticky", PathType::StickyHoney),
+        ("minecraft:pathfinding/avoid_in_air", PathType::Cocoa),
+        (
+            "minecraft:pathfinding/damage_cautious",
+            PathType::DamageCautious,
+        ),
     ];
 
     /// Имя константы в `PathType`.
@@ -157,6 +173,8 @@ impl Cell {
     pub const FENCE: u8 = 32;
     /// Тег `happy_ghast_avoids` (`Ghast.GhastMoveControl`).
     pub const GHAST_AVOIDS: u8 = 64;
+    /// Тег `frog_prefer_jump_to`: кувшинка и большой капельник.
+    pub const FROG_PERCH: u8 = 128;
 
     /// Воздух.
     pub const AIR_CELL: Cell = Cell {
@@ -194,8 +212,9 @@ pub fn cell(w: &World, p: [i32; 3]) -> Cell {
 ///
 /// Выгрузка идёт сразу после `Bootstrap`, когда теги ещё не привязаны, и
 /// проверки по тегам в `getPathTypeFromState` там ложны. Здесь они
-/// повторяются по файлам тегов в том же порядке, что в байткоде: `trapdoors`,
-/// `speleothems`, лава, `fire`, `fences`/`walls`, вода.
+/// повторяются по файлам тегов в том же порядке, что в байткоде: сначала
+/// `PathType.isForState` (теги `pathfinding/*`), затем лава, огонь, двери,
+/// заборы и вода.
 pub fn load_cells(
     data_dir: &std::path::Path,
     pl: &chunkwake_mechanics::placement::Placement,
@@ -218,41 +237,26 @@ pub fn load_cells(
             // `LiquidBlock.isPathfindable`: не по лаве.
             flags &= !Cell::LAND;
         }
-        if !air {
-            if tag("minecraft:trapdoors", name) {
-                kind = PathType::Trapdoor;
-            } else if matches!(
-                kind,
-                PathType::Trapdoor
-                    | PathType::PowderSnow
-                    | PathType::Damaging
-                    | PathType::StickyHoney
-                    | PathType::Cocoa
-                    | PathType::DamageCautious
-            ) {
-                // Решено до тегов: кувшинка, листья-платформы, снег, кактус, мёд.
-            } else if tag("minecraft:speleothems", name) {
-                kind = PathType::DamageCautious;
-            } else if lava {
-                kind = PathType::Lava;
-            } else if tag("minecraft:fire", name) {
-                kind = PathType::Fire;
-            } else if matches!(
-                kind,
-                PathType::Fire
-                    | PathType::DoorOpen
-                    | PathType::DoorWoodClosed
-                    | PathType::DoorIronClosed
-                    | PathType::Rail
-                    | PathType::Leaves
-            ) {
-            } else if tag("minecraft:fences", name) || tag("minecraft:walls", name) {
-                kind = PathType::Fence;
-            } else if kind == PathType::Open
-                && fluid == Some(chunkwake_mechanics::fluids::Kind::Water)
-            {
-                kind = PathType::Water;
-            }
+        if air {
+            kind = PathType::Open;
+        } else if let Some(&(_, tagged)) = PathType::TAGS.iter().find(|(t, _)| tag(t, name)) {
+            kind = tagged;
+        } else if lava {
+            kind = PathType::Lava;
+        } else if tag("minecraft:fire", name) {
+            kind = PathType::Fire;
+        } else if matches!(
+            kind,
+            PathType::Fire
+                | PathType::DoorOpen
+                | PathType::DoorWoodClosed
+                | PathType::DoorIronClosed
+        ) {
+        } else if tag("minecraft:fences", name) || tag("minecraft:walls", name) {
+            kind = PathType::Fence;
+        } else if kind == PathType::Open && fluid == Some(chunkwake_mechanics::fluids::Kind::Water)
+        {
+            kind = PathType::Water;
         }
         if tag("minecraft:cauldrons", name) {
             flags |= Cell::CAULDRON;
@@ -265,6 +269,9 @@ pub fn load_cells(
         }
         if tag("minecraft:happy_ghast_avoids", name) {
             flags |= Cell::GHAST_AVOIDS;
+        }
+        if tag("minecraft:frog_prefer_jump_to", name) {
+            flags |= Cell::FROG_PERCH;
         }
         out.push(Cell { kind, flags });
     }
@@ -290,6 +297,8 @@ pub struct Walker {
     pub can_open_doors: bool,
     pub can_pass_doors: bool,
     pub can_walk_over_fences: bool,
+    /// `FrogNodeEvaluator` и `FrogPathNavigation`.
+    pub frog: bool,
     /// Свои штрафы (`Mob.setPathfindingMalus`) поверх `PathType.getMalus`.
     pub malus: &'static [(PathType, f32)],
     /// Нижняя граница мира (`getMinY`).
@@ -835,6 +844,10 @@ impl<'q, 'a, 's, 'r> Search<'q, 'a, 's, 'r> {
     /// `AmphibiousNodeEvaluator.getPathType`: вода у твёрдого блока —
     /// `WATER_BORDER`, иначе обычный тип `WalkNodeEvaluator`.
     fn amph_state(&self, p: [i32; 3]) -> PathType {
+        // `FrogNodeEvaluator.getPathType`: на кувшинку запрыгивают, не всходят.
+        if self.m.frog && cell(self.w, [p[0], p[1] - 1, p[2]]).has(Cell::FROG_PERCH) {
+            return PathType::Open;
+        }
         if self.state_type(p) == PathType::Water {
             for (dx, dy, dz) in [
                 (0, -1, 0),
@@ -1428,11 +1441,13 @@ impl<'q, 'a, 's, 'r> Search<'q, 'a, 's, 'r> {
         }
         if self.kind == NavKind::Amphibious && self.m.in_water {
             // `AmphibiousNodeEvaluator.getStart`: в воде — угол рамки с
-            // серединой по Y; на земле ниже сработает обычный старт.
+            // серединой по Y (у лягушки — самый низ); на земле ниже
+            // сработает обычный старт.
             let (lo, _) = self.m.bb();
+            let lift = if self.m.frog { 0.0 } else { 0.5 };
             let p = [
                 lo[0].floor() as i32,
-                (lo[1] + 0.5).floor() as i32,
+                (lo[1] + lift).floor() as i32,
                 lo[2].floor() as i32,
             ];
             return self.start_node(p);
@@ -2094,7 +2109,11 @@ impl Navigation {
         let dy = (m.pos[1] - next[1] as f64).abs();
         let dz = (m.pos[2] - (next[2] as f64 + 0.5)).abs();
         let close = dx < max_d as f64 && dz < max_d as f64 && dy < 1.0;
-        if close || (can_cut_corner(kind) && target_next_in_direction(path, temp)) {
+        if close
+            || (can_cut_corner(kind)
+                && !(m.frog && kind == PathType::WaterBorder)
+                && target_next_in_direction(path, temp))
+        {
             path.next += 1;
         }
         self.stuck_detection(temp, m);
@@ -2393,6 +2412,79 @@ fn drowned_swim(m: &mut Mob) {
     m.vel[2] += speed * dz * 0.005;
 }
 
+/// Множители скорости `SmoothSwimmingMoveControl` в воде и на суше и
+/// всплытие `applyGravity`.
+fn smooth_gait(species: super::Species) -> Option<(f32, f32, bool)> {
+    use super::Species::*;
+    match species {
+        Nautilus | ZombieNautilus => Some((0.011, 0.0, true)),
+        Axolotl => Some((0.1, 0.5, false)),
+        Dolphin | Frog | Tadpole => Some((0.02, 0.1, true)),
+        _ => None,
+    }
+}
+
+/// `SmoothSwimmingMoveControl(85, 10, …)`: курс меняется на 10° за тик,
+/// наклон на 5°, а на суше крутой поворот гасит шаг.
+fn smooth_move_control(m: &mut Mob, in_water: bool, (swim, walk, lift): (f32, f32, bool)) {
+    if lift && in_water {
+        m.vel[1] += 0.005;
+    }
+    if !matches!(m.move_ctl.op, MoveOp::MoveTo) || m.nav.is_done() {
+        m.set_speed(0.0);
+        (m.xxa, m.yya, m.zza) = (0.0, 0.0, 0.0);
+        return;
+    }
+    let d: [f64; 3] = std::array::from_fn(|i| m.move_ctl.wanted[i] - m.pos[i]);
+    if d.iter().map(|v| v * v).sum::<f64>() < 2.500000277905201E-7 {
+        m.zza = 0.0;
+        return;
+    }
+    let course = (atan2(d[2], d[0]) * 57.2957763671875) as f32 - 90.0;
+    m.yaw = rotlerp(m.yaw, course, 10.0);
+    m.head_yaw = m.yaw;
+    let speed = (m.move_ctl.speed * m.speed()) as f32;
+    if !in_water {
+        let left = super::wrap(m.yaw - course).abs();
+        let turn = 1.0 - ((left - 10.0) / 50.0).clamp(0.0, 1.0);
+        m.set_speed(speed * walk * turn);
+        return;
+    }
+    m.set_speed(speed * swim);
+    let flat = (d[0] * d[0] + d[2] * d[2]).sqrt();
+    if d[1].abs() > 1.0e-5 || flat > 1.0e-5 {
+        let tilt = -(atan2(d[1], flat) * 57.2957763671875) as f32;
+        let tilt = super::wrap(tilt).clamp(-85.0, 85.0);
+        m.pitch = super::goals::rotate_towards(m.pitch, tilt, 5.0);
+    }
+    let tilt = f64::from(m.pitch * 0.017453292f32);
+    m.zza = f64::from(chunkwake_worldgen::carver::cos(tilt) * speed);
+    m.yya = f64::from(-chunkwake_worldgen::carver::sin(tilt) * speed);
+}
+
+/// `AbstractFish.FishMoveControl`: плавный разгон и подъём к точке пути.
+fn fish_move_control(m: &mut Mob) {
+    if m.eye_in_water {
+        m.vel[1] += 0.005;
+    }
+    if !matches!(m.move_ctl.op, MoveOp::MoveTo) || m.nav.is_done() {
+        m.set_speed(0.0);
+        return;
+    }
+    let speed = m.move_speed as f32;
+    let speed = speed + 0.125 * ((m.move_ctl.speed * m.speed()) as f32 - speed);
+    m.set_speed(speed);
+    let d: [f64; 3] = std::array::from_fn(|i| m.move_ctl.wanted[i] - m.pos[i]);
+    if d[1] != 0.0 {
+        let len = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+        m.vel[1] += f64::from(speed) * (d[1] / len) * 0.1;
+    }
+    if d[0] != 0.0 || d[2] != 0.0 {
+        let course = (atan2(d[2], d[0]) * 57.2957763671875) as f32 - 90.0;
+        m.yaw = rotlerp(m.yaw, course, 90.0);
+    }
+}
+
 /// `MoveControl.tick`: поворот к точке, скорость и прыжок на ступень.
 pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
     if m.species == super::Species::Phantom {
@@ -2422,26 +2514,12 @@ pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
         }
     }
     let base = m.speed();
-    if m.species.is_nautilus() {
-        // `SmoothSwimmingMoveControl(85, 10, 0.011, 0, true)`:
-        // курс и наклон меняются плавно, на суше тяги нет.
-        m.set_speed(0.0);
-        m.yya = 0.0;
-        if in_water && matches!(m.move_ctl.op, MoveOp::MoveTo) {
-            m.move_ctl.op = MoveOp::Wait;
-            let [x, y, z] = m.move_ctl.wanted;
-            let (dx, dy, dz) = (x - m.pos[0], y - m.pos[1], z - m.pos[2]);
-            let horizontal = dx.hypot(dz);
-            if horizontal.hypot(dy) > 0.0005 {
-                let speed = base * m.move_ctl.speed;
-                m.yaw = rotlerp(m.yaw, atan2(dz, dx).to_degrees() as f32 - 90.0, 10.0);
-                m.pitch = (-atan2(dy, horizontal).to_degrees() as f32).clamp(-85.0, 85.0);
-                m.set_speed((speed * 0.011) as f32);
-                let (sin, cos) = f64::from(m.pitch).to_radians().sin_cos();
-                m.zza = speed * cos;
-                m.yya = -speed * sin;
-            }
-        }
+    if let Some(gait) = smooth_gait(m.species) {
+        smooth_move_control(m, in_water, gait);
+        return;
+    }
+    if m.species.is_schooling_fish() {
+        fish_move_control(m);
         return;
     }
     match m.move_ctl.op {
@@ -2539,6 +2617,7 @@ mod tests {
             can_open_doors: false,
             can_pass_doors: true,
             can_walk_over_fences: false,
+            frog: false,
             malus: &[],
             min_y: -64,
         }

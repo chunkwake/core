@@ -5,7 +5,7 @@
 
 use super::Context;
 use super::args::ArgError;
-use super::dispatch::{Call, Outcome, failed, report, success, translate};
+use super::dispatch::{Call, Outcome, failed, report, success};
 use super::entity::usage;
 use super::text::{self, Holder};
 use crate::play::PlayPlan;
@@ -397,7 +397,7 @@ fn add(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) -
         text::parse(raw).map(|value| ctx.resolved(call, None, &value))
     };
     let Some(display) = display else {
-        return Outcome::Feedback(translate("argument.component.invalid", Vec::new()));
+        return failed("argument.component.invalid", Vec::new());
     };
     let mut board = ctx.plan.teams.lock().unwrap();
     if board.teams.contains_key(name) {

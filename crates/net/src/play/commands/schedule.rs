@@ -2,8 +2,9 @@
 
 use super::dispatch::{Call, Outcome, Spec, failed, success, syntax_error};
 use super::function;
-use super::registry::{GAMEMASTERS, greedy};
+use super::registry::{GAMEMASTERS, resource_location, time};
 use crate::play::{PlayPlan, ScheduledFunction};
+use chunkwake_protocol::text::Parser;
 use chunkwake_units::own_unit;
 use serde_json::json;
 
@@ -79,11 +80,17 @@ pub(super) fn specs() -> Vec<Spec> {
                 Spec::group(
                     "function",
                     GAMEMASTERS,
-                    vec![Spec::arg_leaf(
+                    vec![Spec::arg(
                         "function",
                         GAMEMASTERS,
-                        greedy(),
-                        schedule_function,
+                        Parser::Function,
+                        vec![
+                            Spec::arg_leaf("time", GAMEMASTERS, time(0), schedule_function)
+                                .with_children(vec![
+                                    Spec::literal_leaf("append", GAMEMASTERS, schedule_function),
+                                    Spec::literal_leaf("replace", GAMEMASTERS, schedule_function),
+                                ]),
+                        ],
                     )],
                 )
                 .with_handler(schedule_function),
@@ -93,7 +100,7 @@ pub(super) fn specs() -> Vec<Spec> {
                     vec![Spec::arg_leaf(
                         "function",
                         GAMEMASTERS,
-                        greedy(),
+                        resource_location(),
                         schedule_clear,
                     )],
                 )

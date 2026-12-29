@@ -90,17 +90,6 @@ impl PlayPlan {
                 let held = state.inv.held();
                 if a.action == play::START_DESTROY_BLOCK && in_reach {
                     let face = FACES.get(a.face as usize).copied().unwrap_or("UP");
-                    // `NoteBlock.attack`: удар играет ноту, не меняя её.
-                    // Ванила делает это до ломки, поэтому и здесь — до
-                    // прогресса: по блоку в приключении он не ломается.
-                    if crate::redstone::is_note_block(self.state_name(block)) {
-                        self.play_note(a.pos);
-                        self.award_stat(uuid, "minecraft:custom", "minecraft:play_noteblock", 1);
-                    }
-                    // `DragonEggBlock.attack`: удар тоже переносит яйцо.
-                    if self.state_name(block) == "minecraft:dragon_egg" {
-                        self.teleport_egg(a.pos, block);
-                    }
                     if self
                         .cancelled(Event::Interact, uuid, || {
                             format!(
@@ -142,8 +131,8 @@ impl PlayPlan {
                             let mut p = self.destroy_progress(
                                 uuid,
                                 block,
-                                held,
-                                state.inv.slots[5],
+                                &state.inv.slots,
+                                state.inv.held_slot(),
                                 &state.vitals,
                             );
                             // `BlockDamageEvent`: отмена — блок не копается, `setInstaBreak` ломает сразу.
@@ -177,6 +166,26 @@ impl PlayPlan {
                                     _ => {}
                                 }
                             }
+                            // `BlockState.attack`: в творческом и там, где ломать
+                            // нельзя, до него не доходит.
+                            // `NoteBlock.attack`: удар играет ноту, не меняя её;
+                            // сломанный этим же ударом блок сыграть не успевает
+                            // (`blockEvent` разбирают в конце тика).
+                            if crate::redstone::is_note_block(self.state_name(block)) {
+                                if p < 1.0 {
+                                    self.play_note(a.pos);
+                                }
+                                self.award_stat(
+                                    uuid,
+                                    "minecraft:custom",
+                                    "minecraft:play_noteblock",
+                                    1,
+                                );
+                            }
+                            // `DragonEggBlock.attack`: удар тоже переносит яйцо.
+                            if self.state_name(block) == "minecraft:dragon_egg" {
+                                self.teleport_egg(a.pos, block);
+                            }
                             if block != AIR && p >= 1.0 {
                                 self.mine(conn, uuid, a.pos, block, state).await?;
                             } else {
@@ -189,6 +198,7 @@ impl PlayPlan {
                                         .await?;
                                 }
                                 sess.digging = Some((a.pos, sess.game_ticks));
+                                sess.dig_face = a.face;
                             }
                         }
                         play::STOP_DESTROY_BLOCK => match sess.digging {
@@ -196,8 +206,8 @@ impl PlayPlan {
                                 let p = self.destroy_progress(
                                     uuid,
                                     block,
-                                    held,
-                                    state.inv.slots[5],
+                                    &state.inv.slots,
+                                    state.inv.held_slot(),
                                     &state.vitals,
                                 );
                                 if p * (sess.game_ticks - start + 1) as f32 >= 0.7 {

@@ -84,6 +84,20 @@ impl PlayPlan {
         }
     }
 
+    /// `Player.playSound`: свой звук игроку играет его клиент, сервер — остальным.
+    pub(super) fn player_sound_to_others(&self, uuid: Uuid, name: &str, volume: f32, pitch: f32) {
+        if let Some((feet, _, _)) = self.player_at(uuid) {
+            self.play_sound(
+                Some(uuid),
+                name,
+                crate::sounds::PLAYERS,
+                feet,
+                volume,
+                pitch,
+            );
+        }
+    }
+
     /// `Player.giveExperienceLevels`: каждый пятый уровень звучит, но не чаще
     /// раза в 100 тиков, поэтому слышен первый из пройденных.
     pub(super) fn xp_sounds(&self, uuid: Uuid, old_level: i32, xp: &crate::xp::Experience) {

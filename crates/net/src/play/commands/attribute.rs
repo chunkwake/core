@@ -148,6 +148,27 @@ impl PlayPlan {
         mods
     }
 
+    /// Несколько атрибутов игрока разом: снаряжение разбирается один раз.
+    pub(crate) fn gear_attributes<const N: usize>(
+        &self,
+        uuid: Uuid,
+        names: [&str; N],
+        slots: &[Slot],
+        held: usize,
+        effects: &[survival::Effect],
+    ) -> [f64; N] {
+        let mut gear = self.equipment_modifiers(slots, held);
+        names.map(|name| {
+            let Some(bounds) = player_bounds(name) else {
+                return 0.0;
+            };
+            let mut mods = effect_modifiers(self, name, effects, false);
+            mods.extend(gear.remove(name).unwrap_or_default());
+            let mods = self.merge_attribute_modifiers(uuid, name, &mods);
+            combine(self.attribute_base(uuid, name, bounds.base), &mods, &bounds)
+        })
+    }
+
     /// Значение атрибута игрока, пока его инвентарь и эффекты держит сессия.
     pub(crate) fn session_attribute(
         &self,
@@ -246,6 +267,11 @@ impl PlayPlan {
 
     /// Атрибуты моба новому наблюдателю (`ServerEntity.sendPairingData`).
     pub(crate) fn mob_attribute_packets(&self, id: i32, mob: &crate::mobs::Mob) -> Vec<Vec<u8>> {
+        // Кристалл Края не живой: на его атрибуты клиент отвечает ошибкой
+        // («non-living entity») и отключается.
+        if mob.synced_health().is_none() {
+            return Vec::new();
+        }
         // Случайная прибавка `finalizeSpawn` сюда не входит: `follow_range` и
         // `knockback_resistance` клиенту не шлют.
         let changed = |name: &str| {
@@ -637,6 +663,12 @@ fn base_of(plan: &PlayPlan, target: &Target, name: &str, bounds: &Bounds) -> f64
     with_state(plan, target, name, |s| s.and_then(|s| s.base)).unwrap_or(bounds.base)
 }
 
+/// Имена модификаторов атрибута для подсказок.
+pub(super) fn modifier_ids(plan: &PlayPlan, target: &Target, name: &str) -> Vec<String> {
+    let mods = visible_modifiers(plan, target, name);
+    mods.into_iter().map(|(id, _, _)| id).collect()
+}
+
 fn visible_modifiers(plan: &PlayPlan, target: &Target, name: &str) -> Vec<(String, f64, i32)> {
     if target.game_mode.is_none() {
         let gear = plan
@@ -789,7 +821,9 @@ fn profile(target: &Target) -> Option<Profile> {
     if target.game_mode.is_some() {
         Some(Profile::Player)
     } else {
-        Species::from_name(&target.name).map(Profile::Mob)
+        Species::from_name(&target.name)
+            .filter(|&species| species != Species::EndCrystal)
+            .map(Profile::Mob)
     }
 }
 

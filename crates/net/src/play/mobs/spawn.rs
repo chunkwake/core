@@ -513,6 +513,10 @@ impl PlayPlan {
             );
             m.wolf_sound_variant = mb::wolf_random_sound_variant(rand::random());
         }
+        // `Frog.finalizeSpawn`: вариант по биому.
+        if finalize && species == Species::Frog {
+            m.frog_variant = self.frog_variant_at(pos);
+        }
         // `Parrot.finalizeSpawn`: случайный цвет 0..=4.
         if finalize && species == Species::Parrot {
             m.parrot_variant = mb::parrot_random_variant(rand::random());

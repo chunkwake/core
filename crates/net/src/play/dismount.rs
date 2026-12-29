@@ -129,6 +129,11 @@ impl PlayPlan {
         (floor_valid(floor) && self.can_stand(spot, width, height)).then_some(spot)
     }
 
+    pub(super) fn on_ladder(&self, feet: [f64; 3]) -> bool {
+        self.block(feet.map(|v| v.floor() as i32))
+            .is_some_and(|state| self.climbable(state))
+    }
+
     fn climbable(&self, state: u32) -> bool {
         let name = self.state_name(state);
         let ladder = self.survival.block_tags.get("minecraft:climbable");

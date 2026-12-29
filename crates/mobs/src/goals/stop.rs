@@ -128,13 +128,9 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
             m.nav.stop();
         }
-        // `LongJumpMidJump.stop`: приземление — снова STANDING и кулдаун.
-        Goal::GoatLongJump { cooldown } => {
-            m.pose = crate::POSE_STANDING;
-            if *cooldown <= 0 {
-                *cooldown = 600 + c.next_int(5401);
-            }
-        }
+        Goal::LongJump(jump) => jump.stop(m, c),
+        Goal::Croak { .. } => m.pose = crate::POSE_STANDING,
+        Goal::Shore(_) => m.nav.stop(),
         Goal::Swell { target } => *target = None,
         Goal::RangedBow(g) => {
             m.aggressive = false;
@@ -178,6 +174,7 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.target = None;
             g.see_time = 0;
             m.using_item = None;
+            m.crossbow_charging = false;
         }
         // `HoldGroundAttackGoal.stop`: снова крик союзникам, те и сам
         // разбойник переходят в агрессивное состояние.

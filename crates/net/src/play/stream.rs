@@ -115,6 +115,9 @@ pub(super) struct ChunkStream {
     /// Игроки (ID сущностей), чья запись таб-листа уже ушла этому клиенту.
     /// Без неё он выбрасывает `add_entity` игрока, и тот остаётся невидимым.
     pub(super) introduced: FastSet<i32>,
+    /// `ServerGamePacketListenerImpl.nextChatIndex`: сколько сообщений игроков
+    /// уже ушло этому клиенту.
+    pub(super) chat_index: i32,
 }
 
 #[chunkwake_units::own_unit]
@@ -140,6 +143,7 @@ impl ChunkStream {
             pos: [0.0; 3],
             viewer: Uuid::nil(),
             introduced: FastSet::default(),
+            chat_index: 0,
         }
     }
 
@@ -150,12 +154,14 @@ impl ChunkStream {
         let pos = self.pos;
         let viewer = self.viewer;
         let introduced = std::mem::take(&mut self.introduced);
+        let chat_index = self.chat_index;
         sender.pending.clear();
         *self = Self::new(center, self.radius);
         self.sender = sender;
         self.pos = pos;
         self.viewer = viewer;
         self.introduced = introduced;
+        self.chat_index = chat_index;
     }
 
     pub(super) fn center(&self) -> (i32, i32) {

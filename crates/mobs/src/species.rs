@@ -1328,8 +1328,8 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         attack_damage: 10.0,
         step_height: 1.0,
         safe_fall: 8.0,
-        panic_speed: 1.3,
-        tempt_speed: 1.0,
+        panic_speed: 2.0,
+        tempt_speed: 1.25,
         follow_parent_speed: 1.25,
         ..base(
             "minecraft:frog",
@@ -1409,8 +1409,8 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         max_health: 6.0,
         speed: 1.0,
         follow_range: 16.0,
-        panic_speed: 1.25,
-        tempt_speed: 1.0,
+        panic_speed: 2.0,
+        tempt_speed: 1.25,
         ..base(
             "minecraft:tadpole",
             "minecraft:entity.tadpole",
@@ -1785,6 +1785,14 @@ impl Species {
         Species::HappyGhast,
         Species::Mannequin,
     ];
+
+    /// `AbstractFish` с `FishMoveControl` (у головастика управление своё).
+    pub fn is_schooling_fish(self) -> bool {
+        matches!(
+            self,
+            Species::Cod | Species::Salmon | Species::TropicalFish | Species::Pufferfish
+        )
+    }
 
     pub fn is_nautilus(self) -> bool {
         matches!(self, Self::Nautilus | Self::ZombieNautilus)

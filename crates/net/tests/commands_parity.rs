@@ -535,6 +535,56 @@ fn compare_node(
     }
 }
 
+/// `ask_server` стоит у тех же аргументов, что у ванили: без пометки клиент не
+/// спрашивает сервер, и `/time set <Tab>` молчит.
+#[test]
+fn suggestions_ask_the_server_like_vanilla() {
+    use chunkwake_protocol::text::{Node, Suggestion};
+    fn walk(ours: &Node, vanilla: &serde_json::Value, path: &str, diffs: &mut Vec<String>) {
+        let children = match ours {
+            Node::Literal { children, .. } => children,
+            Node::Argument {
+                children,
+                suggestion,
+                ..
+            } => {
+                let kind = suggestion.as_ref().map(Suggestion::kind);
+                let expected = vanilla["custom_suggestion"]["type"].as_str();
+                if kind != expected {
+                    diffs.push(format!("{path}: у нас {kind:?}, у ванили {expected:?}"));
+                }
+                children
+            }
+        };
+        for child in children {
+            let (Node::Literal { name, .. } | Node::Argument { name, .. }) = child;
+            let theirs = &vanilla["children"][name.as_str()];
+            if theirs.is_object() {
+                walk(child, theirs, &format!("{path} {name}"), diffs);
+            }
+        }
+    }
+    let Some(dir) = reports_dir() else {
+        eprintln!("reports/commands.json не найден: сверка подсказок пропущена");
+        return;
+    };
+    let text = std::fs::read_to_string(dir.join("reports").join("commands.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).expect("commands.json");
+    let mut diffs = Vec::new();
+    for node in registry::tree().nodes_for(4) {
+        let (Node::Literal { name, .. } | Node::Argument { name, .. }) = &node;
+        let theirs = &json["children"][name.as_str()];
+        if theirs.is_object() {
+            walk(&node, theirs, name, &mut diffs);
+        }
+    }
+    assert!(
+        diffs.is_empty(),
+        "подсказки разошлись:\n{}",
+        diffs.join("\n")
+    );
+}
+
 #[test]
 fn nodes_match_vanilla_shape() {
     let Some(dir) = reports_dir() else {
@@ -620,6 +670,13 @@ fn nodes_match_vanilla_shape() {
         "loot",
         "place",
         "test",
+        "schedule",
+        "datapack",
+        "function",
+        "recipe",
+        "advancement",
+        "ban-ip",
+        "pardon-ip",
     ] {
         let Some(spec) = tree.spec(name) else {
             diffs.push(format!("{name}: не объявлена"));

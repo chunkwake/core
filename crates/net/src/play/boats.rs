@@ -158,40 +158,6 @@ pub(super) fn is_boat_item(name: &str) -> bool {
     name.ends_with("_boat") || name.ends_with("_raft")
 }
 
-/// Точка, куда смотрит луч `ClipContext.Fluid.ANY`: грань блока; сверху —
-/// высота `top` внутри клетки (верх формы или `FluidState.getHeight`:
-/// источник 8/9, течение (8−уровень)/9).
-fn hit_point(
-    eye: [f64; 3],
-    dir: [f64; 3],
-    block: [i32; 3],
-    face: usize,
-    top: Option<f64>,
-) -> [f64; 3] {
-    let axis = match face {
-        0 | 1 => 1,
-        2 | 3 => 2,
-        _ => 0,
-    };
-    let plane = match (axis, face, top) {
-        (1, 1, Some(h)) => block[1] as f64 + h,
-        (_, 0 | 2 | 4, _) => block[axis] as f64,
-        _ => block[axis] as f64 + 1.0,
-    };
-    let t = if dir[axis].abs() < 1e-9 {
-        0.0
-    } else {
-        ((plane - eye[axis]) / dir[axis]).max(0.0)
-    };
-    let mut p = [
-        eye[0] + dir[0] * t,
-        eye[1] + dir[1] * t,
-        eye[2] + dir[2] * t,
-    ];
-    p[axis] = plane;
-    p
-}
-
 /// Точка пассажира в лодке (`getPassengerAttachmentPoint`).
 fn seat_at(b: &Boat, index: usize, sideways: bool, low: f64) -> [f64; 3] {
     let mut offset = if b.kind.contains("_chest_") {
@@ -464,8 +430,8 @@ impl PlayPlan {
         id
     }
 
-    /// `BoatItem.use`: луч с жидкостями на 5 блоков, лодка в точке попадания
-    /// с поворотом игрока. Без места (`noCollision`) или мимо — `false`.
+    /// `BoatItem.use`: лодка в точке взгляда с поворотом игрока. Мимо или без
+    /// места (`noCollision`) — `false`.
     pub(super) fn place_boat(&self, uuid: Uuid, st: Stack) -> bool {
         let item = self.item_name(st.item);
         if self.boat_type(item).is_none() {
@@ -474,45 +440,15 @@ impl PlayPlan {
         let Some((feet, yaw, pitch)) = self.player_at(uuid) else {
             return false;
         };
-        let eye = eye_of(feet);
+        let reach = self.block_interaction_range(uuid);
         let dir = crate::arrows::aim(yaw as f64, pitch as f64, 0.0);
-        // Формы контура у нас нет: луч ловит жидкость или коробку коллизии,
-        // поэтому трава и цветы пропускаются, а лодка ложится на землю под ними.
-        let fluid = |s: u32| crate::fluids::state_fluid(&self.survival.placement, s).is_some();
-        let Some((block, face)) = crate::fluids::trace(eye, dir, 5.0, |p| {
-            self.block(p)
-                .is_some_and(|s| fluid(s) || self.blocks_boat(s))
-        }) else {
+        let Some((at, block, face)) = self.sight(eye_of(feet), dir.map(|v| v * reach)) else {
             return false;
         };
-        let state = self.block(block).unwrap_or(0);
-        let top = if fluid(state) {
-            match self
-                .survival
-                .placement
-                .prop(state, "level")
-                .and_then(|l| l.parse::<u8>().ok())
-            {
-                Some(l) if l >= 8 => 1.0,
-                Some(l) if l > 0 => (8 - l) as f64 / 9.0,
-                _ => 8.0 / 9.0,
-            }
-        } else {
-            self.survival.physics.as_deref().map_or(1.0, |p| {
-                p.boxes_of(state).iter().map(|b| b[4]).fold(0.0, f64::max)
-            })
-        };
-        let at = hit_point(eye, dir, block, face, Some(top));
-        // `level.noCollision(boat, box.deflate(0.1))`: над точкой не должно быть твёрдого.
-        let above = [
-            at[0].floor() as i32,
-            (at[1] + 0.1).floor() as i32,
-            at[2].floor() as i32,
-        ];
-        if self.block(above).is_some_and(|s| self.blocks_boat(s)) {
+        if !self.boat_fits(at) {
             return false;
         }
-        if self.entity_place_cancelled(uuid, item, block, face as i32) {
+        if self.entity_place_cancelled(uuid, item, block, face) {
             return false;
         }
         // `EntityType.createDefaultStackConfig`: имя и `entity_data` предмета.
@@ -524,6 +460,61 @@ impl PlayPlan {
         }
         self.mark_entity_changed(at);
         true
+    }
+
+    /// `Item.getPlayerPOVHitResult` с `Fluid.ANY`: контуры блоков и уровень
+    /// жидкостей на пути `d`. Точка, блок и грань.
+    fn sight(&self, eye: [f64; 3], d: [f64; 3]) -> Option<([f64; 3], [i32; 3], i32)> {
+        let traits = |s: u32| self.survival.physics.as_deref()?.traits.get(s as usize);
+        let solid = crate::ray::clip(eye, d, |cell| {
+            let state = self.block(cell);
+            match state.and_then(traits) {
+                Some(row) => super::props::outline(row),
+                None => self.shape_at(state, cell).to_vec(),
+            }
+        });
+        let fluid = |cell: [i32; 3]| {
+            let state = self.block(cell)?;
+            crate::fluids::state_fluid(&self.survival.placement, state)
+        };
+        let wet = crate::ray::clip(eye, d, |cell| {
+            let Some(own) = fluid(cell) else {
+                return Vec::new();
+            };
+            let over = fluid([cell[0], cell[1] + 1, cell[2]]);
+            // `FlowingFluid.getHeight`: под своей жидкостью — полный блок.
+            let height = match over.is_some_and(|f| f.kind == own.kind) {
+                true => 1.0,
+                false => f64::from(own.amount) / 9.0,
+            };
+            vec![[0.0, 0.0, 0.0, 1.0, height, 1.0]]
+        });
+        let hit = match (solid, wet) {
+            (Some(a), Some(b)) => Some(if b.t < a.t { b } else { a }),
+            (a, b) => a.or(b),
+        }?;
+        let face = [4, 0, 2][hit.axis] + i32::from(d[hit.axis] < 0.0);
+        let at = std::array::from_fn(|i| eye[i] + d[i] * hit.t);
+        Some((at, hit.cell, face))
+    }
+
+    /// `Level.noCollision(boat, box)`: ни блоков, ни сущностей в рамке лодки.
+    pub fn boat_fits(&self, at: [f64; 3]) -> bool {
+        let half = WIDTH / 2.0;
+        let lo = [at[0] - half, at[1], at[2] - half];
+        let hi = [at[0] + half, at[1] + HEIGHT, at[2] + half];
+        if !crate::ray::is_box_free(lo, hi, |cell| self.shape_at(self.block(cell), cell)) {
+            return false;
+        }
+        let near = |b: &Boat| {
+            (0..3).all(|i| {
+                let (low, size) = if i == 1 { (0.0, HEIGHT) } else { (half, WIDTH) };
+                b.pos[i] - low < hi[i] && b.pos[i] - low + size > lo[i]
+            })
+        };
+        !(self.sim().boats.lock().unwrap().values().any(near)
+            || self.minecart_in_box(lo, hi)
+            || self.box_occupied(lo, hi))
     }
 
     /// `BoatDispenseItemBehavior.execute`: лодка на `0.5625 + ширина/2` перед
@@ -2041,20 +2032,6 @@ mod tests {
             (d[0] + 0.5).abs() < 1e-4 && (d[1] - 0.5).abs() < 1e-4,
             "{d:?}"
         );
-    }
-
-    #[test]
-    fn hit_point_lands_on_the_water_surface() {
-        // Сверху вниз по диагонали в источник на y=62: точка на 62 + 8/9.
-        let eye = [0.5, 65.0, 0.5];
-        let dir = [0.0, -0.6, 0.8];
-        let p = hit_point(eye, dir, [0, 62, 2], 1, Some(8.0 / 9.0));
-        assert!((p[1] - (62.0 + 8.0 / 9.0)).abs() < 1e-9);
-        let t = (p[1] - eye[1]) / dir[1];
-        assert!((p[2] - (eye[2] + dir[2] * t)).abs() < 1e-9);
-        // В бок блока: x на грани.
-        let q = hit_point([0.5, 64.5, 0.5], [1.0, 0.0, 0.0], [3, 64, 0], 4, None);
-        assert_eq!(q, [3.0, 64.5, 0.5]);
     }
 
     #[test]

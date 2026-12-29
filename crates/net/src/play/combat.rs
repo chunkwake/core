@@ -13,6 +13,27 @@ pub(super) fn damage_direct(cause: Cause) -> &'static str {
     }
 }
 
+/// `Player.getDeathSound`.
+pub(super) const PLAYER_DEATH: &str = "minecraft:entity.player.death";
+
+/// `Player.getHurtSound`: поле `effects` вида урона (`DamageEffects`).
+pub(super) fn hurt_sound(cause: Cause) -> &'static str {
+    match cause.damage_type() {
+        "minecraft:campfire"
+        | "minecraft:fireball"
+        | "minecraft:unattributed_fireball"
+        | "minecraft:hot_floor"
+        | "minecraft:in_fire"
+        | "minecraft:lava"
+        | "minecraft:on_fire"
+        | "minecraft:sulfur_cube_hot" => "minecraft:entity.player.hurt_on_fire",
+        "minecraft:drown" => "minecraft:entity.player.hurt_drown",
+        "minecraft:freeze" => "minecraft:entity.player.hurt_freeze",
+        "minecraft:sweet_berry_bush" => "minecraft:entity.player.hurt_sweet_berry_bush",
+        _ => "minecraft:entity.player.hurt",
+    }
+}
+
 /// Состояние бьющего игрока, которое держит его сессия.
 #[derive(Clone, Copy)]
 pub(super) struct AttackPose {
@@ -587,6 +608,7 @@ impl PlayPlan {
         if amount <= 0.0 {
             // `KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE`: снежок виден как удар.
             if flight.is_some() {
+                self.player_cry(me.entry.uuid, hurt_sound(cause));
                 self.hub.send(
                     None,
                     self.damage_packet(
@@ -643,12 +665,35 @@ impl PlayPlan {
             );
             self.tilt_view(conn, me, cause, blocked > 0.0, origin, blame)
                 .await?;
+            if !saved {
+                let cry = if died {
+                    PLAYER_DEATH
+                } else {
+                    hurt_sound(cause)
+                };
+                self.player_cry(me.entry.uuid, cry);
+            }
+            if cause.damage_type() == "minecraft:thorns"
+                && let Some((at, _, _)) = self.player_at(me.entry.uuid)
+            {
+                let thorns = "minecraft:enchant.thorns.hit";
+                self.play_sound(None, thorns, crate::sounds::PLAYERS, at, 1.0, 1.0);
+            }
         }
         if died && !saved {
             let fall = v.fallen;
             self.die(conn, me, inv, xp, cause, blame, fall).await?;
         }
         Ok(())
+    }
+
+    /// `LivingEntity.makeSound` у игрока: сам он слышит себя от своего клиента.
+    pub(super) fn player_cry(&self, uuid: Uuid, sound: &str) {
+        let Some((at, _, _)) = self.player_at(uuid) else {
+            return;
+        };
+        let pitch = 1.0 + (rand::random::<f32>() - rand::random::<f32>()) * 0.2;
+        self.play_sound(Some(uuid), sound, crate::sounds::PLAYERS, at, 1.0, pitch);
     }
 
     /// `ServerPlayer.indicateDamage`: камера кренится от удара.
@@ -944,5 +989,41 @@ impl PlayPlan {
             }
             None => json!({"translate": key, "with": [victim]}),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Звук боли игрока совпадает с полем `effects` каждого вида урона.
+    #[test]
+    fn hurt_sounds_match_the_damage_types() {
+        let Ok(root) = std::env::var("CHUNKWAKE_DATA") else {
+            return;
+        };
+        let dir = std::path::Path::new(&root).join("data/minecraft/damage_type");
+        let mut seen = 0;
+        for file in std::fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let kind: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            let id: &'static str = Box::leak(format!("minecraft:{name}").into_boxed_str());
+            let sound = match kind["effects"].as_str().unwrap_or("hurt") {
+                "burning" => "hurt_on_fire",
+                "drowning" => "hurt_drown",
+                "freezing" => "hurt_freeze",
+                "poking" => "hurt_sweet_berry_bush",
+                _ => "hurt",
+            };
+            assert_eq!(
+                hurt_sound(Cause::Typed(id)),
+                format!("minecraft:entity.player.{sound}"),
+                "{name}"
+            );
+            seen += 1;
+        }
+        assert!(seen > 40);
     }
 }

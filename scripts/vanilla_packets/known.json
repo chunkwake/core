@@ -20,5 +20,8 @@
   "^\\.use .*ваниль block_update": "Ваниль после щелчка по блоку повторяет его состояние",
   "ваниль set_entity_data я #18 int=": "Счёт игрока для экрана смерти ещё не считается",
   "update_advancements \\+ .*id=minecraft:adventure/(hero_of_the_village|voluntary_exile),": "Компоненты значка идут в другом порядке",
-  "^(item replace entity|clear) .*update_attributes .*minecraft:armor": "Ваниль шлёт и модификаторы с нулевой прочностью брони: клиенту всё равно"
+  "^(item replace entity|clear) .*update_attributes .*minecraft:armor": "Ваниль шлёт и модификаторы с нулевой прочностью брони: клиенту всё равно",
+  "^summon .*наше +set_entity_data (\\S*(boat|raft|minecart|_display|interaction)|magma_cube|slime|sulfur_cube|salmon|experience_orb|area_effect_cloud) #(8|9|1[0-8]) ": "Поля со значением по умолчанию, которые клиент и так знает",
+  "^setblock .*ваниль block_entity_data ": "Новая блок-сущность: ваниль шлёт и пустую, клиент создаёт такую же сам",
+  "^\\.use .*наше +set_entity_data (armor_stand #(1[6-9]|20)|minecart #9) ": "Поля со значением по умолчанию, которые клиент и так знает"
 }

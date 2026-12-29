@@ -86,12 +86,9 @@ impl PlayPlan {
         )
     }
 
-    /// `EndCrystalItem.useOn`: кристалл на обсидиан/бедрок в Крае; когда
+    /// `EndCrystalItem.useOn`: кристалл на обсидиан/бедрок. Когда в Крае
     /// вокруг центра стоят четыре кристалла, начинается возрождение дракона.
     pub(super) fn spawn_end_crystal(&self, pos: [i32; 3]) -> Option<i32> {
-        if self.active_dim() != Dimension::End {
-            return None;
-        }
         let id = self.spawn_mob_with(
             crate::mobs::Species::EndCrystal,
             [
@@ -108,11 +105,13 @@ impl PlayPlan {
                 m.persistent = true;
             },
         )?;
-        {
+        // `serverLevel.getDragonFight()`: бой есть только в Крае.
+        if self.active_dim() == Dimension::End {
             let mut fight = self.dragon_fight.lock().unwrap();
             fight.crystals.push((pos, id));
+            drop(fight);
+            self.try_respawn_dragon();
         }
-        self.try_respawn_dragon();
         Some(id)
     }
 

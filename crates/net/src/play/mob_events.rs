@@ -575,13 +575,13 @@ impl PlayPlan {
     }
 
     /// `EntityLoadCrossbowEvent`: `None` — отменено, внутри — тратить ли снаряд.
-    pub(super) fn crossbow_load(&self, uuid: Uuid, hand: &str, crossbow: Stack) -> Option<bool> {
+    pub(super) fn crossbow_load(&self, shooter: &str, hand: &str, crossbow: Stack) -> Option<bool> {
         if !self.wants(Event::LoadCrossbow) {
             return Some(true);
         }
         let reply = self.sync_event(Event::LoadCrossbow, || {
             format!(
-                "P:{uuid} {hand}\n{}",
+                "{shooter} {hand}\n{}",
                 crate::stack_nbt::to_line(crossbow, self.item_name(crossbow.item))
             )
         });

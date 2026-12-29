@@ -41,7 +41,13 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::MoveBackToVillage { speed, to }
         | Goal::GolemStroll { speed, to }
         | Goal::FlyingStroll { speed, to } => {
-            let (speed, to) = (*speed, *to);
+            let (mut speed, to) = (*speed, *to);
+            // `FrogAi`: плавает на 0.75; `AxolotlAi`: на суше ползёт на 0.15.
+            match m.species {
+                Species::Frog if crate::in_water(m, c.w) => speed = 0.75,
+                Species::Axolotl if !crate::in_water(m, c.w) => speed = f64::from(0.15f32),
+                _ => {}
+            }
             move_to(m, c, to, 1, speed);
         }
         Goal::SilverfishMerge { pos, to } => {
@@ -208,6 +214,7 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             time,
             wait,
             left,
+            ..
         } => {
             (*time, *wait, *left) = (-1, 10, 100);
             if let Some(p) = target.and_then(|t| c.prey(t)) {
@@ -274,25 +281,22 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::GoatRam { .. } => {
             m.nav.stop();
-            m.out.push(Out::GoatSound(if m.goat_screaming {
+            let sound = if m.goat_screaming {
                 "minecraft:entity.goat.screaming.prepare_ram"
             } else {
                 "minecraft:entity.goat.prepare_ram"
-            }));
+            };
+            m.out.push(Out::Sound(sound, 1.0));
         }
-        // `LongJumpToRandomPos`: прыжок в случайную точку в 1..=5 блоках.
-        Goal::GoatLongJump { .. } => {
+        Goal::LongJump(jump) => {
             m.nav.stop();
-            let angle = c.next_double() * std::f64::consts::TAU;
-            let dist = 1.0 + c.next_double() * 4.0;
-            m.vel = [angle.cos() * dist * 0.25, 0.5, angle.sin() * dist * 0.25];
-            m.pose = crate::POSE_LONG_JUMPING;
-            m.out.push(Out::GoatSound(if m.goat_screaming {
-                "minecraft:entity.goat.screaming.long_jump"
-            } else {
-                "minecraft:entity.goat.long_jump"
-            }));
+            jump.start(m, c);
         }
+        Goal::Croak { left } => {
+            m.pose = crate::POSE_CROAKING;
+            *left = 60;
+        }
+        Goal::Shore(shore) => shore.start(m, c),
         Goal::StriderLava { target } => {
             if let Some(p) = *target {
                 let to = [

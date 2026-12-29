@@ -139,6 +139,14 @@ impl PlayPlan {
             Flow::Pass => {}
             other => return Ok(other),
         }
+        match self.use_on_cauldron(conn, me, state, sess, on).await? {
+            Flow::Pass => {}
+            other => return Ok(other),
+        }
+        match self.use_on_lodestone(conn, me, state, sess, on).await? {
+            Flow::Pass => {}
+            other => return Ok(other),
+        }
         match self.use_on_own_action(conn, me, state, sess, on).await? {
             Flow::Pass => {}
             other => return Ok(other),
@@ -368,7 +376,7 @@ impl PlayPlan {
             }
             conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
                 .await?;
-            self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+            self.server_swing(me.entity_id, uuid, u.hand, state, &mut sess.swing);
             return Ok(Flow::Done);
         }
         Ok(Flow::Pass)
@@ -441,7 +449,7 @@ impl PlayPlan {
                 );
                 conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
                     .await?;
-                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+                self.server_swing(me.entity_id, uuid, u.hand, state, &mut sess.swing);
                 return Ok(Flow::Done);
             }
         }
@@ -540,8 +548,9 @@ impl PlayPlan {
                     }
                     self.save_container(u.pos, &[Some(next)]);
                     let fill = next.count as f32 / max as f32;
+                    self.pot_wobble(u.pos, true);
                     self.block_sound(
-                        Some(uuid),
+                        None,
                         "minecraft:block.decorated_pot.insert",
                         u.pos,
                         1.0,
@@ -552,8 +561,9 @@ impl PlayPlan {
                 }
             }
             if !inserted {
+                self.pot_wobble(u.pos, false);
                 self.block_sound(
-                    Some(uuid),
+                    None,
                     "minecraft:block.decorated_pot.insert_fail",
                     u.pos,
                     1.0,
@@ -661,7 +671,7 @@ impl PlayPlan {
                     if let Some(book) = book {
                         let enchanted = self.item_name(book.item) == "minecraft:enchanted_book";
                         self.block_sound(
-                            Some(uuid),
+                            None,
                             if enchanted {
                                 "minecraft:block.chiseled_bookshelf.pickup.enchanted"
                             } else {
@@ -691,7 +701,7 @@ impl PlayPlan {
                     self.save_container(u.pos, &slots);
                     let enchanted = self.item_name(held.item) == "minecraft:enchanted_book";
                     self.block_sound(
-                        Some(uuid),
+                        None,
                         if enchanted {
                             "minecraft:block.chiseled_bookshelf.insert.enchanted"
                         } else {
@@ -726,9 +736,9 @@ impl PlayPlan {
         let u = &on.u;
         let clicked = &on.clicked;
         let face = on.face;
-        // `ShelfBlock.useItemOn`: обычная полка меняет стак в
-        // выбранном слоте, включённая (`powered`) — три слота
-        // с хотбаром 6..8; грань и слот через `getHitSlot`.
+        // `ShelfBlock.useItemOn`: обычная полка меняет стак в выбранном
+        // слоте, включённая (`powered`) — всю цепочку с концом быстрой
+        // панели; грань и слот через `getHitSlot`.
         if !state.vitals.dead
             && sess.login.spawn.game_mode != 3
             && u.hand == 0
@@ -744,26 +754,11 @@ impl PlayPlan {
                 let powered = self
                     .block(u.pos)
                     .is_some_and(|s| self.survival.placement.prop(s, "powered") == Some("true"));
-                let mut slots = self.container_items(u.pos);
-                let mut sound = None;
-                let mut moved = false;
-                if powered {
-                    // `swapHotbar`: одна полка — слоты 6..8.
-                    for i in 0..3 {
-                        let hotbar = 6 + i;
-                        let held = state.inv.slots[hotbar];
-                        let removed = slots.get(i).copied().flatten();
-                        if held.is_none() && removed.is_none() {
-                            continue;
-                        }
-                        slots[i] = held;
-                        state.inv.slots[hotbar] = removed;
-                        moved = true;
-                    }
-                    if moved {
-                        sound = Some("minecraft:block.shelf.multi_swap");
-                    }
+                let sound = if powered {
+                    self.swap_shelves(u.pos, &mut state.inv.slots)
+                        .then_some("minecraft:block.shelf.multi_swap")
                 } else {
+                    let mut slots = self.container_items(u.pos);
                     let hotbar = state.inv.held_slot();
                     let held = state.inv.slots[hotbar];
                     let removed = slots.get(shelf_slot).copied().flatten();
@@ -773,24 +768,25 @@ impl PlayPlan {
                     } else if sess.login.spawn.game_mode != 1 {
                         state.inv.slots[hotbar] = None;
                     }
-                    moved = removed.is_some() || held.is_some();
-                    sound = match (removed.is_some(), held.is_some()) {
-                        (true, false) => Some("minecraft:block.shelf.take_item"),
-                        (true, true) => Some("minecraft:block.shelf.single_swap"),
-                        (false, true) => Some("minecraft:block.shelf.place_item"),
-                        (false, false) => None,
+                    let sound = match (removed.is_some(), held.is_some()) {
+                        (true, false) => "minecraft:block.shelf.take_item",
+                        (true, true) => "minecraft:block.shelf.single_swap",
+                        (false, true) => "minecraft:block.shelf.place_item",
+                        (false, false) => return Ok(Flow::Pass),
                     };
-                }
-                if moved {
                     self.save_container(u.pos, &slots);
-                    if let Some(sound) = sound {
-                        self.block_sound(Some(uuid), sound, u.pos, 1.0, 1.0);
-                    }
-                    self.send_inventory(conn, &mut state.inv).await?;
-                }
+                    let center = u.pos.map(|v| f64::from(v) + 0.5);
+                    self.emit_vibration(center, "minecraft:item_interact_finish");
+                    Some(sound)
+                };
                 conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
                     .await?;
-                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+                // `CONSUME`: включённой полке нечего менять — рукой не машут.
+                if let Some(sound) = sound {
+                    self.block_sound(None, sound, u.pos, 1.0, 1.0);
+                    self.send_inventory(conn, &mut state.inv).await?;
+                    self.server_swing(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+                }
                 return Ok(Flow::Done);
             }
         }
@@ -1010,7 +1006,7 @@ impl PlayPlan {
                     conn.send(&play::block_update(ids.block_update, u.pos, now as i32))
                         .await?;
                 }
-                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+                self.server_swing(me.entity_id, uuid, u.hand, state, &mut sess.swing);
                 conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
                     .await?;
                 return Ok(Flow::Done);
@@ -1160,7 +1156,7 @@ impl PlayPlan {
                     return Ok(Flow::Done);
                 }
                 signs::SignUse::Handled => {
-                    self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+                    self.server_swing(me.entity_id, uuid, u.hand, state, &mut sess.swing);
                     conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
                         .await?;
                     return Ok(Flow::Done);
@@ -1280,6 +1276,13 @@ impl PlayPlan {
                 self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
                 return Ok(Flow::Done);
             }
+            // Крышке некуда подняться: клик съеден, окна нет.
+            if self.lid_blocked(u.pos, clicked) {
+                conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
+                    .await?;
+                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+                return Ok(Flow::Done);
+            }
             // `RandomizableContainerBlockEntity.unpackLootTable`:
             // при первом открытии контейнер получает добычу.
             let mut opened = vec![u.pos];
@@ -1288,6 +1291,14 @@ impl PlayPlan {
             }
             for pos in opened {
                 self.unpack_container_loot(uuid, pos);
+            }
+            // `ServerPlayer.openMenu` сперва закрывает прежнее окно.
+            if let Some(w) = sess.window.as_ref() {
+                conn.send(&chunkwake_protocol::inventory::container_close(
+                    ids.container_close,
+                    w.id,
+                ))
+                .await?;
             }
             self.close_with_event(
                 &mut state.inv,

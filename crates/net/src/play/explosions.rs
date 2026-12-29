@@ -265,7 +265,14 @@ impl PlayPlan {
                 .find(|p| p.entry.uuid == o)
                 .map(|p| crate::survival::intern_name(&p.entry.name))
         });
+        // Лодка, стойка или рамка: урон им уже нанесён (`hurt_fixture`).
         let Some(target) = direct else {
+            match kind {
+                K::LargeFireball => self.explode_fireball(pos, blast),
+                K::WitherSkull => self.explode_skull(id, pos, blast, blue),
+                K::WindCharge => self.wind_burst(pos, blast),
+                _ => {}
+            }
             return;
         };
         // `Projectile.calculateHorizontalHurtKnockbackDirection`: по полёту.
@@ -539,7 +546,7 @@ impl PlayPlan {
         for (uuid, feet) in players {
             let hit = self.blast_hit(center, radius, feet, crate::mobs::PLAYER_SIZE, EYE_HEIGHT);
             if let Some((_, push)) = hit {
-                self.blast_push(uuid, push.map(|v| v * force), None);
+                self.blast_push(uuid, push.map(|v| v * force), None, !breeze);
             }
         }
         let mut mobs = self.sim().mobs.lock().unwrap();
@@ -998,7 +1005,8 @@ impl PlayPlan {
 
     /// Толчок игрока взрывом (`ServerExplosion.hurtEntities`): клиент прибавит
     /// его к своей скорости. Летающего в творческом и едущего верхом не толкает.
-    pub(super) fn blast_push(&self, uuid: Uuid, push: [f64; 3], by: Option<u128>) {
+    /// `wind` — порыв заряда ветра: после него падение считается от места толчка.
+    pub(super) fn blast_push(&self, uuid: Uuid, push: [f64; 3], by: Option<u128>, wind: bool) {
         let (mode, entity) = match self.hub.players.lock().unwrap().get(&uuid) {
             Some(p) => (p.entry.game_mode, p.entity_id),
             None => return,
@@ -1019,7 +1027,7 @@ impl PlayPlan {
                 None => return,
             }
         }
-        self.push_control(uuid, Control::Impulse(push));
+        self.push_control(uuid, Control::Impulse(push, wind));
     }
 
     /// Урон взрыва. Тип `explosion` и `player_explosion` масштабируется
@@ -1058,7 +1066,7 @@ impl PlayPlan {
                 );
             }
             if let Some((_, push)) = hit {
-                self.blast_push(uuid, push, attacker.or(blame.by));
+                self.blast_push(uuid, push, attacker.or(blame.by), false);
             }
         }
         let mut mobs = self.sim().mobs.lock().unwrap();

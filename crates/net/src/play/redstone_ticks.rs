@@ -18,23 +18,38 @@ const SOURCE: u8 = 16;
 /// Рядом сменился другой блок: даже только что поставленный проверяет опору.
 const NEAR: u8 = 32;
 
-/// Клетки одного шага волны в порядке обхода, без повторов.
+/// Клетки одного шага волны в порядке обхода, без повторов: причина и
+/// стороны, с которых пришла перемена формы.
 #[derive(Default)]
 struct Wave {
-    list: Vec<([i32; 3], u8)>,
+    list: Vec<([i32; 3], u8, u8)>,
     seen: FastMap<[i32; 3], usize>,
 }
 
 #[own_unit]
 impl Wave {
     fn push(&mut self, p: [i32; 3], why: u8) {
+        self.push_from(p, why, 0);
+    }
+
+    fn push_from(&mut self, p: [i32; 3], why: u8, sides: u8) {
         match self.seen.entry(p) {
-            std::collections::hash_map::Entry::Occupied(e) => self.list[*e.get()].1 |= why,
+            std::collections::hash_map::Entry::Occupied(e) => {
+                let cell = &mut self.list[*e.get()];
+                cell.1 |= why;
+                cell.2 |= sides;
+            }
             std::collections::hash_map::Entry::Vacant(e) => {
                 e.insert(self.list.len());
-                self.list.push((p, why));
+                self.list.push((p, why, sides));
             }
         }
+    }
+
+    /// Сосед `q` узнаёт, что сменился блок в `p`.
+    fn push_beside(&mut self, q: [i32; 3], p: [i32; 3], why: u8) {
+        let side = (0..6).find(|&d| crate::redstone::step(q, d) == p);
+        self.push_from(q, why, side.map_or(0, |d| 1 << d));
     }
 
     /// Волна пошла от самой этой клетки.
@@ -47,14 +62,14 @@ impl Wave {
     /// Правка с флагом 1: сам блок и шесть соседей.
     fn full(&mut self, p: [i32; 3]) {
         for (i, q) in crate::redstone::near(p).into_iter().enumerate() {
-            self.push(q, SHAPE | if i == 0 { OWN } else { POWER | NEAR });
+            self.push_beside(q, p, SHAPE | if i == 0 { OWN } else { POWER | NEAR });
         }
     }
 
     /// Правка с флагом 2: соседи меняют только форму.
     fn shape(&mut self, p: [i32; 3]) {
         for q in &crate::redstone::near(p)[1..] {
-            self.push(*q, SHAPE | NEAR);
+            self.push_beside(*q, p, SHAPE | NEAR);
         }
     }
 
@@ -71,14 +86,15 @@ impl Wave {
                         1..7 => SHAPE | POWER | SOURCE | NEAR,
                         _ => POWER | WIRE | SOURCE,
                     };
-                    self.push(q, why);
+                    self.push_beside(q, p, why);
                 }
                 list = &list[25..];
             } else if list.starts_with(&crate::redstone::beyond(p)) {
-                self.push(p, POWER | SOURCE);
-                self.full(p);
+                // `updateNeighborsAt` за опорой: только сигнал. Форму и опору
+                // эти клетки не проверяют, поэтому рычаг, поставленный
+                // `/setblock` в воздух, остаётся висеть.
                 for q in crate::redstone::near(p) {
-                    self.push(q, SOURCE);
+                    self.push(q, POWER | SOURCE);
                 }
                 list = &list[8..];
             } else if list.starts_with(&crate::redstone::near(p)) {
@@ -110,6 +126,19 @@ fn on_place(name: &str) -> bool {
                 | "minecraft:powered_rail"
                 | "minecraft:activator_rail"
         )
+}
+
+/// Рамка `AbstractArrow`.
+pub(super) const ARROW_SIZE: (f64, f64) = (0.5, 0.5);
+
+/// Стрела или трезубец: летит или торчит — плиту и нить всё равно задевает.
+pub(super) fn presses(a: &crate::arrows::Arrow) -> bool {
+    !a.thrown && !a.firework && !a.special()
+}
+
+/// Череп или голова (`AbstractSkullBlock`).
+pub(super) fn is_head(name: &str) -> bool {
+    name.ends_with("_skull") || name.ends_with("_head") && name != "minecraft:piston_head"
 }
 
 /// Противоположная сторона света по имени.
@@ -438,6 +467,7 @@ impl PlayPlan {
                 .any(|e| e.mob.alive() && self.mob_is_simulated(simulated, e.mob.pos))
         };
         mobs || !self.sim().dropped.lock().unwrap().is_empty()
+            || self.sim().arrows.lock().unwrap().values().any(presses)
     }
 
     /// `TripWireBlock.entityInside`: нить под сущностью включается.
@@ -496,6 +526,11 @@ impl PlayPlan {
         }
         for d in self.sim().dropped.lock().unwrap().values() {
             cover(d.pos, (0.25, 0.25));
+        }
+        for a in self.sim().arrows.lock().unwrap().values() {
+            if presses(a) {
+                cover(a.pos, ARROW_SIZE);
+            }
         }
         // Отбор кандидатов — под одним замком мира: раньше каждая клетка под
         // каждым мобом читалась двумя-тремя `block()` со своим замком, а
@@ -653,11 +688,20 @@ impl PlayPlan {
                 .values()
                 .map(|d| (d.pos, 0.125, false)),
         );
+        bodies.extend(
+            self.sim()
+                .arrows
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|a| presses(a))
+                .map(|a| (a.pos, ARROW_SIZE.0 / 2.0, false)),
+        );
         let mut on: FastMap<[i32; 3], usize> = FastMap::default();
         // Все клетки под ногами — под одним замком мира. Пустая клетка
         // (столбца нет) перечитывается после через `block()`.
         let mut unsure: Vec<([i32; 3], bool)> = Vec::new();
-        let presses = |s: u32, living: bool| {
+        let sinks = |s: u32, living: bool| {
             chunkwake_world::has_extra(s, xf::PLATE)
                 && (living || !chunkwake_world::has_extra(s, xf::LIVING_PLATE))
         };
@@ -677,7 +721,7 @@ impl PlayPlan {
                     for z in span(pos[2]) {
                         let c = [x, y as i32, z];
                         match w.block(c) {
-                            Some(s) if presses(s, living) => *on.entry(c).or_default() += 1,
+                            Some(s) if sinks(s, living) => *on.entry(c).or_default() += 1,
                             Some(_) => {}
                             None => unsure.push((c, living)),
                         }
@@ -686,7 +730,7 @@ impl PlayPlan {
             }
         });
         for (c, living) in unsure {
-            if self.block(c).is_some_and(|s| presses(s, living)) {
+            if self.block(c).is_some_and(|s| sinks(s, living)) {
                 *on.entry(c).or_default() += 1;
             }
         }
@@ -1291,7 +1335,7 @@ impl PlayPlan {
             };
             let mut next = Wave::default();
             let mut wires = Vec::new();
-            for &(p, why) in &pending.list {
+            for &(p, why, sides) in &pending.list {
                 let s = at(p);
                 if s == AIR {
                     continue;
@@ -1314,7 +1358,7 @@ impl PlayPlan {
                     let reaction = if pl.support.is_portal(s) {
                         self.portal_reaction(p, s, &|q| pending.changed(q))
                     } else {
-                        self.neighbour_reaction(p, s, why & (OWN | NEAR) == OWN, &at)
+                        self.neighbour_reaction(p, s, why & (OWN | NEAR) == OWN, sides, &at)
                     };
                     match reaction {
                         block_updates::Reaction::Keep => {}
@@ -1383,7 +1427,7 @@ impl PlayPlan {
                     next.extend(&rs::around(p));
                 }
             }
-            for &(p, why) in &pending.list {
+            for &(p, why, _) in &pending.list {
                 let s = at(p);
                 // `RailBlock.updateState`: сигнал переключает развилку.
                 if why & SOURCE != 0 && pl.support.is_rail(s) && pl.rail_switches(p, &at) {
@@ -1555,6 +1599,17 @@ impl PlayPlan {
                     if self.prime_tnt(p, crate::tnt::FUSE, "REDSTONE", None, None) {
                         cache.borrow_mut().clear();
                         next.full(p);
+                    }
+                } else if self.is_kind(s, kinds::SHELF) {
+                    if self.power_shelf(p, s, w.powered(p)) {
+                        cache.borrow_mut().clear();
+                        next.full(p);
+                    }
+                } else if is_head(name) {
+                    // `AbstractSkullBlock.neighborChanged`: правка с флагом 2.
+                    let on = if w.powered(p) { "true" } else { "false" };
+                    if let Some(n) = pl.with_prop(s, "powered", on).filter(|&n| n != s) {
+                        put(p, n);
                     }
                 } else if name == crafter::CRAFTER {
                     // `CrafterBlock.neighborChanged`: фронт — крафт через 4

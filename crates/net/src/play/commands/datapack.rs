@@ -7,7 +7,9 @@
 use super::Context;
 use super::dispatch::{Call, Outcome, Spec};
 use super::entity::usage;
-use super::registry::{GAMEMASTERS, greedy, word};
+use super::registry::GAMEMASTERS;
+use crate::play::PlayPlan;
+use chunkwake_protocol::text::{Parser, StringMode};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -112,6 +114,7 @@ pub(in crate::play) fn api_list(dir: Option<PathBuf>) -> String {
 pub(in crate::play) fn api_set(dir: &Path, name: &str, enable: bool) -> Result<(), String> {
     let all = packs(dir);
     let mut enabled = read_enabled(dir, &all);
+    enabled.retain(|n| all.iter().any(|(known, _)| known == n));
     if !all.iter().any(|(n, _)| n == name) {
         return Err(format!("unknown data pack {name}"));
     }
@@ -130,13 +133,46 @@ fn edit_enabled(ctx: &Context<'_>, name: &str, enable: bool) -> Result<(), Strin
     api_set(&dir, name, enable)
 }
 
+/// Место нового пака среди включённых (`Inserter`).
+fn place(dir: &Path, name: &str, side: &str, existing: Option<&str>) -> Result<(), String> {
+    let mut enabled = read_enabled(dir, &packs(dir));
+    enabled.retain(|n| n != name);
+    let beside = |existing: Option<&str>| {
+        let existing = existing.unwrap_or("");
+        // Ванильный пак всегда первый, его в списке нет.
+        if existing == "vanilla" {
+            return Ok(0);
+        }
+        let found = enabled.iter().position(|n| n == existing);
+        found.ok_or_else(|| format!("unknown data pack {existing}"))
+    };
+    let at = match side {
+        "first" => 0,
+        "before" => beside(existing)?,
+        "after" if existing == Some("vanilla") => 0,
+        "after" => beside(existing)? + 1,
+        _ => enabled.len(),
+    };
+    enabled.insert(at, name.to_owned());
+    write_enabled(dir, &enabled).map_err(|e| e.to_string())
+}
+
 pub(super) fn enable(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
     let Some(name) = input.word() else {
         return usage("/datapack enable <name>");
     };
     let name = name.strip_prefix("file/").unwrap_or(name);
-    match edit_enabled(ctx, name, true) {
+    let done = edit_enabled(ctx, name, true).and_then(|()| match input.word() {
+        Some(side) => {
+            let existing = input.word();
+            let existing = existing.map(|n| n.strip_prefix("file/").unwrap_or(n));
+            let dir = datapacks_dir(ctx).ok_or("world directory is unavailable")?;
+            place(&dir, name, side, existing)
+        }
+        None => Ok(()),
+    });
+    match done {
         Ok(()) => Outcome::Feedback(json!({"text": format!("Enabled data pack {name}")})),
         Err(e) => Outcome::Feedback(json!({"text": e})),
     }
@@ -191,7 +227,8 @@ pub(super) fn create(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     }
     let meta = json!({
         "pack": {
-            "description": {"text": description},
+            "description": super::text::parse(description)
+                .unwrap_or_else(|| json!({"text": description})),
             "min_format": 121,
             "max_format": 121
         }
@@ -209,41 +246,77 @@ pub(super) fn create(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     }
 }
 
+/// Имена паков для подсказок: включённые или остальные
+/// (`StringArgumentType.escapeIfRequired` берёт имя с `/` в кавычки).
+pub(super) fn names(plan: &PlayPlan, enabled: bool) -> Vec<String> {
+    let list = api_list(plan.world_dir.as_ref().map(|d| d.join("datapacks")));
+    list.lines()
+        .filter_map(|line| line.rsplit_once(' '))
+        .filter(|(_, on)| (*on == "1") == enabled)
+        .map(|(name, _)| {
+            let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+');
+            if name.chars().all(plain) {
+                name.to_owned()
+            } else {
+                format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+            }
+        })
+        .collect()
+}
+
 pub(super) fn specs() -> Vec<Spec> {
+    let name = || Parser::String(StringMode::Quotable);
+    let beside = |side: &str| {
+        let existing = Spec::arg_leaf("existing", GAMEMASTERS, name(), enable);
+        Spec::group(side, GAMEMASTERS, vec![existing])
+    };
     vec![
         Spec::group(
             "datapack",
             GAMEMASTERS,
             vec![
-                Spec::group(
+                Spec::exec(
                     "list",
                     GAMEMASTERS,
+                    list,
                     vec![
                         Spec::literal_leaf("available", GAMEMASTERS, list_available),
                         Spec::literal_leaf("enabled", GAMEMASTERS, list_enabled),
                     ],
-                )
-                .with_handler(list),
+                ),
                 Spec::group(
                     "enable",
                     GAMEMASTERS,
-                    vec![Spec::arg_leaf("name", GAMEMASTERS, word(), enable)],
+                    vec![
+                        Spec::arg_leaf("name", GAMEMASTERS, name(), enable).with_children(vec![
+                            beside("after"),
+                            beside("before"),
+                            Spec::literal_leaf("first", GAMEMASTERS, enable),
+                            Spec::literal_leaf("last", GAMEMASTERS, enable),
+                        ]),
+                    ],
                 )
                 .with_handler(enable),
                 Spec::group(
                     "disable",
                     GAMEMASTERS,
-                    vec![Spec::arg_leaf("name", GAMEMASTERS, word(), disable)],
+                    vec![Spec::arg_leaf("name", GAMEMASTERS, name(), disable)],
                 )
                 .with_handler(disable),
                 Spec::group(
                     "create",
                     GAMEMASTERS,
-                    vec![
-                        Spec::arg_leaf("id", GAMEMASTERS, word(), create).with_children(vec![
-                            Spec::arg_leaf("description", GAMEMASTERS, greedy(), create),
-                        ]),
-                    ],
+                    vec![Spec::arg(
+                        "id",
+                        GAMEMASTERS,
+                        name(),
+                        vec![Spec::arg_leaf(
+                            "description",
+                            GAMEMASTERS,
+                            Parser::Component,
+                            create,
+                        )],
+                    )],
                 )
                 .with_handler(create),
             ],
@@ -297,6 +370,14 @@ mod tests {
         assert_eq!(read_enabled(&dir, &all), ["a", "b"]);
         write_enabled(&dir, &["b".to_owned()]).unwrap();
         assert_eq!(read_enabled(&dir, &all), ["b"]);
+        // `enable <name> first|last|before|after`.
+        place(&dir, "a", "first", None).unwrap();
+        assert_eq!(read_enabled(&dir, &all), ["a", "b"]);
+        place(&dir, "a", "after", Some("b")).unwrap();
+        assert_eq!(read_enabled(&dir, &all), ["b", "a"]);
+        place(&dir, "a", "before", Some("b")).unwrap();
+        assert_eq!(read_enabled(&dir, &all), ["a", "b"]);
+        assert!(place(&dir, "a", "after", Some("нет")).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

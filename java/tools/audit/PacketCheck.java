@@ -221,6 +221,9 @@ public class PacketCheck {
                 describe(p.getFirst(), depth + 1) + "=" + describe(p.getSecond(), depth + 1);
             case int[] a -> java.util.Arrays.toString(a);
             case byte[] a -> java.util.HexFormat.of().formatHex(a);
+            // Клетки `section_blocks_update` внутри секции.
+            case short[] a -> joined(java.util.stream.IntStream.range(0, a.length).mapToObj(i ->
+                    (a[i] >> 8 & 15) + "/" + (a[i] & 15) + "/" + (a[i] >> 4 & 15)), "[", "]", false);
             case Object[] a -> describe(java.util.Arrays.asList(a), depth + 1);
             case net.minecraft.network.syncher.SynchedEntityData.DataValue<?> f ->
                 "#" + f.id() + " " + FIELDS.get(f.serializer()) + "=" + describe(f.value(), depth + 1);
@@ -248,6 +251,57 @@ public class PacketCheck {
                 }), "(", ")", false);
             }
         };
+    }
+
+    /** Поля данных каждого вида: номер → сериализатор, из статики его класса и предков. */
+    private static final Map<String, Map<Integer, Object>> DATA = new HashMap<>();
+
+    private static Map<Integer, Object> dataOf(String kind) {
+        return DATA.computeIfAbsent(kind.equals("я") ? "player" : kind, name -> {
+            var out = new HashMap<Integer, Object>();
+            try {
+                for (var f : net.minecraft.world.entity.EntityTypes.class.getDeclaredFields()) {
+                    if (f.getType() != net.minecraft.world.entity.EntityType.class
+                            || !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        continue;
+                    }
+                    f.setAccessible(true);
+                    var type = (net.minecraft.world.entity.EntityType<?>) f.get(null);
+                    if (!BuiltInRegistries.ENTITY_TYPE.getKey(type).getPath().equals(name)) {
+                        continue;
+                    }
+                    var arg = ((java.lang.reflect.ParameterizedType) f.getGenericType()).getActualTypeArguments()[0];
+                    for (Class<?> c = (Class<?>) arg; c != null; c = c.getSuperclass()) {
+                        for (var d : c.getDeclaredFields()) {
+                            if (d.getType() == net.minecraft.network.syncher.EntityDataAccessor.class
+                                    && java.lang.reflect.Modifier.isStatic(d.getModifiers())) {
+                                d.setAccessible(true);
+                                var a = (net.minecraft.network.syncher.EntityDataAccessor<?>) d.get(null);
+                                out.put(a.id(), a.serializer());
+                            }
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+            return out;
+        });
+    }
+
+    /** Поле не того типа клиент принимает молча, а падает уже при чтении — ловим здесь. */
+    private static void checkData(net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket p) {
+        String kind = KINDS.get(p.id());
+        var known = kind == null ? Map.<Integer, Object>of() : dataOf(kind);
+        if (known.isEmpty()) {
+            return;
+        }
+        for (var v : p.packedItems()) {
+            if (known.get(v.id()) != v.serializer()) {
+                throw new IllegalStateException(kind + ": поле " + v.id() + " типа " + FIELDS.get(v.serializer())
+                        + ", а нужно " + FIELDS.getOrDefault(known.get(v.id()), "—"));
+            }
+        }
     }
 
     private static String number(double v) {
@@ -302,6 +356,9 @@ public class PacketCheck {
                             KINDS.put(p.playerId(), "я");
                         } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundAddEntityPacket p) {
                             KINDS.put(p.getId(), BuiltInRegistries.ENTITY_TYPE.getKey(p.getType()).getPath());
+                        }
+                        if (packet instanceof net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket p) {
+                            checkData(p);
                         }
                         String kind = packet.type().id().getPath();
                         if (trace != null && !NOISE.contains(kind)) {

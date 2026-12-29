@@ -33,6 +33,8 @@ pub struct FallingBlock {
     pub hurt_per_block: f32,
     pub hurt_max: i32,
     pub auto_expire: bool,
+    /// `DATA_START_POS`: откуда сорвался; у призванного командой — нет.
+    pub start: Option<[i32; 3]>,
 }
 
 #[chunkwake_units::own_unit]
@@ -52,6 +54,7 @@ impl FallingBlock {
             hurt_per_block: 0.0,
             hurt_max: 40,
             auto_expire: true,
+            start: None,
         }
     }
 
@@ -192,7 +195,7 @@ impl PlayPlan {
     }
 
     fn falling_packets(&self, id: i32, fb: &FallingBlock) -> Vec<Vec<u8>> {
-        vec![play::add_entity_moving(
+        let mut out = vec![play::add_entity_moving(
             self.ids.add_entity,
             id,
             Uuid::from_u128(id as u128),
@@ -202,12 +205,20 @@ impl PlayPlan {
             0.0,
             0.0,
             fb.state as i32,
-        )]
+        )];
+        if let Some(start) = fb.start {
+            let meta = [(8, play::Meta::BlockPos(start))];
+            out.push(play::entity_meta(self.ids.set_entity_data, id, &meta));
+        }
+        out
     }
 
     /// `World.spawnFallingBlock`: блок летит из `pos`, мир не меняется.
     pub(super) fn add_falling_block(&self, pos: [f64; 3], state: u32) -> i32 {
-        self.insert_falling(FallingBlock::new(pos, state))
+        self.insert_falling(FallingBlock {
+            start: Some(cell_of(pos)),
+            ..FallingBlock::new(pos, state)
+        })
     }
 
     fn insert_falling(&self, fb: FallingBlock) -> i32 {
@@ -248,6 +259,7 @@ impl PlayPlan {
             ],
             dry,
         );
+        fb.start = Some(pos);
         let hurt = hurt.or_else(|| is_anvil(self.state_name(state)).then_some(2.0));
         if let Some(per) = hurt {
             fb.hurts = true;
@@ -492,10 +504,14 @@ impl PlayPlan {
             return;
         }
         self.set_block(cell, state);
-        self.hub.send(
-            None,
+        // Клиент держит призрак сущности, пока блок не встал: оба пакета —
+        // видевшим её.
+        for packet in [
             play::block_update(self.ids.block_update, cell, state as i32),
-        );
+            play::block_update(self.ids.add_transient_block, cell, state as i32),
+        ] {
+            self.hub.send_about(id, packet);
+        }
         self.take_falling(id);
         if anvil {
             self.hub.send(

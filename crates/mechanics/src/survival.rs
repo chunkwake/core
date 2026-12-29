@@ -410,6 +410,8 @@ pub struct Flight {
     pub dir: [f64; 2],
     /// Уровень «Откидывания» лука.
     pub punch: i32,
+    /// Чем звучит удар по телу (`AbstractArrow.soundEvent`).
+    pub sound: Option<&'static str>,
 }
 
 #[chunkwake_units::own_unit]
@@ -692,9 +694,30 @@ pub fn correct_tool(requires_tool: bool, tool: Option<&Tool>, block: &str) -> bo
     !requires_tool || tool.is_some_and(|t| t.correct_for_drops(block))
 }
 
+/// Атрибуты, от которых зависит ломка блока.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DigAttributes {
+    /// `mining_efficiency`: чары Эффективности дают lvl²+1.
+    pub efficiency: f32,
+    /// `block_break_speed`.
+    pub break_speed: f32,
+    /// `submerged_mining_speed`: Подводник на шлеме снимает штраф.
+    pub submerged: f32,
+}
+
+impl Default for DigAttributes {
+    fn default() -> Self {
+        Self {
+            efficiency: 0.0,
+            break_speed: 1.0,
+            submerged: 0.2,
+        }
+    }
+}
+
 /// Прогресс ломки за тик (`BlockBehaviour.getDestroyProgress` и
-/// `Player.getDestroySpeed`; `dig` — множитель эффектов, `efficiency` — уровень чар):
-/// ≥ 1 — блок ломается сразу.
+/// `Player.getDestroySpeed`; `dig` — множитель эффектов, `attrs` — атрибуты
+/// ломающего): ≥ 1 — блок ломается сразу.
 #[allow(clippy::too_many_arguments)]
 pub fn destroy_progress(
     hardness: f32,
@@ -704,21 +727,22 @@ pub fn destroy_progress(
     in_water: bool,
     on_ground: bool,
     dig: f32,
-    efficiency: i32,
+    attrs: DigAttributes,
 ) -> f32 {
     if hardness == -1.0 {
         return 0.0;
     }
     let mut speed = tool.map_or(1.0, |t| t.speed(block));
-    // Эффективность (`mining_efficiency`): +lvl²+1, если инструмент вообще ускоряет.
-    if speed > 1.0 && efficiency > 0 {
-        speed += (efficiency * efficiency + 1) as f32;
+    // Эффективность: только если инструмент вообще ускоряет.
+    if speed > 1.0 {
+        speed += attrs.efficiency;
     }
     speed *= dig;
-    // `submerged_mining_speed` по умолчанию 0.2 (подводник на шлеме — 1); в воздухе — в 5 раз медленнее.
+    speed *= attrs.break_speed;
     if in_water {
-        speed *= 0.2;
+        speed *= attrs.submerged;
     }
+    // В воздухе — в 5 раз медленнее.
     if !on_ground {
         speed /= 5.0;
     }
@@ -1024,6 +1048,15 @@ pub enum Instant {
     Eat(i32, f32),
 }
 
+/// `MobEffect.isInstantaneous`: у мгновенных эффектов длительность в секундах
+/// не переводится в тики.
+pub fn is_instant_effect(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:instant_health" | "minecraft:instant_damage" | "minecraft:saturation"
+    )
+}
+
 pub fn instant_effect(name: &str, amplifier: u8) -> Instant {
     // `4 << amplifier` / `6 << amplifier`; сдвиг ограничен, чтобы не переполнить `u32`.
     let shift = u32::from(amplifier.min(20));
@@ -1155,10 +1188,17 @@ pub struct Vitals {
     pub fallen: f64,
     /// `autoSpinAttackTicks`: тиков вращения после рывка Тягуна.
     pub spin: u8,
+    /// `currentImpulseImpactPos.y`: где игрока подбросил заряд ветра.
+    impulse: Option<f64>,
+    /// `currentImpulseContextResetGraceTime`: тиков, пока касание земли
+    /// толчок не забывает.
+    impulse_grace: u8,
     /// Уровень Скорости души, пока игрок на песке душ; 0 — не действует.
     pub soul_speed: i32,
     /// Уровень, с которым атрибуты уже ушли клиенту.
     pub soul_sent: i32,
+    /// `ticksFrozen`, с которым атрибуты уже ушли клиенту.
+    pub frost_sent: u32,
     fall: f64,
     /// `Attributes.SAFE_FALL_DISTANCE` с модификатором Прыгучести.
     pub safe_fall: f64,
@@ -1214,8 +1254,11 @@ impl Default for Vitals {
             fall: 0.0,
             fallen: 0.0,
             spin: 0,
+            impulse: None,
+            impulse_grace: 0,
             soul_speed: 0,
             soul_sent: 0,
+            frost_sent: 0,
             safe_fall: BASE_SAFE_FALL,
             last_pos: None,
             on_ground: true,
@@ -1399,6 +1442,43 @@ impl Vitals {
         (takes_damage && !slow_falling && fall > 0.0).then_some(fall)
     }
 
+    /// `setIgnoreFallDamageFromCurrentImpulse`: высота толчка зарядом ветра или
+    /// `None` для прочих взрывов — те лишь снимают отсрочку.
+    pub fn wind_impulse(&mut self, at: Option<f64>) {
+        match at {
+            Some(y) => {
+                self.impulse_grace = self.impulse_grace.max(40);
+                self.impulse = Some(y);
+            }
+            None => self.impulse_grace = 0,
+        }
+    }
+
+    /// `tryResetCurrentImpulseContext`: земля, лестница, жидкость, элитры.
+    pub fn settle_impulse(&mut self) {
+        if self.impulse_grace == 0 {
+            self.impulse = None;
+        }
+    }
+
+    pub fn tick_impulse(&mut self) {
+        self.impulse_grace = self.impulse_grace.saturating_sub(1);
+    }
+
+    /// `LivingEntity.causeFallDamage`: падение после порыва считается не выше
+    /// места, где подбросило. `y` — где приземлился.
+    pub fn eased_fall(&mut self, fall: f64, y: f64) -> f64 {
+        let Some(from) = self.impulse else {
+            return fall;
+        };
+        let eased = fall.min(from - y);
+        if eased <= 0.0 {
+            self.impulse_grace = 0;
+        }
+        self.settle_impulse();
+        eased.max(0.0)
+    }
+
     /// Применяет урон; `true` — игрок умер.
     pub fn on_ground(&self) -> bool {
         self.on_ground
@@ -1493,8 +1573,8 @@ impl Vitals {
                     out.changed = true;
                 }
                 if self.saturation < 20.0 {
+                    out.changed |= self.saturation == 0.0;
                     self.saturation += 1.0;
-                    out.changed = true;
                 }
             }
             if self.tick_count.is_multiple_of(10) && self.food < MAX_FOOD {
@@ -1506,7 +1586,9 @@ impl Vitals {
             self.exhaustion -= EXHAUSTION_STEP;
             if self.saturation > 0.0 {
                 self.saturation = (self.saturation - 1.0).max(0.0);
-                out.changed = true;
+                // `ServerPlayer.doTick`: клиент узнаёт о насыщении, когда
+                // оно кончилось; каждое убавление ему не шлют.
+                out.changed |= self.saturation == 0.0;
             } else if difficulty != Difficulty::Peaceful {
                 self.food = (self.food - 1).max(0);
                 out.changed = true;
@@ -1858,8 +1940,19 @@ mod tests {
     fn destroy_times_match_vanilla() {
         use chunkwake_data::tools::ToolRule;
         use std::sync::Arc;
+        const PLAIN: DigAttributes = DigAttributes {
+            efficiency: 0.0,
+            break_speed: 1.0,
+            submerged: 0.2,
+        };
+        // Эффективность V: lvl² + 1.
+        const SHARP: DigAttributes = DigAttributes {
+            efficiency: 26.0,
+            ..PLAIN
+        };
         let pickaxe = Tool {
             damage_per_block: 1,
+            creative: true,
             default_speed: 1.0,
             rules: vec![ToolRule {
                 blocks: Arc::new(["minecraft:stone".to_owned()].into()),
@@ -1868,13 +1961,23 @@ mod tests {
             }],
         };
         let stone = |tool, water, ground| {
-            destroy_progress(1.5, true, tool, "minecraft:stone", water, ground, 1.0, 0)
+            destroy_progress(
+                1.5,
+                true,
+                tool,
+                "minecraft:stone",
+                water,
+                ground,
+                1.0,
+                PLAIN,
+            )
         };
         // Камень рукой — 7.5 с, деревянной киркой — 1.15 с (23 тика).
         assert_eq!(ticks(stone(None, false, true)), 150);
         assert_eq!(ticks(stone(Some(&pickaxe), false, true)), 23);
         // Эффективность V: 2 + 26 = 28 — два тика; рукой не действует.
-        let eff = |tool| destroy_progress(1.5, true, tool, "minecraft:stone", false, true, 1.0, 5);
+        let eff =
+            |tool| destroy_progress(1.5, true, tool, "minecraft:stone", false, true, 1.0, SHARP);
         assert_eq!(ticks(eff(Some(&pickaxe))), 2);
         assert_eq!(ticks(eff(None)), 150);
         // Под водой и в прыжке — в 5 раз медленнее каждое.
@@ -1890,7 +1993,7 @@ mod tests {
                 false,
                 true,
                 1.0,
-                0
+                PLAIN
             )),
             15
         );
@@ -1903,19 +2006,43 @@ mod tests {
                 false,
                 true,
                 1.0,
-                0
+                PLAIN
             ) >= 1.0
         );
         // Спешка II — ×1.4, Утомление I — ×0.3.
         assert!((dig_multiplier(Some(1), None) - 1.4).abs() < 1e-6);
         assert!((dig_multiplier(None, Some(0)) - 0.3).abs() < 1e-6);
         assert_eq!(
-            destroy_progress(-1.0, false, None, "minecraft:bedrock", false, true, 1.0, 0),
+            destroy_progress(
+                -1.0,
+                false,
+                None,
+                "minecraft:bedrock",
+                false,
+                true,
+                1.0,
+                PLAIN
+            ),
             0.0
         );
         assert!(!correct_tool(true, None, "minecraft:stone"));
         assert!(correct_tool(true, Some(&pickaxe), "minecraft:stone"));
         assert!(correct_tool(false, None, "minecraft:dirt"));
+        // `block_break_speed`: 7.5 с становятся одним тиком; Подводник снимает
+        // штраф воды.
+        let fast = DigAttributes {
+            break_speed: 1024.0,
+            ..PLAIN
+        };
+        let rock = |water, attrs| {
+            destroy_progress(1.5, true, None, "minecraft:stone", water, true, 1.0, attrs)
+        };
+        assert!(rock(false, fast) >= 1.0);
+        let diver = DigAttributes {
+            submerged: 1.0,
+            ..PLAIN
+        };
+        assert_eq!(rock(true, diver), rock(false, PLAIN));
     }
 
     #[test]
@@ -2035,6 +2162,7 @@ mod tests {
         let hit = |punch| Flight {
             dir: [-3.0, 0.0],
             punch,
+            sound: None,
         };
         assert_eq!(hit(0).push(1.0, true), Some([-0.4, 0.4, 0.0]));
         assert_eq!(hit(0).push(1.0, false), Some([-0.4, 0.0, 0.0]));
@@ -2043,6 +2171,7 @@ mod tests {
         let still = Flight {
             dir: [0.0; 2],
             punch: 0,
+            sound: None,
         };
         assert_eq!(still.push(1.0, true), None);
     }
@@ -2076,6 +2205,33 @@ mod tests {
         v.on_move(at(80.0), false, true, true);
         assert_eq!(v.on_move(at(70.0), true, true, true), None);
         assert_eq!(v.on_move(at(70.0), true, true, false), None);
+    }
+
+    #[test]
+    fn wind_charge_jump_forgives_the_way_down() {
+        let mut v = Vitals::default();
+        assert_eq!(v.eased_fall(9.0, 64.0), 9.0);
+        v.wind_impulse(Some(64.0));
+        assert_eq!(v.eased_fall(9.0, 64.0), 0.0, "вернулся на высоту толчка");
+        assert_eq!(v.eased_fall(9.0, 64.0), 9.0, "и толчок забыт");
+        v.wind_impulse(Some(64.0));
+        assert_eq!(
+            v.eased_fall(14.0, 59.0),
+            5.0,
+            "считается только ниже толчка"
+        );
+        v.settle_impulse();
+        assert_eq!(v.eased_fall(14.0, 59.0), 5.0, "отсрочка ещё идёт");
+        for _ in 0..40 {
+            v.tick_impulse();
+        }
+        v.settle_impulse();
+        assert_eq!(v.eased_fall(14.0, 59.0), 14.0);
+        // Обычный взрыв снимает отсрочку, но не сам толчок.
+        v.wind_impulse(Some(64.0));
+        v.wind_impulse(None);
+        assert_eq!(v.eased_fall(14.0, 59.0), 5.0);
+        assert_eq!(v.eased_fall(14.0, 59.0), 14.0);
     }
 
     #[test]

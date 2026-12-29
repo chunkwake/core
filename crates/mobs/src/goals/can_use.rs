@@ -138,7 +138,12 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             } else {
                 (10, 7)
             };
-            let p = if *swim {
+            // `RandomStroll.swim`, а на суше `RandomStroll.stroll`.
+            let ashore =
+                matches!(m.species, Species::Frog | Species::Axolotl) && !crate::in_water(m, c.w);
+            let p = if ashore {
+                land_pos(m, c, h, v)
+            } else if *swim {
                 swim_pos(m, c, h, v)
             } else if *avoid_water {
                 if crate::in_water(m, c.w) {
@@ -724,17 +729,17 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *ram = 0;
             true
         }
-        // `GoatAi.LONG_JUMP`: раз в 600–6000 тиков, на земле и без цели.
-        Goal::GoatLongJump { cooldown } => {
-            if *cooldown < 0 {
-                *cooldown = 600 + c.next_int(5401);
-            }
-            if *cooldown > 0 {
-                *cooldown -= 1;
-                return false;
-            }
-            m.on_ground && m.target.is_none() && m.love == 0 && !m.panicking()
+        Goal::LongJump(jump) => jump.can_use(m, c),
+        // `RunOne` лягушки: шагнуть (1 + 1), квакнуть (3), ничего (2). Пустой
+        // выбор живёт один тик, поэтому остаётся 3 к 2.
+        Goal::Croak { .. } => {
+            m.pose == crate::POSE_STANDING
+                && m.nav.is_done()
+                && m.on_ground
+                && !crate::in_water(m, c.w)
+                && c.next_int(5) < 3
         }
+        Goal::Shore(shore) => shore.can_use(m, c),
         // `StriderGoToLavaGoal`: лава в 8 блоках по горизонтали и 2 по вертикали,
         // над ней проходимая клетка (`isValidTarget`).
         Goal::StriderLava { target } => {
@@ -1010,16 +1015,23 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             true
         }
         // `FrogAi.Tongue`: цель — мелкий куб в 10 блоках, до которого есть путь.
-        Goal::FrogTongue { target, wait, .. } => {
-            if *wait > 0 {
-                *wait -= 2;
+        Goal::FrogTongue {
+            target, wait, shun, ..
+        } => {
+            // Выбор идёт раз в два тика.
+            *wait = (*wait - 2).max(0);
+            if *wait == 0 {
+                *shun = None;
+            }
+            // `BehaviorUtils.isBreeding`, `IS_PANICKING`.
+            if m.panicking() {
                 return false;
             }
             let eye = m.eye();
             let Some(p) =
                 c.s.prey
                     .iter()
-                    .filter(|p| combat_ok(m, c, p, 10.0, true))
+                    .filter(|p| *shun != Some(p.uuid) && combat_ok(m, c, p, 10.0, true))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
             else {
                 return false;
@@ -1028,8 +1040,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let walk = crate::walker(m, c.w, c.s.difficulty, water);
             let path = m.nav.path_to(c.w, &walk, p.pos, 0, m.follow_range());
             if path.is_none_or(|p| p.dist_to_target >= 1.75) {
-                // `UNREACHABLE_TONGUE_TARGETS`: забыть на 100 тиков.
-                *wait = 100;
+                (*shun, *wait) = (Some(p.uuid), 100);
                 return false;
             }
             *target = Some(p.uuid);

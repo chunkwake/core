@@ -496,8 +496,8 @@ impl PlayPlan {
                 };
                 let mut vitals = survival::Vitals::default();
                 vitals.effects = l.effects.clone();
-                let held = l.slots[survival::HOTBAR + l.selected];
-                self.destroy_progress(player, state, held, l.slots[5], &vitals)
+                let hand = survival::HOTBAR + l.selected;
+                self.destroy_progress(player, state, &l.slots, hand, &vitals)
                     .to_string()
             }
             // Температура с высотной поправкой и осадки (`Block.getTemperature`).

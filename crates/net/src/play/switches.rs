@@ -74,8 +74,9 @@ impl PlayPlan {
                 self.set_block(pos, n);
                 conn.send(&play::block_update(self.ids.block_update, pos, n as i32))
                     .await?;
+                // Игрок слышит щелчок у себя сам (`playSound(player, …)`).
                 self.block_sound(
-                    None,
+                    Some(uuid),
                     "minecraft:block.comparator.click",
                     pos,
                     0.3,
@@ -175,7 +176,7 @@ impl PlayPlan {
         let facing = pl.prop(source, "facing").unwrap_or("north");
         let base = crate::redstone::attached(pos, face, facing);
         let mut all: Vec<[i32; 3]> = crate::redstone::near(pos).to_vec();
-        all.extend_from_slice(&crate::redstone::near(base));
+        all.extend_from_slice(&crate::redstone::beyond(base));
         self.redstone_update(&all);
     }
 

@@ -146,15 +146,10 @@ impl PlayPlan {
         }
     }
 
-    /// В креативе пустая рука и описание предмета ломают сразу. Компонент
-    /// `tool` с `can_destroy_blocks_in_creative: false` — нет.
+    /// `Item.canDestroyBlock`: в креативе не ломает предмет, чей `tool` —
+    /// свой или из описания (мечи, трезубец, булава) — это запрещает.
     pub(super) fn creative_can_break(&self, held: Slot) -> bool {
-        held.is_none_or(|stack| {
-            chunkwake_protocol::components::get(stack.extra)
-                .tool
-                .as_ref()
-                .is_none_or(|tool| tool.creative)
-        })
+        self.tool(held).is_none_or(|tool| tool.creative)
     }
 
     pub(super) fn spawn_blocked(&self, uuid: Uuid, pos: [i32; 3]) -> bool {
@@ -606,8 +601,8 @@ impl PlayPlan {
         &self,
         uuid: Uuid,
         state: u32,
-        held: Slot,
-        helmet: Slot,
+        slots: &[Slot],
+        hand: usize,
         v: &Vitals,
     ) -> f32 {
         let hardness = self
@@ -631,13 +626,17 @@ impl PlayPlan {
             let name = self.state_name(self.block(eye).unwrap_or(AIR));
             name == "minecraft:water" || name == "minecraft:bubble_column"
         });
-        let level = |s: Slot, name: &str| {
-            s.map_or(0, |s| {
-                chunkwake_protocol::components::stack_level(s.extra, name)
-            })
-        };
-        // Подводник на шлеме (окно игрока: ячейка 5) снимает штраф воды.
-        let in_water = in_water && level(helmet, "minecraft:aqua_affinity") == 0;
+        let [efficiency, break_speed, submerged] = self.gear_attributes(
+            uuid,
+            [
+                "minecraft:mining_efficiency",
+                "minecraft:block_break_speed",
+                "minecraft:submerged_mining_speed",
+            ],
+            slots,
+            hand,
+            &v.effects,
+        );
         let amp = |name: &str| {
             self.survival
                 .effects
@@ -647,7 +646,7 @@ impl PlayPlan {
         };
         let haste = amp("minecraft:haste").max(amp("minecraft:conduit_power"));
         let dig = survival::dig_multiplier(haste, amp("minecraft:mining_fatigue"));
-        let tool = self.tool(held);
+        let tool = self.tool(slots[hand]);
         survival::destroy_progress(
             hardness,
             requires,
@@ -656,7 +655,11 @@ impl PlayPlan {
             in_water,
             v.on_ground(),
             dig,
-            level(held, "minecraft:efficiency"),
+            survival::DigAttributes {
+                efficiency: efficiency as f32,
+                break_speed: break_speed as f32,
+                submerged: submerged as f32,
+            },
         )
     }
 
@@ -906,6 +909,23 @@ impl PlayPlan {
             touched.extend(self.update_connections(p));
         }
         drop(edit);
+        // `TurtleEggBlock.playerDestroy`: рука бьёт одно яйцо из кладки.
+        if drops.is_some() && self.state_name(old) == "minecraft:turtle_egg" {
+            let pitch = 0.9 + rand::random::<f32>() * 0.2;
+            self.block_sound(None, "minecraft:entity.turtle.egg_break", pos, 0.7, pitch);
+            let eggs = self.survival.placement.prop(old, "eggs");
+            let left = eggs.and_then(|v| v.parse::<u8>().ok()).unwrap_or(1) - 1;
+            if left > 0
+                && let Some(n) = (self.survival.placement).with_prop(old, "eggs", &left.to_string())
+            {
+                self.set_block(pos, n);
+                // `decreaseEggs` повторяет частицы всем, и самому игроку.
+                self.hub.send(
+                    None,
+                    play::level_event(self.ids.level_event, 2001, pos, old as i32, false),
+                );
+            }
+        }
         if unstable_tnt {
             self.spawn_primed_tnt(
                 [pos[0] as f64 + 0.5, pos[1] as f64, pos[2] as f64 + 0.5],
@@ -1033,6 +1053,9 @@ impl PlayPlan {
                 }
             }
             self.set_block_entity(pos, None);
+        }
+        if block_drops::needs_breaker(self.state_name(old)) {
+            return;
         }
         let loot = self.dress_container_loot(
             be.as_ref(),

@@ -172,6 +172,9 @@ impl PlayPlan {
         if let Some(Tag::Byte(persistent)) = nbt.get("PersistenceRequired") {
             m.persistent = *persistent != 0;
         }
+        if nbt.contains_key("DeathLootTable") {
+            m.loot_table = loot_table_key(nbt);
+        }
         if let Some(Tag::Byte(no_ai)) = nbt.get("NoAI")
             && m.mannequin.is_none()
         {

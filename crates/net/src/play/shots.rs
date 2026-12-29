@@ -276,7 +276,8 @@ impl PlayPlan {
             ..stack
         };
         let dir = crate::arrows::aim(yaw as f64, pitch as f64, 0.0);
-        let vel = crate::arrows::shoot(dir, 2.5, 1.0, rand::random());
+        let mut vel = crate::arrows::shoot(dir, 2.5, 1.0, rand::random());
+        self.add_shooter_motion(uuid, &mut vel);
         let mut arrow = crate::arrows::Arrow::flight(
             [feet[0], feet[1] + items::EYE_HEIGHT - 0.1, feet[2]],
             vel,

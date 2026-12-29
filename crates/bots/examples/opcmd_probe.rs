@@ -23,29 +23,131 @@ fn strings(body: &[u8]) -> Vec<String> {
 async fn wait(c: &mut Client, ms: u64) {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
     while let Ok(Ok(event)) = tokio::time::timeout_at(deadline, c.next_event()).await {
-        if let Event::OpenScreen { window, .. } = event {
-            WINDOW.store(window, Relaxed);
+        match event {
+            Event::OpenScreen { window, .. } => WINDOW.store(window, Relaxed),
+            Event::Position(pos) => *POS.lock().unwrap() = pos,
+            _ => {}
         }
     }
 }
 
 /// Открытое окно; 0 — свой инвентарь.
 static WINDOW: AtomicI32 = AtomicI32::new(0);
+/// Где бот стоит по мнению сервера.
+static POS: std::sync::Mutex<[f64; 3]> = std::sync::Mutex::new([0.0; 3]);
+/// Номер последнего действия с блоком (`block_changed_ack`).
+static SEQUENCE: AtomicI32 = AtomicI32::new(0);
 
-/// Действие рукой в `CMD_FILE`: `.use x y z` — ПКМ по блоку, `.click слот
-/// кнопка`, `.button номер` — кнопка окна, `.close`.
+fn packed(x: i64, y: i64, z: i64) -> i64 {
+    (x & 0x3FF_FFFF) << 38 | (z & 0x3FF_FFFF) << 12 | y & 0xFFF
+}
+
+/// Ходьба в `CMD_FILE`: `.walk x y z` — по прямой по земле, `.fall x y z` —
+/// то же в воздухе с приземлением в конце. Шаг клиента — 0,2 блока за тик.
+async fn walk(c: &mut Client, table: &PacketTable, line: &str) -> bool {
+    let fall = line.starts_with(".fall ");
+    if !fall && !line.starts_with(".walk ") {
+        return false;
+    }
+    let to: Vec<f64> = line[6..]
+        .split_whitespace()
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    let from = *POS.lock().unwrap();
+    let step: [f64; 3] = std::array::from_fn(|i| to[i] - from[i]);
+    let far = step.iter().map(|d| d * d).sum::<f64>().sqrt();
+    let n = (far / 0.2).ceil().max(1.0) as u32;
+    let id = |name| table.id(State::Play, Direction::Serverbound, name).unwrap();
+    for i in 1..=n {
+        let part = f64::from(i) / f64::from(n);
+        let mut w = Writer::new();
+        w.var_int(id("move_player_pos"));
+        let pos: [f64; 3] = std::array::from_fn(|a| from[a] + step[a] * part);
+        pos.iter().for_each(|&v| {
+            w.f64(v);
+        });
+        w.u8(u8::from(!fall || i == n));
+        c.send_raw(&w.buf).await.unwrap();
+        let mut w = Writer::new();
+        w.var_int(id("client_tick_end"));
+        c.send_raw(&w.buf).await.unwrap();
+        *POS.lock().unwrap() = pos;
+        wait(c, 50).await;
+        // Сервер вернул назад: дальше идти неоткуда.
+        if *POS.lock().unwrap() != pos {
+            println!("  | вернули с {pos:?}");
+            break;
+        }
+    }
+    true
+}
+
+/// Действие рукой в `CMD_FILE`: `.use x y z [грань]` — ПКМ по блоку, `.item` —
+/// ПКМ по воздуху, `.dig x y z` — ударить по блоку, `.slot номер`,
+/// `.chat текст`, `.sneak 0|1`, `.click слот кнопка`, `.button номер` — кнопка окна, `.close`.
 fn action(line: &str, id: impl Fn(&str) -> i32) -> Option<Vec<u8>> {
+    if let Some(text) = line.strip_prefix(".chat ") {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+        let mut w = Writer::new();
+        w.var_int(id("chat")).string(text).i64(now).i64(0);
+        // Без подписи; виденных сообщений нет, контрольной суммы нет.
+        w.bool(false).var_int(0).u8(0).u8(0).u8(0).u8(0);
+        return Some(w.buf);
+    }
+    // `.sign x y z сторона а|б|в|г`: строки таблички после «Готово».
+    if let Some(rest) = line.strip_prefix(".sign ") {
+        let mut parts = rest.splitn(5, ' ');
+        let n: Vec<i64> = parts
+            .by_ref()
+            .take(4)
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        let &[x, y, z, side] = &n[..] else {
+            return None;
+        };
+        let mut w = Writer::new();
+        w.var_int(id("sign_update")).i64(packed(x, y, z));
+        let mut lines = parts.next().unwrap_or("").split('|');
+        for _ in 0..4 {
+            w.string(lines.next().unwrap_or(""));
+        }
+        w.var_int(side as i32);
+        return Some(w.buf);
+    }
     let mut words = line.strip_prefix('.')?.split_whitespace();
     let what = words.next()?;
     let n: Vec<i64> = words.filter_map(|word| word.parse().ok()).collect();
     let window = WINDOW.load(Relaxed);
     let mut w = Writer::new();
     match (what, &n[..]) {
-        ("use", &[x, y, z]) => {
-            let pos = (x & 0x3FF_FFFF) << 38 | (z & 0x3FF_FFFF) << 12 | y & 0xFFF;
-            w.var_int(id("use_item_on")).var_int(0).i64(pos).var_int(1);
-            w.f32(0.5).f32(1.0).f32(0.5).bool(false).bool(false);
-            w.var_int(1);
+        ("use", &[x, y, z, ref face @ ..]) => {
+            let face = face.first().map_or(1, |&f| f as i32);
+            let at = |low, high| match face {
+                f if f == low => 0.0,
+                f if f == high => 1.0,
+                _ => 0.5,
+            };
+            w.var_int(id("use_item_on")).var_int(0);
+            w.i64(packed(x, y, z)).var_int(face);
+            w.f32(at(4, 5)).f32(at(0, 1)).f32(at(2, 3));
+            w.bool(false).bool(false);
+            w.var_int(SEQUENCE.fetch_add(1, Relaxed) + 1);
+        }
+        ("item", _) => {
+            w.var_int(id("use_item")).var_int(0);
+            w.var_int(SEQUENCE.fetch_add(1, Relaxed) + 1);
+            w.f32(0.0).f32(0.0);
+        }
+        ("dig", &[x, y, z]) => {
+            w.var_int(id("player_action")).var_int(0);
+            w.i64(packed(x, y, z)).u8(1);
+            w.var_int(SEQUENCE.fetch_add(1, Relaxed) + 1);
+        }
+        ("slot", &[slot]) => {
+            w.var_int(id("set_carried_item")).u16(slot as u16);
+        }
+        ("sneak", &[on]) => {
+            w.var_int(id("player_input")).u8(on as u8 * 0x20);
         }
         ("click", &[slot, button]) => {
             w.var_int(id("container_click")).var_int(window).var_int(0);
@@ -87,7 +189,8 @@ async fn main() {
     c.capture_also.push(chat);
     c.capture_also.push(tree);
     loop {
-        if let Event::Position(_) = c.next_event().await.unwrap() {
+        if let Event::Position(pos) = c.next_event().await.unwrap() {
+            *POS.lock().unwrap() = pos;
             break;
         }
     }
@@ -151,6 +254,9 @@ async fn main() {
             // `!` — без паузы после команды: метки `vanilla_packets.py`.
             let (line, gap) = line.strip_prefix('!').map_or((line, gap), |l| (l, 0));
             println!("> /{line}");
+            if walk(&mut c, &table, line).await {
+                continue;
+            }
             let packet = action(line, |name| {
                 table.id(State::Play, Direction::Serverbound, name).unwrap()
             });
@@ -234,10 +340,11 @@ async fn main() {
         wait(&mut c, 1500).await;
         println!("  editor opened: {}", opened(&mut c));
         let mut w = Writer::new();
-        w.var_int(update).i64(pack(v[0], v[1], v[2])).bool(true);
+        w.var_int(update).i64(pack(v[0], v[1], v[2]));
         for l in ["Hello", "§cfrom", "bot", ""] {
             w.string(l);
         }
+        w.var_int(1);
         c.send_raw(&w.buf).await.unwrap();
         wait(&mut c, 1500).await;
         println!("> click sign");

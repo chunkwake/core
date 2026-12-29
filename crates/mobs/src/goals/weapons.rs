@@ -130,8 +130,24 @@ impl RangedCrossbow {
 /// `attackRadius` 8 у разбойника, в квадрате.
 pub(super) const CROSSBOW_RADIUS_SQR: f64 = 8.0 * 8.0;
 
-/// `CrossbowItem.getChargeDuration` без «быстрой перезарядки».
-pub(super) const CROSSBOW_CHARGE: i32 = 25;
+/// `CrossbowItem.getChargeDuration` арбалета в руке.
+fn crossbow_charge(m: &Mob) -> i32 {
+    let quick = m.equipment[0].map_or(0, |s| {
+        chunkwake_protocol::components::stack_level(s.extra, "minecraft:quick_charge")
+    });
+    chunkwake_mechanics::arrows::crossbow_charge(quick) as i32
+}
+
+/// Звуки `CrossbowItem.onUseTick` на этом тике удержания. Порог первый раз
+/// проходят ровно на одном тике: `ceil(charge / 5)` и `ceil(charge / 2)`.
+pub fn crossbow_pull(ticks: i32, charge: i32) -> Option<CrossbowPull> {
+    match ticks {
+        t if t == charge => Some(CrossbowPull::Loaded),
+        t if t == (charge + 4) / 5 => Some(CrossbowPull::Start),
+        t if t == (charge + 1) / 2 => Some(CrossbowPull::Middle),
+        _ => None,
+    }
+}
 
 /// `attackRadius` 15 у скелета, в квадрате.
 pub(super) const BOW_RADIUS_SQR: f32 = 15.0 * 15.0;
@@ -391,17 +407,24 @@ pub(super) fn crossbow_tick(g: &mut RangedCrossbow, m: &mut Mob, c: &mut Ctx) {
         0 => {
             if !approach {
                 m.using_item = Some(0);
+                m.crossbow_charging = true;
                 g.state = 1;
             }
         }
         1 => match m.using_item {
             None => g.state = 0,
-            Some(t) if t >= CROSSBOW_CHARGE => {
-                m.using_item = None;
-                g.state = 2;
-                g.attack_delay = 20 + c.next_int(20);
+            Some(t) => {
+                let charge = crossbow_charge(m);
+                if let Some(pull) = crossbow_pull(t, charge) {
+                    m.out.push(Out::Crossbow(pull));
+                }
+                if t >= charge {
+                    m.using_item = None;
+                    m.crossbow_charging = false;
+                    g.state = 2;
+                    g.attack_delay = 20 + c.next_int(20);
+                }
             }
-            Some(_) => {}
         },
         2 => {
             g.attack_delay -= 1;

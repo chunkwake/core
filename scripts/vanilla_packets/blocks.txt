@@ -1,0 +1,536 @@
+# Блоки руками: `vanilla_packets.py --blocks`. Блок стоит в {P}, игрок в
+# выживании — в двух блоках к северу, лицом к нему.
+#
+# `@ состояние` начинает сцену: уборка, затем `setblock {P} состояние`.
+# `*` — обычный набор: дважды ПКМ пустой рукой, редстоун рядом, стрела сверху,
+# наступить, сломать. {P} — блок, {U} — над ним, {D} — под ним, {N} — клетка
+# перед ним, {W} — сбоку. Действия бота описаны в `opcmd_probe.rs`.
+# `= имя` убирает блок из сцен, которые строятся сами по реестру.
+
+# Телепорты, жидкости, взрывы и невидимое — не для обычного набора.
+= end_portal
+= nether_portal
+= end_gateway
+= lava
+= water
+= fire
+= soul_fire
+= tnt
+= moving_piston
+= piston_head
+= air
+= cave_air
+= void_air
+= respawn_anchor
+= spawner
+= trial_spawner
+= vault
+= bubble_column
+
+# --- двери и люки
+@ oak_door[half=lower,facing=south]
+setblock {U} oak_door[half=upper,facing=south]
+*
+@ iron_door[half=lower,facing=south]
+setblock {U} iron_door[half=upper,facing=south]
+*
+@ copper_door[half=lower,facing=south]
+setblock {U} copper_door[half=upper,facing=south]
+*
+@ oak_trapdoor[half=bottom]
+.sneak 1
+.use {P}
+.sneak 0
+.use {P}
+
+# --- сигнал
+@ note_block
+setblock {D} gold_block
+.use {P}
+.dig {P}
+.use {P}
+@ note_block
+setblock {U} zombie_head
+.use {P}
+@ repeater[facing=south]
+.use {P}
+.use {P}
+.use {P}
+.use {P}
+setblock 4 -60 5 redstone_block
+wait 600
+@ comparator[facing=south]
+.use {P}
+.use {P}
+@ daylight_detector
+.use {P}
+.use {P}
+@ redstone_wire
+.use {P}
+.use {P}
+@ stone_button[face=floor]
+.use {P}
+wait 1500
+@ oak_button[face=floor]
+.use {P}
+wait 2000
+@ lectern
+item replace entity @s hotbar.0 with writable_book
+.use {P}
+.use {P}
+.button 1
+.button 3
+.close
+@ target
+summon arrow 4.5 -58 4.5 {Motion:[0.0,-1.5,0.0]}
+wait 1200
+@ copper_bulb
+setblock {W} redstone_block
+setblock {W} air
+setblock {W} redstone_block
+@ dispenser[facing=north]
+item replace block {P} container.0 with arrow 3
+setblock {W} redstone_block
+wait 500
+@ dropper[facing=north]
+item replace block {P} container.0 with stone 3
+setblock {W} redstone_block
+wait 500
+@ crafter
+item replace block {P} container.0 with oak_log 3
+setblock {W} redstone_block
+wait 800
+@ piston[facing=up]
+setblock {W} redstone_block
+wait 400
+setblock {W} air
+wait 400
+@ sticky_piston[facing=up]
+setblock {U} stone
+setblock {W} redstone_block
+wait 400
+setblock {W} air
+wait 400
+# Генератор на компараторе: импульс 2 тика. Липкий поршень бросает блок и
+# подбирает его следующим импульсом.
+@ sticky_piston[facing=up,extended=false]
+setblock {U} white_wool
+fill 4 -60 6 5 -60 6 redstone_wire
+fill 5 -60 7 6 -60 7 redstone_wire
+setblock 4 -60 5 redstone_wire
+setblock 6 -60 6 comparator[facing=east,mode=subtract]
+setblock 7 -60 6 redstone_block
+wait 1000
+setblock 7 -60 6 air
+wait 400
+
+# --- хранение и окна
+@ chest
+item replace block {P} container.0 with stone 3
+.use {P}
+.click 0 0
+.click 40 0
+.close
+.dig {P}
+@ trapped_chest
+.use {P}
+.close
+@ ender_chest
+.use {P}
+.close
+@ barrel
+.use {P}
+.close
+# Крышке некуда подняться: окна нет.
+@ chest
+setblock {U} stone
+.use {P}
+setblock {U} glass
+.use {P}
+.close
+@ ender_chest
+setblock {U} stone
+.use {P}
+@ shulker_box[facing=up]
+setblock {U} stone
+.use {P}
+setblock {U} air
+.use {P}
+.close
+@ turtle_egg[eggs=3]
+.dig {P}
+@ shulker_box
+.use {P}
+wait 700
+.close
+wait 700
+.dig {P}
+@ copper_chest
+.use {P}
+.close
+@ hopper
+.use {P}
+.close
+@ furnace
+item replace entity @s hotbar.0 with beef 2
+item replace entity @s hotbar.1 with coal
+item replace block {P} container.0 with beef
+item replace block {P} container.1 with coal
+wait 400
+.use {P}
+.close
+.dig {P}
+@ brewing_stand
+.use {P}
+.close
+@ crafting_table
+.use {P}
+.close
+@ enchanting_table
+.use {P}
+.close
+@ anvil
+.use {P}
+.close
+@ grindstone[face=floor]
+.use {P}
+.close
+@ stonecutter
+.use {P}
+.close
+@ loom
+.use {P}
+.close
+@ cartography_table
+.use {P}
+.close
+@ smithing_table
+.use {P}
+.close
+@ beacon
+.use {P}
+.close
+@ chiseled_bookshelf[facing=north]
+item replace entity @s hotbar.0 with book 3
+.use {P} 2
+.use {P} 2
+item replace entity @s hotbar.0 with air
+.use {P} 2
+@ oak_shelf[facing=north]
+item replace entity @s hotbar.0 with stone 3
+.use {P} 2
+.use {P} 2
+@ decorated_pot
+item replace entity @s hotbar.0 with stone 3
+.use {P}
+.use {P}
+item replace entity @s hotbar.0 with dirt
+.use {P}
+summon arrow 4.5 -58 4.5 {Motion:[0.0,-1.5,0.0]}
+wait 300
+@ jukebox
+item replace entity @s hotbar.0 with music_disc_cat
+.use {P}
+.use {P}
+wait 500
+
+# --- еда и напитки
+@ cake
+.use {P}
+effect give @s hunger 1 255
+wait 1100
+.use {P}
+.use {P}
+@ cake
+item replace entity @s hotbar.0 with candle
+.use {P}
+item replace entity @s hotbar.0 with flint_and_steel
+.use {P}
+item replace entity @s hotbar.0 with air
+.use {P}
+@ candle[candles=1]
+item replace entity @s hotbar.0 with candle 4
+.use {P}
+.use {P}
+item replace entity @s hotbar.0 with flint_and_steel
+.use {P}
+item replace entity @s hotbar.0 with air
+.use {P}
+
+# --- котёл
+@ cauldron
+item replace entity @s hotbar.0 with water_bucket
+.use {P}
+item replace entity @s hotbar.0 with bucket
+.use {P}
+@ cauldron
+item replace entity @s hotbar.0 with lava_bucket
+.use {P}
+item replace entity @s hotbar.0 with bucket
+.use {P}
+@ cauldron
+item replace entity @s hotbar.0 with powder_snow_bucket
+.use {P}
+item replace entity @s hotbar.0 with bucket
+.use {P}
+@ water_cauldron[level=3]
+item replace entity @s hotbar.0 with glass_bottle 2
+.use {P}
+.use {P}
+@ water_cauldron[level=1]
+item replace entity @s hotbar.0 with potion[potion_contents=water]
+.use {P}
+@ water_cauldron[level=3]
+item replace entity @s hotbar.0 with leather_helmet[dyed_color=255]
+.use {P}
+@ water_cauldron[level=3]
+item replace entity @s hotbar.0 with white_banner[banner_patterns=[{pattern:"minecraft:cross",color:"red"}]]
+.use {P}
+@ water_cauldron[level=3]
+item replace entity @s hotbar.0 with red_shulker_box
+.use {P}
+
+# --- растения и земля
+@ composter
+item replace entity @s hotbar.0 with cake 9
+.use {P}
+@ composter[level=8]
+.use {P}
+@ composter[level=7]
+wait 1200
+@ grass_block
+item replace entity @s hotbar.0 with bone_meal 4
+item replace entity @s hotbar.1 with iron_hoe
+item replace entity @s hotbar.2 with iron_shovel
+.slot 1
+.use {P}
+setblock {P} grass_block
+.slot 2
+.use {P}
+.slot 0
+@ coarse_dirt
+item replace entity @s hotbar.0 with iron_hoe
+.use {P}
+@ rooted_dirt
+item replace entity @s hotbar.0 with iron_hoe
+.use {P}
+@ rooted_dirt
+setblock {P} stone
+setblock {P} rooted_dirt
+item replace entity @s hotbar.0 with bone_meal
+.use {P}
+@ farmland[moisture=7]
+item replace entity @s hotbar.0 with wheat_seeds 2
+.use {P}
+@ farmland[moisture=7]
+setblock {U} wheat[age=0]
+item replace entity @s hotbar.0 with bone_meal 2
+.use {U}
+@ farmland[moisture=7]
+.fall 4.5 -57 2.5
+.fall 4.5 -57 4.5
+.fall 4.5 -59.0625 4.5
+wait 300
+@ sweet_berry_bush[age=3]
+.use {P}
+@ sweet_berry_bush[age=1]
+item replace entity @s hotbar.0 with bone_meal 2
+.use {P}
+@ cave_vines[berries=true]
+setblock {U} stone
+setblock {P} cave_vines[berries=true]
+.use {P}
+@ oak_log
+item replace entity @s hotbar.0 with iron_axe
+.use {P}
+@ pumpkin
+item replace entity @s hotbar.0 with shears
+.use {P} 2
+@ sunflower
+setblock {P} grass_block
+setblock {U} sunflower[half=lower]
+setblock 4 -58 4 sunflower[half=upper]
+item replace entity @s hotbar.0 with bone_meal 2
+.use {U}
+@ flower_pot
+item replace entity @s hotbar.0 with poppy 2
+.use {P}
+.use {P}
+item replace entity @s hotbar.0 with air
+.use {P}
+@ pale_hanging_moss
+setblock {U} stone
+setblock {P} pale_hanging_moss
+.use {P}
+@ big_dripleaf
+setblock {D} clay
+setblock {P} big_dripleaf
+summon arrow 4.5 -58 4.5 {Motion:[0.0,-1.5,0.0]}
+wait 400
+@ turtle_egg[eggs=4]
+setblock {D} sand
+.fall 4.5 -57 2.5
+.fall 4.5 -57 4.5
+.fall 4.5 -59.5625 4.5
+wait 300
+
+# --- пчёлы и мёд
+@ beehive[honey_level=5]
+item replace entity @s hotbar.0 with glass_bottle 2
+.use {P}
+@ beehive[honey_level=5]
+item replace entity @s hotbar.0 with shears
+.use {P}
+@ honey_block
+.fall 4.5 -57 2.5
+.fall 4.5 -57 4.5
+.fall 4.5 -59.0625 4.5
+wait 300
+@ slime_block
+.fall 4.5 -57 2.5
+.fall 4.5 -57 4.5
+.fall 4.5 -59 4.5
+wait 300
+@ hay_block
+.fall 4.5 -50 2.5
+.fall 4.5 -50 4.5
+.fall 4.5 -59 4.5
+wait 300
+
+# --- медь, воск, топор
+@ copper_block
+item replace entity @s hotbar.0 with honeycomb 2
+.use {P}
+.use {P}
+item replace entity @s hotbar.0 with iron_axe
+.use {P}
+@ weathered_copper
+item replace entity @s hotbar.0 with iron_axe
+.use {P}
+.use {P}
+@ oak_sign
+.use {P} 2
+.sign {P} 1 раз|два||четыре
+item replace entity @s hotbar.0 with glow_ink_sac 2
+data merge block {P} {front_text:{messages:["a","b","",""]}}
+.use {P} 2
+item replace entity @s hotbar.0 with red_dye 2
+.use {P} 2
+item replace entity @s hotbar.0 with honeycomb 2
+.use {P} 2
+item replace entity @s hotbar.0 with air
+.use {P} 2
+
+# --- огонь
+@ campfire[lit=false]
+item replace entity @s hotbar.0 with flint_and_steel
+.use {P}
+item replace entity @s hotbar.0 with beef 2
+.use {P}
+item replace entity @s hotbar.0 with iron_shovel
+.use {P}
+@ campfire
+item replace entity @s hotbar.0 with water_bucket
+.use {P}
+@ netherrack
+item replace entity @s hotbar.0 with flint_and_steel
+.use {P}
+.dig {U}
+@ obsidian
+item replace entity @s hotbar.0 with end_crystal
+.use {P}
+@ end_portal_frame
+item replace entity @s hotbar.0 with ender_eye 2
+.use {P}
+@ respawn_anchor
+item replace entity @s hotbar.0 with glowstone 2
+.use {P}
+@ lodestone
+item replace entity @s hotbar.0 with compass 2
+.use {P}
+
+# --- прочее
+@ stone
+item replace entity @s hotbar.0 with oak_button
+.use {P}
+@ stone
+item replace entity @s hotbar.0 with painting
+.use {P} 2
+@ stone
+item replace entity @s hotbar.0 with item_frame
+.use {P} 2
+@ stone
+item replace entity @s hotbar.0 with armor_stand
+.use {P}
+@ stone
+item replace entity @s hotbar.0 with cow_spawn_egg
+.use {P}
+@ rail
+item replace entity @s hotbar.0 with minecart
+.use {P}
+@ stone
+item replace entity @s hotbar.0 with water_bucket
+.use {P}
+item replace entity @s hotbar.0 with bucket
+.use {U}
+@ stone_slab
+item replace entity @s hotbar.0 with stone_slab 2
+.use {P}
+@ snow[layers=1]
+item replace entity @s hotbar.0 with snow 2
+.use {P}
+@ sea_pickle[waterlogged=false]
+item replace entity @s hotbar.0 with sea_pickle 2
+.use {P}
+@ suspicious_sand
+.dig {P}
+@ dragon_egg
+.use {P}
+@ white_bed[part=foot,facing=south]
+setblock 4 -60 5 white_bed[part=head,facing=south]
+.use {P}
+@ sponge
+setblock {P} air
+setblock {W} water
+setblock {P} sponge
+wait 300
+@ scaffolding
+item replace entity @s hotbar.0 with scaffolding 3
+.use {P}
+@ sand
+setblock {P} air
+setblock 4 -57 4 sand
+wait 1000
+@ anvil
+setblock {P} air
+setblock 4 -56 4 anvil
+wait 1200
+@ powered_rail
+setblock {W} redstone_block
+@ observer[facing=west]
+setblock 3 -60 4 stone
+wait 400
+@ sculk_sensor
+.walk 4.5 -60 1.5
+wait 300
+@ tripwire
+.walk 4.5 -60 4.5
+wait 300
+@ magma_block
+.fall 4.5 -59 2.5
+.fall 4.5 -59 4.5
+wait 1200
+@ stone_pressure_plate
+.walk 4.5 -60 4.5
+wait 400
+.walk 4.5 -60 2.5
+wait 1300
+@ heavy_weighted_pressure_plate
+.walk 4.5 -60 4.5
+wait 400
+.walk 4.5 -60 2.5
+wait 1000
+@ powder_snow
+.walk 4.5 -60 3.8
+.walk 4.5 -60 4.5
+wait 300

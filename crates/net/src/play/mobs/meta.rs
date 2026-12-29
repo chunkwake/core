@@ -11,6 +11,20 @@ pub(super) fn mob_flags(m: &Mob, aggressive: bool) -> u8 {
     u8::from(m.no_ai) | (u8::from(m.left_handed) * 2) | (u8::from(aggressive) * 4)
 }
 
+/// Звук, место, громкость, детёныш ли и канал.
+pub(super) type Voice = (String, [f64; 3], f32, bool, i32);
+
+/// `LivingEntity.hurtServer`: `getDeathSound` у добитого, иначе `getHurtSound`.
+fn hurt_voice(m: &Mob) -> Voice {
+    (
+        m.sound(if m.health <= 0.0 { "death" } else { "hurt" }),
+        m.pos,
+        m.volume(),
+        m.is_baby(),
+        sound_source(m.species),
+    )
+}
+
 #[own_unit]
 impl PlayPlan {
     pub(super) fn mob_type(&self, s: Species) -> i32 {
@@ -24,38 +38,51 @@ impl PlayPlan {
     }
 
     /// `ServerLevel.broadcastDamageEvent`: моб краснеет, а клиент узнаёт вид
-    /// урона и виновника. Без нового удара молчит.
+    /// урона и виновника; следом — крик боли или смерти. Без нового удара
+    /// молчит.
     pub(in crate::play) fn show_hurt(&self, id: i32) {
-        let (src, cause) = {
+        let (src, cause, voice) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
-            let Some(src) = mobs.get_mut(&id).and_then(|e| e.mob.impact.take()) else {
+            let Some((src, voice)) = mobs.get_mut(&id).and_then(|e| {
+                let src = e.mob.impact.take()?;
+                e.mob.synced_health()?;
+                Some((src, hurt_voice(&e.mob)))
+            }) else {
                 return;
             };
             let cause = src.attacker.and_then(|by| {
                 let mob = mobs.iter().find(|(_, e)| e.mob.uuid == by);
                 mob.map(|(&id, _)| id)
             });
-            (src, cause)
+            (src, cause, voice)
         };
         self.hub.send_about(id, self.hurt_event(id, &src, cause));
-    }
-
-    /// `LivingEntity.makeSound`: голос с высотой по возрасту.
-    pub(in crate::play) fn play_mob_voice(
-        &self,
-        sound: &str,
-        species: Species,
-        pos: [f64; 3],
-        volume: f32,
-        baby: bool,
-    ) {
-        let source = sound_source(species);
-        self.play_sound(None, sound, source, pos, volume, mob_pitch(sound, baby));
+        let (sound, pos, volume, baby, source) = voice;
+        self.play_sound(None, &sound, source, pos, volume, mob_pitch(&sound, baby));
+        // `LivingEntity.playSecondaryHurtSound`.
+        if src.kind == "minecraft:thorns" {
+            self.play_sound(
+                None,
+                "minecraft:enchant.thorns.hit",
+                crate::sounds::HOSTILE,
+                pos,
+                1.0,
+                1.0,
+            );
+        }
     }
 
     /// То же под замком мобов: виновник ищется только среди игроков.
-    pub(in crate::play) fn hurt_packet(&self, id: i32, m: &mut Mob) -> Option<(i32, Vec<u8>)> {
+    pub(in crate::play) fn hurt_packet(
+        &self,
+        id: i32,
+        m: &mut Mob,
+        voices: &mut Vec<Voice>,
+    ) -> Option<(i32, Vec<u8>)> {
         let src = m.impact.take()?;
+        // Кристалл Края не живой: ни крика, ни красной вспышки.
+        m.synced_health()?;
+        voices.push(hurt_voice(m));
         Some((id, self.hurt_event(id, &src, None)))
     }
 
@@ -85,6 +112,17 @@ impl PlayPlan {
             "sweep" => "minecraft:player_attack",
             kind => kind,
         };
+        // `DamageSources.arrow`, `trident`, `fallingBlock`: без стрелка виновен
+        // сам снаряд.
+        let own = matches!(
+            kind,
+            "minecraft:arrow"
+                | "minecraft:trident"
+                | "minecraft:falling_block"
+                | "minecraft:falling_anvil"
+                | "minecraft:falling_stalactite"
+        );
+        let cause = cause.or(direct.filter(|_| own));
         let damage_type = self.survival.damage_ids.get(kind).copied();
         chunkwake_protocol::inventory::damage_event(
             self.ids.damage_event,
@@ -137,6 +175,10 @@ impl PlayPlan {
         meta.extend(mb::mannequin_fields(m));
         if !meta.is_empty() {
             out.push(play::entity_meta(self.ids.set_entity_data, id, &meta));
+        }
+        // У кристалла Края остальных полей нет: чужой номер клиент не прочтёт.
+        if m.synced_health().is_none() {
+            return out;
         }
         // `Mob.DATA_MOB_FLAGS_ID`; «в атаке» знает только `MobEntry`.
         let flags = mob_flags(m, false);

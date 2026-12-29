@@ -6,6 +6,10 @@
 номера сущностей заменены видами, UUID и случайные числа убраны.
 
     py -3.10 scripts/vanilla_packets.py --accept-vanilla-eula [--only particle]
+    py -3.10 scripts/vanilla_packets.py --accept-vanilla-eula --blocks [--part 1/3]
+
+`--blocks` вместо команд трогает блоки руками: сцены из `blocks.txt` и по сцене
+на каждое семейство блоков реестра.
 
 Код возврата 1 — есть расхождения, которых нет в `vanilla_packets/known.json`.
 """
@@ -79,6 +83,52 @@ def commands(only, section=None):
     return kept
 
 
+CELLS = {'P': '4 -60 4', 'U': '4 -59 4', 'D': '4 -61 4', 'N': '4 -60 3', 'W': '3 -60 4'}
+# Семейства различаются только видом: сцена нужна одному представителю.
+COPIES = re.compile(r'^(white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|black)_'
+                    r'(?!orchid)|^(spruce|birch|jungle|acacia|cherry|dark_oak|pale_oak|mangrove|bamboo|poplar|warped|crimson)_'
+                    r'|^(waxed|exposed|weathered|oxidized|infested|potted|polished|chiseled|cracked|smooth|cut|mossy|stripped)_(?!bookshelf)'
+                    r'|(?<!^oak)(?<!^cobblestone)(?<!^stone)_(stairs|slab|wall)$|_ore$|_bricks$|_tiles$|_coral|_froglight$|_tulip$')
+USUAL = '.use {P};.use {P};setblock {W} redstone_block;setblock {W} air;' \
+        'summon arrow 4.5 -57.5 4.5 {Motion:[0.0,-1.5,0.0]};wait 200;.walk 4.5 -60 3.2;.walk 4.5 -60 2.5;.dig {P};wait 100'
+
+
+def scenes(only, part):
+    """Сцены с блоками: команды подряд и номер сцены у каждой."""
+    skip, listed, now = set(), [], None
+    for line in (HERE / 'blocks.txt').read_text('utf8').splitlines():
+        line = line.strip()
+        if line.startswith('= '):
+            skip.add(line[2:])
+        elif line.startswith('@ '):
+            now = []
+            listed.append((line[2:], now))
+        elif line and not line.startswith('#'):
+            now += USUAL.split(';') if line == '*' else [line]
+    registry = json.loads((GENERATED / VERSION / 'reports/registries.json').read_text('utf8'))
+    for name in sorted(registry['minecraft:block']['entries']):
+        if name[10:] not in skip and not COPIES.search(name[10:]):
+            listed.append((name[10:], USUAL.split(';')))
+    listed = [s for s in listed if not only or any(o in s[0] for o in only)]
+    if part:
+        i, n = map(int, part.split('/'))
+        listed = listed[i - 1::n]
+    out = ['gamemode survival', 'attribute @s max_health base set 1024', 'attribute @s block_break_speed base set 1024',
+           'gamerule spawn_mobs false']
+    owner = [0] * len(out)
+    for i, (state, lines) in enumerate(listed, 1):
+        clean = ['kill @e[type=!player]', 'fill 1 -60 2 7 -50 7 air', 'fill 1 -61 1 7 -61 7 grass_block', '.close', '.slot 0',
+                 'clear @s', 'effect clear @s', 'effect give @s instant_health 1 10', 'tp @s 4.5 -60 2.5 0 0']
+        scene = ['!' + c for c in clean] + ['wait 100'] + [f'setblock {{P}} {state}'] + lines
+        for name, cell in CELLS.items():
+            scene = [line.replace(f'{{{name}}}', cell) for line in scene]
+        # Хвост сцены (упавшее, отложенное) — её же, а не следующей.
+        scene.append('wait 100')
+        out += scene
+        owner += [i] * len(scene)
+    return out, owner
+
+
 def offline(name):
     h = bytearray(hashlib.md5(f'OfflinePlayer:{name}'.encode()).digest())
     h[6], h[8] = h[6] & 0x0F | 0x30, h[8] & 0x3F | 0x80
@@ -114,6 +164,83 @@ def segments(trace):
     return out
 
 
+def split(text):
+    """Перечисление через запятую с учётом вложенных скобок и строк."""
+    out, depth, start, quote = [], 0, 0, None
+    for i, c in enumerate(text):
+        if quote:
+            quote = None if c == quote and text[i - 1] != '\\' else quote
+        elif c == '"':
+            quote = c
+        elif c in '([{':
+            depth += 1
+        elif c in ')]}':
+            depth -= 1
+        elif c == ',' and depth == 0:
+            out.append(text[start:i].strip())
+            start = i + 1
+    return out + [text[start:].strip()] if text.strip() else []
+
+
+BLOCK = re.compile(r'block_update \S+\(pos=BlockPos\{x=(-?\d+), y=(-?\d+), z=(-?\d+)\}, blockState=(.*)\)$')
+SECTION = re.compile(r'section_blocks_update \S+\(sectionPos=SectionPos\{x=(-?\d+), y=(-?\d+), z=(-?\d+)\}, '
+                     r'positions=\[(.*?)\], states=\[(.*)\]\)$')
+CONTENT = re.compile(r'container_set_content \S+\(containerId=(\d+), items=\[(.*)\], carriedItem=(.*)\)$')
+SLOT = re.compile(r'container_set_slot \S+\(containerId=(-?\d+), slot=(\d+), itemStack=(.*)\)$')
+OWN = re.compile(r'set_player_inventory \S+\(slot=(\d+), contents=(.*)\)$')
+CURSOR = re.compile(r'set_cursor_item \S+\(contents=(.*)\)$')
+
+
+def settle(side):
+    """Блоки и слоты — только перемены: один сервер повторяет то, что клиент и
+    так знает, другой нет, и на экране это одно и то же."""
+    known, size = {}, {}
+
+    def cell(window, slot):
+        """Слоты игрока одни и те же в любом окне."""
+        own = slot - size.get(window, 1 << 30)
+        return ('слот', window, slot) if own < 0 else ('слот', 0, own + 9)
+
+    for number in sorted(side):
+        out = []
+
+        def put(key, value):
+            usual = 'пусто'
+            if key[0] == 'блок':
+                usual = 'Block{minecraft:grass_block}[snowy=false]' if key[2] == -61 else 'Block{minecraft:air}'
+            if known.get(key, usual) != value:
+                out.append(' '.join(map(str, key)) + f' = {value}')
+            known[key] = value
+
+        for line in side[number]:
+            if m := BLOCK.match(line):
+                put(('блок', *map(int, m.groups()[:3])), m[4])
+            elif m := SECTION.match(line):
+                base = [int(v) * 16 for v in m.groups()[:3]]
+                for at, state in zip(m[4].split(', '), split(m[5])):
+                    put(('блок', *(b + int(v) for b, v in zip(base, at.split('/')))), state)
+            elif m := CONTENT.match(line):
+                window, items = int(m[1]), split(m[2])
+                if window:
+                    size[window] = len(items) - 36
+                for slot, item in enumerate(items):
+                    put(cell(window, slot), item)
+                put(('курсор',), m[3])
+            elif m := SLOT.match(line):
+                put(('курсор',) if m[1] == '-1' else cell(int(m[1]), int(m[2])), m[3])
+            elif m := OWN.match(line):
+                slot = int(m[1])
+                put(('слот', 0, slot + 36 if slot < 9 else slot if slot < 36 else 44 - slot if slot < 40 else 45), m[2])
+            elif m := CURSOR.match(line):
+                put(('курсор',), m[1])
+            else:
+                if line.startswith('open_screen'):
+                    known = {k: v for k, v in known.items() if k[0] != 'слот' or not k[1]}
+                out.append(line)
+        side[number] = out
+    return side
+
+
 def item_set(m):
     """Набор предметов: ваниль называет тег, мы перечисляем его состав."""
     return f"items[{', '.join(sorted(re.findall(r'=minecraft:([a-z0-9_]+)}', m[0])))}]"
@@ -142,7 +269,18 @@ NOISE = [
     (r'UUID|uuid:\[I;[^\]]*\]', 'uuid'),
     (r'obtained=\d[^}]*', 'obtained=true'),
     (r'entityIds=\[[^\]]*\]', 'entityIds'),
-    (r'(ClientboundAddEntityPacket\(id=(?:item|experience_orb),.*?), movement=.*', r'\1'),
+    (r'(ClientboundAddEntityPacket\(id=(?:item|experience_orb),.*?), x=.*', r'\1'),
+    # Голоса, крышки, двери и поршни звучат на случайной высоте: иногда она
+    # короче трёх знаков, и правило ниже её не узнаёт.
+    (r'(sound=minecraft:(?:entity\.[\w.]+\.(?:hurt|death|ambient|hit|splash|death_small|hurt_small)'
+     r'|item\.crossbow\.(?:hit|loading_end)|item\.flintandsteel\.use'
+     r'|block\.[\w.]*(?:chest|barrel|shulker_box|door|trapdoor|fence_gate|piston|amethyst_block|big_dripleaf)\.\w+)'
+     r',.*, pitch=)[\d.]+\)', r'\1~)'),
+    # Голова снаряда: клиент её не рисует.
+    (r'(type=entity\.minecraft\.(?:spectral_)?arrow,.*, yHeadRot=)-?\d+', r'\1~'),
+    # Случайная высота звука: три знака после запятой. Одинаковая каждый раз
+    # высота на её месте — расхождение.
+    (r'(ClientboundSoundPacket\((?!sound=minecraft:block\.note_block).*, pitch=)\d\.\d{3}\)', r'\1~)'),
     (r'(ClientboundSetEntityMotionPacket\(id=item,).*', r'\1'),
     (r'(ClientboundPlayerPositionPacket\()id=\d+, ', r'\1'),
     # `LivingEntity.getVoicePitch`: высота голоса случайна.
@@ -273,8 +411,21 @@ def late(rows, reach=20):
                     break
 
 
-def compare(script, vanilla, ours, known):
-    rows = []
+def moved(rows, owner):
+    """Снимает одинаковые строки внутри сцены: пакет пришёл тиком позже и попал
+    под следующее действие."""
+    for i, (_, mine, _) in enumerate(rows):
+        for line in list(mine):
+            near = [j for j in range(max(0, i - 6), min(len(rows), i + 7)) if owner[j] == owner[i]]
+            for j in sorted(near, key=lambda j: abs(j - i)):
+                if line in rows[j][2]:
+                    mine.remove(line)
+                    rows[j][2].remove(line)
+                    break
+
+
+def compare(script, vanilla, ours, known, owner=None):
+    rows, scene = [], []
     for i, command in enumerate(script):
         if command.startswith('wait '):
             continue
@@ -285,12 +436,20 @@ def compare(script, vanilla, ours, known):
         a, b = (tidy([x for j in range(i, end) for x in side.get(j, [])]) for side in (vanilla, ours))
         new = [('ваниль', x) for x in a if x not in b], [('наше', x) for x in b if x not in a]
         rows.append((command, *([x for side, x in lines if not explained(known, command, side, x)] for lines in new)))
+        scene.append(owner[i] if owner else 0)
+    if owner:
+        moved(rows, scene)
     late(rows)
-    bad = 0
-    for command, a, b in rows:
-        if not a and not b:
+    bad, shown = 0, 0
+    for at, (command, a, b) in enumerate(rows):
+        # Уборка перед сценой отвечает по остаткам прошлой.
+        if not a and not b or owner and command.startswith('!'):
             continue
         bad += 1
+        if scene[at] != shown:
+            shown = scene[at]
+            first = next(c for c, s in zip(script, owner) if s == shown and c.startswith('setblock'))
+            print(f'\n@ {first[17:]}')
         print(f'/{command}')
         for sign, lines in (('ваниль', a), ('наше  ', b)):
             for line in lines[:6]:
@@ -342,20 +501,22 @@ def main():
     p.add_argument('--java', default=java_25())
     p.add_argument('--only', action='append', help='часть команды; можно несколько раз')
     p.add_argument('--section', help='только раздел `# ---` с этими словами в заголовке')
+    p.add_argument('--blocks', action='store_true', help='сцены с блоками вместо команд')
+    p.add_argument('--part', help='доля сцен: 1/3, 2/3…')
     p.add_argument('--gap', type=int, default=100, help='мс после команды')
     p.add_argument('--again', action='store_true', help='только сравнить записи, оставшиеся в --work')
     p.add_argument('--work', type=Path, help='каталог серверов; без него временный')
     a = p.parse_args()
-    script = commands(a.only, a.section)
+    script, owner = scenes(a.only, a.part) if a.blocks else (commands(a.only, a.section), None)
     work = a.work or Path(tempfile.mkdtemp(prefix='cw-packets-'))
     started = time.monotonic()
     dumps = [work / name / 'packets.bin' for name in ('vanilla', 'ours')]
     if not a.again:
         play(work, script, a)
     code = packet_check.run(a.jar, dumps, coverage=True, trace=True)
-    vanilla, ours = (segments(d.with_suffix('.trace')) for d in dumps)
+    vanilla, ours = (settle(segments(d.with_suffix('.trace'))) for d in dumps)
     known = json.loads((HERE / 'known.json').read_text('utf8')) if (HERE / 'known.json').exists() else {}
-    bad = compare(script, vanilla, ours, known)
+    bad = compare(script, vanilla, ours, known, owner)
     print(f'команд {len(script)}: отличается {bad}, известно {len(known)}; время {time.monotonic() - started:.0f} с')
     if not a.work:
         shutil.rmtree(work, ignore_errors=True)

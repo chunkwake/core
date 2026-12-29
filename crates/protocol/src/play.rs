@@ -454,6 +454,24 @@ mod tests {
         );
     }
 
+    /// `ServerboundSignUpdatePacket` (26.4): место, строки, затем сторона.
+    #[test]
+    fn sign_update_ends_with_its_side() {
+        let mut w = Writer::new();
+        w.i64(pack_block_pos([3, -60, 5]));
+        for l in ["Привет", "", "b", "c"] {
+            w.string(l);
+        }
+        w.var_int(1);
+        let mut r = Reader::new(&w.buf);
+        let u = read_sign_update(&mut r).unwrap();
+        assert!(r.remaining().is_empty());
+        assert_eq!((u.pos, u.front), ([3, -60, 5], true));
+        assert_eq!(u.lines[0], "Привет");
+        *w.buf.last_mut().unwrap() = 0;
+        assert!(!read_sign_update(&mut Reader::new(&w.buf)).unwrap().front);
+    }
+
     /// `ClientboundPlayerLookAtPacket`: якорь, точка, признак сущности.
     #[test]
     fn look_at_layout() {
@@ -1421,7 +1439,7 @@ mod chat_tests {
         let sender = Uuid::from_u128(9);
         let unsigned = serde_json::json!({ "text": "hi" });
         let name = serde_json::json!({ "text": "" });
-        let p = player_chat(
+        let blank = player_chat(
             0x42,
             sender,
             3,
@@ -1429,14 +1447,16 @@ mod chat_tests {
                 content: "hi",
                 timestamp: 1_700_000_000_000,
                 salt: 0,
-                unsigned: &unsigned,
+                unsigned: Some(&unsigned),
                 chat_type: ChatKind::Registered(0),
                 name: &name,
                 target: None,
             },
         );
+        let p = number_chat(&blank, 300).unwrap();
         let mut r = Reader::new(&p);
         assert_eq!(r.var_int().unwrap(), 0x42);
+        assert_eq!(r.var_int().unwrap(), 300);
         assert_eq!(r.uuid().unwrap(), sender);
         assert_eq!(r.var_int().unwrap(), 3);
         assert!(!r.bool().unwrap());
@@ -1469,13 +1489,14 @@ mod chat_tests {
                 content: "hello-from-bot",
                 timestamp: 0,
                 salt: 0,
-                unsigned: &unsigned,
+                unsigned: Some(&unsigned),
                 chat_type: ChatKind::Registered(0),
                 name: &name,
                 target: None,
             },
         );
         let mut r = Reader::new(&p);
+        r.var_int().unwrap();
         r.var_int().unwrap();
         r.uuid().unwrap();
         r.var_int().unwrap();
@@ -2141,7 +2162,8 @@ pub struct PlayerChatBody<'a> {
     pub content: &'a str,
     pub timestamp: i64,
     pub salt: i64,
-    pub unsigned: &'a serde_json::Value,
+    /// Что показать вместо `content` (плагин изменил сообщение).
+    pub unsigned: Option<&'a serde_json::Value>,
     pub chat_type: ChatKind,
     pub name: &'a serde_json::Value,
     pub target: Option<&'a serde_json::Value>,
@@ -2149,13 +2171,16 @@ pub struct PlayerChatBody<'a> {
 
 /// `ClientboundPlayerChatPacket`: сообщение игрока (unsigned-вариант).
 ///
-/// Раскладка (26.x): sender, index, signature?, body(content,timestamp,salt),
-/// lastSeen, unsignedContent?, filterMask, chatType(id, name, target?).
-/// Мы не подписываем чат (`signature = None`), поэтому видимый текст всегда
-/// лежит в `unsignedContent`.
+/// Раскладка (26.x): globalIndex, sender, index, signature?,
+/// body(content,timestamp,salt), lastSeen, unsignedContent?, filterMask,
+/// chatType(id, name, target?). Мы не подписываем чат (`signature = None`).
+///
+/// `globalIndex` — сквозной номер сообщений у каждого получателя свой: здесь
+/// пишется ноль, настоящий ставит [`number_chat`] при отправке.
 pub fn player_chat(id: i32, sender: Uuid, index: i32, body: &PlayerChatBody<'_>) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id)
+        .var_int(0)
         .uuid(sender)
         .var_int(index)
         .bool(false)
@@ -2163,11 +2188,25 @@ pub fn player_chat(id: i32, sender: Uuid, index: i32, body: &PlayerChatBody<'_>)
         .i64(body.timestamp)
         .i64(body.salt)
         .var_int(0)
-        .bool(true);
-    crate::text::write_component(&mut w, body.unsigned);
+        .bool(body.unsigned.is_some());
+    if let Some(unsigned) = body.unsigned {
+        crate::text::write_component(&mut w, unsigned);
+    }
     w.var_int(0);
     write_bound_chat(&mut w, body.chat_type, body.name, body.target);
     w.buf
+}
+
+/// Тот же `player_chat` с номером `index` (`nextChatIndex++`): клиент рвёт
+/// соединение, если номера идут не подряд.
+pub fn number_chat(packet: &[u8], index: i32) -> Result<Vec<u8>> {
+    let mut r = Reader::new(packet);
+    let id = r.var_int()?;
+    r.var_int()?;
+    let mut w = Writer::new();
+    w.var_int(id).var_int(index);
+    w.buf.extend_from_slice(r.remaining());
+    Ok(w.buf)
 }
 
 /// `Holder<ChatType>` в пакете.
@@ -2590,8 +2629,8 @@ pub fn read_use_item_on(r: &mut Reader) -> Result<UseItemOn> {
     })
 }
 
-/// `ServerboundSignUpdatePacket` после ID: позиция, сторона и четыре строки
-/// (каждая до 384 символов).
+/// `ServerboundSignUpdatePacket` после ID: позиция, четыре строки (каждая до
+/// 384 символов) и сторона — `SignTextSlot` (0 — задняя, 1 — передняя).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SignUpdate {
     pub pos: [i32; 3],
@@ -2601,11 +2640,11 @@ pub struct SignUpdate {
 
 pub fn read_sign_update(r: &mut Reader) -> Result<SignUpdate> {
     let pos = unpack_block_pos(r.i64()?);
-    let front = r.bool()?;
     let mut lines: [String; 4] = Default::default();
     for l in &mut lines {
         *l = r.string(384)?.to_owned();
     }
+    let front = r.var_int()? == 1;
     Ok(SignUpdate { pos, front, lines })
 }
 
@@ -2893,6 +2932,8 @@ pub enum Meta {
     /// `EntityDataSerializers.OPTIONAL_UNSIGNED_INT` (id 19): 0 = нет,
     /// иначе значение + 1.
     OptInt(Option<i32>),
+    /// `EntityDataSerializers.BLOCK_POS` (id 10).
+    BlockPos([i32; 3]),
     /// `EntityDataSerializers.OPTIONAL_BLOCK_POS` (id 11): флаг + позиция.
     OptBlockPos(Option<[i32; 3]>),
     /// `EntityDataSerializers.BLOCK_STATE` (id 14): ID состояния.
@@ -3056,6 +3097,9 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                         w.bool(false);
                     }
                 }
+            }
+            Meta::BlockPos(pos) => {
+                w.u8(*i).var_int(10).i64(pack_block_pos(*pos));
             }
             Meta::OptBlockPos(pos) => {
                 w.u8(*i).var_int(11);

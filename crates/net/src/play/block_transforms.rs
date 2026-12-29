@@ -193,6 +193,9 @@ impl PlayPlan {
             else {
                 continue;
             };
+            if let Some(uuid) = by {
+                self.advancement_item_used_on_block(uuid, item, &name, pos);
+            }
             // `dropFromBlockInteractLootTable` до смены блока.
             if let Some(table) = &tr.loot {
                 let none = |_: &str| None;

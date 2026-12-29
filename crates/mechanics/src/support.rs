@@ -59,17 +59,22 @@ const TAGS: [&str; 31] = [
     "cannot_support_seagrass",
     "cannot_support_kelp",
 ];
+/// Все шесть сторон блока для [`Support::broken`].
+pub const ALL_SIDES: u8 = 0b11_1111;
+
 const OVERRIDE_CACTUS_FLOWER: u32 = 31;
 const OVERRIDE_MUSHROOM: u32 = 32;
 const SOUL_FIRE_BASE: u32 = 33;
 const UNSTABLE_CENTER: u32 = 34;
 const WALL_POST_OVERRIDE: u32 = 35;
-const EXTRA_TAGS: [&str; 5] = [
+const SUPPORTS_FROGSPAWN: u32 = 36;
+const EXTRA_TAGS: [&str; 6] = [
     "support_override_cactus_flower",
     "overrides_mushroom_light_requirement",
     "soul_fire_base_blocks",
     "unstable_bottom_center",
     "wall_post_override",
+    "supports_frogspawn",
 ];
 
 fn tag(name: &str) -> u32 {
@@ -122,7 +127,8 @@ enum Rule {
     Seagrass,
     TallSeagrass,
     Pickle,
-    LilyPad,
+    /// Кувшинка и икра: вода или блок из тега снизу.
+    Floating(u32),
     SmallDripleaf,
     BigDripleaf,
     DripleafStem,
@@ -254,7 +260,8 @@ fn rule_of(path: &str) -> Rule {
         "seagrass" => Rule::Seagrass,
         "tall_seagrass" => Rule::TallSeagrass,
         "sea_pickle" => Rule::Pickle,
-        "lily_pad" => Rule::LilyPad,
+        "lily_pad" => Rule::Floating(tag("supports_lily_pad")),
+        "frogspawn" => Rule::Floating(SUPPORTS_FROGSPAWN),
         "small_dripleaf" => Rule::SmallDripleaf,
         "big_dripleaf" => Rule::BigDripleaf,
         "big_dripleaf_stem" => Rule::DripleafStem,
@@ -566,24 +573,90 @@ impl Support {
 
     /// `updateShape` вернул бы воздух: нет опоры или второй половины.
     pub fn holds(&self, pl: &Placement, s: u32, p: [i32; 3], at: &dyn Fn([i32; 3]) -> u32) -> bool {
-        let halves = match self.rule(s) {
-            // `PitcherCropBlock.isDouble`: до третьей стадии верха нет.
-            Rule::Double(_) if matches!(pl.prop(s, "age"), Some("0" | "1" | "2")) => false,
-            Rule::Door | Rule::Double(_) | Rule::TallSeagrass | Rule::SmallDripleaf => {
-                pl.prop(s, "half") == Some("lower")
-            }
-            Rule::Bed => true,
-            _ => false,
-        };
-        if halves && let Some(o) = pl.partner(s) {
-            let q = [p[0] + o[0], p[1] + o[1], p[2] + o[2]];
-            let other = at(q);
+        !self.broken(pl, s, p, ALL_SIDES, at)
+    }
+
+    /// `updateShape` от соседей в сторонах `sides` (бит — номер стороны):
+    /// `true` — блок ломается. Ваниль смотрит только туда, где опора или
+    /// вторая половина: факел, повешенный в воздухе, держится, пока не
+    /// сменится блок за его спиной.
+    pub fn broken(
+        &self,
+        pl: &Placement,
+        s: u32,
+        p: [i32; 3],
+        sides: u8,
+        at: &dyn Fn([i32; 3]) -> u32,
+    ) -> bool {
+        if let Some(o) = self.other_half(pl, s)
+            && (0..6).any(|d| sides >> d & 1 == 1 && step(d) == o)
+        {
+            let other = at([p[0] + o[0], p[1] + o[1], p[2] + o[2]]);
             // Половины указывают друг на друга.
             if !self.same(other, s) || pl.partner(other) != Some(o.map(|v| -v)) {
-                return false;
+                return true;
             }
         }
-        self.survives(pl, s, p, at)
+        self.watched(pl, s) & sides != 0 && !self.survives(pl, s, p, at)
+    }
+
+    /// Где вторая половина, без которой блок ломается.
+    fn other_half(&self, pl: &Placement, s: u32) -> Option<[i32; 3]> {
+        match self.rule(s) {
+            // `PitcherCropBlock.isDouble`: до третьей стадии верха нет.
+            Rule::Double(_) if matches!(pl.prop(s, "age"), Some("0" | "1" | "2")) => None,
+            Rule::Door | Rule::Double(_) | Rule::TallSeagrass | Rule::SmallDripleaf | Rule::Bed => {
+                pl.partner(s)
+            }
+            _ => None,
+        }
+    }
+
+    /// Стороны, перемена в которых заставляет проверить опору.
+    fn watched(&self, pl: &Placement, s: u32) -> u8 {
+        let one = |d: usize| 1u8 << d;
+        let facing = || pl.prop(s, "facing").and_then(dir_of).unwrap_or(2);
+        let name = || pl.name(s).unwrap_or("");
+        match self.rule(s) {
+            Rule::Always | Rule::Bed => 0,
+            // `CandleBlock.updateShape` опору не проверяет вовсе.
+            Rule::CenterBelow if name().ends_with("candle") => 0,
+            Rule::CenterBelow
+            | Rule::Plate
+            | Rule::SolidBelow
+            | Rule::Door
+            | Rule::BigDripleaf
+            | Rule::Kelp
+            | Rule::Growing(true) => one(DOWN),
+            Rule::SturdyBelow if name() != "minecraft:leaf_litter" => one(DOWN),
+            Rule::SturdyAbove | Rule::CenterAbove(_) | Rule::Growing(false) => one(UP),
+            Rule::Behind | Rule::SolidBehind => one(opposite(facing())),
+            Rule::Attached => one(match pl.prop(s, "face") {
+                Some("floor") => DOWN,
+                Some("ceiling") => UP,
+                _ => opposite(facing()),
+            }),
+            Rule::Lantern if pl.prop(s, "hanging") == Some("true") => one(UP),
+            Rule::Lantern => one(DOWN),
+            Rule::Bell => match pl.prop(s, "attachment") {
+                Some("ceiling") => one(UP),
+                Some("floor") => one(DOWN),
+                // Между двух стен потеря одной меняет крепление: `reshape`.
+                Some("double_wall") => 0,
+                _ => one(facing()),
+            },
+            Rule::Cocoa => one(facing()),
+            Rule::Speleothem if pl.prop(s, "vertical_direction") == Some("down") => one(UP),
+            Rule::Speleothem => one(DOWN),
+            Rule::DripleafStem => one(UP) | one(DOWN),
+            Rule::ChorusFlower => ALL_SIDES & !one(UP),
+            _ => ALL_SIDES,
+        }
+    }
+
+    /// Рельс и диод смотрят на опору и по сигналу (`neighborChanged`).
+    pub fn minds_signal(&self, s: u32) -> bool {
+        matches!(self.rule(s), Rule::RigidBelow | Rule::Wire)
     }
 
     /// `updateShape`: новая форма блока по соседям, если она другая.
@@ -639,6 +712,23 @@ impl Support {
                     pl.with_prop(s, "tip", if tip { "true" } else { "false" })?
                 }
                 Rule::BigDripleaf if self.same(side(UP), s) => self.turned(pl, s, "_stem", true)?,
+                Rule::Bell => {
+                    let f = pl.prop(s, "facing").and_then(dir_of)?;
+                    match pl.prop(s, "attachment") {
+                        // `BellBlock.updateShape`: без одной из стен остаётся вторая.
+                        Some("double_wall") => {
+                            let d = [f, opposite(f)]
+                                .into_iter()
+                                .find(|&d| !pl.sturdy(side(d), d))?;
+                            let n = pl.with_prop(s, "attachment", "single_wall")?;
+                            pl.with_prop(n, "facing", DIRS[opposite(d)])?
+                        }
+                        Some("single_wall") if pl.sturdy(side(opposite(f)), f) => {
+                            pl.with_prop(s, "attachment", "double_wall")?
+                        }
+                        _ => return None,
+                    }
+                }
                 Rule::Kelp | Rule::Growing(true) => self.vine_part(pl, s, side(UP))?,
                 Rule::Growing(false) => self.vine_part(pl, s, side(DOWN))?,
                 _ => return None,
@@ -836,6 +926,7 @@ impl Support {
     /// Класс `VegetationBlock`: перед поломкой Paper спрашивает
     /// `BlockPhysicsEvent`.
     pub fn vegetation(&self, s: u32) -> bool {
+        // Икра — не растение, хотя держится как кувшинка.
         matches!(
             self.rule(s),
             Rule::Below(_)
@@ -844,7 +935,7 @@ impl Support {
                 | Rule::Seagrass
                 | Rule::TallSeagrass
                 | Rule::Pickle
-                | Rule::LilyPad
+                | Rule::Floating(0..=30)
                 | Rule::SmallDripleaf
                 | Rule::Propagule
                 | Rule::CactusFlower
@@ -888,6 +979,7 @@ impl Support {
         pl: &Placement,
         s: u32,
         p: [i32; 3],
+        sides: u8,
         at: &dyn Fn([i32; 3]) -> u32,
     ) -> Option<Option<u32>> {
         let vine = match self.rule(s) {
@@ -901,7 +993,10 @@ impl Support {
             if pl.prop(n, key) != Some("true") {
                 continue;
             }
-            let hold = if vine {
+            let hold = if !vine && sides >> d & 1 == 0 {
+                // `MultifaceBlock.updateShape` судит только о своей стороне.
+                true
+            } else if vine {
                 self.vine_holds(pl, n, p, d, at)
             } else {
                 self.attaches(pl, at(add(p, d)), d)
@@ -1128,10 +1223,9 @@ impl Support {
                 let b = below();
                 self.flag(b, LEAVES | CENTER_UP | RIGID_UP) || pl.sturdy(b, UP)
             }
-            Rule::LilyPad => {
+            Rule::Floating(t) => {
                 // Своя клетка без жидкости, снизу вода или лёд.
-                (water(add(p, DOWN)).is_some_and(|f| f.source)
-                    || self.tagged(below(), tag("supports_lily_pad")))
+                (water(add(p, DOWN)).is_some_and(|f| f.source) || self.tagged(below(), t))
                     && crate::fluids::state_fluid(pl, at(p)).is_none()
             }
             Rule::SmallDripleaf => {
@@ -1684,12 +1778,37 @@ mod tests {
     }
 
     #[test]
+    fn support_is_checked_only_where_it_is() {
+        let w = world();
+        let breaks = |s: u32, side: usize, blocks: &[([i32; 3], u32)]| {
+            w.sup.broken(&w.pl, s, [0; 3], 1 << side, &|p| {
+                blocks.iter().find(|b| b.0 == p).map_or(0, |b| b.1)
+            })
+        };
+        // Факел смотрит на север, стена — за спиной, на юге.
+        let torch = w.with("wall_torch", "facing", "north");
+        assert!(breaks(torch, 3, &[]), "сменился блок за спиной");
+        for side in [0, 1, 2, 4, 5] {
+            assert!(!breaks(torch, side, &[]), "сторона {side} ни при чём");
+        }
+        // Нижняя половина двери без верхней держится, пока не тронут верх.
+        let door = w.with("oak_door", "half", "lower");
+        let floor = (BELOW, w.id("stone"));
+        assert!(!breaks(door, 4, &[floor]));
+        assert!(breaks(door, UP, &[floor]));
+        assert!(breaks(door, DOWN, &[]));
+        // Свеча опору не проверяет, цветок — от любого соседа.
+        assert!(!breaks(w.id("candle"), DOWN, &[]));
+        assert!(breaks(w.id("short_grass"), 4, &[]));
+    }
+
+    #[test]
     fn vines_lose_unsupported_faces() {
         let w = world();
         let vine = w.with("vine", "north", "true");
         let both = w.pl.with_prop(vine, "east", "true").unwrap();
         let left = |s: u32, blocks: &[([i32; 3], u32)]| {
-            w.sup.faces_left(&w.pl, s, [0; 3], &|p| {
+            w.sup.faces_left(&w.pl, s, [0; 3], ALL_SIDES, &|p| {
                 blocks.iter().find(|b| b.0 == p).map_or(0, |b| b.1)
             })
         };

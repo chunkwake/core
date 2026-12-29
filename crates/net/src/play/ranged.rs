@@ -1,6 +1,7 @@
 //! Лук, арбалет и копьё.
 
 use super::*;
+use crate::mobs::goals::CrossbowPull;
 
 /// Удержание копья (`KineticWeapon`) игроком.
 pub(super) struct SpearUse {
@@ -44,12 +45,43 @@ pub(super) struct OwnedShot {
     pub(super) creative_only: bool,
 }
 
+/// `CrossbowItem.getShotPitch`: первый снаряд залпа звучит ровно, остальные —
+/// то выше, то ниже.
+pub(super) fn crossbow_pitch(index: usize) -> f32 {
+    if index == 0 {
+        return 1.0;
+    }
+    let base = if index % 2 == 1 { 0.63 } else { 0.43 };
+    1.0 / (rand::random::<f32>() * 0.5 + 1.8) + base
+}
+
 #[own_unit]
 impl PlayPlan {
+    /// `Projectile.shootFromRotation`: снаряд уносит с собой скорость стрелка;
+    /// вертикальную — только в воздухе.
+    pub(super) fn add_shooter_motion(&self, uuid: Uuid, vel: &mut [f64; 3]) {
+        let players = self.hub.players.lock().unwrap();
+        let Some(p) = players.get(&uuid) else { return };
+        let [x, y, z] = p.known_motion;
+        let up = if p.on_ground { 0.0 } else { y };
+        for (v, add) in vel.iter_mut().zip([x, up, z]) {
+            *v += add;
+        }
+    }
+
     /// Готовый снаряд стрелка, который ждёт событий: id и вид сущности.
     pub(super) fn hold_owned(&self, shot: OwnedShot) -> (i32, i32) {
         let dir = crate::arrows::aim(shot.yaw as f64, shot.pitch as f64, shot.yaw_offset);
-        let vel = crate::arrows::shoot(dir, shot.speed, crate::arrows::BOW_SPREAD, rand::random());
+        let mut vel =
+            crate::arrows::shoot(dir, shot.speed, crate::arrows::BOW_SPREAD, rand::random());
+        // Лук стреляет `shootFromRotation`, арбалет — `shoot`: его болт скорость
+        // стрелка не берёт.
+        if shot
+            .weapon
+            .is_some_and(|w| self.item_name(w.item) == "minecraft:bow")
+        {
+            self.add_shooter_motion(shot.uuid, &mut vel);
+        }
         // Стрела рождается на 0.1 ниже глаз, ракета — на 0.15.
         let [x, y, z] = shot.eye;
         let mut arrow = match shot.rocket_stack {
@@ -261,7 +293,7 @@ impl PlayPlan {
         } else {
             "OFF_HAND"
         };
-        let Some(consume) = self.crossbow_load(uuid, hand, stack) else {
+        let Some(consume) = self.crossbow_load(&format!("P:{uuid}"), hand, stack) else {
             return Ok(());
         };
         let projectile = if let Some(i) = ammo {
@@ -284,8 +316,87 @@ impl PlayPlan {
         if let Some(i) = ammo.filter(|_| !creative) {
             changed.push(i);
         }
-        self.player_sound(uuid, "minecraft:item.crossbow.loading_end", 1.0, 1.0);
+        if let Some((feet, _, _)) = self.player_at(uuid) {
+            self.crossbow_sound(feet, stack, CrossbowPull::Loaded, crate::sounds::PLAYERS);
+        }
         self.send_slots(conn, inv, &changed).await
+    }
+
+    /// `CrossbowItem.onUseTick`: щелчки натяжения, а на последнем тике
+    /// снаряд ложится сам — отпускать кнопку для этого не нужно.
+    pub(super) async fn pull_crossbow(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        inv: &mut survival::Inventory,
+        slot: usize,
+        held: u64,
+        mode: u8,
+    ) -> Result<(), NetError> {
+        let Some(stack) = inv.slots[slot] else {
+            return Ok(());
+        };
+        if self.item_name(stack.item) != "minecraft:crossbow" {
+            return Ok(());
+        }
+        let quick =
+            chunkwake_protocol::components::stack_level(stack.extra, "minecraft:quick_charge");
+        let charge = crate::arrows::crossbow_charge(quick) as i32;
+        match crate::mobs::goals::crossbow_pull(held.min(1 << 20) as i32, charge) {
+            Some(CrossbowPull::Loaded) => {
+                if chunkwake_protocol::components::get(stack.extra)
+                    .charged
+                    .is_empty()
+                {
+                    self.load_crossbow(conn, uuid, inv, slot, mode).await?;
+                }
+            }
+            Some(pull) => {
+                if let Some((feet, _, _)) = self.player_at(uuid) {
+                    self.crossbow_sound(feet, stack, pull, crate::sounds::PLAYERS);
+                }
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Звук натяжения: первый щелчок свой у каждого уровня «Быстрой
+    /// перезарядки», среднего с ней нет (`crossbow_charging_sounds`).
+    pub(super) fn crossbow_sound(
+        &self,
+        pos: [f64; 3],
+        bow: Stack,
+        pull: CrossbowPull,
+        source: i32,
+    ) {
+        let quick =
+            chunkwake_protocol::components::stack_level(bow.extra, "minecraft:quick_charge");
+        let (name, source, volume, pitch) = match pull {
+            CrossbowPull::Start => {
+                let name = match quick {
+                    ..=0 => "minecraft:item.crossbow.loading_start",
+                    1 => "minecraft:item.crossbow.quick_charge_1",
+                    2 => "minecraft:item.crossbow.quick_charge_2",
+                    _ => "minecraft:item.crossbow.quick_charge_3",
+                };
+                (name, crate::sounds::PLAYERS, 0.5, 1.0)
+            }
+            CrossbowPull::Middle if quick > 0 => return,
+            CrossbowPull::Middle => (
+                "minecraft:item.crossbow.loading_middle",
+                crate::sounds::PLAYERS,
+                0.5,
+                1.0,
+            ),
+            CrossbowPull::Loaded => (
+                "minecraft:item.crossbow.loading_end",
+                source,
+                1.0,
+                1.0 / (rand::random::<f32>() * 0.5 + 1.0) + 0.2,
+            ),
+        };
+        self.play_sound(None, name, source, pos, volume, pitch);
     }
 
     pub(super) async fn fire_crossbow(
@@ -330,7 +441,7 @@ impl PlayPlan {
             } else {
                 crate::arrows::CROSSBOW_ARROW
             };
-            for &off in offsets {
+            for (i, &off) in offsets.iter().enumerate() {
                 let (shot, ty) = self.hold_owned(OwnedShot {
                     uuid,
                     eye,
@@ -358,6 +469,12 @@ impl PlayPlan {
                     break 'volley;
                 }
                 self.release_shot(shot, ty);
+                self.player_sound(
+                    uuid,
+                    "minecraft:item.crossbow.shoot",
+                    1.0,
+                    crossbow_pitch(i),
+                );
                 wear += if rocket { 3 } else { 1 };
             }
         }
@@ -371,7 +488,6 @@ impl PlayPlan {
         } else {
             inv.slots[slot] = Some(next);
         }
-        self.player_sound(uuid, "minecraft:item.crossbow.shoot", 1.0, 1.0);
         self.send_slots(conn, inv, &[slot]).await
     }
 

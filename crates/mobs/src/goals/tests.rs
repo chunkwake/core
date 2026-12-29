@@ -58,7 +58,9 @@ fn species_priorities_match_register_goals() {
                         Goal::TraderDefend { .. } => "trader_defend",
                         Goal::OcelotAttack { .. } => "ocelot_attack",
                         Goal::GoatRam { .. } => "goat_ram",
-                        Goal::GoatLongJump { .. } => "goat_long_jump",
+                        Goal::LongJump(_) => "long_jump",
+                        Goal::Croak { .. } => "croak",
+                        Goal::Shore(_) => "shore",
                         Goal::PandaIdle { .. } => "panda_idle",
                         Goal::PandaSneeze => "panda_sneeze",
                         Goal::FrogTongue { .. } => "frog_tongue",
@@ -173,7 +175,7 @@ fn species_priorities_match_register_goals() {
             (1, "breed"),
             (2, "tempt"),
             (2, "goat_ram"),
-            (2, "goat_long_jump"),
+            (2, "long_jump"),
             (3, "follow"),
             (4, "stroll"),
             (5, "look"),
@@ -199,12 +201,13 @@ fn species_priorities_match_register_goals() {
     assert_eq!(
         pri(Species::Frog),
         [
-            (0, "float"),
             (1, "panic"),
             (1, "breed"),
             (2, "tempt"),
             (2, "frog_tongue"),
-            (4, "follow"),
+            (3, "long_jump"),
+            (4, "shore"),
+            (5, "croak"),
             (5, "stroll"),
             (6, "around")
         ]
@@ -2415,63 +2418,6 @@ fn creeper_avoids_cat_and_ocelot() {
             "{kind:?} не испугал крипера"
         );
     }
-}
-
-#[test]
-fn goat_long_jump_starts_and_lands() {
-    let shape = |_: [i32; 3]| crate::FULL;
-    let water = |_: [i32; 3]| false;
-    let cell = |_: [i32; 3]| path::Cell {
-        kind: path::PathType::Open,
-        flags: 0,
-    };
-    let w = World {
-        shape: &shape,
-        water: &water,
-        cell: Some(&cell),
-        info: None,
-        surface: None,
-        min_y: -64,
-    };
-    let sight = |_: [f64; 3], _: [f64; 3]| true;
-    let mut m = Mob::new(Species::Goat, [0.5, 64.0, 0.5], 1);
-    m.on_ground = true;
-    let mut rnd = || 0.5;
-    let mut s = Senses {
-        nautilus_targets: &[],
-        level: &crate::PLAIN_LEVEL,
-        team: None,
-        players: &[],
-        untouchable: &[],
-        rand: &mut rnd,
-        prey: &[],
-        tempters: &[],
-        kin: &[],
-        sight: &sight,
-        difficulty: 1,
-        entity_id: 1,
-        bright_outside: true,
-        mob_griefing: true,
-        jump_boost: None,
-        items: &[],
-        trusted_hurts: &[],
-    };
-    let mut c = Ctx { w: &w, s: &mut s };
-    let mut g = Goal::GoatLongJump { cooldown: 0 };
-    assert!(can_use(&mut g, &mut m, &mut c));
-    start(&mut g, &mut m, &mut c);
-    assert_eq!(m.pose, crate::POSE_LONG_JUMPING);
-    assert!(m.vel[1] > 0.0);
-    m.on_ground = false;
-    assert!(can_continue(&mut g, &mut m, &mut c));
-    m.on_ground = true;
-    assert!(!can_continue(&mut g, &mut m, &mut c));
-    stop(&mut g, &mut m, &mut c);
-    assert_eq!(m.pose, crate::POSE_STANDING);
-    let Goal::GoatLongJump { cooldown } = g else {
-        panic!("не GoatLongJump");
-    };
-    assert!(cooldown >= 600);
 }
 
 #[test]

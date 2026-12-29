@@ -331,6 +331,10 @@ impl PlayPlan {
             .filter(|_| !abilities.may_fly)
             .map(soften)
         {
+            let fall = match feet {
+                Some(p) => state.vitals.eased_fall(fall, p[1]),
+                None => fall,
+            };
             let on = feet.map_or(crate::mobs::Landing::HARD, |p| self.landing_at(p));
             let amount = if in_water {
                 0.0
@@ -360,6 +364,9 @@ impl PlayPlan {
                 .await?;
             }
         }
+        if m.on_ground || in_water || sess.gliding || feet.is_some_and(|p| self.on_ladder(p)) {
+            state.vitals.settle_impulse();
+        }
         // `Entity.move` с `noPhysics`: наблюдатель не ступает и не падает.
         let solid = sess.login.spawn.game_mode != 3;
         if !in_water
@@ -368,6 +375,19 @@ impl PlayPlan {
             && let Some(feet) = feet
         {
             let under = [feet[0], feet[1] - 0.2, feet[2]].map(|v| v.floor() as i32);
+            // `HoneyBlock.fallOn`: липкие брызги видят все, и сам игрок.
+            if self
+                .block(under)
+                .is_some_and(|s| self.state_name(s) == "minecraft:honey_block")
+            {
+                let splat = chunkwake_protocol::inventory::entity_event(
+                    self.ids.entity_event,
+                    me.entity_id,
+                    54,
+                );
+                self.hub.send_about(me.entity_id, splat.clone());
+                conn.send(&splat).await?;
+            }
             let voice = [
                 "minecraft:entity.player.small_fall",
                 "minecraft:entity.player.big_fall",

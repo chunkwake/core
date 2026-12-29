@@ -398,6 +398,7 @@ impl PlayPlan {
                         let source = crate::mobs::Source::of("minecraft:cramming");
                         let _ = crate::mobs::hurt(&mut e.mob, 6.0, source, 0.0);
                     }
+                    self.show_hurt(id);
                 }
                 Id::Villager(id) => {
                     let blow = villagers::Blow {

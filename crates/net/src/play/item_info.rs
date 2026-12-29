@@ -243,12 +243,17 @@ impl PlayPlan {
             name["italic"] = true.into();
         }
         let color = ["white", "yellow", "aqua", "light_purple"];
-        serde_json::json!({
+        let mut shown = serde_json::json!({
             "translate": "chat.square_brackets",
             "with": [name],
-            "color": color[usize::from(self.stack_rarity(stack).min(3))],
-            "hover_event": hover,
-        })
+        });
+        // `ItemStack.getDisplayName`: у пустого стека ни цвета, ни подсказки, а с
+        // `minecraft:air` в ней клиент не прочёл бы всё сообщение.
+        if stack.count > 0 && kind != "minecraft:air" {
+            shown["color"] = color[usize::from(self.stack_rarity(stack).min(3))].into();
+            shown["hover_event"] = hover;
+        }
+        shown
     }
 
     /// ID предмета по полному имени (`/loot`).
@@ -276,20 +281,28 @@ impl PlayPlan {
         inv: &survival::Inventory,
         crossbow: bool,
     ) -> Option<usize> {
-        let want = |s: Stack| {
+        // `ProjectileWeaponItem.ARROW_ONLY`: `#minecraft:arrows`, то есть и
+        // зельевые, и спектральные. Ракету арбалет берёт только из рук
+        // (`getSupportedHeldProjectiles`).
+        let want = |s: Stack, in_hand: bool| {
             let n = self.item_name(s.item);
-            n == "minecraft:arrow" || (crossbow && n == "minecraft:firework_rocket")
+            matches!(
+                n,
+                "minecraft:arrow" | "minecraft:tipped_arrow" | "minecraft:spectral_arrow"
+            ) || (crossbow && in_hand && n == "minecraft:firework_rocket")
         };
         let held = inv.held_slot();
         let mut order = vec![survival::OFFHAND, held];
         order.extend((36..45).filter(|i| *i != held));
         order.extend(9..36);
-        order.into_iter().find(|&i| {
-            let Some(s) = inv.slots.get(i).and_then(|s| *s).filter(|&s| want(s)) else {
-                return false;
-            };
+        order.into_iter().enumerate().find_map(|(n, i)| {
+            let s = inv
+                .slots
+                .get(i)
+                .and_then(|s| *s)
+                .filter(|&s| want(s, n < 2))?;
             // `Player.tryReadyArrow`: отменённая стрела пропускается.
-            !self
+            let vetoed = self
                 .sync_player_event(Event::ReadyArrow, uuid, || {
                     format!(
                         "\n{}\n{}",
@@ -297,7 +310,8 @@ impl PlayPlan {
                         self.slot_line(Some(s))
                     )
                 })
-                .is_some_and(|r| r == "c")
+                .is_some_and(|r| r == "c");
+            (!vetoed).then_some(i)
         })
     }
 
@@ -512,6 +526,7 @@ pub(super) fn resolved_tool(
     Tool {
         default_speed: f32::from_bits(spec.default_speed_bits),
         damage_per_block: spec.damage_per_block,
+        creative: spec.creative,
         rules,
     }
 }

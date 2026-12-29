@@ -51,6 +51,7 @@ pub(in crate::play) use selector_facts::kind_height;
 pub(crate) mod nbt_text;
 pub use crate::{nbt_path, snbt};
 pub mod state;
+mod suggest;
 pub mod team;
 pub mod test_cmd;
 pub(crate) mod text;
@@ -586,21 +587,10 @@ pub fn commands_packet(
 }
 
 /// Подсказки встроенных команд и команд плагинов.
-pub fn suggestions(plan: &PlayPlan, line: &str, level: i32) -> Vec<String> {
+pub fn suggestions(plan: &PlayPlan, source: &Source, line: &str) -> Vec<String> {
+    let level = source.level;
     let line = line.trim_start_matches('/');
-    let mut out = registry::tree().suggest(line, level);
-    if let Some((registry, prefix)) = registry::tree().pending_resource(line, level)
-        && registry == "minecraft:worldgen/structure"
-    {
-        out.extend(
-            plan.structure_names
-                .iter()
-                .filter(|name| structure_match(name, prefix))
-                .cloned(),
-        );
-        out.sort();
-        out.dedup();
-    }
+    let mut out = suggest::complete(plan, registry::tree(), source, line);
     // Имена плагинов — только на верхнем уровне.
     if !line.contains(char::is_whitespace) {
         out.extend(
@@ -613,30 +603,6 @@ pub fn suggestions(plan: &PlayPlan, line: &str, level: i32) -> Vec<String> {
         out.dedup();
     }
     out
-}
-
-/// `village` совпадает с `minecraft:village_plains`, `#vil` — с `#minecraft:village`.
-fn structure_match(name: &str, prefix: &str) -> bool {
-    if prefix.is_empty() {
-        return true;
-    }
-    let prefix = prefix.to_ascii_lowercase();
-    let name_l = name.to_ascii_lowercase();
-    if name_l.starts_with(&prefix) {
-        return true;
-    }
-    let tag = name_l.starts_with('#');
-    if tag != prefix.starts_with('#') {
-        return false;
-    }
-    let bare = name_l.trim_start_matches('#');
-    let path = bare.split_once(':').map(|(_, p)| p).unwrap_or(bare);
-    let typed = prefix.trim_start_matches('#');
-    let typed = typed.split_once(':').map(|(_, p)| p).unwrap_or(typed);
-    if typed.is_empty() {
-        return tag;
-    }
-    path.starts_with(typed)
 }
 
 #[cfg(test)]

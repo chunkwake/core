@@ -111,7 +111,12 @@ impl PlayPlan {
         let Some(&kind) = types.get("minecraft:campfire") else {
             return;
         };
-        let bytes = chunkwake_world::nbt::write_network(nbt);
+        let be = BlockEntity {
+            id: "minecraft:campfire".into(),
+            nbt: nbt.clone(),
+        };
+        let tag = chunkwake_world::update_tag(&be).unwrap_or_default();
+        let bytes = chunkwake_world::nbt::write_network(&tag);
         self.hub.send(
             None,
             play::block_entity_data(self.ids.block_entity_data, pos, kind, &bytes),
