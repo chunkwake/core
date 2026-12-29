@@ -754,7 +754,16 @@ impl Client {
                     chunkwake_protocol::text::read_component(&mut r).map_err(err)?;
                     // Номеров всех компонентов бот не знает: значок с
                     // незнакомым проверяет `packet_check.py` классами игры.
-                    if chunkwake_protocol::inventory::read_stack_template(&mut r, 0).is_err() {
+                    // Чтение останавливается на нём без ошибки, и дальше
+                    // пакет разобрать нельзя.
+                    let icon = chunkwake_protocol::inventory::read_stack_template(&mut r, 0);
+                    let whole = icon.is_ok_and(|icon| {
+                        icon.is_none_or(|s| {
+                            let extra = chunkwake_protocol::components::get(s.extra);
+                            extra.raw.is_none() && extra.raw_tail.is_none()
+                        })
+                    });
+                    if !whole {
                         return Ok(Event::Other);
                     }
                     r.var_int().map_err(err)?; // frame

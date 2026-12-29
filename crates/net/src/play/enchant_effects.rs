@@ -800,18 +800,10 @@ impl PlayPlan {
             return;
         };
         self.set_block(pos, action.next);
-        if let Some(o) = pl
-            .partner(state)
-            .filter(|_| self.state_name(state).ends_with("_door"))
-        {
-            let p = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
-            let value = if action.opening { "true" } else { "false" };
-            if let Some(next) = self
-                .block(p)
-                .filter(|&s| pl.name(s) == pl.name(state))
-                .and_then(|s| pl.with_prop(s, "open", value))
-            {
-                self.set_block(p, next);
+        if let Some((o, half)) = pl.other_door_half(action.next) {
+            let p = crate::redstone::add(pos, o);
+            if self.block(p).is_some_and(|s| pl.name(s) == pl.name(state)) {
+                self.set_block(p, half);
             }
         }
         self.block_sound(None, &action.sound, pos, 1.0, crate::sounds::pitch_09());

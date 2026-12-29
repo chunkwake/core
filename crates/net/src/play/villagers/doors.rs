@@ -146,20 +146,17 @@ impl PlayPlan {
         if self.survival.placement.prop(state, "open") == Some(want) {
             return;
         }
-        if let Some(partner) = self.survival.placement.partner(state) {
-            let other = [
-                pos[0] + partner[0],
-                pos[1] + partner[1],
-                pos[2] + partner[2],
-            ];
-            if let Some(os) = self.block(other)
-                && self.state_name(os) == name
-                && let Some(next) = self.survival.placement.with_prop(os, "open", want)
-            {
-                self.set_block(other, next);
+        let pl = &self.survival.placement;
+        if let Some(next) = pl.with_prop(state, "open", want) {
+            if let Some((o, half)) = pl.other_door_half(next) {
+                let other = crate::redstone::add(pos, o);
+                if self
+                    .block(other)
+                    .is_some_and(|s| self.state_name(s) == name)
+                {
+                    self.set_block(other, half);
+                }
             }
-        }
-        if let Some(next) = self.survival.placement.with_prop(state, "open", want) {
             self.set_block(pos, next);
         }
         let sound = if open {

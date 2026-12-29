@@ -207,13 +207,18 @@ impl PlayPlan {
         power = self.redstone_event(c, old, 15 - old) > 0;
         let value = if power { "true" } else { "false" };
         let was_open = pl.prop(state, "open") == Some("true");
-        for p in std::iter::once(c).chain(other) {
-            if let Some(s) = self.block(p)
-                && let Some(n) = pl
-                    .with_prop(s, "powered", value)
-                    .and_then(|n| pl.with_prop(n, "open", value))
+        // Плагин мог сменить блок в событии: состояние читается заново.
+        if let Some(s) = self.block(c)
+            && let Some(n) = pl
+                .with_prop(s, "powered", value)
+                .and_then(|n| pl.with_prop(n, "open", value))
+        {
+            self.set_block(c, n);
+            out.push(c);
+            if let Some(p) = other
+                && let Some((_, half)) = pl.other_door_half(n)
             {
-                self.set_block(p, n);
+                self.set_block(p, half);
                 out.push(p);
             }
         }
@@ -257,7 +262,6 @@ impl PlayPlan {
         };
         let name = self.state_name(state).to_owned();
         let open = action.opening;
-        let value = if open { "true" } else { "false" };
         let mut next = action.next;
         if open && name.ends_with("_fence_gate") {
             // Как в ваниле: открывается от игрока — если смотрит на него, разворот.
@@ -274,12 +278,10 @@ impl PlayPlan {
             }
         }
         let mut changed = vec![(pos, next)];
-        if let Some(o) = pl.partner(state).filter(|_| name.ends_with("_door")) {
-            let p = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
-            if let Some(other) = self.block(p).filter(|&s| pl.name(s) == pl.name(state))
-                && let Some(n) = pl.with_prop(other, "open", value)
-            {
-                changed.push((p, n));
+        if let Some((o, half)) = pl.other_door_half(next) {
+            let p = crate::redstone::add(pos, o);
+            if self.block(p).is_some_and(|s| pl.name(s) == pl.name(state)) {
+                changed.push((p, half));
             }
         }
         for &(p, s) in &changed {

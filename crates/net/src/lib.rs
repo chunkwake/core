@@ -205,7 +205,9 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
 /// Сколько соединений одновременно может находиться на пути к игре.
 const MAX_PENDING_LOGINS: usize = 1024;
 /// Сколько незавершённых входов допускается с одного IP. Остальные
-/// соединения с этого адреса отбрасываются до чтения рукопожатия.
+/// соединения с этого адреса отбрасываются до чтения рукопожатия. Петля и
+/// прокси Velocity не считаются: там за одним адресом стоят все игроки (так же
+/// `connection-throttle` в CraftBukkit пропускает 127.0.0.1).
 const MAX_PENDING_PER_IP: usize = 8;
 /// Первая версия протокола со сжатием (1.8).
 const COMPRESSION_SINCE: i32 = 47;
@@ -257,9 +259,10 @@ impl Server {
     /// Берёт место незавершённого входа для `ip`; `false` — с адреса уже
     /// висит `MAX_PENDING_PER_IP` соединений.
     fn reserve_pending_ip(&self, ip: std::net::IpAddr) -> bool {
+        let shared = ip.to_canonical().is_loopback() || self.config.velocity_secret.is_some();
         let mut pending = self.pending_by_ip.lock().unwrap();
         let slot = pending.entry(ip).or_insert(0);
-        if *slot >= MAX_PENDING_PER_IP {
+        if *slot >= MAX_PENDING_PER_IP && !shared {
             return false;
         }
         *slot += 1;
@@ -1314,6 +1317,18 @@ mod admission_tests {
             server.reserve_pending_ip(ip),
             "после входа место снова свободно"
         );
+    }
+
+    /// За петлёй стоит прокси на той же машине: предел его не касается.
+    #[test]
+    fn loopback_is_not_limited_per_ip() {
+        let server = server(10);
+        for ip in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            let ip: std::net::IpAddr = ip.parse().unwrap();
+            for _ in 0..MAX_PENDING_PER_IP * 4 {
+                assert!(server.reserve_pending_ip(ip), "{ip}");
+            }
+        }
     }
 }
 

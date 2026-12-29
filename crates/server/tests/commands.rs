@@ -382,6 +382,35 @@ fn copper_golem_foundation_merges_with_neighbor_chest() {
     );
 }
 
+/// В старых кораблях половины двери смотрят врозь: первое же переключение
+/// выравнивает их, вторая половина копирует первую (`DoorBlock.updateShape`).
+#[test]
+fn a_torn_door_heals_when_it_opens() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    let (up, down) = (y + 1, y - 1);
+    let door = "minecraft:jungle_door";
+    run(&plan, &format!("setblock 4 {down} 4 minecraft:stone"));
+    run(
+        &plan,
+        &format!("setblock 4 {y} 4 {door}[half=lower,facing=south,hinge=right] strict"),
+    );
+    run(
+        &plan,
+        &format!("setblock 4 {up} 4 {door}[half=upper,facing=east,hinge=left] strict"),
+    );
+    let is = |y: i32, state: &str| {
+        let ask = format!("execute if block 4 {y} 4 {door}[{state}] run seed");
+        run(&plan, &ask).contains("42")
+    };
+    assert!(is(y, "half=lower,facing=south,hinge=right,open=false"));
+    assert!(is(up, "half=upper,facing=east,hinge=left,open=false"));
+    run(&plan, &format!("setblock 5 {y} 4 minecraft:redstone_block"));
+    let opened = "facing=south,hinge=right,open=true,powered=true";
+    assert!(is(y, &format!("half=lower,{opened}")), "низ не открылся");
+    assert!(is(up, &format!("half=upper,{opened}")), "верх разошёлся");
+}
+
 #[test]
 fn summon_creates_a_mob() {
     let plan = world!();

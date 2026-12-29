@@ -834,6 +834,22 @@ impl Placement {
         ok.then(|| self.with(existing, "type", "double")).flatten()
     }
 
+    /// Вторая половина двери, ставшей `state`: где она и какой должна быть.
+    ///
+    /// `DoorBlock.updateShape` копирует соседа целиком, а не одну створку.
+    /// Поэтому дверь, чьи половины разошлись (так они лежат в шаблонах
+    /// кораблекрушений), выравнивается от первого же переключения.
+    pub fn other_door_half(&self, state: u32) -> Option<([i32; 3], u32)> {
+        if !self.name(state)?.ends_with("_door") {
+            return None;
+        }
+        let half = match self.prop(state, "half")? {
+            "lower" => "upper",
+            _ => "lower",
+        };
+        Some((self.partner(state)?, self.with_prop(state, "half", half)?))
+    }
+
     /// Вторая половина двухблочного блока (дверь, высокая трава, кровать).
     pub fn partner(&self, state: u32) -> Option<[i32; 3]> {
         match self.prop(state, "half") {
@@ -927,6 +943,17 @@ mod tests {
         assert_eq!(bottom, id["stairs_east_bottom"]);
         let same = p.with_item_state(id["stairs_east_top"], &[("missing".into(), "nope".into())]);
         assert_eq!(same, id["stairs_east_top"]);
+    }
+
+    /// Вторая половина двери повторяет первую, даже если смотрела иначе.
+    #[test]
+    fn other_door_half_copies_everything_but_the_half() {
+        let (p, id) = table();
+        let up = p.other_door_half(id["door_south_lower"]);
+        assert_eq!(up, Some(([0, 1, 0], id["door_south_upper"])));
+        let down = p.other_door_half(id["door_east_upper"]);
+        assert_eq!(down, Some(([0, -1, 0], id["door_east_lower"])));
+        assert_eq!(p.other_door_half(id["stairs_east_top"]), None);
     }
 
     /// Арифметика таблицы совпадает с перебором состояний (и с неполными наборами, как у забора).
