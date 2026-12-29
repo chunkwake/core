@@ -7497,6 +7497,58 @@ fn plain_entities_survive_a_restart() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Последний игрок ушёл, столбцы выгружены: лодка с овцой ждёт на месте, а не
+/// падает сквозь мир.
+#[test]
+fn a_boat_with_a_sheep_waits_in_an_empty_world() {
+    let Some(data) = data_dir() else { return };
+    let dir = std::env::temp_dir().join(format!("chunkwake-boat-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let boot = chunkwake_data::boot::load_or_build(&data).unwrap();
+    let props = Properties::parse("").unwrap();
+    let (plan, storage) = build_play_plan(&data, boot, &props, &dir).unwrap();
+    let storage = Arc::new(storage);
+    for (dim, template, min_y) in plan.dimension_layouts() {
+        storage.enable_dimension_with(dim.key(), template, min_y);
+    }
+    plan.set_source(storage.clone());
+    let settle = |ticks: usize| {
+        for _ in 0..ticks {
+            plan.tick_once();
+        }
+    };
+    run(&plan, "forceload add 0 0 31 31");
+    settle(20);
+    run(&plan, "fill 10 200 10 20 200 20 minecraft:stone");
+    let rider = "Passengers:[{id:\"minecraft:sheep\",Tags:[\"s\"]}]";
+    for vehicle in ["oak_boat", "minecart"] {
+        let x = if vehicle == "minecart" { 12.5 } else { 16.1 };
+        run(
+            &plan,
+            &format!("summon {vehicle} {x} 201 15.9 {{Tags:[\"v\"],{rider}}}"),
+        );
+    }
+    settle(40);
+    let height = |kind: &str| doubles(&plan, &format!("@e[type={kind},limit=1]"), "Pos")[1];
+    let riding = |kind: &str| {
+        let ask = format!("execute as @e[tag=s] on vehicle if entity @s[type={kind}]");
+        run(&plan, &ask).contains("conditional.pass")
+    };
+    let before = [height("oak_boat"), height("minecart")];
+    assert!(before.iter().all(|y| *y >= 201.0), "{before:?}");
+    assert!(riding("oak_boat") && riding("minecart"));
+
+    run(&plan, "forceload remove all");
+    settle(1);
+    assert!(storage.unload(&plan).0 > 0, "столбцы не выгрузились");
+    settle(400);
+    run(&plan, "forceload add 0 0 31 31");
+    settle(20);
+    assert_eq!([height("oak_boat"), height("minecart")], before);
+    assert!(riding("oak_boat") && riding("minecart"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn cushion_and_knot_break_from_a_dry_explosion_only() {
     let plan = world!();
