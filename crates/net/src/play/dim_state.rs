@@ -82,8 +82,6 @@ pub(crate) struct DimSim {
     pub(super) early_furnaces: Mutex<FastSet<[i32; 3]>>,
     /// Первый номер сущности, созданной в фазе сущностей: такие ещё не тикают.
     pub(super) newborn: std::sync::atomic::AtomicI32,
-    /// Сколько раз меняли блоки мира (`after_block_change`).
-    pub(super) edits: std::sync::atomic::AtomicU64,
     /// Воронки мира и их пауза в тиках.
     pub(super) hopper_ticks: Mutex<crate::ticks::TickQueue>,
     /// Когда остановились паузы воронок чанков, ушедших из симуляции.

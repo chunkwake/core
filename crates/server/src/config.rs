@@ -27,7 +27,7 @@ log-level=info
 # Настройки мира и игры сохраняются для будущих версий Chunkwake.
 level-name=world
 level-seed=
-level-type=minecraft:flat
+level-type=minecraft:normal
 generator-settings=
 view-distance=8
 simulation-distance=6
@@ -733,6 +733,13 @@ mod tests {
             p.online_mode,
             "новый server.properties должен требовать вход"
         );
+    }
+
+    #[test]
+    fn new_server_generates_a_normal_world() {
+        // `DedicatedServerProperties`: `WorldPresets.NORMAL`.
+        let p = Properties::parse("").unwrap();
+        assert_eq!(p.level_type, "minecraft:normal");
     }
 
     #[test]

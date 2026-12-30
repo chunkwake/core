@@ -226,6 +226,51 @@ fn flat_world_light_falls_back_to_template() {
     }
 }
 
+/// Моб перечитывает мир под собой по номеру правок: он обязан смениться от
+/// правки своего и соседнего столбца и молчать о далёких.
+#[test]
+fn revision_follows_only_the_columns_under_the_body() {
+    let template = chunkwake_world::ChunkColumn::flat(&[(1, 4)], 4, 0, 2, 0, true);
+    let revision = |edits: &[((i32, i32), u64)], x: f64, width: f64| {
+        let mut columns = super::Columns::default();
+        for cx in -2..=2 {
+            columns.insert((cx, 0), (template.clone(), 0));
+        }
+        for &(at, rev) in edits {
+            columns.insert(at, (template.clone(), rev));
+        }
+        let view = super::WorldView {
+            columns: &columns,
+            template: &template,
+            min_y: 0,
+            flat: false,
+            void_platform: None,
+        };
+        view.revision([x, 5.0, 8.0], width)
+    };
+    let calm = revision(&[], 8.0, 0.6);
+    assert_ne!(
+        revision(&[((0, 0), 1)], 8.0, 0.6),
+        calm,
+        "правка под ногами"
+    );
+    assert_eq!(revision(&[((1, 0), 1)], 8.0, 0.6), calm, "чанк в стороне");
+    // У границы виден и сосед: осмотр заглядывает на блок дальше тела.
+    let edge = revision(&[], 15.2, 0.6);
+    assert_ne!(revision(&[((1, 0), 1)], 15.2, 0.6), edge, "соседний чанк");
+    assert_ne!(
+        revision(&[((0, 0), 1)], 15.2, 0.6),
+        revision(&[((1, 0), 1)], 15.2, 0.6),
+        "правки разных столбцов не путаются"
+    );
+    // Широкое тело достаёт до соседа и из глубины чанка.
+    assert_ne!(
+        revision(&[((1, 0), 1)], 8.0, 14.5),
+        revision(&[], 8.0, 14.5),
+        "широкое тело"
+    );
+}
+
 /// Пока волна считает свет, чанк остаётся в мире: тик читает и правит
 /// блоки, правка и её ревизия не пропадают, а свет правки ждёт волну.
 #[test]

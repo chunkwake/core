@@ -23,6 +23,14 @@ pub(super) struct SpawnLight {
     pub(super) world_spawn: Option<[f64; 3]>,
 }
 
+/// Точка попытки в чанке и что в ней: биом и состояние блока.
+#[derive(Clone, Copy)]
+struct SpawnStart {
+    pos: [i32; 3],
+    biome: Option<usize>,
+    state: Option<u32>,
+}
+
 /// Готовые к выбору списки спавна: категория → биом → записи.
 pub(in crate::play) struct SpawnTables {
     biomes: [Vec<Vec<mb::SpawnEntry>>; mb::Category::ALL.len()],
@@ -264,11 +272,21 @@ impl PlayPlan {
             .map(|(cat, rule)| (cat, rule.limit, mb::mob_cap(rule.limit, cap_chunks)))
             .collect();
         self.with_world(|w| {
+            /// Чанков, чьи точки готовятся за раз.
+            const BATCH: usize = 64;
+            let mut starts: Vec<Option<SpawnStart>> = Vec::new();
+            let mut wanted: Vec<mb::Category> = Vec::new();
             // Как в ванили (`spawnForChunk`): чанки снаружи, категории внутри.
-            for &chunk in &chunks {
+            for (n, &chunk) in chunks.iter().enumerate() {
                 cats.retain(|&(cat, _, cap)| counts[slot(cat)] < cap);
                 if cats.is_empty() {
                     break;
+                }
+                if n % BATCH == 0 {
+                    wanted.clear();
+                    wanted.extend(cats.iter().map(|c| c.0));
+                    let batch = &chunks[n..chunks.len().min(n + BATCH)];
+                    self.spawn_starts(w, batch, &wanted, &mut starts);
                 }
                 let near = mb::players_near_chunk(&players, chunk);
                 for &(cat, limit, _) in &cats {
@@ -277,7 +295,11 @@ impl PlayPlan {
                     if !near.iter().any(|&i| local_counts[i][slot(cat)] < limit) {
                         continue;
                     }
-                    let found = self.spawn_in_chunk(w, cat, chunk, light, &players, &mut potential);
+                    let at = wanted.iter().position(|&c| c == cat);
+                    let Some(start) = at.and_then(|i| starts[n % BATCH * wanted.len() + i]) else {
+                        continue;
+                    };
+                    let found = self.spawn_at(w, cat, start, light, &players, &mut potential);
                     for &(_, at, _) in &found {
                         let mob_chunk = (at[0] >> 4, at[2] >> 4);
                         for i in mb::players_near_chunk(&players, mob_chunk) {
@@ -614,29 +636,91 @@ impl PlayPlan {
         .map(|spawn| spawn.entries.clone())
     }
 
-    /// Одна попытка категории в чанке (`spawnCategoryForChunk`): случайная
-    /// точка от дна мира до поверхности + 1, список вида по биому этой точки.
-    pub(super) fn spawn_in_chunk(
+    /// Точки попыток (`getRandomPosWithin`) для пачки чанков: случайная клетка
+    /// от дна мира до поверхности + 1, по одной на категорию, подряд по чанкам.
+    ///
+    /// Чанков сотни, и каждый — это несколько обращений к остывшей памяти
+    /// подряд. Пачка запрашивает каждое звено сразу для всех.
+    fn spawn_starts(
+        &self,
+        w: &WorldView<'_>,
+        chunks: &[(i32, i32)],
+        cats: &[mb::Category],
+        out: &mut Vec<Option<SpawnStart>>,
+    ) {
+        use chunkwake_world::prefetch;
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        let min_y = self.min_y();
+        let mut spots: Vec<(&ChunkColumn, usize, usize, usize)> =
+            Vec::with_capacity(chunks.len() * cats.len());
+        // Чанка нет — пустая секция за верхом: точка не получится.
+        let columns: Vec<Option<&ChunkColumn>> = chunks
+            .iter()
+            .map(|&(cx, cz)| w.column_or_flat(cx, cz))
+            .collect();
+        for column in columns.iter().flatten() {
+            prefetch(*column);
+        }
+        for column in &columns {
+            for _ in cats {
+                let (x, z) = (rng.gen_range(0..16), rng.gen_range(0..16));
+                let column = column.unwrap_or(w.template);
+                column.prefetch_surface(x, z);
+                spots.push((column, x, z, usize::MAX));
+            }
+        }
+        for (i, (column, x, z, y)) in spots.iter_mut().enumerate() {
+            if columns[i / cats.len()].is_none() {
+                continue;
+            }
+            if let Some(top) = column.top_surface(*x, *z) {
+                *y = rng.gen_range(0..=top + 1);
+                if let Some(section) = column.sections.get(*y / 16) {
+                    prefetch(section);
+                }
+            }
+        }
+        for stage in 0..2 {
+            for &(column, x, z, y) in &spots {
+                if let Some(section) = column.sections.get(y / 16) {
+                    section.prefetch(stage, (y % 16 * 16 + z) * 16 + x);
+                }
+            }
+        }
+        out.clear();
+        out.extend(spots.iter().enumerate().map(|(i, &(column, x, z, y))| {
+            if y == usize::MAX {
+                return None;
+            }
+            let (cx, cz) = chunks[i / cats.len()];
+            let section = column.sections.get(y / 16);
+            Some(SpawnStart {
+                pos: [cx * 16 + x as i32, min_y + y as i32, cz * 16 + z as i32],
+                biome: section.map(|s| s.biome_at(x, y % 16, z) as usize),
+                state: section.map(|s| s.get((y % 16 * 16 + z) * 16 + x)),
+            })
+        }));
+    }
+
+    /// Одна попытка категории в чанке (`spawnCategoryForChunk`) от точки
+    /// `start`: список вида — по биому этой точки.
+    fn spawn_at(
         &self,
         w: &WorldView<'_>,
         cat: mb::Category,
-        (cx, cz): (i32, i32),
+        SpawnStart {
+            pos: start,
+            biome,
+            state,
+        }: SpawnStart,
         light: SpawnLight,
         players: &[[f64; 3]],
         potential: &mut mb::SpawnPotential,
     ) -> Vec<(Species, [i32; 3], bool)> {
         use rand::Rng;
         let mut rng = rand::thread_rng();
-        let (x, z) = (
-            cx * 16 + rng.gen_range(0..16),
-            cz * 16 + rng.gen_range(0..16),
-        );
-        let Some(top) = self.surface_y(w, x, z) else {
-            return Vec::new();
-        };
-        let start = [x, rng.gen_range(self.min_y()..=top + 1), z];
         let tables = self.spawn_tables();
-        let biome = self.biome_in(w, start).map(|b| b as usize);
         let spawns = biome.and_then(|b| self.category_spawns(cat).get(b));
         let entries = biome
             .and_then(|b| tables.biomes[cat as usize].get(b))
@@ -649,8 +733,13 @@ impl PlayPlan {
             return Vec::new();
         }
         // Внутри полного блока (`isRedstoneConductor`) чанк пропускается.
-        if w.block(start)
-            .is_some_and(|s| mb::full_block(self.shape_at(Some(s), start)))
+        if state.is_some_and(|s| mb::full_block(self.shape_at(Some(s), start))) {
+            return Vec::new();
+        }
+        // Чанк, чьи структуры ещё считаются, подождёт: после перезапуска
+        // первая раскладка с чтением шаблонов держала тик почти две секунды.
+        if let Some(at) = self.structures_at_fn()
+            && !self.structures_warm(&at, start)
         {
             return Vec::new();
         }

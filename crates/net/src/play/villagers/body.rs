@@ -80,7 +80,6 @@ pub(super) struct BodyRules {
     fall: bool,
     fireproof: Option<i32>,
     wither: Option<i32>,
-    edits: u64,
     min_y: i32,
     border: crate::play::commands::state::WorldBorder,
     raining: bool,
@@ -228,7 +227,6 @@ impl PlayPlan {
                 .get("minecraft:fire_resistance")
                 .copied(),
             wither: self.survival.effects.get("minecraft:wither").copied(),
-            edits: self.sim().edits.load(Ordering::Relaxed),
             min_y: self.min_y(),
             border: self.border_at(self.game_time()),
             raining: self.vars.weather().rain,
@@ -267,15 +265,16 @@ impl PlayPlan {
         v
     }
 
-    fn villager_view(&self, w: &WorldView<'_>, v: &mut Villager, rules: &BodyRules) -> env::View {
+    fn villager_view(&self, w: &WorldView<'_>, v: &mut Villager) -> env::View {
+        let now = w.revision(v.pos, v.size().0);
         if let Some((at, edits, view)) = v.body.seen
             && at == v.pos
-            && edits == rules.edits
+            && edits == now
         {
             return view;
         }
         let view = self.look_around(w, v.pos, v.size(), v.eye_height(), |_| false);
-        v.body.seen = Some((v.pos, rules.edits, view));
+        v.body.seen = Some((v.pos, now, view));
         view
     }
 
@@ -289,7 +288,7 @@ impl PlayPlan {
         toll: &mut Toll,
     ) -> bool {
         let view = self.with_world(|w| {
-            let view = self.villager_view(w, v, rules);
+            let view = self.villager_view(w, v);
             let stuck = v.alive()
                 && view.walls
                 && env::in_wall(v.pos, v.size().0, v.eye_height(), |c| {
@@ -415,7 +414,7 @@ impl PlayPlan {
             {
                 return;
             }
-            let before = self.villager_view(w, v, rules);
+            let before = self.villager_view(w, v);
             let mut deep = false;
             if before.water || before.lava {
                 let depth = self.fluid_push(w, v.pos, v.size(), &mut v.body.vel);
@@ -430,7 +429,7 @@ impl PlayPlan {
                 self.villager_tread(w, v, shell, before, from, rules, toll);
             }
             let descent = (from[1] - v.pos[1]).max(0.0);
-            let view = self.villager_view(w, v, rules);
+            let view = self.villager_view(w, v);
             // `EntityFluidInteraction.getFallDistanceMultiplier`.
             let soften = if view.water
                 || before.water

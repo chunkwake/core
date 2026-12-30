@@ -22,7 +22,7 @@ fn state(c: &mut Criterion) {
         eprintln!("state bench: нет данных, пропуск");
         return;
     };
-    let props = Properties::parse("").expect("настройки");
+    let props = Properties::parse("level-type=minecraft:flat").expect("настройки");
     let world = std::env::temp_dir().join(format!("chunkwake-bench-state-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&world);
     let boot = chunkwake_data::boot::load_or_build(&data).expect("данные");

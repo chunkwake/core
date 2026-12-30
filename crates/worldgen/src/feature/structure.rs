@@ -1060,7 +1060,9 @@ impl Structures {
         }
         for (cache, boxes) in [(&self.at_cache, pieces), (&self.full_at_cache, full)] {
             let mut cache = cache.lock().unwrap();
-            if cache.len() >= 4096 && !cache.contains_key(&(cx, cz)) {
+            // Запись — десятки байт, а чанков симуляции у десятка игроков
+            // бывает больше четырёх тысяч.
+            if cache.len() >= 16_384 && !cache.contains_key(&(cx, cz)) {
                 cache.clear();
             }
             cache.insert((cx, cz), boxes.into());
@@ -1427,12 +1429,6 @@ impl Structures {
             .filter(|(_, min, max)| (0..3).all(|i| pos[i] >= min[i] && pos[i] <= max[i]))
             .map(|&((si, ki), _, _)| self.sets[si as usize].kinds[ki as usize].name.clone())
             .collect()
-    }
-
-    /// Забывает рамки кусков по чанкам: их считают заново из раскладок.
-    pub(crate) fn trim_idle(&self) {
-        *self.at_cache.lock().unwrap() = HashMap::new();
-        *self.full_at_cache.lock().unwrap() = HashMap::new();
     }
 
     pub(crate) fn layout_count(&self) -> usize {

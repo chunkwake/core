@@ -479,9 +479,8 @@ impl Overworld {
         // Новый словарь, а не `clear`: тот оставил бы таблицу прежнего размера.
         *self.base_columns.lock().unwrap() = Default::default();
         *self.base_heights.lock().unwrap() = Default::default();
-        if let Some(structures) = self.features.as_ref().and_then(|f| f.structures_loaded()) {
-            structures.trim_idle();
-        }
+        // Рамки структур по чанкам остаются: их спрашивает каждый тик, а
+        // занимают они сотни килобайт.
         self.noise.trim_idle();
     }
 

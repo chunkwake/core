@@ -277,7 +277,6 @@ impl PlayPlan {
     /// огонь, листва соседей, кровать. Общая часть [`Self::set_block`] и
     /// [`Self::set_blocks`].
     pub(super) fn after_block_change(&self, [x, y, z]: [i32; 3], old: u32, state: u32) {
-        self.sim().edits.fetch_add(1, Ordering::Relaxed);
         // `CarvedPumpkinBlock.onPlace`: тыква/фонарь на блоках железа.
         let pumpkin = matches!(
             self.state_name(state),

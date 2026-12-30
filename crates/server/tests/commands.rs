@@ -59,7 +59,7 @@ fn noise_world() -> Option<Arc<PlayPlan>> {
 /// Тот же мир и каталог, куда пишутся `.mcfunction`.
 fn world_at() -> Option<(Arc<PlayPlan>, PathBuf)> {
     let data = data_dir()?;
-    let props = Properties::parse("").ok()?;
+    let props = Properties::parse("level-type=minecraft:flat").ok()?;
     let dir = std::env::temp_dir().join(format!(
         "chunkwake-commands-{}-{}",
         std::process::id(),
@@ -7432,7 +7432,7 @@ fn plain_entities_survive_a_restart() {
     std::fs::create_dir_all(&dir).unwrap();
     let open = || {
         let boot = chunkwake_data::boot::load_or_build(&data).unwrap();
-        let props = Properties::parse("").unwrap();
+        let props = Properties::parse("level-type=minecraft:flat").unwrap();
         let (plan, storage) = build_play_plan(&data, boot, &props, &dir).unwrap();
         let storage = Arc::new(storage);
         for (dim, template, min_y) in plan.dimension_layouts() {
@@ -7505,7 +7505,7 @@ fn a_boat_with_a_sheep_waits_in_an_empty_world() {
     let dir = std::env::temp_dir().join(format!("chunkwake-boat-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let boot = chunkwake_data::boot::load_or_build(&data).unwrap();
-    let props = Properties::parse("").unwrap();
+    let props = Properties::parse("level-type=minecraft:flat").unwrap();
     let (plan, storage) = build_play_plan(&data, boot, &props, &dir).unwrap();
     let storage = Arc::new(storage);
     for (dim, template, min_y) in plan.dimension_layouts() {
@@ -7558,7 +7558,7 @@ fn towers_and_clocks_survive_an_empty_world() {
     std::fs::create_dir_all(&dir).unwrap();
     let open = || {
         let boot = chunkwake_data::boot::load_or_build(&data).unwrap();
-        let props = Properties::parse("").unwrap();
+        let props = Properties::parse("level-type=minecraft:flat").unwrap();
         let (plan, storage) = build_play_plan(&data, boot, &props, &dir).unwrap();
         let storage = Arc::new(storage);
         for (dim, template, min_y) in plan.dimension_layouts() {
@@ -7702,7 +7702,7 @@ fn hoppers_keep_their_rhythm_while_unloaded() {
     let dir = std::env::temp_dir().join(format!("chunkwake-hopper-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let boot = chunkwake_data::boot::load_or_build(&data).unwrap();
-    let props = Properties::parse("").unwrap();
+    let props = Properties::parse("level-type=minecraft:flat").unwrap();
     let (plan, storage) = build_play_plan(&data, boot, &props, &dir).unwrap();
     let storage = Arc::new(storage);
     for (dim, template, min_y) in plan.dimension_layouts() {

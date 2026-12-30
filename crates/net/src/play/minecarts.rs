@@ -1397,6 +1397,15 @@ impl PlayPlan {
             simulated.is_empty()
                 || simulated.contains(&((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4))
         };
+        // Все вагонетки вне симуляции: списки соседей собирать не для кого.
+        let anyone = {
+            let carts = self.sim().minecarts.lock().unwrap();
+            carts.values().any(|e| awake(e.cart.pos))
+        };
+        if !anyone {
+            self.carry_villagers();
+            return;
+        }
         // Игроки пешком: позиция, поворот (для водителя) и uuid.
         let rules = self.team_board();
         let mut names = std::collections::HashMap::new();

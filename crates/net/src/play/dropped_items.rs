@@ -1068,6 +1068,10 @@ impl PlayPlan {
         let mut quenched = Vec::new();
         let mut flamed: Vec<(i32, bool)> = Vec::new();
         self.with_world(|w| {
+            w.prefetch(dropped.values().flat_map(|d| {
+                let cell = d.pos.map(|c| c.floor() as i32);
+                [cell, [cell[0], cell[1] - 1, cell[2]]]
+            }));
             for (&id, d) in dropped.iter_mut() {
                 if id >= newborn || asleep(d) {
                     continue;

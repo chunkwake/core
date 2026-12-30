@@ -2,11 +2,18 @@
 
 use super::*;
 
+/// Измерение и чанк, для которого считают структуры.
+type WarmKey = (Dimension, (i32, i32));
+
 /// Состояние фонового поиска структур: готовые и считаемые чанки миров.
 #[derive(Default)]
 pub(super) struct StructureWarm {
-    ready: FastSet<(Dimension, (i32, i32))>,
-    pending: FastSet<(Dimension, (i32, i32))>,
+    ready: FastSet<WarmKey>,
+    pending: FastSet<WarmKey>,
+    /// Что посчитать: последний вопрос — первым.
+    queue: Vec<(WarmKey, StructuresAtFn)>,
+    /// Фоновый поток разбирает очередь.
+    running: bool,
 }
 
 /// `BrushItem`: непрерывное использование щётки по блоку.
@@ -277,35 +284,52 @@ impl PlayPlan {
 
     /// Готов ли ответ `StructuresAtFn` для чанка точки. Раскладка соседних
     /// структур и первая загрузка их шаблонов стоят до секунд, поэтому их
-    /// считает фоновый поток, а триггер `location` повторяется через секунду.
-    fn structures_warm(&self, at: &StructuresAtFn, pos: [i32; 3]) -> bool {
-        /// Столько чанков считаются сразу: остальные дождутся своей секунды.
-        const AT_ONCE: usize = 2;
-        const REMEMBER: usize = 2048;
+    /// считает фоновый поток, а спросивший (триггер `location`, появление
+    /// мобов) приходит в другой раз. Поток один и живёт, пока есть очередь.
+    pub(super) fn structures_warm(&self, at: &StructuresAtFn, pos: [i32; 3]) -> bool {
+        const REMEMBER: usize = 16_384;
         let key = (self.active_dim(), (pos[0] >> 4, pos[2] >> 4));
         {
             let mut warm = self.structure_warm.lock().unwrap();
             if warm.ready.contains(&key) {
                 return true;
             }
-            if warm.pending.len() >= AT_ONCE || !warm.pending.insert(key) {
+            if !warm.pending.insert(key) {
+                return false;
+            }
+            warm.queue.push((key, at.clone()));
+            if std::mem::replace(&mut warm.running, true) {
                 return false;
             }
         }
-        let (warm, at) = (self.structure_warm.clone(), at.clone());
+        let warm = self.structure_warm.clone();
         let started = std::thread::Builder::new()
             .name("structures".into())
             .spawn(move || {
-                at(pos);
-                let mut warm = warm.lock().unwrap();
-                warm.pending.remove(&key);
-                if warm.ready.len() >= REMEMBER {
-                    warm.ready.clear();
+                super::background_priority();
+                loop {
+                    let next = {
+                        let mut warm = warm.lock().unwrap();
+                        let next = warm.queue.pop();
+                        warm.running = next.is_some();
+                        next
+                    };
+                    let Some((key, at)) = next else { return };
+                    // Пачка мобов отходит от своей точки в соседние чанки.
+                    let (cx, cz) = key.1;
+                    for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+                        at([(cx + dx) * 16, 0, (cz + dz) * 16]);
+                    }
+                    let mut warm = warm.lock().unwrap();
+                    warm.pending.remove(&key);
+                    if warm.ready.len() >= REMEMBER {
+                        warm.ready.clear();
+                    }
+                    warm.ready.insert(key);
                 }
-                warm.ready.insert(key);
             });
         if started.is_err() {
-            self.structure_warm.lock().unwrap().pending.remove(&key);
+            *self.structure_warm.lock().unwrap() = StructureWarm::default();
         }
         false
     }

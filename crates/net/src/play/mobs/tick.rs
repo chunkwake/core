@@ -33,6 +33,11 @@ struct RaidSnap {
 #[own_unit]
 impl PlayPlan {
     pub(in crate::play) fn tick_mobs(&self) {
+        // Запись моба — пять килобайт, а между тиками кэш остывает. Без
+        // подсказки каждая строка кэша ждала бы своей очереди.
+        for e in self.sim().mobs.lock().unwrap().values() {
+            chunkwake_world::prefetch(e);
+        }
         let pending = std::mem::take(&mut *self.sim().structure_entities.lock().unwrap());
         for nbt in &pending {
             self.spawn_structure_entity_tag(nbt);
@@ -769,7 +774,6 @@ impl PlayPlan {
                 };
             // `EatBlockGoal.IS_EDIBLE` (`#edible_for_sheep`), вода и среда — таблицей.
             let cells = self.mob_cells();
-            let edits = self.sim().edits.load(Ordering::Relaxed);
             // Транспорт для наездников (`Ravager` + разбойник).
             // Карта строится, только если кто-то едет: обычно не едет никто.
             // `rideTick` пропускает обычный тик смерти. Сначала снимаем погибших.
@@ -1374,6 +1378,10 @@ impl PlayPlan {
                 };
                 let mut entries: Vec<(i32, &mut MobEntry)> =
                     mobs.iter_mut().map(|(&id, e)| (id, e)).collect();
+                w.prefetch(entries.iter().flat_map(|(_, e)| {
+                    let feet = e.mob.pos.map(|v| v.floor() as i32);
+                    [feet, [feet[0], feet[1] - 1, feet[2]]]
+                }));
                 let run = |chunk: &mut [(i32, &mut MobEntry)]| {
                     super::with_dim(dim, || {
                         let mut strikes = Vec::new();
@@ -2555,6 +2563,7 @@ impl PlayPlan {
                                     inside_ignored.get(&id).is_some_and(|c| c.contains(&p))
                                 })
                             };
+                            let edits = w.revision(e.mob.pos, e.mob.size().0);
                             let before = match e.seen {
                                 Some((at, seen, view)) if at == e.mob.pos && seen == edits => view,
                                 _ => look(&e.mob),
@@ -3245,6 +3254,11 @@ impl PlayPlan {
                                     e.fall = 0.0;
                                 }
                                 None
+                            };
+                            let edits = if e.mob.pos == old_pos {
+                                edits
+                            } else {
+                                w.revision(e.mob.pos, e.mob.size().0)
                             };
                             e.seen =
                                 (inside_ignored.is_empty()).then_some((e.mob.pos, edits, view));

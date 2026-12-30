@@ -506,18 +506,8 @@ impl PlayPlan {
         if self.gen_pool.get().is_some_and(|pool| pool.pending() != 0) {
             return;
         }
-        let occupied: FastSet<Dimension> = self
-            .hub
-            .players
-            .lock()
-            .unwrap()
-            .values()
-            .map(|p| p.dimension)
-            .collect();
-        for (dim, state) in &self.dims {
-            if !occupied.contains(dim) {
-                state.trim_idle_generator();
-            }
+        for state in self.dims.values() {
+            state.trim_idle_generator();
         }
     }
 

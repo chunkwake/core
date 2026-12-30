@@ -81,18 +81,14 @@ impl PlayPlan {
             };
             let mut out = Vec::new();
             for &mut (cx, cz) in part {
-                let Some(column) = w
-                    .columns
-                    .get(&(cx, cz))
-                    .map(|(column, _)| column)
-                    .or_else(|| w.flat.then_some(w.template))
-                else {
-                    continue;
-                };
                 for _ in 0..speed {
                     if rand::Rng::gen_range(&mut rng, 0..48) != 0 {
                         continue;
                     }
+                    // Столбец ищется после жребия: выпадает он редко.
+                    let Some(column) = w.column_or_flat(cx, cz) else {
+                        break;
+                    };
                     let x = cx * 16 + rand::Rng::gen_range(&mut rng, 0..16);
                     let z = cz * 16 + rand::Rng::gen_range(&mut rng, 0..16);
                     let top_y = w.top_matching(x, z, |state| self.blocks_precipitation(state));

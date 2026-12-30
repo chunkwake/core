@@ -158,6 +158,23 @@ fn write_block_container(w: &mut Writer, section: &Section, global_bits: u32) {
     );
 }
 
+/// Просит процессор заранее принести `value` целиком в кэш. Только подсказка:
+/// на поведение не влияет.
+#[inline]
+pub fn prefetch<T>(value: &T) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        let start = std::ptr::from_ref(value).cast::<i8>();
+        for at in (0..size_of::<T>().max(1)).step_by(64) {
+            // SAFETY: `at` меньше размера `T`; подсказка память не читает.
+            unsafe { _mm_prefetch::<_MM_HINT_T0>(start.add(at)) };
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = value;
+}
+
 /// Индексы палитры: полбайта до 16 записей, байт до 256, иначе u16.
 #[derive(Clone, Debug)]
 enum Indices {
@@ -467,6 +484,25 @@ impl Section {
 
     pub fn is_uniform(&self) -> bool {
         matches!(self.storage, Storage::Single(_))
+    }
+
+    /// Шаг `stage` подготовки к `get(cell)`: 0 — описание палитры, 1 — сама
+    /// палитра и номер клетки. Шаги зовут по очереди для пачки клеток.
+    pub fn prefetch(&self, stage: usize, cell: usize) {
+        let Storage::Paletted(p) = &self.storage else {
+            return;
+        };
+        if stage == 0 {
+            return prefetch(&**p);
+        }
+        if let Some(state) = p.palette.first() {
+            prefetch(state);
+        }
+        match &p.idx {
+            Indices::Nibble(a) => prefetch(&a[cell / 2]),
+            Indices::Narrow(a) => prefetch(&a[cell]),
+            Indices::Wide(a) => prefetch(&a[cell]),
+        }
     }
 
     /// Есть ли в секции хоть одно состояние, прошедшее `f`: по палитре, а не
@@ -1375,6 +1411,13 @@ impl ChunkColumn {
             }
             1 => None,
             y => Some(usize::from(y) - 2),
+        }
+    }
+
+    /// Подсказка кэшу перед [`Self::top_surface`].
+    pub fn prefetch_surface(&self, x: usize, z: usize) {
+        if let Some(cells) = self.surface.0.get() {
+            prefetch(&cells[z * 16 + x]);
         }
     }
 

@@ -96,27 +96,52 @@ impl PlayPlan {
                         out.push((p, state, soil));
                     }
                 };
-                for &mut (cx, cz) in part {
-                    let Some((column, _)) = w.columns.get(&(cx, cz)) else {
-                        continue;
-                    };
-                    for &(sy, count) in column.ticking_cells(ticks) {
-                        let section = &column.sections[usize::from(sy)];
-                        let at = [cx, w.min_y + i32::from(sy) * 16, cz];
-                        // Выборок больше, чем состояний: быстрее по клеткам.
-                        if speed > 16 {
-                            section.sample(speed, ticks, &mut cell, |i, state| hit(at, i, state));
-                            continue;
-                        }
-                        // Из 4096 клеток тикают `count`: сначала жребий,
-                        // и только попадание читает секцию.
-                        for _ in 0..speed {
-                            if cell() < usize::from(count)
-                                && let Some((i, state)) =
-                                    section.pick_state(count, ticks, &mut cell)
-                            {
-                                hit(at, i, state);
+                // Чанков сотни, и их память между тиками остывает: каждый шаг
+                // запрашивает своё звено сразу для пачки.
+                let mut lucky: Vec<(&chunkwake_world::Section, [i32; 3], u16)> = Vec::new();
+                let mut columns: Vec<((i32, i32), &ChunkColumn)> = Vec::new();
+                for batch in part.chunks(64) {
+                    columns.clear();
+                    columns.extend(batch.iter().filter_map(|&at| {
+                        let (column, _) = w.columns.get(&at)?;
+                        chunkwake_world::prefetch(column);
+                        Some((at, column))
+                    }));
+                    for (_, column) in &columns {
+                        column
+                            .ticking_cells(ticks)
+                            .iter()
+                            .step_by(16)
+                            .for_each(chunkwake_world::prefetch);
+                    }
+                    for &((cx, cz), column) in &columns {
+                        for &(sy, count) in column.ticking_cells(ticks) {
+                            let section = &column.sections[usize::from(sy)];
+                            let at = [cx, w.min_y + i32::from(sy) * 16, cz];
+                            // Выборок больше, чем состояний: быстрее по клеткам.
+                            if speed > 16 {
+                                section
+                                    .sample(speed, ticks, &mut cell, |i, state| hit(at, i, state));
+                                continue;
                             }
+                            // Из 4096 клеток тикают `count`: сначала жребий,
+                            // и только попадание читает секцию.
+                            for _ in 0..speed {
+                                if cell() < usize::from(count) {
+                                    chunkwake_world::prefetch(section);
+                                    lucky.push((section, at, count));
+                                }
+                            }
+                        }
+                    }
+                    for stage in 0..2 {
+                        for (section, ..) in &lucky {
+                            section.prefetch(stage, 0);
+                        }
+                    }
+                    for (section, at, count) in lucky.drain(..) {
+                        if let Some((i, state)) = section.pick_state(count, ticks, &mut cell) {
+                            hit(at, i, state);
                         }
                     }
                 }

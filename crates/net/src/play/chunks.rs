@@ -264,6 +264,44 @@ impl WorldView<'_> {
         }
     }
 
+    /// Номер правки столбцов под телом шириной `width`: сменится, когда в них
+    /// поменяют блок. Столбцы, которых нет, тоже входят в ответ.
+    pub(super) fn revision(&self, pos: [f64; 3], width: f64) -> u64 {
+        // Запас на соседние клетки, в которые заглядывает осмотр.
+        let r = width / 2.0 + 1.0;
+        let span = |c: f64| ((c - r).floor() as i32) >> 4..=((c + r).floor() as i32) >> 4;
+        let mut sum = 0u64;
+        for x in span(pos[0]) {
+            for z in span(pos[2]) {
+                let rev = self.columns.get(&(x, z)).map_or(0, |(_, rev)| rev + 1);
+                sum = sum.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(rev);
+            }
+        }
+        sum
+    }
+
+    /// Заранее тянет в кэш клетки, которые сейчас прочтут. Чтение блока — это
+    /// цепочка из пяти обращений к памяти, а между тиками кэш остывает;
+    /// здесь каждое звено запрашивается сразу для всей пачки.
+    pub(super) fn prefetch(&self, cells: impl Iterator<Item = [i32; 3]>) {
+        use chunkwake_world::prefetch;
+        let mut found: Vec<(&ChunkColumn, usize, usize)> = Vec::with_capacity(cells.size_hint().0);
+        found.extend(cells.filter_map(|[x, y, z]| {
+            let ry = usize::try_from(y - self.min_y).ok()?;
+            let (column, _) = self.columns.get(&(x >> 4, z >> 4))?;
+            let cell = ((ry % 16) * 16 + (z & 15) as usize) * 16 + (x & 15) as usize;
+            (ry / 16 < column.sections.len()).then_some((column, ry / 16, cell))
+        }));
+        for &(column, section, _) in &found {
+            prefetch(&column.sections[section]);
+        }
+        for stage in 0..2 {
+            for &(column, section, cell) in &found {
+                column.sections[section].prefetch(stage, cell);
+            }
+        }
+    }
+
     /// Небесный свет в клетке (`getBrightness(SKY)`): 0, если чанк не
     /// загружен или у мира нет неба.
     pub fn sky_light_at(&self, [x, y, z]: [i32; 3]) -> Option<u8> {
@@ -398,6 +436,12 @@ impl WorldView<'_> {
     /// Столбец по координатам чанка, если он загружен.
     pub fn column(&self, cx: i32, cz: i32) -> Option<&ChunkColumn> {
         self.columns.get(&(cx, cz)).map(|e| &e.0)
+    }
+
+    /// То же, но в плоском мире отсутствующий столбец — это шаблон.
+    pub(super) fn column_or_flat(&self, cx: i32, cz: i32) -> Option<&ChunkColumn> {
+        self.column(cx, cz)
+            .or_else(|| self.flat.then_some(self.template))
     }
 
     /// Блок-сущность из снимка мира (без второго замка `edited`).
