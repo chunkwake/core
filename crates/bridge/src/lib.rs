@@ -154,7 +154,7 @@ enum Call {
     Tick(f64),
     Join(Uuid, String),
     Quit(Uuid),
-    BlockBreak(Uuid, [i32; 3], String, oneshot::Sender<bool>),
+    BlockBreak(Uuid, [i32; 3], String, oneshot::Sender<i32>),
     Command(Uuid, String, oneshot::Sender<bool>),
     Event(Event, Uuid, String, oneshot::Sender<String>),
 }
@@ -638,10 +638,9 @@ fn run(table: &'static Table, rx: mpsc::Receiver<Call>, tick_queued: &AtomicBool
                 let (hi, lo) = id(u);
                 quit(hi, lo);
             }
-            Call::BlockBreak(u, [x, y, z], key, reply) => {
+            Call::BlockBreak(u, [x, y, z], exp, reply) => {
                 let (hi, lo) = id(u);
-                let cancelled = block_break(hi, lo, x, y, z, key.as_ptr(), key.len() as i32);
-                let _ = reply.send(cancelled != 0);
+                let _ = reply.send(block_break(hi, lo, x, y, z, exp.as_ptr(), exp.len() as i32));
             }
             Call::Command(u, line, reply) => {
                 let (hi, lo) = id(u);
@@ -674,18 +673,13 @@ impl PluginHooks for Bridge {
         let _ = self.tx.send(Call::Quit(uuid));
     }
 
-    fn block_break(
-        &self,
-        uuid: Uuid,
-        pos: [i32; 3],
-        block: &str,
-    ) -> Option<oneshot::Receiver<bool>> {
+    fn block_break(&self, uuid: Uuid, pos: [i32; 3], exp: i32) -> Option<oneshot::Receiver<i32>> {
         if get(self.table, Slot::FlagListeners) & LISTEN_BLOCK_BREAK == 0 {
             return None;
         }
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(Call::BlockBreak(uuid, pos, block.to_owned(), reply))
+            .send(Call::BlockBreak(uuid, pos, exp.to_string(), reply))
             .ok()?;
         Some(rx)
     }

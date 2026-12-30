@@ -59,9 +59,12 @@ impl RuleValue {
     }
 }
 
+/// Правила одного мира.
+type Rules = BTreeMap<String, RuleValue>;
+
 /// Предупреждение, если `random_tick_speed` съест тик: работа растёт прямо
 /// пропорционально правилу, а сохраняется оно вместе с миром.
-fn random_tick_warning(rules: &BTreeMap<String, RuleValue>) -> Option<String> {
+fn random_tick_warning(rules: &Rules) -> Option<String> {
     let speed = rules.get("random_tick_speed")?.as_int();
     (speed > 100).then(|| {
         format!(
@@ -163,13 +166,17 @@ pub fn defaults() -> BTreeMap<String, RuleValue> {
 /// Геймрулы и остальные переменные сервера.
 #[derive(Debug)]
 pub struct ServerVars {
-    rules: Mutex<BTreeMap<String, RuleValue>>,
+    /// Правила каждого мира, как в Paper (`ServerLevel.getGameRules`).
+    rules: Mutex<BTreeMap<Dimension, Rules>>,
+    /// `pvp` из `server.properties` — умолчание новых миров.
+    pvp: std::sync::atomic::AtomicBool,
     /// Точка возрождения каждого измерения (ключ `dimension`); `None` в карте —
     /// спавн из настроек мира.
     world_spawns: Mutex<BTreeMap<String, [f64; 3]>>,
     spawn_looks: Mutex<BTreeMap<String, (f32, f32)>>,
     /// `advance_weather` не трогает явно выставленную погоду, пока она не сменится.
-    weather: Mutex<Weather>,
+    /// Погода по [`Dimension::sky_home`].
+    weather: Mutex<BTreeMap<Dimension, Weather>>,
     /// `setidletimeout`: минуты; 0 — выключено.
     idle_timeout: Mutex<i64>,
     /// Белый список (`white-list` + `/whitelist`).
@@ -372,7 +379,10 @@ impl From<SavedBorder> for WorldBorder {
 #[derive(Serialize, Deserialize)]
 struct Saved {
     #[serde(default = "defaults")]
-    rules: BTreeMap<String, RuleValue>,
+    rules: Rules,
+    /// Правила Ада, Края и измерений датапаков; у миров плагинов — свой файл.
+    #[serde(default)]
+    world_rules: BTreeMap<String, Rules>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     world_spawn: Option<[f64; 3]>,
     #[serde(default)]
@@ -401,10 +411,15 @@ impl ServerVars {
     /// Без файла: тесты и сервер в памяти.
     pub fn ephemeral() -> Self {
         Self {
-            rules: Mutex::new(defaults()),
+            rules: Mutex::new(BTreeMap::from([
+                (Dimension::Overworld, defaults()),
+                (Dimension::Nether, defaults()),
+                (Dimension::End, defaults()),
+            ])),
+            pvp: std::sync::atomic::AtomicBool::new(true),
             world_spawns: Mutex::new(BTreeMap::new()),
             spawn_looks: Mutex::new(BTreeMap::new()),
-            weather: Mutex::new(Weather::default()),
+            weather: Mutex::default(),
             idle_timeout: Mutex::new(0),
             whitelist: Mutex::new(AccessLists::default()),
             known_ips: Mutex::new(BTreeMap::new()),
@@ -424,9 +439,10 @@ impl ServerVars {
         if self.saved_rule_present("pvp") {
             return;
         }
-        let mut rules = self.rules.lock().unwrap();
-        if let Some(slot) = rules.get_mut("pvp") {
-            *slot = RuleValue::Bool(enabled);
+        self.pvp
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        for rules in self.rules.lock().unwrap().values_mut() {
+            rules.insert("pvp".into(), RuleValue::Bool(enabled));
         }
     }
 
@@ -453,12 +469,14 @@ impl ServerVars {
             .ok()
             .and_then(|text| serde_json::from_str::<Saved>(&text).ok());
         let mut rules = defaults();
+        let mut saved_worlds = BTreeMap::new();
         let mut borders = default_borders();
         let (spawns, looks, access) = match saved {
             Some(saved) => {
                 // Незнакомые правила из файла сохраняем: их могла записать
                 // другая версия сервера, и терять их при сохранении нельзя.
                 rules.extend(saved.rules);
+                saved_worlds = saved.world_rules;
                 if let Some(border) = saved.border {
                     borders.insert(Dimension::Overworld, border.into());
                 }
@@ -478,14 +496,32 @@ impl ServerVars {
             }
             None => (BTreeMap::new(), BTreeMap::new(), AccessLists::default()),
         };
-        if let Some(warning) = random_tick_warning(&rules) {
+        let mut worlds = BTreeMap::new();
+        let packs = (crate::dimension::CUSTOM_FIRST..=u8::MAX)
+            .map(Dimension::from_slot)
+            .filter(|dim| dim.sky_home() == Dimension::Overworld);
+        for dim in [Dimension::Nether, Dimension::End].into_iter().chain(packs) {
+            // Старый файл хранил одни правила на все миры: они и остаются.
+            let own = match saved_worlds.remove(dim.key()) {
+                Some(saved) => {
+                    let mut own = defaults();
+                    own.extend(saved);
+                    own
+                }
+                None => rules.clone(),
+            };
+            worlds.insert(dim, own);
+        }
+        worlds.insert(Dimension::Overworld, rules);
+        for warning in worlds.values().filter_map(random_tick_warning) {
             tracing::warn!("{warning}");
         }
         Self {
-            rules: Mutex::new(rules),
+            rules: Mutex::new(worlds),
+            pvp: std::sync::atomic::AtomicBool::new(true),
             world_spawns: Mutex::new(spawns),
             spawn_looks: Mutex::new(looks),
-            weather: Mutex::new(Weather::default()),
+            weather: Mutex::default(),
             idle_timeout: Mutex::new(0),
             whitelist: Mutex::new(access),
             known_ips: Mutex::new(BTreeMap::new()),
@@ -499,52 +535,106 @@ impl ServerVars {
 
     /// Все правила по алфавиту: `/gamerule` без аргументов и дерево.
     pub fn rule_names(&self) -> Vec<String> {
-        self.rules.lock().unwrap().keys().cloned().collect()
+        self.read_rules(Dimension::Overworld, |rules| {
+            rules.keys().cloned().collect()
+        })
     }
 
-    pub fn rule(&self, name: &str) -> Option<RuleValue> {
-        self.rules.lock().unwrap().get(name).cloned()
+    /// Правила мира; у мира без своих — ванильные умолчания.
+    fn read_rules<R>(&self, dim: Dimension, read: impl FnOnce(&Rules) -> R) -> R {
+        static DEFAULTS: std::sync::LazyLock<Rules> = std::sync::LazyLock::new(defaults);
+        let worlds = self.rules.lock().unwrap();
+        read(worlds.get(&dim).unwrap_or(&DEFAULTS))
     }
 
-    /// Установка правила: `None` — такого правила нет.
-    pub fn set_rule(&self, name: &str, value: RuleValue) -> Option<RuleValue> {
-        let mut rules = self.rules.lock().unwrap();
+    pub fn rule(&self, dim: Dimension, name: &str) -> Option<RuleValue> {
+        self.read_rules(dim, |rules| rules.get(name).cloned())
+    }
+
+    /// Установка правила мира: `None` — такого правила нет.
+    pub fn set_rule(&self, dim: Dimension, name: &str, value: RuleValue) -> Option<RuleValue> {
+        let mut worlds = self.rules.lock().unwrap();
+        let rules = worlds.entry(dim).or_insert_with(defaults);
         let slot = rules.get_mut(name)?;
         let old = slot.clone();
         *slot = value;
         let warning = (name == "random_tick_speed")
-            .then(|| random_tick_warning(&rules))
+            .then(|| random_tick_warning(rules))
             .flatten();
-        drop(rules);
+        let own = self
+            .world_file(dim)
+            .map(|path| (path, serde_json::to_string_pretty(rules)));
+        drop(worlds);
         if let Some(warning) = warning {
             tracing::warn!("{warning}");
         }
-        self.save();
+        match own {
+            Some((path, Ok(text))) => {
+                let written = path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| crate::write_atomic(&path, text.as_bytes()));
+                if let Err(e) = written {
+                    tracing::error!("write {}: {e}", path.display());
+                }
+            }
+            Some((_, Err(e))) => tracing::error!("gamerules: {e}"),
+            None => self.save(),
+        }
         Some(old)
     }
 
+    /// Файл правил мира плагина — в его каталоге: удалили каталог, забыли и
+    /// правила. У остальных миров правила в общем файле.
+    fn world_file(&self, dim: Dimension) -> Option<std::path::PathBuf> {
+        let world_dir = self.path.as_ref()?.parent()?;
+        if dim.sky_home() == Dimension::Overworld {
+            return None;
+        }
+        let name = dim.key().strip_prefix("minecraft:").unwrap_or(dim.key());
+        let dir = crate::play::worlds::dynamic_world_dir(world_dir, name);
+        Some(dir.join("data").join("gamerules.json"))
+    }
+
+    /// Мир плагина создан: правила из его каталога либо умолчания.
+    pub fn open_world(&self, dim: Dimension) {
+        let mut rules = defaults();
+        let pvp = self.pvp.load(std::sync::atomic::Ordering::Relaxed);
+        rules.insert("pvp".into(), RuleValue::Bool(pvp));
+        if let Some(text) = self
+            .world_file(dim)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+        {
+            match serde_json::from_str::<Rules>(&text) {
+                Ok(saved) => rules.extend(saved),
+                Err(e) => tracing::warn!("gamerules of {}: {e}", dim.key()),
+            }
+        }
+        self.rules.lock().unwrap().insert(dim, rules);
+        self.weather.lock().unwrap().remove(&dim);
+    }
+
+    /// Мир плагина выгружен: слот достанется другому.
+    pub fn close_world(&self, dim: Dimension) {
+        self.rules.lock().unwrap().remove(&dim);
+        self.weather.lock().unwrap().remove(&dim);
+    }
+
     /// Удобное чтение флага из тика: без аллокаций.
-    pub fn flag(&self, name: &str) -> bool {
-        self.rules
-            .lock()
-            .unwrap()
-            .get(name)
-            .is_some_and(RuleValue::as_bool)
+    pub fn flag(&self, dim: Dimension, name: &str) -> bool {
+        self.read_rules(dim, |rules| rules.get(name).is_some_and(RuleValue::as_bool))
     }
 
-    pub fn number(&self, name: &str) -> i64 {
-        self.rules
-            .lock()
-            .unwrap()
-            .get(name)
-            .map_or(0, RuleValue::as_int)
+    pub fn number(&self, dim: Dimension, name: &str) -> i64 {
+        self.read_rules(dim, |rules| rules.get(name).map_or(0, RuleValue::as_int))
     }
 
-    pub fn weather(&self) -> Weather {
-        *self.weather.lock().unwrap()
+    pub fn weather(&self, dim: Dimension) -> Weather {
+        let worlds = self.weather.lock().unwrap();
+        worlds.get(&dim.sky_home()).copied().unwrap_or_default()
     }
 
-    pub fn set_weather(&self, weather: Weather) {
+    pub fn set_weather(&self, dim: Dimension, weather: Weather) {
         let mut weather = weather;
         if weather.clear_ticks == 0 && weather.rain_ticks == 0 && weather.thunder_ticks == 0 {
             if weather.rain {
@@ -554,23 +644,26 @@ impl ServerVars {
                 weather.clear_ticks = weather.ticks;
             }
         }
-        *self.weather.lock().unwrap() = weather;
+        self.weather.lock().unwrap().insert(dim.sky_home(), weather);
     }
 
     /// Только флаги дождя и грозы (плагин отменил смену погоды), таймеры не трогаем.
-    pub fn set_weather_flags(&self, rain: bool, thunder: bool) {
-        let mut weather = self.weather.lock().unwrap();
+    pub fn set_weather_flags(&self, dim: Dimension, rain: bool, thunder: bool) {
+        let mut worlds = self.weather.lock().unwrap();
+        let weather = worlds.entry(dim.sky_home()).or_default();
         weather.rain = rain;
         weather.thunder = thunder;
     }
 
     /// Продвигает цикл погоды; новое состояние возвращается только когда его
     /// нужно отправить клиентам.
-    pub fn tick_weather(&self) -> Option<Weather> {
-        if !self.flag("advance_weather") {
+    pub fn tick_weather(&self, dim: Dimension) -> Option<Weather> {
+        let home = dim.sky_home();
+        if !self.flag(home, "advance_weather") {
             return None;
         }
-        let mut weather = self.weather.lock().unwrap();
+        let mut worlds = self.weather.lock().unwrap();
+        let weather = worlds.entry(home).or_default();
         let before = (weather.rain, weather.thunder);
         if weather.clear_ticks > 0 {
             weather.clear_ticks -= 1;
@@ -1156,8 +1249,14 @@ impl ServerVars {
                 )
             })
             .collect();
+        let mut worlds = self.rules.lock().unwrap().clone();
         let saved = Saved {
-            rules: self.rules.lock().unwrap().clone(),
+            rules: worlds.remove(&Dimension::Overworld).unwrap_or_default(),
+            world_rules: worlds
+                .into_iter()
+                .filter(|(dim, _)| dim.sky_home() == Dimension::Overworld)
+                .map(|(dim, rules)| (dim.key().to_owned(), rules))
+                .collect(),
             world_spawn: None,
             world_spawns: self.world_spawns.lock().unwrap().clone(),
             spawn_looks: self.spawn_looks.lock().unwrap().clone(),
@@ -1356,12 +1455,15 @@ mod tests {
     #[test]
     fn defaults_match_game_version() {
         let vars = ServerVars::ephemeral();
-        assert!(vars.flag("advance_time"));
-        assert!(!vars.flag("keep_inventory"));
-        assert_eq!(vars.number("random_tick_speed"), 3);
-        assert_eq!(vars.number("max_entity_cramming"), 24);
-        assert_eq!(vars.number("respawn_radius"), 10);
-        assert!(!vars.rule("doDaylightCycle").is_some(), "старых имён нет");
+        assert!(vars.flag(Dimension::Overworld, "advance_time"));
+        assert!(!vars.flag(Dimension::Overworld, "keep_inventory"));
+        assert_eq!(vars.number(Dimension::Overworld, "random_tick_speed"), 3);
+        assert_eq!(vars.number(Dimension::Overworld, "max_entity_cramming"), 24);
+        assert_eq!(vars.number(Dimension::Overworld, "respawn_radius"), 10);
+        assert!(
+            !vars.rule(Dimension::Overworld, "doDaylightCycle").is_some(),
+            "старых имён нет"
+        );
         let names = vars.rule_names();
         // Имена и число правил сверены с `reports/commands.json` 26.3.
         // 59 ванильных + `minecart_improvements` (26.3: feature flag, у нас
@@ -1374,12 +1476,17 @@ mod tests {
     fn set_rule_keeps_type() {
         let vars = ServerVars::ephemeral();
         let old = vars
-            .set_rule("keep_inventory", RuleValue::Bool(true))
+            .set_rule(
+                Dimension::Overworld,
+                "keep_inventory",
+                RuleValue::Bool(true),
+            )
             .unwrap();
         assert_eq!(old, RuleValue::Bool(false));
-        assert!(vars.flag("keep_inventory"));
+        assert!(vars.flag(Dimension::Overworld, "keep_inventory"));
         assert!(
-            vars.set_rule("nope", RuleValue::Bool(true)).is_none(),
+            vars.set_rule(Dimension::Overworld, "nope", RuleValue::Bool(true))
+                .is_none(),
             "незнакомое правило не создаётся"
         );
         assert_eq!(RuleValue::Int(3).parse_like("7"), Some(RuleValue::Int(7)));
@@ -1388,6 +1495,31 @@ mod tests {
             None,
             "флаг принимает только true/false"
         );
+    }
+
+    /// У каждого мира свои правила (`ServerLevel.getGameRules` в Paper), а
+    /// общий набор старого файла достаётся всем ванильным измерениям.
+    #[test]
+    fn rules_belong_to_one_world() {
+        let dir = std::env::temp_dir().join(format!("chunkwake-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("gamerules.json"),
+            r#"{"rules": {"keep_inventory": true}}"#,
+        )
+        .unwrap();
+        let vars = ServerVars::load(&dir);
+        assert!(vars.flag(Dimension::Nether, "keep_inventory"));
+        vars.set_rule(Dimension::Nether, "spawn_mobs", RuleValue::Bool(false));
+        vars.set_rule(Dimension::End, "keep_inventory", RuleValue::Bool(false));
+        let vars = ServerVars::load(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let read = |name| {
+            [Dimension::Overworld, Dimension::Nether, Dimension::End]
+                .map(|dim| vars.flag(dim, name))
+        };
+        assert_eq!(read("spawn_mobs"), [true, false, true]);
+        assert_eq!(read("keep_inventory"), [true, true, false]);
     }
 
     #[test]
@@ -1507,42 +1639,54 @@ mod tests {
     #[test]
     fn weather_clears_after_countdown() {
         let vars = ServerVars::ephemeral();
-        vars.set_weather(Weather {
-            rain: true,
-            thunder: false,
-            ticks: 2,
-            ..Default::default()
-        });
-        vars.tick_weather();
-        assert!(vars.weather().rain);
-        assert!(!vars.weather().thunder);
-        vars.tick_weather();
-        assert!(!vars.weather().rain);
-        assert!(!vars.weather().thunder, "после дождя не начинается гроза");
-        assert!(vars.weather().ticks > 0);
-        vars.set_weather(Weather {
-            rain: false,
-            thunder: false,
-            ticks: 1,
-            ..Default::default()
-        });
-        vars.tick_weather();
-        assert!(!vars.weather().rain);
-        assert!(vars.weather().rain_ticks == 0);
+        vars.set_weather(
+            Dimension::Overworld,
+            Weather {
+                rain: true,
+                thunder: false,
+                ticks: 2,
+                ..Default::default()
+            },
+        );
+        vars.tick_weather(Dimension::Overworld);
+        assert!(vars.weather(Dimension::Overworld).rain);
+        assert!(!vars.weather(Dimension::Overworld).thunder);
+        vars.tick_weather(Dimension::Overworld);
+        assert!(!vars.weather(Dimension::Overworld).rain);
+        assert!(
+            !vars.weather(Dimension::Overworld).thunder,
+            "после дождя не начинается гроза"
+        );
+        assert!(vars.weather(Dimension::Overworld).ticks > 0);
+        vars.set_weather(
+            Dimension::Overworld,
+            Weather {
+                rain: false,
+                thunder: false,
+                ticks: 1,
+                ..Default::default()
+            },
+        );
+        vars.tick_weather(Dimension::Overworld);
+        assert!(!vars.weather(Dimension::Overworld).rain);
+        assert!(vars.weather(Dimension::Overworld).rain_ticks == 0);
     }
 
     #[test]
     fn thunder_does_not_start_in_clear_weather() {
         let vars = ServerVars::ephemeral();
-        vars.set_weather(Weather {
-            rain: false,
-            thunder: false,
-            rain_ticks: 10,
-            thunder_ticks: 1,
-            ..Default::default()
-        });
-        vars.tick_weather();
-        let weather = vars.weather();
+        vars.set_weather(
+            Dimension::Overworld,
+            Weather {
+                rain: false,
+                thunder: false,
+                rain_ticks: 10,
+                thunder_ticks: 1,
+                ..Default::default()
+            },
+        );
+        vars.tick_weather(Dimension::Overworld);
+        let weather = vars.weather(Dimension::Overworld);
         assert!(!weather.rain);
         assert!(!weather.thunder);
         assert!(weather.thunder_ticks > 1);
@@ -1551,15 +1695,18 @@ mod tests {
     #[test]
     fn rain_and_thunder_have_independent_timers() {
         let vars = ServerVars::ephemeral();
-        vars.set_weather(Weather {
-            rain_ticks: 1,
-            thunder_ticks: 2,
-            ..Default::default()
-        });
-        let first = vars.tick_weather().unwrap();
+        vars.set_weather(
+            Dimension::Overworld,
+            Weather {
+                rain_ticks: 1,
+                thunder_ticks: 2,
+                ..Default::default()
+            },
+        );
+        let first = vars.tick_weather(Dimension::Overworld).unwrap();
         assert!(first.rain);
         assert!(!first.thunder);
-        let second = vars.tick_weather().unwrap();
+        let second = vars.tick_weather(Dimension::Overworld).unwrap();
         assert!(second.rain);
         assert!(second.thunder);
     }
@@ -1605,13 +1752,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         {
             let vars = ServerVars::load(&dir);
-            vars.set_rule("keep_inventory", RuleValue::Bool(true));
+            vars.set_rule(
+                Dimension::Overworld,
+                "keep_inventory",
+                RuleValue::Bool(true),
+            );
             vars.set_world_spawn(Dimension::Overworld.key(), [1.0, 2.0, 3.0], (90.0, 0.0));
             vars.set_world_spawn(Dimension::Nether.key(), [4.0, 5.0, 6.0], (0.0, 0.0));
             vars.update_access(AccessList::BannedPlayers, "Griefer", Some(true));
         }
         let vars = ServerVars::load(&dir);
-        assert!(vars.flag("keep_inventory"));
+        assert!(vars.flag(Dimension::Overworld, "keep_inventory"));
         assert_eq!(
             vars.world_spawn(Dimension::Overworld.key()),
             Some([1.0, 2.0, 3.0])
@@ -1685,12 +1836,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let vars = ServerVars::load(&dir);
         vars.seed_pvp(false);
-        assert!(!vars.flag("pvp"));
-        vars.set_rule("keep_inventory", RuleValue::Bool(true));
+        assert!(!vars.flag(Dimension::Overworld, "pvp"));
+        vars.set_rule(
+            Dimension::Overworld,
+            "keep_inventory",
+            RuleValue::Bool(true),
+        );
         let vars = ServerVars::load(&dir);
         vars.seed_pvp(true);
         assert!(
-            !vars.flag("pvp"),
+            !vars.flag(Dimension::Overworld, "pvp"),
             "сохранённое правило важнее server.properties"
         );
         let _ = std::fs::remove_dir_all(dir);

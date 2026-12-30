@@ -370,7 +370,7 @@ impl PlayPlan {
         let Some(owner) = m.owner.filter(|_| m.tamed).map(Uuid::from_u128) else {
             return;
         };
-        if !self.vars.flag("show_death_messages")
+        if !self.rule_flag("show_death_messages")
             || !self.hub.players.lock().unwrap().contains_key(&owner)
         {
             return;

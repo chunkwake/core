@@ -116,7 +116,7 @@ impl PlayPlan {
                     match a.action {
                         play::START_DESTROY_BLOCK if mode == 1 => {
                             if self.creative_can_break(held) {
-                                self.break_block(conn, uuid, a.pos, None).await?;
+                                self.break_block(conn, uuid, a.pos, None, 0).await?;
                             } else {
                                 resync = true;
                             }

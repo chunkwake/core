@@ -24,7 +24,7 @@ impl PlayPlan {
         };
         let allowed = match by {
             Stepper::Player(uuid) => !self.spawn_blocked(uuid, pos),
-            Stepper::Mob => self.vars.flag("mob_griefing"),
+            Stepper::Mob => self.rule_flag("mob_griefing"),
         };
         if !allowed || self.sim().redstone_ticks.lock().unwrap().contains(pos) {
             return;

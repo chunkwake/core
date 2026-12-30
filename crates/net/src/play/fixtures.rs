@@ -25,7 +25,7 @@ impl PlayPlan {
     pub(super) fn projectile_fixtures(&self) -> Vec<Fixture> {
         let sim = self.sim();
         // `BlockAttachedEntity.hurtServer`: без `mob_griefing` мобам нельзя.
-        let guarded = !self.vars.flag("mob_griefing");
+        let guarded = !self.rule_flag("mob_griefing");
         let mut out = Vec::new();
         let plain = |id, bounds| Fixture {
             id,

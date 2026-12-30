@@ -270,7 +270,7 @@ impl PlayPlan {
         let first = self.active_dim() == Dimension::End
             && !self.dragon_fight.lock().unwrap().has_previously_killed;
         let xp = throes_xp(time, if first { 12_000 } else { 500 });
-        if xp > 0 && self.vars.flag("mob_drops") {
+        if xp > 0 && self.rule_flag("mob_drops") {
             self.spawn_orbs_with(pos, xp, crate::orbs::REASON_ENTITY_DEATH, None, None);
         }
     }

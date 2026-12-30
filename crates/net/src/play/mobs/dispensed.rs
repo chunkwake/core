@@ -362,7 +362,7 @@ impl PlayPlan {
     /// `IgniteDispenseBehavior.tryIgniteExplosiveEntities`: звук и событие
     /// плагинов — в `Out::SulfurPrime`.
     pub(in crate::play) fn dispense_prime_cube(&self, front: [i32; 3]) -> bool {
-        if !self.vars.flag("tnt_explodes") {
+        if !self.rule_flag("tnt_explodes") {
             return false;
         }
         self.sim()

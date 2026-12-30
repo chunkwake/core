@@ -512,7 +512,7 @@ impl PlayPlan {
     }
 
     pub(super) fn drop_lead(&self, pos: [f64; 3]) {
-        if !self.vars.flag("entity_drops") {
+        if !self.rule_flag("entity_drops") {
             return;
         }
         if let Some(item) = self.item_id("minecraft:lead") {

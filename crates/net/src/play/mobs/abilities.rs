@@ -730,7 +730,7 @@ impl PlayPlan {
         if piglin {
             // `PiglinAi.pickUpItem`: слиток берётся по одному, кладётся в
             // левую руку и запускает любование (119 тиков до бартера).
-            if !self.vars.flag("mob_griefing") {
+            if !self.rule_flag("mob_griefing") {
                 return;
             }
             if self.mob_pickup_cancelled(id, item_id, stack.count - 1) {
@@ -962,7 +962,7 @@ impl PlayPlan {
     /// `Zombie.hurtServer`: на сложной сложности зовёт одно подкрепление
     /// в 7..40 блоках, не ближе 7 блоков к игроку.
     pub(super) fn zombie_reinforcements(&self, id: i32, attacker: Uuid) {
-        if self.difficulty() != Difficulty::Hard || !self.vars.flag("spawn_monsters") {
+        if self.difficulty() != Difficulty::Hard || !self.rule_flag("spawn_monsters") {
             return;
         }
         let Some((species, base, caller_chance)) =
@@ -1940,7 +1940,7 @@ impl PlayPlan {
     /// 11×5×11 вокруг держателя поводка (или самой кошки) в свободное место
     /// и дроп из `minecraft:gameplay/cat_morning_gift` перед кошкой.
     pub(super) fn cat_morning_gift(&self, id: i32) {
-        let chance = mb::cat_waking_up_gift_chance(self.day_time.load(Ordering::Relaxed));
+        let chance = mb::cat_waking_up_gift_chance(self.day_time());
         if rand::random::<f32>() >= chance {
             return;
         }

@@ -561,7 +561,7 @@ impl PlayPlan {
             1.0,
         );
         if !creative
-            && self.vars.flag("entity_drops")
+            && self.rule_flag("entity_drops")
             && let Some(item) = self.item_id("minecraft:painting")
         {
             let mut stack = Stack::new(item, 1);

@@ -505,6 +505,7 @@ impl PlayPlan {
             .await?;
             self.stream_start(conn, &mut sess.stream).await?;
             self.send_map_markers(conn).await?;
+            self.send_sky_state(conn, uuid, me.entity_id).await?;
             for packet in self.joined_packets(uuid) {
                 conn.send(&packet).await?;
             }
@@ -1043,7 +1044,7 @@ impl PlayPlan {
             Control::BreakBlock(pos) => {
                 let block = self.block(pos).unwrap_or(AIR);
                 if block != AIR && sess.login.spawn.game_mode == 1 {
-                    self.break_block(conn, uuid, pos, None).await?;
+                    self.break_block(conn, uuid, pos, None, 0).await?;
                 } else if block != AIR {
                     self.mine(conn, uuid, pos, block, state).await?;
                 }

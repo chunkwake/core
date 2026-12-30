@@ -229,7 +229,7 @@ impl PlayPlan {
         at: Option<[i32; 3]>,
         paired: bool,
     ) -> Vec<Stack> {
-        if !self.vars.flag("block_drops") {
+        if !self.rule_flag("block_drops") {
             return Vec::new();
         }
         let Some(block) = self.survival.placement.name(state) else {

@@ -500,7 +500,7 @@ fn resolve_environment(eval: &Eval<'_>, raw: &str) -> Result<f32, String> {
         }
     }
     if bare(raw) == "gameplay/sky_light_level" && dim == "minecraft:overworld" {
-        let (rain, thunder) = *eval.plan.weather_levels.lock().unwrap();
+        let (rain, thunder) = eval.plan.weather_level();
         value = value.map(|level| weather_sky_light(level, rain, thunder));
     }
     value.ok_or_else(|| format!("attribute '{raw}' is not numeric"))

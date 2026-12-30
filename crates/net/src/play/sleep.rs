@@ -275,7 +275,26 @@ impl PlayPlan {
                 }
             }
         }
-        let day = self.day_time.load(Ordering::Relaxed);
+        // Спят и голосуют в пределах одного мира, как `ServerLevel.sleepStatus`.
+        let mut worlds: std::collections::BTreeMap<Dimension, Vec<Uuid>> = Default::default();
+        for uuid in sleepers {
+            let dim = self
+                .hub
+                .players
+                .lock()
+                .unwrap()
+                .get(&uuid)
+                .map(|p| p.dimension);
+            let home = dim.unwrap_or(Dimension::Overworld).sky_home();
+            worlds.entry(home).or_default().push(uuid);
+        }
+        for (home, sleepers) in worlds {
+            with_dim(home, || self.tick_world_sleep(home, sleepers));
+        }
+    }
+
+    fn tick_world_sleep(&self, home: Dimension, sleepers: Vec<Uuid>) {
+        let day = self.day_time();
         if !(12_541..23_458).contains(&day.rem_euclid(24_000)) {
             for uuid in sleepers {
                 self.wake_player(uuid);
@@ -288,22 +307,23 @@ impl PlayPlan {
                 .lock()
                 .unwrap()
                 .values()
+                .filter(|p| p.dimension.sky_home() == home)
                 .map(|p| p.entry.game_mode),
         );
-        let required = sleep_required(total, self.vars.number("players_sleeping_percentage"));
+        let required = sleep_required(total, self.rule_number("players_sleeping_percentage"));
         if sleepers.len() < required {
             return;
         }
         // `TimeSkipEvent`: отмена оставляет ночь, но будит спящих как обычно.
         // Часы переходят на метку `wake_up_from_sleep`, только если идут.
-        if self.vars.flag("advance_time")
+        if self.rule_flag("advance_time")
             && let Some(wake) =
                 super::clocks::time_marker(super::clocks::OVERWORLD, "minecraft:wake_up_from_sleep")
             && let Some(to) = self.time_skip("NIGHT_SKIP", wake.resolve(self.day_time()))
         {
             self.set_day_time(to);
         }
-        let old = self.vars.weather();
+        let old = self.weather();
         let mut clear = commands::state::Weather {
             rain: false,
             thunder: false,
@@ -313,7 +333,7 @@ impl PlayPlan {
         // `ServerLevel.resetWeatherCycle`: таймеры сбрасываются всегда, а
         // плагин может оставить дождь (`WeatherChangeEvent` с причиной SLEEP).
         self.weather_events(old, &mut clear, "SLEEP");
-        self.vars.set_weather(clear);
+        self.set_weather(clear);
         for uuid in sleepers {
             self.wake_player(uuid);
         }

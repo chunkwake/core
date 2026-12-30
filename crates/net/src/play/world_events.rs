@@ -385,7 +385,7 @@ impl PlayPlan {
     /// `BlockDestroyEvent`: блок без игрока ломается сам. `None` — отменено,
     /// иначе — выпадет ли дроп.
     pub(super) fn destroy_event(&self, pos: [i32; 3], state: u32) -> Option<bool> {
-        let drop = self.vars.flag("block_drops");
+        let drop = self.rule_flag("block_drops");
         let reply = self.sync_event(Event::BlockDestroy, || {
             format!(
                 "{} {} 0 {}",
@@ -823,7 +823,7 @@ impl PlayPlan {
     /// `TimeSkipEvent` при переводе часов на полное время `to`: `None` —
     /// отменено, иначе новое полное время.
     pub(crate) fn time_skip(&self, reason: &str, to: i64) -> Option<i64> {
-        let now = self.day_time.load(Ordering::Relaxed);
+        let now = self.day_time();
         let skip = to.saturating_sub(now);
         match self
             .sync_event(Event::TimeSkip, || format!("{reason} {skip}"))

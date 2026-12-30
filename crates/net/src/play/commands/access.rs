@@ -533,18 +533,8 @@ impl PlayPlan {
         self.active_seed()
     }
 
-    pub(crate) fn day_time(&self) -> i64 {
-        self.day_time.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     pub(crate) fn game_time(&self) -> i64 {
         self.game_time.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Возраст мира (`World.setGameTime`).
-    pub(crate) fn set_game_time(&self, ticks: i64) {
-        self.game_time
-            .store(ticks.max(0), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Полное время часов верхнего мира (`World.setFullTime`).
@@ -982,7 +972,9 @@ impl PlayPlan {
         self.world_dir = Some(world_dir.to_owned());
         self.load_scoreboard(world_dir);
         self.load_dragon_fight(world_dir);
-        self.load_clocks(world_dir);
+        crate::play::with_dim(crate::play::Dimension::Overworld, || {
+            self.load_clocks(world_dir)
+        });
         self.load_raids(world_dir);
         self.whitelist_enabled
             .store(props.whitelist, std::sync::atomic::Ordering::Relaxed);
@@ -1199,7 +1191,7 @@ impl PlayPlan {
         self.vars
             .rule_names()
             .into_iter()
-            .filter_map(|n| self.vars.rule(&n).map(|v| (n, v)))
+            .filter_map(|n| self.rule(&n).map(|v| (n, v)))
             .collect()
     }
 
@@ -3213,7 +3205,7 @@ impl PlayPlan {
             return Err(CloneError::Overlap);
         }
         let volume = (i64::from(span[0]) + 1) * (i64::from(span[1]) + 1) * (i64::from(span[2]) + 1);
-        let limit = self.vars.number("max_block_modifications").max(0);
+        let limit = self.rule_number("max_block_modifications").max(0);
         if volume > limit {
             return Err(CloneError::TooBig { limit, volume });
         }

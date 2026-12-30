@@ -7,6 +7,10 @@
 
 use super::*;
 use chunkwake_world::nbt::{Compound, Tag};
+use std::collections::BTreeMap;
+
+/// Часы каждого [`Dimension::sky_home`].
+pub(super) type WorldClocks = BTreeMap<Dimension, [ClockState; 2]>;
 
 /// Часы по сетевому id реестра `minecraft:world_clock` (записи по алфавиту
 /// ванильного набора: верхний мир, затем Энд).
@@ -194,19 +198,72 @@ fn parse_clocks(root: &Compound) -> [ClockState; 2] {
 #[own_unit]
 impl PlayPlan {
     /// Состояние часов. Счёт верхних берётся из `day_time`.
-    fn clock_locked(&self, states: &[ClockState; 2], clock: usize) -> ClockState {
-        let mut state = states[clock];
-        if clock == OVERWORLD {
+    fn clock_locked(&self, states: &WorldClocks, clock: usize) -> ClockState {
+        let home = self.sky_home();
+        let mut state = states
+            .get(&home)
+            .map_or_else(ClockState::default, |s| s[clock]);
+        if clock == OVERWORLD && home == Dimension::Overworld {
             state.total_ticks = self.day_time.load(Ordering::Relaxed);
         }
         state
     }
 
-    fn store_locked(&self, states: &mut [ClockState; 2], clock: usize, state: ClockState) {
-        states[clock] = state;
-        if clock == OVERWORLD {
+    fn store_locked(&self, states: &mut WorldClocks, clock: usize, state: ClockState) {
+        let home = self.sky_home();
+        states.entry(home).or_default()[clock] = state;
+        if clock == OVERWORLD && home == Dimension::Overworld {
             self.day_time.store(state.total_ticks, Ordering::Relaxed);
         }
+    }
+
+    /// Мир, чьи часы и погода действуют в текущем измерении.
+    pub(super) fn sky_home(&self) -> Dimension {
+        self.active_dim().sky_home()
+    }
+
+    /// Миры со своими часами и погодой: общий и загруженные миры плагинов.
+    pub(super) fn sky_homes(&self) -> Vec<Dimension> {
+        let own = self.dims.iter().filter(|(dim, state)| {
+            dim.sky_home() != Dimension::Overworld && state.enabled.load(Ordering::Acquire)
+        });
+        std::iter::once(Dimension::Overworld)
+            .chain(own.map(|(dim, _)| *dim))
+            .collect()
+    }
+
+    /// Пакет игрокам всех измерений, где действуют эти часы и погода.
+    pub(super) fn send_sky(&self, packet: Vec<u8>) {
+        let home = self.sky_home();
+        if home != Dimension::Overworld {
+            self.hub.send_in(home, packet);
+            return;
+        }
+        let dims: std::collections::BTreeSet<Dimension> = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .map(|p| p.dimension)
+            .collect();
+        if dims.iter().all(|dim| dim.sky_home() == home) {
+            self.hub.send_global(packet);
+            return;
+        }
+        for dim in dims.into_iter().filter(|dim| dim.sky_home() == home) {
+            self.hub.send_in(dim, packet.clone());
+        }
+    }
+
+    /// Часы верхнего мира в текущем измерении (`Level.getDefaultClockTime`).
+    pub(crate) fn day_time(&self) -> i64 {
+        let home = self.sky_home();
+        if home == Dimension::Overworld {
+            return self.day_time.load(Ordering::Relaxed);
+        }
+        let states = self.clocks.lock().unwrap();
+        states.get(&home).map_or(0, |s| s[OVERWORLD].total_ticks)
     }
 
     pub(crate) fn clock(&self, clock: usize) -> ClockState {
@@ -245,7 +302,7 @@ impl PlayPlan {
     /// Пакет `set_time` с перечисленными часами; `own` — своё время игрока
     /// (`setPlayerTime`) поверх часов верхнего мира.
     pub(super) fn clock_packet(&self, clocks: &[usize], own: Option<(i64, bool)>) -> Vec<u8> {
-        let advance = self.vars.flag("advance_time");
+        let advance = self.vars.flag(self.sky_home(), "advance_time");
         let updates: Vec<(i32, i64, f32, f32)> = clocks
             .iter()
             .map(|&clock| {
@@ -277,12 +334,47 @@ impl PlayPlan {
     /// Раз в секунду: только игровое время, часы клиент ведёт сам
     /// (`MinecraftServer.forceGameTimeSynchronization`).
     pub(super) fn sync_game_time(&self) {
-        self.hub.send(None, self.clock_packet(&[], None));
+        self.send_sky(self.clock_packet(&[], None));
     }
 
     /// Полная сверка всех часов.
     pub(super) fn broadcast_time(&self) {
         self.broadcast_clocks(&[OVERWORLD, THE_END]);
+    }
+
+    /// Каталог мира плагина, если он уже есть на диске.
+    fn own_world_dir(&self, dim: Dimension) -> Option<std::path::PathBuf> {
+        let name = dim.key().strip_prefix("minecraft:").unwrap_or(dim.key());
+        let dir = super::worlds::dynamic_world_dir(self.world_dir.as_deref()?, name);
+        dir.is_dir().then_some(dir)
+    }
+
+    /// Мир плагина создан: его правила и часы из каталога, погода с нуля.
+    pub(super) fn open_sky(&self, dim: Dimension) {
+        self.vars.open_world(dim);
+        self.clocks.lock().unwrap().remove(&dim);
+        self.weather_levels.lock().unwrap().remove(&dim);
+        if let Some(dir) = self.own_world_dir(dim) {
+            with_dim(dim, || self.load_clocks(&dir));
+        }
+    }
+
+    /// Мир плагина выгружается: часы в его каталог, слот — чистый.
+    pub(super) fn close_sky(&self, dim: Dimension) {
+        if let Err(e) = self.save_own_clocks(dim) {
+            tracing::warn!("world clocks of {}: {e}", dim.key());
+        }
+        self.vars.close_world(dim);
+        self.clocks.lock().unwrap().remove(&dim);
+        self.weather_levels.lock().unwrap().remove(&dim);
+    }
+
+    fn save_own_clocks(&self, dim: Dimension) -> Result<(), String> {
+        let Some(dir) = self.own_world_dir(dim) else {
+            return Ok(());
+        };
+        let version = self.clocks_version.load(Ordering::Relaxed);
+        with_dim(dim, || self.write_clocks(&dir, version))
     }
 
     /// Прочитать `data/minecraft/world_clocks.dat`.
@@ -306,6 +398,18 @@ impl PlayPlan {
         let Some(dir) = self.world_dir.as_deref() else {
             return Ok(());
         };
+        self.clocks_version.store(data_version, Ordering::Relaxed);
+        for dim in self.sky_homes() {
+            if dim != Dimension::Overworld {
+                self.save_own_clocks(dim)?;
+            }
+        }
+        with_dim(Dimension::Overworld, || {
+            self.write_clocks(dir, data_version)
+        })
+    }
+
+    fn write_clocks(&self, dir: &std::path::Path, data_version: i32) -> Result<(), String> {
         let states = [self.clock(OVERWORLD), self.clock(THE_END)];
         let path = clocks_path(dir);
         if let Some(parent) = path.parent() {

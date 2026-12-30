@@ -396,7 +396,7 @@ impl PlayPlan {
         if let Some((feet, _, _)) = self.player_at(click.uuid) {
             self.emit_vibration_from(feet, "minecraft:eat", click.uuid);
         }
-        if self.vars.flag("block_drops")
+        if self.rule_flag("block_drops")
             && let Some(id) = candle.and_then(|c| self.item_id(&c))
         {
             let c = pos.map(|v| f64::from(v) + 0.5);

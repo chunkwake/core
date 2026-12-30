@@ -28,7 +28,7 @@ impl PlayPlan {
             siege.ready = false;
             return;
         }
-        if self.day_time.load(Ordering::Relaxed).rem_euclid(24_000) == ROLL {
+        if self.day_time().rem_euclid(24_000) == ROLL {
             siege.tonight = below(10) == 0;
         }
         if !siege.tonight {

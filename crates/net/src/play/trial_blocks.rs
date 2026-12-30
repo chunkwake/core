@@ -677,9 +677,9 @@ impl TrialEnv for SpawnerWorld<'_> {
     }
 
     fn can_spawn(&mut self) -> bool {
-        self.plan.vars.flag("spawner_blocks_work")
+        self.plan.rule_flag("spawner_blocks_work")
             && self.plan.difficulty() != Difficulty::Peaceful
-            && self.plan.vars.flag("spawn_mobs")
+            && self.plan.rule_flag("spawn_mobs")
     }
 
     fn mob_gone(&mut self, mob: u128) -> bool {

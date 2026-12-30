@@ -138,7 +138,7 @@ impl PlayPlan {
             let c = fl::Ctx {
                 pl,
                 at: &at,
-                water_sources: self.vars.flag("water_source_conversion"),
+                water_sources: self.rule_flag("water_source_conversion"),
                 lava_sources: self.lava_sources_form(),
                 washed: &|s| self.is_kind(s, kinds::WASHED),
                 own: None,
@@ -469,7 +469,7 @@ impl PlayPlan {
     /// Наступившие тики жидкостей: растекание, высыхание, смыв, застывание.
     /// Лава собирается в источник только в ультратёплом измерении и при правиле.
     pub(super) fn lava_sources_form(&self) -> bool {
-        self.vars.flag("lava_source_conversion")
+        self.rule_flag("lava_source_conversion")
             && self.active_dimension().environment() == DynamicEnvironment::Nether
     }
 
@@ -520,7 +520,7 @@ impl PlayPlan {
                 fl::Ctx {
                     pl: &self.survival.placement,
                     at: &at,
-                    water_sources: self.vars.flag("water_source_conversion"),
+                    water_sources: self.rule_flag("water_source_conversion"),
                     lava_sources: self.lava_sources_form(),
                     washed: &|s| self.is_kind(s, kinds::WASHED),
                     own: None,

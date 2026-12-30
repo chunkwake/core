@@ -329,7 +329,7 @@ impl PlayPlan {
             "italic": true,
         });
         let text = notice.to_string();
-        if self.vars.flag("send_command_feedback") {
+        if self.rule_flag("send_command_feedback") {
             let online: Vec<Uuid> = self.hub.players.lock().unwrap().keys().copied().collect();
             let ops: Vec<Uuid> = online
                 .into_iter()
@@ -344,7 +344,7 @@ impl PlayPlan {
                     .push((uuid, text.clone()));
             }
         }
-        if !source.is_console() && self.vars.flag("log_admin_commands") {
+        if !source.is_console() && self.rule_flag("log_admin_commands") {
             tracing::info!("{}", self.command_text(&notice));
             self.admin_notices.lock().unwrap().push((Uuid::nil(), text));
         }

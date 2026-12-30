@@ -110,14 +110,22 @@ pub fn place(plan: &PlayPlan, origin: [i32; 3], side: i32, block: &str) -> usize
 /// Числовое правило игры (`random_tick_speed`): как `/gamerule`.
 pub fn set_rule(plan: &PlayPlan, name: &str, value: i64) -> bool {
     plan.vars
-        .set_rule(name, commands::state::RuleValue::Int(value))
+        .set_rule(
+            Dimension::Overworld,
+            name,
+            commands::state::RuleValue::Int(value),
+        )
         .is_some()
 }
 
 /// Булево правило для фиксированного сценария бенчмарка.
 pub fn set_flag(plan: &PlayPlan, name: &str, value: bool) -> bool {
     plan.vars
-        .set_rule(name, commands::state::RuleValue::Bool(value))
+        .set_rule(
+            Dimension::Overworld,
+            name,
+            commands::state::RuleValue::Bool(value),
+        )
         .is_some()
 }
 

@@ -748,7 +748,7 @@ impl PlayPlan {
             self.map_removed_from_frame(map, loot.pos, id);
         }
         // `entity_drops` выключен или ломает творческий — ничего не падает.
-        if creative || !self.vars.flag("entity_drops") {
+        if creative || !self.rule_flag("entity_drops") {
             return;
         }
         let pop = |s: Stack| {

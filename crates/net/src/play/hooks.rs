@@ -14,13 +14,9 @@ pub trait PluginHooks: Send + Sync {
     /// Вход игрока; сообщение о входе рассылают плагины.
     fn join(&self, uuid: Uuid, name: &str);
     fn quit(&self, uuid: Uuid);
-    /// Ломка блока; `None` — слушателей нет, ждать нечего. `true` — отменено.
-    fn block_break(
-        &self,
-        uuid: Uuid,
-        pos: [i32; 3],
-        block: &str,
-    ) -> Option<oneshot::Receiver<bool>>;
+    /// Ломка блока с опытом `exp`; `None` — слушателей нет, ждать нечего.
+    /// Ответ: 1 — отменено, иначе `опыт << 2`, бит 2 — без дропа.
+    fn block_break(&self, uuid: Uuid, pos: [i32; 3], exp: i32) -> Option<oneshot::Receiver<i32>>;
     /// Команда без `/`; `true` — команда известна плагинам.
     fn command(&self, uuid: Uuid, line: &str) -> oneshot::Receiver<bool>;
     /// Тик сервера (20/с).

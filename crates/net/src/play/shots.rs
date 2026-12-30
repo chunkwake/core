@@ -183,7 +183,7 @@ impl PlayPlan {
         let riptide = chunkwake_protocol::components::stack_level(stack.extra, "minecraft:riptide");
         if riptide > 0 {
             let (feet, yaw, pitch) = self.player_at(uuid)?;
-            if !self.standing_in_water(feet) && !self.vars.weather().rain {
+            if !self.standing_in_water(feet) && !self.weather().rain {
                 return None;
             }
             let max = self.stack_max_damage(&stack);

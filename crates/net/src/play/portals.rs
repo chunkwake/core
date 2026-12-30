@@ -224,7 +224,7 @@ impl PlayPlan {
             }
         }
         if name == "minecraft:nether_portal"
-            && !self.vars.flag("allow_entering_nether_using_portals")
+            && !self.rule_flag("allow_entering_nether_using_portals")
         {
             return;
         }
@@ -238,7 +238,7 @@ impl PlayPlan {
                 } else {
                     "players_nether_portal_default_delay"
                 };
-                self.vars.number(rule).max(0) as u32
+                self.rule_number(rule).max(0) as u32
             }
             _ => 0,
         };
@@ -386,7 +386,7 @@ impl PlayPlan {
             .iter()
             .map(|(id, p)| (*id, p.pos, p.dimension))
             .collect();
-        let global = self.vars.flag("global_sound_events");
+        let global = self.rule_flag("global_sound_events");
         for (id, feet, dim) in players {
             let (at, flag) = if global {
                 (global_sound_block(pos, feet, dim == here), true)

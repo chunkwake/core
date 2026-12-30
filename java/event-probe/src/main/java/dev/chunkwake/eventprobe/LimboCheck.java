@@ -13,6 +13,7 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.TreeType;
 import org.bukkit.World;
+import org.bukkit.GameRule;
 import org.bukkit.WorldCreator;
 import org.bukkit.block.BlockState;
 import org.bukkit.entity.Player;
@@ -54,9 +55,36 @@ final class LimboCheck implements Listener {
             Material got = limbo.getBlockAt(at[0], FLOOR, at[1]).getType();
             out.accept("limbo floor " + at[0] + " " + at[1] + (got == want ? " ok" : " failed: " + got));
         }
+        ownSky();
         trees();
         loot();
         asyncChunks();
+    }
+
+    /** Правила, время и погода комнаты не трогают основной мир, а повторный вход в неё — их самих. */
+    private void ownSky() {
+        World main = plugin.getServer().getWorlds().get(0);
+        long age = main.getGameTime();
+        main.setTime(1000);
+        limbo.setGameRule(GameRule.DO_MOB_SPAWNING, false);
+        limbo.setGameRule(GameRule.DO_DAYLIGHT_CYCLE, false);
+        limbo.setTime(6000);
+        limbo.setStorm(true);
+        new WorldCreator("probe_limbo").createWorld();
+        check("sky rules", !limbo.getGameRuleValue(GameRule.DO_MOB_SPAWNING)
+                && !limbo.getGameRuleValue(GameRule.DO_DAYLIGHT_CYCLE)
+                && main.getGameRuleValue(GameRule.DO_MOB_SPAWNING)
+                && main.getGameRuleValue(GameRule.DO_DAYLIGHT_CYCLE));
+        check("sky time", limbo.getTime() == 6000 && main.getTime() < 1200);
+        check("sky storm", limbo.hasStorm() && !main.hasStorm());
+        check("sky age", main.getGameTime() >= age && main.getGameTime() < age + 200);
+        long[] start = {main.getTime()};
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> check("sky frozen",
+                limbo.getTime() == 6000 && main.getTime() > start[0] + 10), 40);
+    }
+
+    private void check(String what, boolean ok) {
+        out.accept("limbo " + what + (ok ? " ok" : " failed"));
     }
 
     /** Чанк в 40 от площадки: без права создания его нет, с ним он приходит в главном потоке. */

@@ -36,7 +36,7 @@ impl PlayPlan {
     /// стирает блоки, которых касаются голова, шея и туловище.
     fn tick_boss_walls(&self) {
         use crate::mobs::Species;
-        let griefing = self.vars.flag("mob_griefing");
+        let griefing = self.rule_flag("mob_griefing");
         let mut withers = Vec::new();
         let mut bursts = Vec::new();
         let mut dragons = Vec::new();
@@ -527,7 +527,7 @@ impl PlayPlan {
             at[1].floor() as i32,
             at[2].floor() as i32,
         ];
-        let placed = if self.vars.flag("mob_griefing")
+        let placed = if self.rule_flag("mob_griefing")
             && self
                 .block(pos)
                 .is_some_and(|s| self.state_name(s).ends_with(":air"))

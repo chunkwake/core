@@ -26,7 +26,7 @@ impl PlayPlan {
         if self.active_dim() != Dimension::Overworld {
             return;
         }
-        let should_open = crate::plants::eyeblossom_open_at(self.day_time.load(Ordering::Relaxed));
+        let should_open = crate::plants::eyeblossom_open_at(self.day_time());
         if should_open == open {
             return;
         }

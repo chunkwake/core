@@ -346,8 +346,6 @@ pub struct WorldSpec {
     pub player_type: i32,
     /// Свойства света состояний блоков (шаблон уже освещён).
     pub light: Arc<LightTable>,
-    /// Состояние блока → имя блока.
-    pub block_names: Arc<Vec<Arc<str>>>,
     /// ID типов аргументов и подсказок для пакета `commands`.
     pub parsers: text::CommandParsers,
     pub survival: SurvivalData,

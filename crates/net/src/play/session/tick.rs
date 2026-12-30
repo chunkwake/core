@@ -535,7 +535,7 @@ impl PlayPlan {
             self.hub.send(Some(uuid), packet);
         }
         if sess.survival && !state.vitals.dead {
-            let fire_damage = self.vars.flag("fire_damage");
+            let fire_damage = self.rule_flag("fire_damage");
             // `LivingEntity.baseTick`: спящий в стене не задыхается.
             let in_wall = view.walls
                 && !sess.was_sleeping
@@ -545,7 +545,7 @@ impl PlayPlan {
             let hits = [
                 (in_wall, 1.0, Cause::Typed("minecraft:in_wall")),
                 (
-                    pulse.drown && self.vars.flag("drowning_damage"),
+                    pulse.drown && self.rule_flag("drowning_damage"),
                     2.0,
                     Cause::Drown,
                 ),
@@ -585,7 +585,7 @@ impl PlayPlan {
                 ),
                 (pulse.lava && fire_damage, 4.0, Cause::Lava),
                 (
-                    pulse.freeze > 0.0 && self.vars.flag("freeze_damage"),
+                    pulse.freeze > 0.0 && self.rule_flag("freeze_damage"),
                     pulse.freeze,
                     Cause::Freeze,
                 ),
@@ -1210,7 +1210,7 @@ impl PlayPlan {
         let food_before = state.vitals.food;
         let mut t = state.vitals.tick(
             self.difficulty(),
-            self.vars.flag("natural_health_regeneration"),
+            self.rule_flag("natural_health_regeneration"),
         );
         // `FoodData.tick` в Paper: голод от истощения — `FoodLevelChangeEvent`.
         if state.vitals.food < food_before {

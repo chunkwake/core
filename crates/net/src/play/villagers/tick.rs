@@ -45,7 +45,7 @@ impl PlayPlan {
         // проверяются каждый тик, а не раз в 20.
         self.resolve_poi_competitions();
         self.yield_potential_jobsites();
-        let day = self.day_time.load(Ordering::Relaxed);
+        let day = self.day_time();
         let mut moves: Vec<VillagerMove> = Vec::new();
         let newborn = self.newborn();
         let simulated = self.simulated_set();
@@ -287,7 +287,7 @@ impl PlayPlan {
                     }
                 }
             }
-            if v.health > 0.0 && self.vars.flag("mob_griefing") {
+            if v.health > 0.0 && self.rule_flag("mob_griefing") {
                 // `Mob.aiStep`: подбор предметов в `ITEM_PICKUP_REACH`.
                 self.auto_pickup(v);
             }

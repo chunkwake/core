@@ -162,6 +162,8 @@ impl PlayPlan {
             .as_ref()
             .is_some_and(|dir| !dynamic_world_dir(dir, &options.name).is_dir());
         let options = saved.as_ref().unwrap_or(options);
+        // Повторный `WorldCreator` отдаёт живой мир: его правила не трогаем.
+        let loaded = self.sky_homes();
         let key = create_dynamic_world(&self.dims, self.dynamic_factory.as_ref(), options)?;
         if fresh {
             self.vars.forget_world_spawn(&key);
@@ -178,6 +180,9 @@ impl PlayPlan {
             && let Some(state) = Dimension::from_key(&key).and_then(|dim| self.dims.get(&dim))
         {
             save_dynamic_world(dir, &key, state);
+        }
+        if let Some(dim) = Dimension::from_key(&key).filter(|dim| !loaded.contains(dim)) {
+            self.open_sky(dim);
         }
         Some(key)
     }
@@ -196,6 +201,7 @@ impl PlayPlan {
         if custom_is_pack(slot) {
             return false;
         }
+        self.close_sky(dim);
         state.disable_custom();
         clear_custom_name(slot);
         clear_plugin_generator(key);

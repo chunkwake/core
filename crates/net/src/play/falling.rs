@@ -487,7 +487,7 @@ impl PlayPlan {
         let keeps_falling = !in_water && sup.free(at(below)) && below[1] >= self.min_y();
         if !replace || keeps_falling || !sup.survives(pl, fb.state, cell, &at) {
             self.take_falling(id);
-            if fb.drop_item && self.vars.flag("entity_drops") {
+            if fb.drop_item && self.rule_flag("entity_drops") {
                 broken();
             }
             self.falling_item(&fb);
@@ -533,7 +533,7 @@ impl PlayPlan {
 
     /// `spawnAtLocation`: блок предметом, если правило и флаг позволяют.
     fn falling_item(&self, fb: &FallingBlock) {
-        if !fb.drop_item || !self.vars.flag("entity_drops") {
+        if !fb.drop_item || !self.rule_flag("entity_drops") {
             return;
         }
         if let Some(item) = self.item_id(self.state_name(fb.state)) {

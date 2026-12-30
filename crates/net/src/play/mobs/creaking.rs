@@ -138,9 +138,9 @@ impl PlayPlan {
             return;
         }
         // `gameplay/creaking_active` таймлайна `day`: 12600..23401 — ночь.
-        let awake = crate::plants::eyeblossom_open_at(self.day_time.load(Ordering::Relaxed));
+        let awake = crate::plants::eyeblossom_open_at(self.day_time());
         let spawning =
-            self.difficulty() != Difficulty::Peaceful && self.vars.flag("spawn_monsters");
+            self.difficulty() != Difficulty::Peaceful && self.rule_flag("spawn_monsters");
         // Защитник: `(id, дом, позиция, persistenceRequired)`. Днём или
         // дальше 34 блоков от сердца `removeProtector(null)` рассыпает его.
         let protectors: Vec<(i32, [i32; 3], [f64; 3], bool)> = {

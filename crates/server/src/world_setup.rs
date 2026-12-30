@@ -1657,7 +1657,6 @@ pub fn build_play_plan(
         item_blocks,
         spawn,
         player_type,
-        block_names: block_names.clone(),
         parsers: chunkwake_protocol::text::CommandParsers::load(|registry, name| {
             chunkwake_data::registries::builtin_id_of(&builtin, registry, name).map_err(s)
         })?,

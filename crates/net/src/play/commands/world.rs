@@ -251,7 +251,7 @@ pub(super) fn fillbiome(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let volume = (i64::from(to[0] - from[0]).abs() + 1)
         * (i64::from(to[1] - from[1]).abs() + 1)
         * (i64::from(to[2] - from[2]).abs() + 1);
-    let limit = ctx.vars().number("max_block_modifications").max(0);
+    let limit = ctx.plan.rule_number("max_block_modifications").max(0);
     if volume > limit {
         return failed(
             "commands.fillbiome.toobig",
@@ -549,7 +549,7 @@ pub(super) fn weather(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         },
         _ => return usage("/weather <clear|rain|thunder> [duration]"),
     };
-    ctx.vars().set_weather(weather);
+    ctx.plan.set_weather(weather);
     Outcome::Feedback(translate(
         &format!("commands.weather.set.{}", kind),
         Vec::new(),
@@ -579,7 +579,7 @@ pub(super) fn gamerule(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     };
     // Ваниль заводит литерал и с пространством имён, и без него.
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    let Some(current) = ctx.vars().rule(name) else {
+    let Some(current) = ctx.plan.rule(name) else {
         let line = format!("gamerule {name}");
         return syntax_error(&line, 9, "command.unknown.argument", Vec::new());
     };
@@ -621,7 +621,7 @@ pub(super) fn gamerule(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     else {
         return query(current.render());
     };
-    let previous = ctx.vars().set_rule(name, value.clone());
+    let previous = ctx.plan.set_rule(name, value.clone());
     if previous.as_ref() != Some(&value) {
         ctx.plan.on_gamerule_changed(name);
     }

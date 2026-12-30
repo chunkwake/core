@@ -440,7 +440,7 @@ impl PlayPlan {
         }
         cb.success_count = 0;
         let mut output = false;
-        if self.vars.flag("command_blocks_work") && !cb.command.is_empty() {
+        if self.rule_flag("command_blocks_work") && !cb.command.is_empty() {
             cb.last_output = None;
             // Команда может читать этот же блок (`/data get block`), поэтому
             // обнулённый счётчик и пустой вывод сохраняем до запуска.
@@ -452,8 +452,8 @@ impl PlayPlan {
                 .map(|tag| self.command_block_component_text(tag))
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "@".into());
-            let inform = cb.track_output && self.vars.flag("command_block_output");
-            let accept_success = cb.track_output && self.vars.flag("send_command_feedback");
+            let inform = cb.track_output && self.rule_flag("command_block_output");
+            let accept_success = cb.track_output && self.rule_flag("send_command_feedback");
             let source = commands::dispatch::Source {
                 uuid: None,
                 name,
@@ -507,12 +507,12 @@ impl PlayPlan {
     /// `CommandBlock.executeChain`: идёт по цепным блокам вдоль `facing`
     /// предыдущего, не дольше `max_command_sequence_length` шагов.
     fn command_block_execute_chain(&self, pos: [i32; 3], dir: usize) {
-        let mut remaining = self.vars.number("max_command_sequence_length");
+        let mut remaining = self.rule_number("max_command_sequence_length");
         let mut at = pos;
         let mut direction = dir;
         loop {
             if remaining <= 0 {
-                let max = self.vars.number("max_command_sequence_length").max(0);
+                let max = self.rule_number("max_command_sequence_length").max(0);
                 tracing::warn!("Command Block chain tried to execute more than {max} steps!");
                 return;
             }

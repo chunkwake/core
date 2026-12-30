@@ -97,8 +97,8 @@ impl PlayPlan {
                 let Some((head, foot)) = self.bed_pair([x, y, z]) else {
                     return "0".into();
                 };
-                let day = self.day_time.load(Ordering::Relaxed).rem_euclid(24_000);
-                let weather = self.vars.weather();
+                let day = self.day_time().rem_euclid(24_000);
+                let weather = self.weather();
                 let night = (12_541..23_458).contains(&day) || (weather.rain && weather.thunder);
                 let near = self.player_at(uuid).is_some_and(|(feet, _, _)| {
                     super::sleep::bed_in_range(feet, head) || super::sleep::bed_in_range(feet, foot)
@@ -678,7 +678,7 @@ impl PlayPlan {
             }
             // Дождь, гроза и оставшиеся тики: ясно, дождь, гроза.
             "weather" => {
-                let w = self.vars.weather();
+                let w = self.weather();
                 format!(
                     "{} {} {} {} {}",
                     u8::from(w.rain),
@@ -694,14 +694,14 @@ impl PlayPlan {
                 else {
                     return String::new();
                 };
-                let mut w = self.vars.weather();
+                let mut w = self.weather();
                 w.rain = rain != 0;
                 w.thunder = thunder != 0;
                 w.clear_ticks = clear;
                 w.rain_ticks = rain_ticks;
                 w.thunder_ticks = thunder_ticks;
                 w.ticks = 0;
-                self.vars.set_weather(w);
+                self.set_weather(w);
                 String::new()
             }
             "forced" => {

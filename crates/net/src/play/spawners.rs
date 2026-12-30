@@ -232,7 +232,7 @@ impl PlayPlan {
     /// Тик блоков-спавнеров индекса; `active` — тикает ли чанк блока.
     pub(super) fn tick_block_spawners(&self, active: impl Fn([i32; 3]) -> bool) {
         if self.sim().trials.lock().unwrap().mob_spawners.is_empty()
-            || !self.vars.flag("spawner_blocks_work")
+            || !self.rule_flag("spawner_blocks_work")
         {
             return;
         }
@@ -287,7 +287,7 @@ impl PlayPlan {
     /// `serverTick` для вагонетки: `None` — рядом никого, `Some(true)` — задержка
     /// назначена заново.
     pub(super) fn run_spawner(&self, s: &mut SpawnerState, block: [i32; 3]) -> Option<bool> {
-        if !self.vars.flag("spawner_blocks_work") || !s.near(block, &self.spawner_players()) {
+        if !self.rule_flag("spawner_blocks_work") || !s.near(block, &self.spawner_players()) {
             return None;
         }
         Some(s.countdown() && self.spawner_attempts(s, block))
@@ -378,7 +378,7 @@ impl PlayPlan {
         }
         let cell = at.map(|v| v.floor() as i32);
         let dim = self.active_dim();
-        let weather = self.vars.weather();
+        let weather = self.weather();
         let (sky, block) = self.with_world(|v| {
             (
                 v.sky_light_at(cell).unwrap_or(0),
@@ -536,7 +536,7 @@ impl PlayPlan {
             trial_blocks::SPAWNER_ID => true,
             _ => return None,
         };
-        if !self.vars.flag("spawner_blocks_work") {
+        if !self.rule_flag("spawner_blocks_work") {
             return Some(false);
         }
         let entity = Tag::Compound(Compound::from([(

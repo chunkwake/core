@@ -450,13 +450,17 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         return value.isEmpty() ? 0L : Math.floorMod(Long.parseLong(value), 24_000L);
     }
 
-    /** `World.getFullTime`: полное игровое время (game time). */
+    /** `World.getFullTime`: часы мира без остатка по суткам. */
     public long getFullTime() {
-        String value = request("gametime").trim();
+        String value = request("fulltime").trim();
         return value.isEmpty() ? 0L : Long.parseLong(value);
     }
 
-    public long getGameTime() { return getFullTime(); }
+    /** Возраст мира: `setTime` его не трогает. */
+    public long getGameTime() {
+        String value = request("gametime").trim();
+        return value.isEmpty() ? 0L : Long.parseLong(value);
+    }
 
     public boolean isDayTime() {
         long time = getTime();
@@ -464,14 +468,11 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
     }
 
     public void setTime(long time) {
-        long normalized = Math.floorMod(time, 24_000L);
-        request("settime " + normalized);
-        // CraftWorld#setTime в Bukkit также двигает полное игровое время.
-        request("setgametime " + normalized);
+        request("settime " + Math.floorMod(time, 24_000L));
     }
 
     public void setFullTime(long time) {
-        request("setgametime " + Math.max(0L, time));
+        request("setfulltime " + Math.max(0L, time));
     }
 
     public long getSeed() {
@@ -645,11 +646,11 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         server.metadata().worlds.removeMetadata(api, key, owner);
     }
 
-    // --- Геймрулы: те же правила, что у `/gamerule` (общие на сервер) ---
+    // --- Геймрулы: у каждого мира свои, как `/gamerule` в этом мире ---
 
     public <T> T getGameRuleValue(org.bukkit.GameRule<T> rule) {
         return rule instanceof RegistryValues.GameRuleImpl<?> r ? rule.getType().cast(
-                RegistryValues.GameRules.value(r)) : null;
+                RegistryValues.GameRules.value(this, r)) : null;
     }
 
     public <T> T getGameRuleDefault(org.bukkit.GameRule<T> rule) {
@@ -658,7 +659,7 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     public <T> boolean setGameRule(org.bukkit.GameRule<T> rule, T value) {
         return rule instanceof RegistryValues.GameRuleImpl<?> r && value != null
-                && RegistryValues.GameRules.set(r, value);
+                && RegistryValues.GameRules.set(this, r, value);
     }
 
     /** Имена как у {@code GameRule.getName()}: {@code minecraft:keep_inventory}. */

@@ -64,8 +64,8 @@ impl PlayPlan {
         // элитрах) — «moved too quickly», игрок возвращается на место.
         // Правила `player_movement_check` и `elytra_movement_check`.
         if let Some(to) = m.pos
-            && self.vars.flag("player_movement_check")
-            && (!sess.gliding || self.vars.flag("elytra_movement_check"))
+            && self.rule_flag("player_movement_check")
+            && (!sess.gliding || self.rule_flag("elytra_movement_check"))
             && let Some((from, fyaw, fpitch)) = self.player_at(uuid)
         {
             let moved: f64 = (0..3).map(|i| (to[i] - from[i]).powi(2)).sum();
@@ -342,7 +342,7 @@ impl PlayPlan {
                 crate::mobs::fall_damage(fall, state.vitals.safe_fall as f32, on)
             };
             harm = amount.floor() as i32;
-            if amount > 0.0 && self.vars.flag("fall_damage") {
+            if amount > 0.0 && self.rule_flag("fall_damage") {
                 state.vitals.fallen = landing.unwrap_or(0.0);
                 self.hurt_at(
                     conn,

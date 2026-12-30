@@ -830,7 +830,11 @@ fn player_without_rights_cannot_run_admin_commands() {
 fn weather_and_worldspawn() {
     let plan = world!();
     assert!(run(&plan, "weather rain 1200").contains("commands.weather"));
-    assert!(plan.server_vars().weather().rain);
+    assert!(
+        plan.server_vars()
+            .weather(chunkwake_net::play::Dimension::Overworld)
+            .rain
+    );
     run(&plan, "setworldspawn 5 70 5");
     assert_eq!(
         plan.server_vars().world_spawn("minecraft:overworld"),
@@ -7675,8 +7679,8 @@ impl chunkwake_net::play::PluginHooks for BusyPlugins {
         &self,
         _: chunkwake_net::Uuid,
         _: [i32; 3],
-        _: &str,
-    ) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        _: i32,
+    ) -> Option<tokio::sync::oneshot::Receiver<i32>> {
         None
     }
     fn command(&self, _: chunkwake_net::Uuid, _: &str) -> tokio::sync::oneshot::Receiver<bool> {

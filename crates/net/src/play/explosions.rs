@@ -55,7 +55,7 @@ impl PlayPlan {
         by: Option<u128>,
         from: Option<[i32; 3]>,
     ) -> bool {
-        if !self.vars.flag("tnt_explodes") {
+        if !self.rule_flag("tnt_explodes") {
             return false;
         }
         let Some(state) = self.block(pos) else {
@@ -221,7 +221,7 @@ impl PlayPlan {
                     ]
                 }),
         );
-        let explodes = self.vars.flag("tnt_explodes");
+        let explodes = self.rule_flag("tnt_explodes");
         if explodes && !due.is_empty() {
             let tnt = self.sim().tnt.lock().unwrap();
             if tnt.len() >= CELLS_FROM {
@@ -835,7 +835,7 @@ impl PlayPlan {
     ) {
         let exploder = entity_events::take_exploder();
         let fire = exploder.as_ref().map_or(fire, |e| e.1);
-        let keep_blocks = !break_blocks || (mob.is_some() && !self.vars.flag("mob_griefing"));
+        let keep_blocks = !break_blocks || (mob.is_some() && !self.rule_flag("mob_griefing"));
         let cause = cause.unwrap_or_else(|| mob.map_or(Cause::Explosion, Cause::MobExplosion));
         // `ServerExplosion`: шанс дропа `1 / мощность`, если включено правило
         // этого вида взрыва, иначе блок роняет лут всегда. Явный `yield`
@@ -846,7 +846,7 @@ impl PlayPlan {
                 Cause::BadRespawnPoint => "block_explosion_drop_decay",
                 _ => "tnt_explosion_drop_decay",
             };
-            blast_drop_chance(self.vars.flag(rule), power)
+            blast_drop_chance(self.rule_flag(rule), power)
         });
         let mut touched = Vec::new();
         let mut chain = Vec::new();
@@ -895,7 +895,7 @@ impl PlayPlan {
             let be = self.block_entity(block);
             if be.is_some() {
                 self.jukebox_removed(block, state);
-                if self.vars.flag("block_drops") && !self.state_name(state).ends_with("shulker_box")
+                if self.rule_flag("block_drops") && !self.state_name(state).ends_with("shulker_box")
                 {
                     for stack in self.container_items(block).into_iter().flatten() {
                         self.drop_contents(block, stack);
@@ -1144,7 +1144,7 @@ impl PlayPlan {
             .block(center.map(|v| v.floor() as i32))
             .and_then(|s| crate::fluids::state_fluid(&self.survival.placement, s))
             .is_some_and(|f| f.kind == crate::fluids::Kind::Water);
-        if !wet && (creeper.is_none() || self.vars.flag("mob_griefing")) {
+        if !wet && (creeper.is_none() || self.rule_flag("mob_griefing")) {
             self.explode_attached(center, power);
         }
         self.explode_armor_stands(center, power);

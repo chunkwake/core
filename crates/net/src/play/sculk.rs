@@ -18,7 +18,7 @@ const SPREAD_RADIUS: i32 = 8;
 impl PlayPlan {
     /// Смерть моба рядом с катализатором: `SculkCatalystBlockEntity.bloom`.
     pub(super) fn sculk_catalyst_death(&self, pos: [f64; 3], charge: i32) {
-        if !self.vars.flag("mob_griefing") {
+        if !self.rule_flag("mob_griefing") {
             return;
         }
         let center = [

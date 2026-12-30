@@ -1027,15 +1027,31 @@ final class ChunkwakeServer implements ServerExtras {
     }
 
     /** true — событие отменено, блок надо вернуть. */
-    boolean blockBreak(UUID id, int x, int y, int z, String key) {
+    /**
+     * {@code BlockBreakEvent} в мире самого игрока; {@code exp} — опыт по
+     * умолчанию. Ответ: 1 — отмена, иначе опыт со сдвигом на 2 бита и бит 2,
+     * если {@code setDropItems(false)}.
+     */
+    int blockBreak(UUID id, int x, int y, int z, String exp) {
         PlayerImpl p = online.get(id);
+        int before = Integer.parseInt(exp);
         if (p == null) {
-            return false;
+            return before << 2;
         }
-        BlockImpl b = new BlockImpl(world, x, y, z, key);
-        BlockBreakEvent e = new BlockBreakEvent(b.api, p.api);
-        plugins.callEvent(e);
-        return e.isCancelled();
+        WorldImpl outer = eventWorld.get();
+        eventWorld.set(WorldImpl.of(p.getWorld()));
+        try {
+            BlockBreakEvent e = new BlockBreakEvent(p.getWorld().getBlockAt(x, y, z), p.api);
+            e.setExpToDrop(before);
+            plugins.callEvent(e);
+            return e.isCancelled() ? 1 : Math.clamp(e.getExpToDrop(), 0, 1 << 28) << 2 | (e.isDropItems() ? 0 : 2);
+        } finally {
+            if (outer == null) {
+                eventWorld.remove();
+            } else {
+                eventWorld.set(outer);
+            }
+        }
     }
 
     /** `Server.createChunkData(World)` для `ChunkGenerator.createChunkData`. */

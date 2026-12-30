@@ -570,7 +570,7 @@ impl PlayPlan {
                     }
                 }
                 Out::TurtleGrow => {
-                    if self.vars.flag("mob_drops") {
+                    if self.rule_flag("mob_drops") {
                         let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                         if let Some(pos) = pos
                             && let Some(scute) = self.item_id("minecraft:turtle_scute")
@@ -582,7 +582,7 @@ impl PlayPlan {
                 Out::ArmadilloScute => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos
-                        && self.vars.flag("mob_drops")
+                        && self.rule_flag("mob_drops")
                         && let Some(scute) = self.item_id("minecraft:armadillo_scute")
                     {
                         self.drop_item(pos, popped(), Stack::new(scute, 1), items::BLOCK_DELAY);
@@ -663,7 +663,7 @@ impl PlayPlan {
                             }
                         }
                     }
-                    if self.vars.flag("mob_drops")
+                    if self.rule_flag("mob_drops")
                         && rand::random::<u32>().is_multiple_of(700)
                         && let Some(slime) = self.item_id("minecraft:slime_ball")
                     {
@@ -881,7 +881,7 @@ impl PlayPlan {
                 // `EatBlockGoal.tick`: трава ломается, дёрн становится землёй
                 // (если `mob_griefing`); овца ест в любом случае (`Sheep.ate`).
                 Out::Eat(pos, plant) => {
-                    if self.vars.flag("mob_griefing") {
+                    if self.rule_flag("mob_griefing") {
                         let to = if plant {
                             self.survival.block_defaults.get("minecraft:air").copied()
                         } else if self.is_grass(pos) {
@@ -1192,7 +1192,7 @@ impl PlayPlan {
                     }
                 }
                 Out::SulfurExplode { power, fire } => {
-                    if self.vars.flag("tnt_explodes") {
+                    if self.rule_flag("tnt_explodes") {
                         let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                         if let Some(pos) = pos {
                             self.explode_at(pos, power, fire, true);
@@ -1677,7 +1677,7 @@ impl PlayPlan {
     /// `Animal.finalizeSpawnChildFromBreeding`: опыт (правило `mob_drops`) и
     /// достижение того, кто свёл пару.
     fn breeding_reward(&self, species: Species, pos: [f64; 3], xp: i32, cause: Option<Uuid>) {
-        if xp > 0 && self.vars.flag("mob_drops") {
+        if xp > 0 && self.rule_flag("mob_drops") {
             self.spawn_orbs_with(pos, xp, crate::orbs::REASON_BREED, cause, None);
         }
         if let Some(cause) = cause {

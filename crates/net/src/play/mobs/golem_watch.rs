@@ -25,7 +25,7 @@ impl PlayPlan {
         let now = self.game_time();
         let plain = LevelView {
             now,
-            universal_anger: self.vars.flag("universal_anger"),
+            universal_anger: self.rule_flag("universal_anger"),
             ..LevelView::default()
         };
         let (golems, stale, old) = {
@@ -76,7 +76,7 @@ impl PlayPlan {
 
     /// `ServerPlayer.tellNeutralMobsThatIDied`: погибшего прощают.
     pub(in crate::play) fn forgive_the_dead(&self, player: Uuid, pos: [f64; 3]) {
-        if !self.vars.flag("forgive_dead_players") {
+        if !self.rule_flag("forgive_dead_players") {
             return;
         }
         let at = pos.map(f64::floor);

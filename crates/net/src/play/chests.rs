@@ -106,7 +106,7 @@ impl PlayPlan {
     /// `ChangeOverTimeBlock` 0.05688889. Блок-сущности дают точный список
     /// сундуков даже для чанков, загруженных из региона и структур.
     pub(super) fn tick_copper_chests(&self) {
-        let speed = self.vars.number("random_tick_speed").max(0);
+        let speed = self.rule_number("random_tick_speed").max(0);
         if speed == 0 {
             return;
         }

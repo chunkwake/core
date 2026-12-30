@@ -44,7 +44,7 @@ impl PlayPlan {
             None => Some("minecraft:generic"),
         };
         // `CopperGolem` antenna: `setGuaranteedDrop` — выпадает всегда.
-        let drops_on = self.vars.flag("mob_drops");
+        let drops_on = self.rule_flag("mob_drops");
         if let Some(antenna) = m.antenna.filter(|_| drops_on) {
             self.drop_item(m.pos, [0.0; 3], antenna, items::BLOCK_DELAY);
         }

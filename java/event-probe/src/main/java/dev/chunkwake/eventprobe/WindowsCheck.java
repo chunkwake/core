@@ -13,6 +13,7 @@ import org.bukkit.block.Chest;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
@@ -83,6 +84,20 @@ final class WindowsCheck implements Listener {
         if (here.getType() == Material.TNT) {
             events.add("replaced " + e.getBlockReplacedState().getType());
             e.setCancelled(true);
+        }
+    }
+
+    /** Запрет ломать действует в том мире, где стоит игрок. */
+    @EventHandler public void on(BlockBreakEvent e) {
+        var type = e.getBlock().getType();
+        if (type == Material.SPONGE) {
+            events.add("break " + e.getBlock().getWorld().equals(e.getPlayer().getWorld())
+                    + " " + e.getBlock().getWorld().getKey().getKey());
+            e.setCancelled(true);
+        } else if (type == Material.DIAMOND_ORE) {
+            events.add("ore exp " + (e.getExpToDrop() >= 3 && e.getExpToDrop() <= 7));
+            e.setDropItems(false);
+            e.setExpToDrop(0);
         }
     }
 
@@ -170,6 +185,21 @@ final class WindowsCheck implements Listener {
                                 ? b.getPersistentDataContainer().get(MARK, PersistentDataType.STRING) : null);
                 same("прежний блок в событии", true, events.contains("replaced SHORT_GRASS"));
                 same("отмена вернула траву", Material.SHORT_GRASS, world.getBlockAt(203, 100, 203).getType());
+            }
+            case "broken" -> {
+                var world = p.getWorld();
+                same("ломка в своём мире", true, events.contains("break true the_nether"));
+                same("губка цела", Material.SPONGE, world.getBlockAt(0, 101, 2).getType());
+                var ore = world.getBlockAt(2, 101, 2);
+                ore.setType(Material.DIAMOND_ORE);
+                p.breakBlock(ore);
+            }
+            case "mined" -> {
+                var ore = p.getWorld().getBlockAt(2, 101, 2);
+                same("руда сломана", Material.AIR, ore.getType());
+                same("опыт руды в событии", true, events.contains("ore exp true"));
+                same("без дропа и опыта", 0, ore.getWorld().getNearbyEntities(ore.getLocation(), 4, 4, 4,
+                        x -> !(x instanceof Player)).size());
             }
             case "built" -> {
                 same("постройка собрана", true, events.contains("built"));

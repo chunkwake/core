@@ -1924,7 +1924,7 @@ impl PlayPlan {
 
     /// `Level.getSkyDarken` сейчас: ночь, дождь и гроза.
     pub(super) fn sky_dimming(&self) -> i32 {
-        let weather = self.vars.weather();
+        let weather = self.weather();
         self.sky_darken_now(self.active_dim(), weather.rain, weather.thunder)
     }
 
@@ -2441,7 +2441,7 @@ impl PlayPlan {
         let display = def
             .display
             .as_ref()
-            .filter(|d| d.announce && self.vars.flag("show_advancement_messages"));
+            .filter(|d| d.announce && self.rule_flag("show_advancement_messages"));
         let Some(display) = display else {
             self.advancement_done(uuid, id, None);
             return;

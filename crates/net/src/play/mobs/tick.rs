@@ -343,12 +343,12 @@ impl PlayPlan {
         };
         let level = self.level_view();
         let difficulty = self.difficulty().id();
-        let mob_griefing = self.vars.flag("mob_griefing");
+        let mob_griefing = self.rule_flag("mob_griefing");
         // Правила и ID эффектов не меняются за тик: каждый `vars.flag` — замок
         // и поиск по строке, а спрашивались они на каждого моба.
-        let fire_damage = self.vars.flag("fire_damage");
-        let drowning_damage = self.vars.flag("drowning_damage");
-        let freeze_damage = self.vars.flag("freeze_damage");
+        let fire_damage = self.rule_flag("fire_damage");
+        let drowning_damage = self.rule_flag("drowning_damage");
+        let freeze_damage = self.rule_flag("freeze_damage");
         let wither_id = (difficulty > 0)
             .then(|| self.survival.effects.get("minecraft:wither").copied())
             .flatten();
@@ -359,7 +359,7 @@ impl PlayPlan {
             .get("minecraft:fire_resistance")
             .copied();
         let min_y = self.min_y();
-        let weather = self.vars.weather();
+        let weather = self.weather();
         let darken = self.sky_darken_now(dim, weather.rain, weather.thunder);
         let mut strikes = Vec::new();
         let mut outs = Vec::new();
@@ -2233,13 +2233,12 @@ impl PlayPlan {
                                         // `updateCreakingState`: с защитником сердце
                                         // не бывает `uprooted` — только `active`
                                         // ночью и `dormant` днём.
-                                        let desired = if crate::plants::eyeblossom_open_at(
-                                            self.day_time.load(Ordering::Relaxed),
-                                        ) {
-                                            "awake"
-                                        } else {
-                                            "dormant"
-                                        };
+                                        let desired =
+                                            if crate::plants::eyeblossom_open_at(self.day_time()) {
+                                                "awake"
+                                            } else {
+                                                "dormant"
+                                            };
                                         if self
                                             .survival
                                             .placement
@@ -4635,7 +4634,7 @@ impl PlayPlan {
             self.hub.remove_tracked(&ids);
         }
         for (pos, power, fire) in sulfur_blasts {
-            if self.vars.flag("tnt_explodes") {
+            if self.rule_flag("tnt_explodes") {
                 self.explode_at(pos, power, fire, true);
             }
         }

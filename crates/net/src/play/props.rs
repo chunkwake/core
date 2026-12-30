@@ -693,7 +693,7 @@ impl PlayPlan {
         if !creative && self.is_immune(id) {
             return Some(false);
         }
-        if by.is_some() && player.is_none() && !self.vars.flag("mob_griefing") {
+        if by.is_some() && player.is_none() && !self.rule_flag("mob_griefing") {
             return Some(false);
         }
         if let (Some(Some(block)), Some(player)) = (cushion, player) {
@@ -867,7 +867,7 @@ impl PlayPlan {
             );
         }
         if drops
-            && self.vars.flag("entity_drops")
+            && self.rule_flag("entity_drops")
             && let Some(item) = self.item_id(&dyed(color, "cushion"))
         {
             let vel = items::pop_velocity(rand::random(), rand::random());

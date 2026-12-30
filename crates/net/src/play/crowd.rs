@@ -140,7 +140,7 @@ impl PlayPlan {
             (riding, carrying)
         };
         let players = self.crowd_players(teams, &riding, &carrying);
-        let max = self.vars.number("max_entity_cramming");
+        let max = self.rule_number("max_entity_cramming");
         let mut dims: Vec<Dimension> = self.dims.keys().copied().collect();
         dims.sort();
         for dim in dims {

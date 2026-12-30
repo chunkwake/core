@@ -209,6 +209,15 @@ impl Dimension {
         }
     }
 
+    /// Чьи часы и погода действуют в этом мире. У мира плагина свои, как в
+    /// Paper; ванильные измерения и измерения датапаков делят общие.
+    pub fn sky_home(self) -> Self {
+        match self {
+            Self::Custom(slot) if !custom_is_pack(slot) => self,
+            _ => Self::Overworld,
+        }
+    }
+
     pub fn from_key(key: &str) -> Option<Self> {
         Some(match key {
             "minecraft:overworld" | "overworld" => Self::Overworld,

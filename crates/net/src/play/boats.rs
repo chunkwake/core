@@ -899,7 +899,7 @@ impl PlayPlan {
         self.remove_boat(target, &b);
         self.mark_entity_changed(b.pos);
         if broken
-            && self.vars.flag("entity_drops")
+            && self.rule_flag("entity_drops")
             && let Some(item) = self.item_id(&b.kind)
         {
             let vel = items::pop_velocity(rand::random(), rand::random());

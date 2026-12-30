@@ -1063,7 +1063,7 @@ impl PlayPlan {
         // Пересборка индекса - O(предметов). Делаем её только когда состав
         // чанков реально изменился, а не каждый тик на покоящихся предметах.
         let mut index_stale = self.sim().drops_dirty.swap(false, Ordering::Relaxed);
-        let fire_damage = self.vars.flag("fire_damage");
+        let fire_damage = self.rule_flag("fire_damage");
         let newborn = self.newborn();
         let mut quenched = Vec::new();
         let mut flamed: Vec<(i32, bool)> = Vec::new();

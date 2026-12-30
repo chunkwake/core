@@ -26,21 +26,21 @@ pub(super) fn patrol_size(effective_difficulty: f32) -> i32 {
 impl PlayPlan {
     /// `ServerLevel.isBrightOutside`.
     pub(super) fn bright_outside(&self) -> bool {
-        let weather = self.vars.weather();
+        let weather = self.weather();
         self.sky_darken_now(self.active_dim(), weather.rain, weather.thunder) < 4
     }
 
     /// `ServerLevel.isSpawningMonsters`.
     pub(super) fn monsters_spawn(&self) -> bool {
         self.difficulty() != survival::Difficulty::Peaceful
-            && self.vars.flag("spawn_mobs")
-            && self.vars.flag("spawn_monsters")
+            && self.rule_flag("spawn_mobs")
+            && self.rule_flag("spawn_monsters")
     }
 
     /// `PatrolSpawner.tick`: раз в 12000–13199 тиков днём пытается поднять
     /// патруль в 24–47 блоках от случайного игрока вне деревни.
     pub(in crate::play) fn patrol_tick(&self) {
-        if !self.monsters_spawn() || !self.vars.flag("spawn_patrols") {
+        if !self.monsters_spawn() || !self.rule_flag("spawn_patrols") {
             return;
         }
         {

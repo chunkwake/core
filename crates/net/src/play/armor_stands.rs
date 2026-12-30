@@ -750,7 +750,7 @@ impl PlayPlan {
             1.0,
             1.0,
         );
-        if creative || !self.vars.flag("entity_drops") {
+        if creative || !self.rule_flag("entity_drops") {
             return;
         }
         let pop = |at: [f64; 3], stack: Stack| {

@@ -183,17 +183,17 @@ impl PlayPlan {
             .map(|(u, p)| (*u, *p))
             .collect();
         if special.is_empty() {
-            self.hub.send(None, packet);
+            self.send_sky(packet);
             return;
         }
-        let dim = self.active_dim();
+        let home = self.sky_home();
         let here: Vec<Uuid> = self
             .hub
             .players
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, p)| p.dimension == dim)
+            .filter(|(_, p)| p.dimension.sky_home() == home)
             .map(|(u, _)| *u)
             .collect();
         for uuid in here {
@@ -231,11 +231,7 @@ impl PlayPlan {
         self.send_to(uuid, play::game_event(self.ids.game_event, kind, 0.0));
         let level = f32::from(u8::from(rain));
         self.send_to(uuid, play::game_event(self.ids.game_event, 7, level));
-        let thunder = if rain {
-            self.weather_levels.lock().unwrap().1
-        } else {
-            0.0
-        };
+        let thunder = if rain { self.weather_level().1 } else { 0.0 };
         self.send_to(uuid, play::game_event(self.ids.game_event, 8, thunder));
     }
 
@@ -253,10 +249,19 @@ impl PlayPlan {
     pub(super) fn player_pref_request(&self, uuid: Uuid, command: &str) -> Option<String> {
         let ok = |done: bool| Some(if done { "1" } else { "0" }.to_owned());
         let (verb, rest) = command.split_once(' ').unwrap_or((command, ""));
+        // Часы и погода — мира, где стоит игрок.
+        let dim = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .map(|p| p.dimension);
+        let _here = dim.map(super::enter_dim);
         match verb {
             "prefs" => {
                 let p = self.prefs(uuid);
-                let day = self.day_time.load(Ordering::Relaxed);
+                let day = self.day_time();
                 let (offset, relative) = p.time.unwrap_or((0, true));
                 let from = self
                     .live
@@ -320,7 +325,7 @@ impl PlayPlan {
                     _ => None,
                 };
                 self.edit_prefs(uuid, |p| p.rain = rain);
-                let shown = rain.unwrap_or_else(|| self.vars.weather().rain);
+                let shown = rain.unwrap_or_else(|| self.weather().rain);
                 self.send_own_weather(uuid, shown);
                 ok(true)
             }

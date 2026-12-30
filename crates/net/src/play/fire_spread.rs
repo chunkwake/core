@@ -81,7 +81,7 @@ impl PlayPlan {
     /// именно дождь (`Level.isRainingAt`): в пустыне и снежном биоме огонь
     /// от общей погоды не гаснет.
     pub(super) fn fire_rained_on(&self, pos: [i32; 3]) -> bool {
-        if !self.vars.weather().rain || !self.raining_at(pos) {
+        if !self.weather().rain || !self.raining_at(pos) {
             return false;
         }
         let top = self.min_y() + self.template().height() as i32;
@@ -154,7 +154,7 @@ impl PlayPlan {
     /// `ServerLevel.canSpreadFireAround`: `-1` обновляет огонь везде, иначе
     /// только если игрок не в режиме наблюдателя ближе радиуса.
     pub(super) fn fire_may_spread(&self, pos: [i32; 3]) -> bool {
-        let radius = self.vars.number("fire_spread_radius_around_player");
+        let radius = self.rule_number("fire_spread_radius_around_player");
         if radius == -1 {
             return true;
         }
@@ -248,7 +248,7 @@ impl PlayPlan {
                 continue;
             };
             self.wake_bed(target);
-            if self.block_entity(target).is_some() && self.vars.flag("block_drops") {
+            if self.block_entity(target).is_some() && self.rule_flag("block_drops") {
                 let from = target.map(|v| v as f64 + 0.5);
                 for stack in self.container_items(target).into_iter().flatten() {
                     self.drop_item(

@@ -392,7 +392,7 @@ impl PlayPlan {
         }
         // `pvp` / `pvp 0|1`: серверный PvP (`server.properties` / gamerule pvp).
         if line == "pvp" {
-            return if self.vars.flag("pvp") { "1" } else { "0" }.to_owned();
+            return if self.rule_flag("pvp") { "1" } else { "0" }.to_owned();
         }
         if let Some(value) = line.strip_prefix("pvp ") {
             let on = match value.trim() {
@@ -401,8 +401,7 @@ impl PlayPlan {
                 _ => None,
             };
             if let Some(on) = on {
-                self.vars
-                    .set_rule("pvp", crate::play::commands::state::RuleValue::Bool(on));
+                self.set_rule("pvp", crate::play::commands::state::RuleValue::Bool(on));
             }
             return String::new();
         }
@@ -418,7 +417,7 @@ impl PlayPlan {
         }
         // `clearweather`: `World#isClearWeather` - нет дождя и грозы.
         if line == "clearweather" {
-            let weather = self.vars.weather();
+            let weather = self.weather();
             return if !weather.rain && !weather.thunder {
                 "1"
             } else {
@@ -724,11 +723,17 @@ impl PlayPlan {
             }
             return "1".into();
         }
-        if let Some(rest) = line.strip_prefix("setgametime ") {
+        // `fulltime` / `setfulltime <ticks>` -> `World.getFullTime` (часы мира).
+        if line == "fulltime" {
+            return self.day_time().to_string();
+        }
+        if let Some(rest) = line.strip_prefix("setfulltime ") {
             let Ok(ticks) = rest.trim().parse::<i64>() else {
                 return String::new();
             };
-            self.set_game_time(ticks);
+            if let Some(to) = self.time_skip("CUSTOM", ticks) {
+                self.set_day_time(to);
+            }
             return "1".into();
         }
         // `forceload <blockX> <blockZ> add|remove` -> Bukkit chunk tickets.
@@ -1093,7 +1098,7 @@ impl PlayPlan {
                         crate::play::commands::state::RuleValue::Int(_) => "int",
                         crate::play::commands::state::RuleValue::Text(_) => "text",
                     };
-                    let current = self.vars.rule(name).unwrap_or_else(|| default.clone());
+                    let current = self.rule(name).unwrap_or_else(|| default.clone());
                     format!("{name} {kind} {} {}", default.render(), current.render())
                 })
                 .collect::<Vec<_>>()
@@ -1105,9 +1110,18 @@ impl PlayPlan {
             let Some((name, value)) = rest.trim().split_once(' ') else {
                 return String::new();
             };
-            let parsed = self.vars.rule(name).and_then(|cur| cur.parse_like(value));
-            return match parsed.and_then(|v| self.vars.set_rule(name, v)) {
-                Some(_) => "1".into(),
+            let parsed = self.rule(name).and_then(|cur| cur.parse_like(value));
+            // `CraftEventFactory.handleGameRuleSet`: событие вправе отменить
+            // или заменить значение.
+            let parsed = parsed.and_then(|v| {
+                let asked = self.gamerule_event(name, &v.render(), None)?;
+                v.parse_like(&asked)
+            });
+            return match parsed.and_then(|v| self.set_rule(name, v)) {
+                Some(_) => {
+                    self.on_gamerule_changed(name);
+                    "1".into()
+                }
                 None => String::new(),
             };
         }

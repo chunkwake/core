@@ -779,7 +779,16 @@ impl PlayPlan {
     ) -> Result<(), NetError> {
         let held = state.inv.held();
         let drops = self.drops_with(block, held).then_some(held);
-        if !self.break_block(conn, uuid, pos, drops).await? {
+        // Опыт за руду (`DropExperienceBlock.getExpDrop`): без шёлкового касания.
+        let silk = held.map_or(0, |s| {
+            chunkwake_protocol::components::stack_level(s.extra, "minecraft:silk_touch")
+        });
+        let exp = crate::xp::ore_range(self.state_name(block))
+            .filter(|_| drops.is_some() && silk == 0)
+            .map_or(0, |(lo, hi)| {
+                rand::Rng::gen_range(&mut rand::thread_rng(), lo..=hi)
+            });
+        if !self.break_block(conn, uuid, pos, drops, exp).await? {
             return Ok(());
         }
         self.award_stat(uuid, "minecraft:mined", self.state_name(block), 1);
@@ -790,29 +799,6 @@ impl PlayPlan {
             "BLOCK_MINED",
         );
         self.ice_broken(pos, block, held);
-        // Опыт за руду (`DropExperienceBlock.spawnAfterBreak`) — сразу игроку, без сфер.
-        let silk = held.map_or(0, |s| {
-            chunkwake_protocol::components::stack_level(s.extra, "minecraft:silk_touch")
-        });
-        if drops.is_some()
-            && silk == 0
-            && let Some((lo, hi)) = crate::xp::ore_range(self.state_name(block))
-        {
-            let n = rand::Rng::gen_range(&mut rand::thread_rng(), lo..=hi);
-            if n > 0 {
-                self.spawn_orbs_with(
-                    [
-                        pos[0] as f64 + 0.5,
-                        pos[1] as f64 + 0.5,
-                        pos[2] as f64 + 0.5,
-                    ],
-                    n,
-                    crate::orbs::REASON_BLOCK_BREAK,
-                    Some(uuid),
-                    None,
-                );
-            }
-        }
         // `ItemStack.mineBlock`: инструмент изнашивается, если блок ломается не мгновенно.
         let hardness = self
             .survival
@@ -876,14 +862,36 @@ impl PlayPlan {
         uuid: Uuid,
         pos: [i32; 3],
         drops: Option<Slot>,
+        exp: i32,
     ) -> Result<bool, NetError> {
-        if self.plugins_cancel_break(uuid, pos).await {
-            // Отменено: вернуть блок клиенту.
-            let old = self.block(pos).unwrap_or(AIR);
-            conn.send(&play::block_update(self.ids.block_update, pos, old as i32))
+        let answer = self.plugins_break(uuid, pos, exp).await;
+        let now = self.block(pos).unwrap_or(AIR);
+        // Отменено или плагин сам убрал блок: вернуть клиенту настоящий.
+        let Some((exp, items)) = answer.filter(|_| now != AIR) else {
+            conn.send(&play::block_update(self.ids.block_update, pos, now as i32))
                 .await?;
+            // `BlockEntity.getUpdatePacket`: клиент уже убрал блок у себя, и
+            // надпись, узор или голова вернулись бы пустыми.
+            let name = self.state_name(now);
+            if (signs::sign_entity(name).is_some()
+                || banners::banner_color(name).is_some()
+                || is_skull_block(name))
+                && let Some(be) = self.block_entity(pos)
+                && let Some(&kind) = chunkwake_world::BLOCK_ENTITY_TYPES
+                    .get()
+                    .and_then(|types| types.get(&be.id))
+            {
+                let bytes = chunkwake_world::nbt::write_network(&be.nbt);
+                conn.send(&play::block_entity_data(
+                    self.ids.block_entity_data,
+                    pos,
+                    kind,
+                    &bytes,
+                ))
+                .await?;
+            }
             return Ok(false);
-        }
+        };
         // Одна правка: тик не разошлёт промежуточные состояния соседей.
         self.wake_bed(pos);
         // Предмет в руке читаем до `world_edit`: канонический порядок —
@@ -1077,14 +1085,18 @@ impl PlayPlan {
                 pos[2] as f64 + 0.5,
             ];
             self.jukebox_removed(pos, old);
-            if self.vars.flag("block_drops")
+            if items
+                && self.rule_flag("block_drops")
                 && crate::redstone::is_lectern(self.state_name(old))
                 && let Some(book) = self.lectern_book(pos)
             {
                 let vel = items::pop_velocity(rand::random(), rand::random());
                 self.drop_item(center, vel, book, items::BLOCK_DELAY);
             }
-            if self.vars.flag("block_drops") && !self.state_name(old).ends_with("shulker_box") {
+            if items
+                && self.rule_flag("block_drops")
+                && !self.state_name(old).ends_with("shulker_box")
+            {
                 for s in self.container_items(pos).into_iter().flatten() {
                     self.drop_contents(pos, s);
                 }
@@ -1094,7 +1106,7 @@ impl PlayPlan {
                 self.notify_lectern(pos);
             }
         }
-        if let Some(held) = drops.filter(|_| !unstable_tnt) {
+        if let Some(held) = drops.filter(|_| items && !unstable_tnt) {
             let loot = self.dress_container_loot(
                 be.as_ref(),
                 self.state_name(old),
@@ -1110,6 +1122,20 @@ impl PlayPlan {
             for s in self.drop_item_event(uuid, pos, old, loot).await {
                 self.pop_resource(pos, s);
             }
+        }
+        // `Block.popExperience`: опыт из события, даже в творческом режиме.
+        if exp > 0 && self.rule_flag("block_drops") {
+            self.spawn_orbs_with(
+                [
+                    pos[0] as f64 + 0.5,
+                    pos[1] as f64 + 0.5,
+                    pos[2] as f64 + 0.5,
+                ],
+                exp,
+                crate::orbs::REASON_BLOCK_BREAK,
+                Some(uuid),
+                None,
+            );
         }
         Ok(true)
     }
@@ -1138,7 +1164,7 @@ impl PlayPlan {
         let be = self.block_entity(pos);
         if be.is_some() {
             self.jukebox_removed(pos, old);
-            if self.vars.flag("block_drops") && !self.state_name(old).ends_with("shulker_box") {
+            if self.rule_flag("block_drops") && !self.state_name(old).ends_with("shulker_box") {
                 for stack in self.container_items(pos).into_iter().flatten() {
                     let vel = items::pop_velocity(rand::random(), rand::random());
                     self.drop_item(center, vel, stack, items::BLOCK_DELAY);
@@ -1249,20 +1275,22 @@ impl PlayPlan {
         BrushHit::Progress(state, hits, sound)
     }
 
-    /// Спрашивает плагины, отменить ли ломку блока. Без слушателей — сразу «нет».
-    pub(super) async fn plugins_cancel_break(&self, uuid: Uuid, pos: [i32; 3]) -> bool {
-        let Some(h) = self.hooks() else { return false };
-        let state = self.block(pos).unwrap_or(AIR);
-        let name = self
-            .block_names
-            .get(state as usize)
-            .map_or("minecraft:air", |n| &**n);
-        let Some(rx) = h.block_break(uuid, pos, name) else {
-            return false;
+    /// `BlockBreakEvent`: опыт и выпадают ли предметы; `None` — отменено.
+    /// Плагины не успели ответить — тоже отмена: Paper дождался бы запрета
+    /// привата, а сломанный блок уже не вернуть.
+    async fn plugins_break(&self, uuid: Uuid, pos: [i32; 3], exp: i32) -> Option<(i32, bool)> {
+        let Some(rx) = self.hooks().and_then(|h| h.block_break(uuid, pos, exp)) else {
+            return Some((exp, true));
         };
-        tokio::time::timeout(PLUGIN_TIMEOUT, rx)
-            .await
-            .is_ok_and(|r| r.unwrap_or(false))
+        match tokio::time::timeout(PLUGIN_TIMEOUT, rx).await {
+            Ok(Ok(1)) => None,
+            Ok(Ok(answer)) => Some((answer >> 2, answer & 2 == 0)),
+            Ok(Err(_)) => Some((exp, true)),
+            Err(_) => {
+                tracing::warn!("plugins did not answer BlockBreak in {PLUGIN_TIMEOUT:?}");
+                None
+            }
+        }
     }
 }
 

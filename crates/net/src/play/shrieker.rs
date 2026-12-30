@@ -171,7 +171,7 @@ impl PlayPlan {
     fn shrieker_answers(&self, state: u32) -> bool {
         self.survival.placement.prop(state, "can_summon") == Some("true")
             && self.difficulty() != survival::Difficulty::Peaceful
-            && self.vars.flag("spawn_wardens")
+            && self.rule_flag("spawn_wardens")
     }
 
     /// `WardenSpawnTracker.tryWarn`: новый уровень предупреждения.

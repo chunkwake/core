@@ -267,7 +267,7 @@ impl PlayPlan {
     /// Спавн мира с `respawn_radius`: случайная клетка в квадрате, если там
     /// можно встать. Радиус 0 и неудачный поиск оставляют точную точку.
     fn spread_world_spawn(&self, pos: [f64; 3]) -> [f64; 3] {
-        let radius = self.vars.number("respawn_radius").clamp(0, 128) as i32;
+        let radius = self.rule_number("respawn_radius").clamp(0, 128) as i32;
         if radius == 0 {
             return pos;
         }

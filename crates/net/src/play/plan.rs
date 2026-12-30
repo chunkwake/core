@@ -110,8 +110,6 @@ pub struct PlayPlan {
     pub(super) surfaces: std::sync::OnceLock<Vec<crate::mobs::Surface>>,
     /// Наборы звуков и признаки шага по номеру состояния (`steps`).
     pub(super) step_cells: std::sync::OnceLock<super::steps::StepTable>,
-    /// Состояние блока → имя (`minecraft:stone`), для событий плагинов.
-    pub(super) block_names: Arc<Vec<Arc<str>>>,
     /// ID типов аргументов и подсказок для пакета `commands`.
     pub(super) parsers: text::CommandParsers,
     pub(super) survival: SurvivalData,
@@ -240,7 +238,7 @@ pub struct PlayPlan {
     /// Время суток (0..24000). Тик двигает его и шлёт клиенту, клиент сам не считает.
     pub(super) day_time: AtomicI64,
     /// Состояние часов; счёт верхних — в `day_time`.
-    pub(super) clocks: Mutex<[super::clocks::ClockState; 2]>,
+    pub(super) clocks: Mutex<super::clocks::WorldClocks>,
     /// Сколько серверных тиков прошло с запуска (`/time query gametime`).
     pub(super) game_time: AtomicI64,
     /// Отложенные `/schedule function`.
@@ -249,7 +247,9 @@ pub struct PlayPlan {
     pub(crate) ticks: Mutex<chunkwake_metrics::TickStats>,
     /// Переменные сервера: геймрулы, погода, белый список, баны.
     pub(crate) vars: crate::play::commands::state::ServerVars,
-    pub(super) weather_levels: Mutex<(f32, f32)>,
+    /// `DataVersion` последнего сохранения — для часов выгружаемого мира.
+    pub(super) clocks_version: std::sync::atomic::AtomicI32,
+    pub(super) weather_levels: Mutex<std::collections::BTreeMap<Dimension, (f32, f32)>>,
     /// Счётчики сети для снимка нагрузки.
     pub(crate) net_stats: crate::play::commands::net::NetStats,
     /// Пинг игроков по RTT `keep_alive`: uuid → мс.
@@ -448,7 +448,6 @@ impl PlayPlan {
             spawn,
             player_type,
             light,
-            block_names,
             parsers,
             survival,
             dimensions,
@@ -776,7 +775,6 @@ impl PlayPlan {
             mob_cells: std::sync::OnceLock::new(),
             surfaces: std::sync::OnceLock::new(),
             step_cells: std::sync::OnceLock::new(),
-            block_names,
             parsers,
             survival,
             hooks: std::sync::OnceLock::new(),
@@ -836,12 +834,13 @@ impl PlayPlan {
             painting_variants,
             shutting_down: AtomicBool::new(false),
             day_time: AtomicI64::new(0),
-            clocks: Mutex::new(Default::default()),
+            clocks: Mutex::default(),
             game_time: AtomicI64::new(0),
             scheduled_functions: Mutex::new(Vec::new()),
             ticks: Mutex::new(chunkwake_metrics::TickStats::new()),
             vars: crate::play::commands::state::ServerVars::ephemeral(),
-            weather_levels: Mutex::new((0.0, 0.0)),
+            weather_levels: Mutex::default(),
+            clocks_version: Default::default(),
             net_stats: crate::play::commands::net::NetStats::default(),
             pings: Mutex::new(FastMap::default()),
             proc_stats: Mutex::new(chunkwake_metrics::ProcStats::default()),

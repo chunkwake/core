@@ -40,7 +40,7 @@ impl PlayPlan {
             return true;
         };
         // `RecipeCraftingHolder.setRecipeUsed`: особым рецептам книга не нужна.
-        !self.vars.flag("limited_crafting")
+        !self.rule_flag("limited_crafting")
             || self.recipe_known(uuid, id)
             || self
                 .recipe_view()

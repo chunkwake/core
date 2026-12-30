@@ -46,13 +46,13 @@ impl PlayPlan {
         if dim.environment() != DynamicEnvironment::Normal {
             return 11;
         }
-        let day = self.day_time.load(Ordering::Relaxed).rem_euclid(24000) as f32;
+        let day = self.day_time().rem_euclid(24000) as f32;
         mb::sky_darken(day, f32::from(u8::from(rain)), f32::from(u8::from(thunder)))
     }
 
     /// `Monster.isDarkEnoughToSpawn` в клетке.
     pub(in crate::play) fn dark_for_monsters(&self, pos: [i32; 3]) -> bool {
-        let weather = self.vars.weather();
+        let weather = self.weather();
         let darken = self.sky_darken_now(self.active_dim(), weather.rain, weather.thunder);
         self.with_world(|w| {
             mb::dark_enough(
@@ -151,12 +151,12 @@ impl PlayPlan {
     pub(in crate::play) fn tick_natural_spawn(&self) {
         use rand::Rng;
         use rand::seq::SliceRandom;
-        if !self.vars.flag("spawn_mobs") {
+        if !self.rule_flag("spawn_mobs") {
             return;
         }
         let now = self.game_time.load(Ordering::Relaxed);
         let monsters = self.difficulty() != Difficulty::Peaceful
-            && self.vars.flag("spawn_monsters")
+            && self.rule_flag("spawn_monsters")
             && !self
                 .dim_state()
                 .api_rules
@@ -225,7 +225,7 @@ impl PlayPlan {
                 counts[slot(m.species.category())] += 1;
             }
         }
-        let weather = self.vars.weather();
+        let weather = self.weather();
         let light = SpawnLight {
             darken: self.sky_darken_now(dim, weather.rain, weather.thunder),
             thundering: weather.thunder,
@@ -419,7 +419,7 @@ impl PlayPlan {
     /// группу), затем спавн `NATURAL` с `Paper.SpawningEntity` = UUID игрока.
     pub(in crate::play) fn tick_phantom_spawner(&self) {
         use rand::Rng;
-        if !self.vars.flag("spawn_phantoms") {
+        if !self.rule_flag("spawn_phantoms") {
             return;
         }
         let dim = self.active_dim();
@@ -443,7 +443,7 @@ impl PlayPlan {
             .phantom_next_tick
             .store(now + delay, Ordering::Relaxed);
         let has_sky = self.template().has_skylight;
-        let weather = self.vars.weather();
+        let weather = self.weather();
         let darken = self.sky_darken_now(dim, weather.rain, weather.thunder);
         if darken < 5 && has_sky {
             return;
@@ -867,7 +867,7 @@ impl PlayPlan {
                     .is_some_and(|n| tags.is_some_and(|t| t.contains(n.as_str())))
             });
             if swamp && pos[1] > 50 && pos[1] < 70 {
-                let chance = mb::cube::surface_spawn_chance(self.day_time.load(Ordering::Relaxed));
+                let chance = mb::cube::surface_spawn_chance(self.day_time());
                 if rng.r#gen::<f32>() < chance
                     && i32::from(mb::raw_brightness(sky, block, light.darken))
                         <= rng.gen_range(0..8)

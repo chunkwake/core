@@ -54,7 +54,7 @@ impl PlayPlan {
     }
 
     pub(super) fn tick_random_blocks(&self) {
-        let speed = self.vars.number("random_tick_speed").clamp(0, 4096) as usize;
+        let speed = self.rule_number("random_tick_speed").clamp(0, 4096) as usize;
         if speed == 0 {
             return;
         }
@@ -226,7 +226,7 @@ impl PlayPlan {
         };
         let hatch = prop("hatch").unwrap_or(0);
         let eggs = prop("eggs").unwrap_or(1).clamp(1, 4);
-        let day = self.day_time.load(Ordering::Relaxed);
+        let day = self.day_time();
         if rand::random::<f32>() >= crate::plants::turtle_hatch_chance(day) {
             return;
         }

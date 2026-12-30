@@ -76,7 +76,7 @@ impl PlayPlan {
                     chunkwake_protocol::inventory::ENTITY_EVENT_DEATH,
                 ),
             );
-            let keep_rule = self.vars.flag("keep_inventory");
+            let keep_rule = self.rule_flag("keep_inventory");
             let mut drops: Vec<Stack> = if keep_rule {
                 Vec::new()
             } else {
@@ -167,7 +167,7 @@ impl PlayPlan {
             // `ServerPlayer.die`: текст экрана смерти; без правила он пуст.
             let shown = message
                 .as_deref()
-                .filter(|_| self.vars.flag("show_death_messages"))
+                .filter(|_| self.rule_flag("show_death_messages"))
                 .and_then(|m| serde_json::from_str(m).ok())
                 .unwrap_or_else(|| serde_json::json!({"text": ""}));
             conn.send(&play::player_combat_kill(
@@ -176,7 +176,7 @@ impl PlayPlan {
                 &shown,
             ))
             .await?;
-            if self.vars.flag("show_death_messages")
+            if self.rule_flag("show_death_messages")
                 && let Some(m) = message
             {
                 let packet = text::system_chat_json(self.ids.system_chat, &m, false);
@@ -267,6 +267,7 @@ impl PlayPlan {
         ))
         .await?;
         self.send_map_markers(conn).await?;
+        self.send_sky_state(conn, uuid, me.entity_id).await?;
         for packet in self.joined_packets(uuid) {
             conn.send(&packet).await?;
         }

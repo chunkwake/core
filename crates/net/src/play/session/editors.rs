@@ -135,7 +135,7 @@ impl PlayPlan {
         if self.apply_set_command_block(pos, &command, track, conditional, automatic, mode)
             && !command.is_empty()
         {
-            let key = if self.vars.flag("command_blocks_work") {
+            let key = if self.rule_flag("command_blocks_work") {
                 "advMode.setCommand.success"
             } else {
                 "advMode.setCommand.disabled"

@@ -263,8 +263,19 @@ impl PlayPlan {
         uuid: Uuid,
         arg: impl FnOnce() -> String,
     ) -> bool {
-        self.plugin_event(kind, uuid, arg)
-            .await
-            .is_some_and(|r| r.trim() == "c")
+        let Some(h) = self.hooks().filter(|h| h.listens(kind)) else {
+            return false;
+        };
+        let Some(rx) = h.event(kind, uuid, arg()) else {
+            return false;
+        };
+        match tokio::time::timeout(PLUGIN_TIMEOUT, rx).await {
+            Ok(r) => r.is_ok_and(|r| r.trim() == "c"),
+            Err(_) => {
+                tracing::warn!("plugins did not answer {kind:?} in {PLUGIN_TIMEOUT:?}");
+                // Постройка в чужом привате хуже, чем повторный щелчок.
+                matches!(kind, Event::Place | Event::BlockMultiPlace)
+            }
+        }
     }
 }

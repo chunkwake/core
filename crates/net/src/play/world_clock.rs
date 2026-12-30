@@ -14,20 +14,107 @@ impl PlayPlan {
     pub(super) fn advance_time(&self) {
         let now = self.game_time.fetch_add(1, Ordering::Relaxed) + 1;
         self.settle_borders(now);
-        let old_weather = self.vars.weather();
-        if let Some(mut weather) = self.vars.tick_weather()
+        for home in self.sky_homes() {
+            with_dim(home, || self.advance_sky(home, now));
+        }
+    }
+
+    /// Погода и часы одного мира.
+    fn advance_sky(&self, home: Dimension, now: i64) {
+        let old_weather = self.weather();
+        if let Some(mut weather) = self.vars.tick_weather(home)
             && self.weather_events(old_weather, &mut weather, "NATURAL")
         {
-            self.vars.set_weather_flags(weather.rain, weather.thunder);
+            self.vars
+                .set_weather_flags(home, weather.rain, weather.thunder);
         }
         self.tick_weather_levels();
         // `advance_time` выключено: часы стоят. Игровое время всё равно идёт.
-        if self.vars.flag("advance_time") {
+        if self.rule_flag("advance_time") {
             self.tick_clocks();
         }
         if now % 20 == 0 {
             self.sync_game_time();
         }
+    }
+
+    /// Правило текущего мира (`Level.getGameRules`).
+    pub(crate) fn rule_flag(&self, name: &str) -> bool {
+        self.vars.flag(self.active_dim(), name)
+    }
+
+    pub(crate) fn rule_number(&self, name: &str) -> i64 {
+        self.vars.number(self.active_dim(), name)
+    }
+
+    pub(crate) fn rule(&self, name: &str) -> Option<commands::state::RuleValue> {
+        self.vars.rule(self.active_dim(), name)
+    }
+
+    pub(crate) fn set_rule(
+        &self,
+        name: &str,
+        value: commands::state::RuleValue,
+    ) -> Option<commands::state::RuleValue> {
+        self.vars.set_rule(self.active_dim(), name, value)
+    }
+
+    /// Погода текущего мира.
+    pub(crate) fn weather(&self) -> commands::state::Weather {
+        self.vars.weather(self.active_dim())
+    }
+
+    pub(crate) fn set_weather(&self, weather: commands::state::Weather) {
+        self.vars.set_weather(self.active_dim(), weather);
+    }
+
+    /// Нынешняя сила дождя и грозы.
+    pub(super) fn weather_level(&self) -> (f32, f32) {
+        let levels = self.weather_levels.lock().unwrap();
+        levels.get(&self.sky_home()).copied().unwrap_or_default()
+    }
+
+    /// `PlayerList.sendLevelInfo`: дождь; о ясной погоде клиент не слышит.
+    pub(super) async fn send_rain(&self, conn: &mut Connection) -> Result<(), NetError> {
+        let (rain, thunder) = self.weather_level();
+        if raining(rain) {
+            for (kind, value) in [(1, 0.0), (7, rain), (8, thunder)] {
+                conn.send(&play::game_event(self.ids.game_event, kind, value))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Часы, дождь и правила мира, куда игрок попал (`sendLevelInfo`,
+    /// `sendAllPlayerInfo`): у мира плагина они свои.
+    pub(super) async fn send_sky_state(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        entity: i32,
+    ) -> Result<(), NetError> {
+        use chunkwake_protocol::inventory;
+        conn.send(&self.time_packet_for(uuid)).await?;
+        self.send_rain(conn).await?;
+        let debug = if self.rule_flag("reduced_debug_info") {
+            inventory::ENTITY_EVENT_REDUCE_DEBUG
+        } else {
+            inventory::ENTITY_EVENT_FULL_DEBUG
+        };
+        conn.send(&inventory::entity_event(
+            self.ids.entity_event,
+            entity,
+            debug,
+        ))
+        .await?;
+        let respawn = f32::from(u8::from(self.rule_flag("immediate_respawn")));
+        conn.send(&play::game_event(
+            self.ids.game_event,
+            game_event::IMMEDIATE_RESPAWN,
+            respawn,
+        ))
+        .await
     }
 
     /// `WeatherChangeEvent`/`ThunderChangeEvent` (как `CraftWorld.setStorm`/
@@ -65,8 +152,9 @@ impl PlayPlan {
 
     /// Плавная сила дождя и грозы (`rainLevel`, `thunderLevel`).
     pub(super) fn tick_weather_levels(&self) {
-        let weather = self.vars.weather();
-        let mut levels = self.weather_levels.lock().unwrap();
+        let weather = self.weather();
+        let mut worlds = self.weather_levels.lock().unwrap();
+        let levels = worlds.entry(self.sky_home()).or_default();
         let fade = |value: &mut f32, active: bool| -> Option<f32> {
             let target = if active { 1.0 } else { 0.0 };
             let next = if *value < target {
@@ -92,7 +180,7 @@ impl PlayPlan {
         if turn.is_some() {
             (rain, thunder) = (Some(levels.0), Some(levels.1));
         }
-        drop(levels);
+        drop(worlds);
         for (kind, value) in [(if now { 1 } else { 2 }, turn), (7, rain), (8, thunder)] {
             if let Some(value) = value {
                 // Своя погода: уровень дождя мира не видна, гроза — только в дождь.
@@ -112,30 +200,30 @@ impl PlayPlan {
     pub(super) fn on_gamerule_changed(&self, name: &str) {
         match name {
             "immediate_respawn" => {
-                let param = if self.vars.flag("immediate_respawn") {
+                let param = if self.rule_flag("immediate_respawn") {
                     1.0
                 } else {
                     0.0
                 };
-                self.hub.send(
-                    None,
+                self.hub.send_in(
+                    self.active_dim(),
                     play::game_event(self.ids.game_event, game_event::IMMEDIATE_RESPAWN, param),
                 );
             }
             "limited_crafting" => {
-                let param = if self.vars.flag("limited_crafting") {
+                let param = if self.rule_flag("limited_crafting") {
                     1.0
                 } else {
                     0.0
                 };
-                self.hub.send(
-                    None,
+                self.hub.send_in(
+                    self.active_dim(),
                     play::game_event(self.ids.game_event, game_event::LIMITED_CRAFTING, param),
                 );
             }
-            "reduced_debug_info" => self.push_reduced_debug(self.vars.flag("reduced_debug_info")),
+            "reduced_debug_info" => self.push_reduced_debug(self.rule_flag("reduced_debug_info")),
             "advance_time" => self.broadcast_time(),
-            "locator_bar" => self.sync_locator_bar(self.vars.flag("locator_bar")),
+            "locator_bar" => self.sync_locator_bar(self.rule_flag("locator_bar")),
             _ => {}
         }
     }
@@ -147,12 +235,14 @@ impl PlayPlan {
         } else {
             chunkwake_protocol::inventory::ENTITY_EVENT_FULL_DEBUG
         };
+        let here = self.active_dim();
         let players: Vec<(Uuid, i32)> = self
             .hub
             .players
             .lock()
             .unwrap()
             .iter()
+            .filter(|(_, player)| player.dimension == here)
             .map(|(uuid, player)| (*uuid, player.entity_id))
             .collect();
         for (uuid, entity) in players {

@@ -987,11 +987,7 @@ impl PlayPlan {
     fn catching_fish(&self, id: i32, b: &mut Bobber, cell: [i32; 3]) {
         let above = [cell[0], cell[1] + 1, cell[2]];
         let mut speed = 1;
-        if b.rain
-            && rand::random::<f32>() < 0.25
-            && self.vars.weather().rain
-            && self.raining_at(above)
-        {
+        if b.rain && rand::random::<f32>() < 0.25 && self.weather().rain && self.raining_at(above) {
             speed += 1;
         }
         if b.sky && rand::random::<f32>() < 0.5 && !self.can_see_sky(above.map(f64::from)) {

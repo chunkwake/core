@@ -176,12 +176,10 @@ impl LimitsGuard {
             return None;
         }
         let sequence = plan
-            .vars
-            .number("max_command_sequence_length")
+            .rule_number("max_command_sequence_length")
             .clamp(0, i64::from(i32::MAX)) as i32;
         let forks = plan
-            .vars
-            .number("max_command_forks")
+            .rule_number("max_command_forks")
             .clamp(1, i64::from(i32::MAX)) as usize;
         LIMITS.with(|cell| {
             *cell.borrow_mut() = Some(CommandLimits {

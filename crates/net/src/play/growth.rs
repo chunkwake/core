@@ -368,7 +368,7 @@ impl PlayPlan {
     /// `VineBlock.randomTick`: рост вверх, в стороны и вниз.
     pub(super) fn tick_vine(&self, pos: [i32; 3], state: u32) {
         let pl = &self.survival.placement;
-        if !self.vars.flag("spread_vines") || !rand::random::<u8>().is_multiple_of(4) {
+        if !self.rule_flag("spread_vines") || !rand::random::<u8>().is_multiple_of(4) {
             return;
         }
         let dir = (rand::random::<u8>() % 6) as usize;

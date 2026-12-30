@@ -66,7 +66,7 @@ impl PlayPlan {
 
     /// Те же пакеты, что уйдут вошедшему: чужие игроки своего измерения.
     pub fn locator_for(&self, viewer: Uuid) -> Vec<Vec<u8>> {
-        if !self.vars.flag("locator_bar") {
+        if !self.rule_flag("locator_bar") {
             return Vec::new();
         }
         let players = self.locator_players();
@@ -95,7 +95,7 @@ impl PlayPlan {
 
     /// Новый игрок: остальным в его измерении уходит `TRACK`.
     pub(crate) fn announce_locator(&self, uuid: Uuid) {
-        if !self.vars.flag("locator_bar") {
+        if !self.rule_flag("locator_bar") {
             return;
         }
         let Some((dim, pos)) = self.locator_place(uuid) else {
@@ -124,7 +124,7 @@ impl PlayPlan {
 
     /// Смена клетки: `UPDATE`, если точка уже была на шкале, иначе `TRACK`.
     pub(crate) fn move_locator(&self, uuid: Uuid) {
-        if !self.vars.flag("locator_bar") {
+        if !self.rule_flag("locator_bar") {
             return;
         }
         let Some((dim, pos)) = self.locator_place(uuid) else {
@@ -199,7 +199,7 @@ impl PlayPlan {
     }
 
     fn paint(&self, uuid: Uuid, edit: impl FnOnce(&mut WaypointIcon)) {
-        let enabled = self.vars.flag("locator_bar");
+        let enabled = self.rule_flag("locator_bar");
         let Some((dim, pos)) = self.locator_place(uuid) else {
             return;
         };

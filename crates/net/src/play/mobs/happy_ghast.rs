@@ -97,7 +97,7 @@ impl PlayPlan {
                 motion: p.known_motion,
             })
             .collect();
-        let raining = self.vars.weather().rain;
+        let raining = self.weather().rain;
         let mut seats: Vec<(Uuid, [f64; 3])> = Vec::new();
         let mut eyes: Vec<(Uuid, [f64; 3], f32)> = Vec::new();
         let mut travelled: Vec<(Uuid, &'static str)> = Vec::new();

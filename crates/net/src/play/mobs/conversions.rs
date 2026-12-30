@@ -355,7 +355,7 @@ impl PlayPlan {
         if wakes.is_empty() {
             return;
         }
-        let griefing = self.vars.flag("mob_griefing");
+        let griefing = self.rule_flag("mob_griefing");
         let mut edits = Vec::new();
         let mut spawns = Vec::new();
         self.with_world(|w| {

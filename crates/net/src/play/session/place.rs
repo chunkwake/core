@@ -339,7 +339,7 @@ impl PlayPlan {
                         &name,
                         existing,
                         component,
-                        self.vars.flag("send_command_feedback"),
+                        self.rule_flag("send_command_feedback"),
                     );
                     self.set_block_entity(
                         target,

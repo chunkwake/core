@@ -307,6 +307,30 @@ async fn main() {
     p.has("отменённый блок не потрачен", "hotbar.0", "tnt", true)
         .await;
 
+    // Запрет ломать в другом мире: событие приходит с миром игрока.
+    p.cmd("execute in minecraft:the_nether run forceload add -8 -8 8 8")
+        .await;
+    p.cmd("execute in minecraft:the_nether run fill -4 101 -4 4 104 4 air")
+        .await;
+    p.cmd("execute in minecraft:the_nether run fill -4 100 -4 4 100 4 stone")
+        .await;
+    p.cmd("execute in minecraft:the_nether run setblock 0 101 2 sponge")
+        .await;
+    p.cmd("execute in minecraft:the_nether run tp @s 0.5 101 0.5 0 30")
+        .await;
+    p.pump(2500).await;
+    p.cmd("gamemode creative").await;
+    let mut w = p.packet("player_action");
+    w.var_int(0).i64(2 << 12 | 101).u8(1).var_int(5);
+    p.c.send_raw(&w.buf).await.unwrap();
+    p.pump(400).await;
+    p.cmd("gamemode survival").await;
+    p.cmd("item replace entity @s hotbar.0 with minecraft:diamond_pickaxe")
+        .await;
+    p.plugin("broken").await;
+    p.pump(400).await;
+    p.plugin("mined").await;
+
     p.opened = 0;
     p.plugin("menus").await;
     p.shown("второе меню", GENERIC_9X2, "Другой заголовок");

@@ -147,7 +147,7 @@ impl PlayPlan {
     /// `mob_griefing` (моб, раздатчик, снаряд без владельца).
     pub(super) fn projectile_owner_may_break(&self, owner: Option<Uuid>) -> bool {
         let Some(owner) = owner else {
-            return self.vars.flag("mob_griefing");
+            return self.rule_flag("mob_griefing");
         };
         let live = self
             .live
@@ -167,7 +167,7 @@ impl PlayPlan {
             .map(|p| p.entry.game_mode);
         match mode {
             Some(mode) => matches!(mode, 0 | 1),
-            None => self.vars.flag("mob_griefing"),
+            None => self.rule_flag("mob_griefing"),
         }
     }
 
@@ -181,7 +181,7 @@ impl PlayPlan {
         speed: f64,
         id: i32,
     ) {
-        if !self.vars.flag("projectiles_can_break_blocks") || !Self::is_impact_projectile(arrow) {
+        if !self.rule_flag("projectiles_can_break_blocks") || !Self::is_impact_projectile(arrow) {
             return;
         }
         let Some(cell) = cell else { return };
@@ -230,7 +230,7 @@ impl PlayPlan {
         };
         if from == here
             && rand::random::<f32>() < 0.05
-            && self.vars.flag("spawn_monsters")
+            && self.rule_flag("spawn_monsters")
             && self.difficulty() != Difficulty::Peaceful
         {
             let kind = crate::mobs::Species::Endermite;
@@ -252,7 +252,7 @@ impl PlayPlan {
             self.switch_player_dimension_look(uuid, dim, to, (yaw, pitch));
         }
         // `#is_fall`: правило отключает и урон от жемчуга.
-        if self.vars.flag("fall_damage") {
+        if self.rule_flag("fall_damage") {
             self.push_control(
                 uuid,
                 Control::Hurt(
@@ -288,7 +288,7 @@ impl PlayPlan {
             players.iter().filter(|p| p.2).map(|p| (p.0, p.3)).collect();
         // `ThrownEnderpearl.tick`: мёртвый владелец (не после титров) теряет
         // жемчуг, если правило включено. Офлайн-игрок в списке не числится.
-        let dead_owners: FastSet<Uuid> = if self.vars.flag("ender_pearls_vanish_on_death") {
+        let dead_owners: FastSet<Uuid> = if self.rule_flag("ender_pearls_vanish_on_death") {
             let dead: Vec<Uuid> = self
                 .live
                 .lock()
@@ -1738,7 +1738,7 @@ impl PlayPlan {
                             item.extra,
                             "minecraft:channeling",
                         ) > 0
-                        && self.vars.weather().thunder
+                        && self.weather().thunder
                     {
                         strikes.push((
                             owner,

@@ -269,7 +269,7 @@ impl PlayPlan {
     /// `ChunkMap.skipPlayer`: наблюдатель не ставит тикет, пока
     /// `spectators_generate_chunks` выключено. Остальные игроки — ставят.
     pub(super) fn viewer_may_generate(&self, viewer: Uuid) -> bool {
-        if self.vars.flag("spectators_generate_chunks") {
+        if self.rule_flag("spectators_generate_chunks") {
             return true;
         }
         let live = self

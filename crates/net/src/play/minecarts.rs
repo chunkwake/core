@@ -1060,7 +1060,7 @@ impl PlayPlan {
         // `MinecartTNT.destroy`: огонь, взрыв или скорость — поджечь
         // (фитиль 0–38) и оставить, иначе выпасть предметом.
         if broken && e.variant == Variant::Tnt && (explosion || e.speed_sq() >= 0.01) {
-            if e.fuse < 0 && self.vars.flag("tnt_explodes") {
+            if e.fuse < 0 && self.rule_flag("tnt_explodes") {
                 let pos = e.cart.pos;
                 e.fuse = rand::random::<u32>() as i32 % 20 + rand::random::<u32>() as i32 % 20;
                 drop(carts);
@@ -1105,7 +1105,7 @@ impl PlayPlan {
             let vel = items::pop_velocity(rand::random(), rand::random());
             self.drop_item(e.cart.pos, vel, stack, items::BLOCK_DELAY);
         };
-        if self.vars.flag("entity_drops")
+        if self.rule_flag("entity_drops")
             && let Some(item) = self.item_id(e.variant.drop_name())
         {
             pop(boats::named_stack(item, e.custom_name.as_ref()));
@@ -1525,8 +1525,8 @@ impl PlayPlan {
                 let old_pos = e.cart.pos;
                 let old_vel = e.cart.vel;
                 let y0 = old_pos[1];
-                e.cart.improved = self.vars.flag("minecart_improvements");
-                e.cart.max_speed_limit = self.vars.number("max_minecart_speed") as f64;
+                e.cart.improved = self.rule_flag("minecart_improvements");
+                e.cart.max_speed_limit = self.rule_number("max_minecart_speed") as f64;
                 let step = e.cart.tick(&track, intent);
                 if step.collided {
                     bumps.push((id, e.cart.pos, old_vel));
@@ -1577,7 +1577,7 @@ impl PlayPlan {
                             // `MinecartHopper`: включённый выключает воронку.
                             Variant::Hopper => e.enabled = !on,
                             // `MinecartTNT.primeFuse`: без `tnt_explodes` не поджигается.
-                            Variant::Tnt if on && e.fuse < 0 && self.vars.flag("tnt_explodes") => {
+                            Variant::Tnt if on && e.fuse < 0 && self.rule_flag("tnt_explodes") => {
                                 e.fuse = TNT_FUSE;
                                 primed.push((id, e.cart.pos));
                             }
@@ -1586,7 +1586,7 @@ impl PlayPlan {
                             Variant::CommandBlock
                                 if on
                                     && command_ready(e.last_activated, now)
-                                    && self.vars.flag("command_blocks_work") =>
+                                    && self.rule_flag("command_blocks_work") =>
                             {
                                 e.last_activated = now;
                                 let name = e
@@ -1795,8 +1795,8 @@ impl PlayPlan {
             // `BaseCommandBlock`: админам — только при `command_block_output`
             // и `TrackOutput`. Свой успех в `LastOutput` — при
             // `send_command_feedback`. Провал пишется, пока вывод включён.
-            let inform = track && self.vars.flag("command_block_output");
-            let accept_success = track && self.vars.flag("send_command_feedback");
+            let inform = track && self.rule_flag("command_block_output");
+            let accept_success = track && self.rule_flag("send_command_feedback");
             let source = crate::play::commands::dispatch::Source {
                 uuid: None,
                 name,
@@ -1965,7 +1965,7 @@ impl PlayPlan {
     /// `MinecartTNT.explode`: сила растёт со скоростью; без `tnt_explodes`
     /// подожжённая просто исчезает, неподожжённая остаётся.
     fn explode_minecart(&self, id: i32, pos: [f64; 3], speed_sq: f64, lit: bool) {
-        let explodes = self.vars.flag("tnt_explodes");
+        let explodes = self.rule_flag("tnt_explodes");
         if !explodes && !lit {
             return;
         }

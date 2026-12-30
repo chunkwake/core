@@ -59,14 +59,14 @@ impl PlayPlan {
             below_water: bool,
             around_water: bool,
         }
-        let speed = self.vars.number("random_tick_speed").clamp(0, 4096) as usize;
+        let speed = self.rule_number("random_tick_speed").clamp(0, 4096) as usize;
         let simulated = self.block_ticking_set();
         if simulated.is_empty() {
             return;
         }
         let sea_level = self.login.spawn.sea_level;
-        let max_snow = self.vars.number("max_snow_accumulation_height").clamp(0, 8) as u8;
-        let rain = self.vars.weather().rain;
+        let max_snow = self.rule_number("max_snow_accumulation_height").clamp(0, 8) as u8;
+        let rain = self.weather().rain;
         let mut chunks: Vec<(i32, i32)> = simulated.iter().copied().collect();
         // Как и выборка случайных тиков: чтение мира — по потокам тика.
         let sample_part = |w: &WorldView<'_>, part: &mut [(i32, i32)]| {
@@ -260,7 +260,7 @@ impl PlayPlan {
         }
         // `ServerLevel.tickChunk`: молния проверяется вне осадков, раз в
         // чанк с шансом 1/100000.
-        if rain && self.vars.weather().thunder {
+        if rain && self.weather().thunder {
             for &(cx, cz) in simulated.iter() {
                 if !rand::random::<u32>().is_multiple_of(100_000) {
                     continue;

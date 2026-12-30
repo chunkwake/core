@@ -348,7 +348,7 @@ impl PlayPlan {
                 done(true)
             }
             Behavior::SpawnTnt => {
-                if !self.vars.flag("tnt_explodes") {
+                if !self.rule_flag("tnt_explodes") {
                     return Outcome::Failure;
                 }
                 let [x, y, z] = src.front.map(f64::from);

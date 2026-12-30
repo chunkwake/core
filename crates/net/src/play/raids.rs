@@ -541,7 +541,7 @@ impl PlayPlan {
     /// `Raids.createOrExtendRaid`.
     fn raid_create_or_extend(&self, player: Uuid, spot: [i32; 3], amplifier: i32) {
         let dim = self.active_dim();
-        if !self.vars.flag("raids") || dim == Dimension::Nether {
+        if !self.rule_flag("raids") || dim == Dimension::Nether {
             return;
         }
         let near: Vec<[i32; 3]> = self
@@ -1035,7 +1035,7 @@ impl PlayPlan {
             claims.push((raid, m.uuid, id, m.raider_wave, m.patrol_leader));
         }
         let village = self.village();
-        let allowed = self.vars.flag("raids");
+        let allowed = self.rule_flag("raids");
         for mut raid in all.iter().cloned() {
             if !allowed {
                 raid.stop();

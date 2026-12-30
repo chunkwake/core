@@ -375,7 +375,7 @@ impl PlayPlan {
     /// Работает только в Верхнем мире и при включённом
     /// `spawn_wandering_traders`.
     pub(super) fn tick_wandering_trader_spawner(&self) {
-        if self.active_dim() != Dimension::Overworld || !self.vars.flag("spawn_wandering_traders") {
+        if self.active_dim() != Dimension::Overworld || !self.rule_flag("spawn_wandering_traders") {
             return;
         }
         let path = self

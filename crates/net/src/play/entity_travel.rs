@@ -179,7 +179,7 @@ impl PlayPlan {
             }
         }
         if name == "minecraft:nether_portal"
-            && !self.vars.flag("allow_entering_nether_using_portals")
+            && !self.rule_flag("allow_entering_nether_using_portals")
         {
             return;
         }
@@ -675,8 +675,8 @@ impl PlayPlan {
     /// `NetherPortalBlock.randomTick`: зомбифицированный пиглин из портала.
     pub(super) fn portal_piglin(&self, pos: [i32; 3]) {
         if self.active_dim() != Dimension::Overworld
-            || !self.vars.flag("spawn_monsters")
-            || !self.vars.flag("spawn_mobs")
+            || !self.rule_flag("spawn_monsters")
+            || !self.rule_flag("spawn_mobs")
         {
             return;
         }

@@ -94,10 +94,7 @@ impl PlayPlan {
 
     /// `getCurrentDifficultyAt(pos).getSpecialMultiplier()`.
     pub(super) fn special_multiplier(&self) -> f32 {
-        mb::cube::special_multiplier(
-            self.difficulty().id(),
-            self.day_time.load(Ordering::Relaxed),
-        )
+        mb::cube::special_multiplier(self.difficulty().id(), self.day_time())
     }
 
     /// Случайное из `finalizeSpawn`, что не требует места в мире: прибавки к
@@ -492,7 +489,7 @@ impl PlayPlan {
             });
             m.cat_variant = mb::cat_variant_for_spawn(
                 rand::random(),
-                mb::cat_moon_bright(self.day_time.load(Ordering::Relaxed)),
+                mb::cat_moon_bright(self.day_time()),
                 black_structure,
             );
             m.cat_sound_variant = mb::cat_random_sound_variant(rand::random());
@@ -874,7 +871,7 @@ impl PlayPlan {
                 armed(Species::Zombie, false, "minecraft:iron_spear")
             }
             Species::Strider if !baby => {
-                if rand::random::<u32>().is_multiple_of(30) && self.vars.flag("spawn_monsters") {
+                if rand::random::<u32>().is_multiple_of(30) && self.rule_flag("spawn_monsters") {
                     if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&mount) {
                         e.mob.horse_saddle = true;
                     }

@@ -217,10 +217,10 @@ pub(super) fn body_shell() -> mb::Mob {
 impl PlayPlan {
     pub(super) fn body_rules(&self) -> BodyRules {
         BodyRules {
-            fire: self.vars.flag("fire_damage"),
-            drown: self.vars.flag("drowning_damage"),
-            freeze: self.vars.flag("freeze_damage"),
-            fall: self.vars.flag("fall_damage"),
+            fire: self.rule_flag("fire_damage"),
+            drown: self.rule_flag("drowning_damage"),
+            freeze: self.rule_flag("freeze_damage"),
+            fall: self.rule_flag("fall_damage"),
             fireproof: self
                 .survival
                 .effects
@@ -229,7 +229,7 @@ impl PlayPlan {
             wither: self.survival.effects.get("minecraft:wither").copied(),
             min_y: self.min_y(),
             border: self.border_at(self.game_time()),
-            raining: self.vars.weather().rain,
+            raining: self.weather().rain,
             now: self.game_time(),
         }
     }

@@ -425,7 +425,7 @@ impl PlayPlan {
                 }
             }
             if let Some((id, pos, stack)) = found
-                && self.vars.flag("mob_griefing")
+                && self.rule_flag("mob_griefing")
                 && villager_in_reach(v.pos, pos)
             {
                 let left = self.give_villager_item(v, stack.item, stack.count);

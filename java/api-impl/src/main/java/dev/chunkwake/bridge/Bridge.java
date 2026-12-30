@@ -476,7 +476,7 @@ public final class Bridge {
 
     static int blockBreak(long hi, long lo, int x, int y, int z, MemorySegment key, int len) {
         try {
-            return server.blockBreak(new UUID(hi, lo), x, y, z, string(key, len)) ? 1 : 0;
+            return server.blockBreak(new UUID(hi, lo), x, y, z, string(key, len));
         } catch (Throwable t) {
             Logger.getLogger("Chunkwake").log(Level.SEVERE, "block break failed", t);
             return 0;

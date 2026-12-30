@@ -389,7 +389,7 @@ fn eval_object(
             let Some(plan) = scene.plan else {
                 return Ok(false);
             };
-            let weather = plan.vars.weather();
+            let weather = plan.weather();
             if let Some(flag) = bool_field(value, "raining")?
                 && weather.rain != flag
             {

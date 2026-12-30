@@ -172,9 +172,9 @@ impl PlayPlan {
         let uuid = me.entry.uuid;
         let mut login = self.login.clone();
         // Три правила вшиты в `login` и больше этим пакетом не едут.
-        login.reduced_debug_info = self.vars.flag("reduced_debug_info");
-        login.show_death_screen = !self.vars.flag("immediate_respawn");
-        login.limited_crafting = self.vars.flag("limited_crafting");
+        login.reduced_debug_info = self.rule_flag("reduced_debug_info");
+        login.show_death_screen = !self.rule_flag("immediate_respawn");
+        login.limited_crafting = self.rule_flag("limited_crafting");
         // Вход сразу в измерение сохранения.
         login.spawn = self.dimension_spawn(uuid, self.active_dim(), &login);
         login.entity_id = me.entity_id;
@@ -200,13 +200,7 @@ impl PlayPlan {
             .await?;
         conn.send(&self.time_packet_for(uuid)).await?;
         // `PlayerList.sendLevelInfo`: о ясной погоде клиент не слышит.
-        let levels = *self.weather_levels.lock().unwrap();
-        let levels = Some(levels).filter(|l| world_clock::raining(l.0));
-        let events = levels.map(|(rain, thunder)| [(1, 0.0), (7, rain), (8, thunder)]);
-        for (kind, value) in events.into_iter().flatten() {
-            conn.send(&play::game_event(ids.game_event, kind, value))
-                .await?;
-        }
+        self.send_rain(conn).await?;
         conn.send(&play::change_difficulty(
             ids.change_difficulty,
             self.difficulty().id(),

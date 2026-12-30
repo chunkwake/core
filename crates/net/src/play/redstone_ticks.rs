@@ -993,13 +993,13 @@ impl PlayPlan {
         }
         let inverted = pl.prop(state, "inverted") == Some("true");
         let sky = self.with_world(|w| w.sky_light_at(pos)).unwrap_or(0) as i32;
-        let weather = self.vars.weather();
+        let weather = self.weather();
         let darken = self.sky_darken_now(self.active_dim(), weather.rain, weather.thunder);
         let mut target = (sky - darken).max(0);
         if inverted {
             target = 15 - target;
         } else if target > 0 {
-            let day = self.day_time.load(Ordering::Relaxed).rem_euclid(24000) as f32;
+            let day = self.day_time().rem_euclid(24000) as f32;
             let mut angle = sun_angle(day) * (std::f32::consts::PI / 180.0);
             let offset = if angle < std::f32::consts::PI {
                 0.0

@@ -305,8 +305,8 @@ impl PlayPlan {
                     .await?;
                 }
             }
-            let day = self.day_time.load(Ordering::Relaxed);
-            let weather = self.vars.weather();
+            let day = self.day_time();
+            let weather = self.weather();
             let problem = problem
                 .or_else(|| {
                     (!(12_541..23_458).contains(&day.rem_euclid(24_000))

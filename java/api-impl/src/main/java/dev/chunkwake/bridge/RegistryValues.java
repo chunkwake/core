@@ -419,8 +419,12 @@ final class RegistryValues {
 
         /** Строки {@code имя тип умолчание текущее}. */
         static Map<String, String[]> all() {
+            return parse(Registries.world("gamerules"));
+        }
+
+        private static Map<String, String[]> parse(String lines) {
             Map<String, String[]> out = new LinkedHashMap<>();
-            for (String line : Registries.world("gamerules").split("\n")) {
+            for (String line : lines.split("\n")) {
                 String[] f = line.trim().split(" ");
                 if (f.length == 4) {
                     out.put(f[0], f);
@@ -440,8 +444,8 @@ final class RegistryValues {
         }
 
         /** Текущее значение мира в типе правила; {@code null} — нет такого правила. */
-        static Object value(GameRuleImpl<?> rule) {
-            String[] f = all().get(rule.key.getKey());
+        static Object value(WorldImpl world, GameRuleImpl<?> rule) {
+            String[] f = parse(world.request("gamerules")).get(rule.key.getKey());
             if (f == null) {
                 return null;
             }
@@ -450,9 +454,9 @@ final class RegistryValues {
             return rule.toLegacy(modern);
         }
 
-        static boolean set(GameRuleImpl<?> rule, Object value) {
+        static boolean set(WorldImpl world, GameRuleImpl<?> rule, Object value) {
             Object modern = rule.toModern(value);
-            return modern != null && "1".equals(Registries.world("gamerule " + rule.key.getKey() + " " + modern));
+            return modern != null && "1".equals(world.request("gamerule " + rule.key.getKey() + " " + modern).trim());
         }
 
         static List<String> names() {

@@ -22,14 +22,14 @@ impl PlayPlan {
                     continue;
                 };
                 let name = name.strip_prefix("minecraft:").unwrap_or(name);
-                let Some(current) = self.vars.rule(name) else {
+                let Some(current) = self.rule(name) else {
                     continue;
                 };
                 let Some(value) = current.parse_like(&text) else {
                     continue;
                 };
                 let shown = value.render();
-                if let Some(old) = self.vars.set_rule(name, value) {
+                if let Some(old) = self.set_rule(name, value) {
                     if old.render() != shown {
                         self.on_gamerule_changed(name);
                     }
