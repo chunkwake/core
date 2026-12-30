@@ -1,9 +1,13 @@
 package dev.chunkwake.bridge;
 
 import java.util.List;
+import java.util.Random;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.TreeType;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
@@ -101,6 +105,51 @@ final class PopulatorRegion {
         return legacyChunk;
     }
 
+    /** Высота коробки вокруг корня: самые высокие деревья (мегатсуга, джунгли) ниже 40. */
+    private static final int TREE_BELOW = 16;
+    private static final int TREE_ABOVE = 64;
+
+    /** Запрос {@code regiontree}: вся область популятора по горизонтали, блоки — сериями. */
+    String treeRequest(Location at, long seed, String feature) {
+        int x0 = cx * 16 - BUFFER;
+        int z0 = cz * 16 - BUFFER;
+        int width = 16 + 2 * BUFFER;
+        int y0 = Math.max(minY, at.getBlockY() - TREE_BELOW);
+        int y1 = Math.min(maxY, at.getBlockY() + TREE_ABOVE);
+        StringBuilder out = new StringBuilder(4096).append("regiontree ").append(feature)
+                .append(' ').append(seed).append(' ').append(at.getBlockX()).append(' ').append(at.getBlockY())
+                .append(' ').append(at.getBlockZ()).append(' ').append(x0).append(' ').append(y0)
+                .append(' ').append(z0).append(' ').append(width).append(' ').append(y1 - y0)
+                .append(' ').append(width).append(' ').append(minY).append(' ').append(maxY - minY)
+                .append('|');
+        ChunkDataImpl[] area = new ChunkDataImpl[9];
+        for (int i = 0; i < 9; i++) {
+            area[i] = chunks.chunk(cx + i % 3 - 1, cz + i / 3 - 1);
+        }
+        int run = 0;
+        int last = -1;
+        for (int y = y0; y < y1; y++) {
+            for (int z = 0; z < width; z++) {
+                for (int c = 0; c < 3; c++) {
+                    ChunkDataImpl chunk = area[(z >> 4) * 3 + c];
+                    int row = (y - minY) * 256 + (z & 15) * 16;
+                    for (int x = 0; x < 16; x++) {
+                        int id = chunk == null ? 0 : chunk.blocks[row + x];
+                        if (id != last) {
+                            if (run > 0) {
+                                out.append(run).append(' ').append(last).append(' ');
+                            }
+                            run = 0;
+                            last = id;
+                        }
+                        run++;
+                    }
+                }
+            }
+        }
+        return out.append(run).append(' ').append(last).toString();
+    }
+
     private Block blockAt(int x, int y, int z) {
         return Stub.of(Block.class, new BlockDelegate(this, x, y, z));
     }
@@ -125,7 +174,7 @@ final class PopulatorRegion {
                             int state = chunk.blocks[base + z * 16 + x] & 0xffff;
                             if (state != 0 && BlockDataImpl.hasBlockEntity(state)) {
                                 out.add(Stub.of(BlockState.class,
-                                        new StateDelegate(x0 + x, y, z0 + z)));
+                                        new StateDelegate(x0 + x, y, z0 + z, state)));
                             }
                         }
                     }
@@ -177,7 +226,8 @@ final class PopulatorRegion {
         public int getMaxHeight() { return maxY; }
         public boolean isInRegion(int x, int y, int z) { return inside(x, y, z); }
         public boolean isInRegion(Location loc) {
-            return loc != null && loc.getWorld() == world && isInRegion(
+            // Мир точки `CraftLimitedRegion` не смотрит, у плагинов он бывает `null`.
+            return loc != null && isInRegion(
                     loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
         }
         public int getBuffer() { return BUFFER; }
@@ -214,7 +264,7 @@ final class PopulatorRegion {
                     : BlockDataImpl.stateId(material.createBlockData()));
         }
         public BlockState getBlockState(int x, int y, int z) {
-            return Stub.of(BlockState.class, new StateDelegate(x, y, z));
+            return Stub.of(BlockState.class, new StateDelegate(x, y, z, state(x, y, z)));
         }
         public void setBlockState(int x, int y, int z, BlockState blockState) {
             if (blockState != null) {
@@ -223,6 +273,40 @@ final class PopulatorRegion {
         }
         public Block getBlockAt(int x, int y, int z) { return blockAt(x, y, z); }
         public int getHighestBlockYAt(int x, int z) { return highest(x, z); }
+        public boolean generateTree(Location at, Random random, TreeType type) {
+            return generateTree(at, random, type, (Predicate<? super BlockState>) null);
+        }
+        public boolean generateTree(Location at, Random random, TreeType type,
+                Consumer<? super BlockState> each) {
+            return generateTree(at, random, type, each == null ? null : state -> {
+                each.accept(state);
+                return true;
+            });
+        }
+        public boolean generateTree(Location at, Random random, TreeType type,
+                Predicate<? super BlockState> keep) {
+            if (!isInRegion(at)) {
+                throw new IllegalArgumentException("Coordinates " + at.getBlockX() + ", " + at.getBlockY()
+                        + ", " + at.getBlockZ() + " are not in the region");
+            }
+            String[] f = Bridge.world(treeRequest(at, random.nextLong(), WorldMore.feature(type, false)))
+                    .trim().split(" ");
+            for (int i = 1; i + 3 < f.length; i += 4) {
+                int x = Integer.parseInt(f[i]);
+                int y = Integer.parseInt(f[i + 1]);
+                int z = Integer.parseInt(f[i + 2]);
+                int id = Integer.parseInt(f[i + 3]);
+                if (keep == null) {
+                    setState(x, y, z, id);
+                    continue;
+                }
+                StateDelegate state = new StateDelegate(x, y, z, id);
+                if (keep.test(Stub.of(BlockState.class, state))) {
+                    setState(x, y, z, state.id);
+                }
+            }
+            return f[0].equals("1");
+        }
         public void scheduleBlockUpdate(int x, int y, int z) {}
         public void scheduleFluidUpdate(int x, int y, int z) {}
     }
@@ -283,7 +367,11 @@ final class PopulatorRegion {
         private final int y;
         private final int z;
 
-        StateDelegate(int x, int y, int z) {
+        /** Снимок: правки попадают в область только с {@code update()}. */
+        int id;
+
+        StateDelegate(int x, int y, int z, int id) {
+            this.id = id;
             this.x = x;
             this.y = y;
             this.z = z;
@@ -294,11 +382,20 @@ final class PopulatorRegion {
         public int getZ() { return z; }
         public World getWorld() { return world; }
         public Location getLocation() { return new Location(world, x, y, z); }
-        public Material getType() { return BlockDataImpl.material(state(x, y, z)); }
-        public BlockData getBlockData() { return BlockDataImpl.fromId(state(x, y, z)); }
+        public Material getType() { return BlockDataImpl.material(id); }
+        public BlockData getBlockData() { return BlockDataImpl.fromId(id); }
+        public void setType(Material type) { id = BlockDataImpl.stateId(type.createBlockData()); }
+        public void setBlockData(BlockData data) { id = BlockDataImpl.stateId(data); }
         public Block getBlock() { return blockAt(x, y, z); }
-        public boolean update() { return true; }
-        public boolean update(boolean force) { return true; }
-        public boolean update(boolean force, boolean applyPhysics) { return true; }
+        public boolean update() { return update(false); }
+        public boolean update(boolean force) { return update(force, true); }
+        /** Без {@code force} блок другого вида не трогается, как в {@code CraftBlockState}. */
+        public boolean update(boolean force, boolean applyPhysics) {
+            if (!force && BlockDataImpl.material(PopulatorRegion.this.state(x, y, z)) != getType()) {
+                return false;
+            }
+            setState(x, y, z, id);
+            return true;
+        }
     }
 }

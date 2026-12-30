@@ -160,6 +160,7 @@ mod ranged;
 mod recipe_book;
 mod redstone_signals;
 mod redstone_ticks;
+mod region_tree;
 mod registries;
 mod respawn;
 mod scoreboard_view;

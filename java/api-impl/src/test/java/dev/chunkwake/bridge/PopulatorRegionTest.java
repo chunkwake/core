@@ -123,6 +123,49 @@ final class PopulatorRegionTest {
         assertEquals(9, limited.getHighestBlockYAt(18, 3));
     }
 
+    /** Дерево: область уходит в ядро сериями, а ответ проходит через отбор плагина. */
+    @Test
+    void treeGoesThroughThePredicate() {
+        Map<Long, ChunkDataImpl> chunks = new HashMap<>();
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                chunks.put(key(dx, dz), new ChunkDataImpl(0, 32));
+            }
+        }
+        chunks.get(key(1, 1)).setState(15, 0, 15, (int) CHUNK_CHEST);
+        PopulatorRegion region = new PopulatorRegion(chunks.get(key(0, 0)), null, null, 0, 0, null,
+                (cx, cz) -> chunks.get(key(cx, cz)));
+        var requests = new java.util.ArrayList<String>();
+        var before = Bridge.offline;
+        Bridge.offline = line -> {
+            requests.add(line);
+            return "1 3 5 3 1 17 6 3 1";
+        };
+        try {
+            var at = new org.bukkit.Location(null, 3, 5, 3);
+            var random = new java.util.Random(7);
+            var seen = new java.util.ArrayList<Integer>();
+            assertTrue(region.limited().generateTree(at, random, org.bukkit.TreeType.TREE,
+                    (java.util.function.Predicate<? super org.bukkit.block.BlockState>) state -> {
+                        seen.add(state.getX());
+                        return state.getX() == 17;
+                    }));
+            assertEquals("regiontree oak " + new java.util.Random(7).nextLong()
+                    + " 3 5 3 -16 0 -16 48 32 48 0 32|2303 0 1 2 71424 0", requests.get(0));
+            assertEquals(List.of(3, 17), seen);
+            assertEquals(0, chunks.get(key(0, 0)).blocks[5 * 256 + 3 * 16 + 3]);
+            assertEquals(1, chunks.get(key(1, 0)).blocks[6 * 256 + 3 * 16 + 1]);
+            // Без отбора встаёт всё; за областью — ошибка, как в Paper.
+            assertTrue(region.limited().generateTree(at, random, org.bukkit.TreeType.TREE));
+            assertEquals(1, chunks.get(key(0, 0)).blocks[5 * 256 + 3 * 16 + 3]);
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> region.limited().generateTree(new org.bukkit.Location(null, 40, 5, 3), random,
+                            org.bukkit.TreeType.TREE));
+        } finally {
+            Bridge.offline = before;
+        }
+    }
+
     @Test
     void biomeCellsRoundTripAndInitFromProvider() {
         Map<Long, ChunkDataImpl> chunks = new HashMap<>();

@@ -297,6 +297,17 @@ pub(crate) fn chorus(
     {
         return;
     }
+    grow_chorus(pal, b, level, r, origin);
+}
+
+/// `ChorusFlowerBlock.generatePlant(level, origin, random, 8)`.
+pub(crate) fn grow_chorus(
+    pal: &Palette,
+    b: &Blocks,
+    level: &mut dyn Level,
+    r: &mut Worldgen,
+    origin: Pos,
+) {
     let c = Chorus { pal, b };
     c.set_plant(level, origin);
     c.grow(level, r, origin, origin, 8, 0);

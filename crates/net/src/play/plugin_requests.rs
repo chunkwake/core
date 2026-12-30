@@ -465,6 +465,9 @@ impl PlayPlan {
         if let Some(rest) = line.strip_prefix("srv ") {
             return self.api_server_request(rest);
         }
+        if let Some(rest) = line.strip_prefix("regiontree ") {
+            return region_tree::grow(self, rest);
+        }
         if let Some(rest) = line.strip_prefix("blk ") {
             return self.api_block_request(rest);
         }

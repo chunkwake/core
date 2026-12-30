@@ -396,27 +396,47 @@ pub(crate) struct BufLevel<'a> {
     air: u32,
 }
 
-/// `CraftRegionAccessor.generateTree`: фича на месте, без команды.
-pub(crate) fn grow_feature(plan: &PlayPlan, name: &str, origin: [i32; 3], seed: i64) -> bool {
-    let data = &plan.survival.data_dir;
-    let mut palette = palette_for(plan);
-    let mut level = BufLevel::new(plan);
-    let (min_y, height) = world_span(plan);
-    let grown = feature::place_configured(
-        data,
-        &mut palette,
-        name,
-        &mut level,
-        origin,
-        mix_seed(seed, origin),
-        min_y,
-        height,
-    );
-    let ok = matches!(grown, Ok(true));
-    if ok {
-        level.commit();
+/// Дерево `CraftRegionAccessor.generateTree` в любой `Level`: загруженные
+/// при старте берутся готовыми, остальные фичи читаются с диска.
+pub(crate) fn grow_into(
+    plan: &PlayPlan,
+    name: &str,
+    level: &mut dyn Level,
+    origin: [i32; 3],
+    seed: i64,
+) -> bool {
+    if let Some(grown) = plan.trees.try_place(name, level, origin, seed) {
+        return grown;
     }
-    ok
+    let (min_y, height) = (level.min_y(), level.height());
+    let mut palette = palette_for(plan);
+    let data = &plan.survival.data_dir;
+    matches!(
+        feature::place_configured(data, &mut palette, name, level, origin, seed, min_y, height),
+        Ok(true)
+    )
+}
+
+/// Дерево в загруженном мире: `write` ставит его, иначе ответ — список
+/// состояний. `None` — не выросло.
+pub(crate) fn grow_feature(
+    plan: &PlayPlan,
+    name: &str,
+    origin: [i32; 3],
+    seed: i64,
+    write: bool,
+) -> Option<String> {
+    let mut level = BufLevel::new(plan);
+    if !grow_into(plan, name, &mut level, origin, seed) {
+        return None;
+    }
+    if write {
+        level.commit();
+        return Some("1".into());
+    }
+    let mut cells: Vec<_> = level.blocks.into_iter().collect();
+    cells.sort_unstable_by_key(|(at, _)| [at[1], at[2], at[0]]);
+    Some(crate::play::region_tree::listing(cells.into_iter()))
 }
 
 impl<'a> BufLevel<'a> {

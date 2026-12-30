@@ -1507,6 +1507,8 @@ impl LazyStructures {
 pub struct RuntimeTrees {
     features: Features,
     trees: HashMap<String, Feature>,
+    /// `TreeType.CHORUS_PLANT`: `ChorusFlowerBlock.generatePlant` без проверки почвы.
+    chorus: Arc<end::Blocks>,
     /// Биом → цветы, которые в нём сажает костная мука.
     flowers: HashMap<String, Vec<String>>,
 }
@@ -1627,7 +1629,18 @@ impl RuntimeTrees {
             "crimson_fungus_planted",
             "warped_fungus_planted",
         ];
+        // Остальные `TreeType` для `generateTree` плагинов.
+        const API: &[&str] = &[
+            "swamp_oak",
+            "super_birch_bees_0002",
+            "jungle_bush",
+            "pale_oak",
+            "pale_oak_creaking",
+            "crimson_fungus",
+            "warped_fungus",
+        ];
         let flowers = bone_meal_flowers(data_dir);
+        let chorus = end::Blocks::load(&mut palette)?;
         let mut trees = HashMap::new();
         for &name in NAMES {
             let value = read("feature", name)?;
@@ -1639,6 +1652,7 @@ impl RuntimeTrees {
         }
         for name in MEAL
             .iter()
+            .chain(API)
             .copied()
             .chain(flowers.values().flatten().map(String::as_str))
         {
@@ -1662,8 +1676,27 @@ impl RuntimeTrees {
                 keep_jigsaws: false,
             },
             trees,
+            chorus,
             flowers,
         })
+    }
+
+    /// Дерево по имени; `None` — такого среди загруженных нет.
+    pub fn try_place(
+        &self,
+        name: &str,
+        level: &mut dyn Level,
+        origin: [i32; 3],
+        seed: i64,
+    ) -> Option<bool> {
+        if name == "chorus_plant" {
+            let (pal, r) = (&self.features.palette, &mut Worldgen::new(seed));
+            end::grow_chorus(pal, &self.chorus, level, r, origin);
+            return Some(true);
+        }
+        self.trees
+            .contains_key(name)
+            .then(|| self.place(name, level, origin, seed))
     }
 
     pub fn place(&self, name: &str, level: &mut dyn Level, origin: [i32; 3], seed: i64) -> bool {
@@ -4459,6 +4492,41 @@ mod tests {
         let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
         let trees = RuntimeTrees::load(&data, &blocks.states(), &state, -64, 384).unwrap();
         for name in ["oak_bees_005", "azalea_tree", "grass", "flower_plain"] {
+            assert!(trees.trees.contains_key(name), "{name}");
+        }
+        // Каждая фича `CraftTreeType.toFeature` готова без чтения с диска.
+        for name in [
+            "oak",
+            "fancy_oak",
+            "spruce",
+            "pine",
+            "mega_spruce",
+            "mega_pine",
+            "birch",
+            "super_birch_bees_0002",
+            "mega_jungle_tree",
+            "jungle_tree_no_vine",
+            "jungle_tree",
+            "jungle_bush",
+            "huge_red_mushroom",
+            "huge_brown_mushroom",
+            "swamp_oak",
+            "acacia",
+            "dark_oak",
+            "crimson_fungus",
+            "crimson_fungus_planted",
+            "warped_fungus",
+            "warped_fungus_planted",
+            "azalea_tree",
+            "mangrove",
+            "tall_mangrove",
+            "cherry",
+            "pale_oak",
+            "pale_oak_creaking",
+            "red_poplar",
+            "orange_poplar",
+            "yellow_poplar",
+        ] {
             assert!(trees.trees.contains_key(name), "{name}");
         }
         assert_eq!(trees.flowers("minecraft:plains"), ["flower_plain"]);

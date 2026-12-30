@@ -460,14 +460,14 @@ impl PlayPlan {
                 let ok = !pl.support.picky(state) || pl.support.holds(pl, state, pos, &at);
                 u8::from(ok).to_string()
             }
-            // `tree <фича>`: `World.generateTree`.
-            "tree" => u8::from(super::commands::place_cmd::grow_feature(
-                self,
-                arg,
-                pos,
-                rand::random(),
-            ))
-            .to_string(),
+            // `tree <фича> [сид]`: `World.generateTree`; `treelist` — то же без
+            // записи, состояния списком (`BlockStateListPopulator`).
+            "tree" | "treelist" => {
+                let (name, seed) = arg.split_once(' ').unwrap_or((arg, ""));
+                let seed = seed.parse().unwrap_or_else(|_| rand::random());
+                super::commands::place_cmd::grow_feature(self, name, pos, seed, op == "tree")
+                    .unwrap_or_else(|| "0".into())
+            }
             // `refresh` чанка `x z` (y не нужен): кадр заново всем, кто его видит.
             "refresh" => {
                 let chunk = (x, z);

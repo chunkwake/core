@@ -1,21 +1,28 @@
 package dev.chunkwake.eventprobe;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.TreeType;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
+import org.bukkit.block.BlockState;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.generator.BlockPopulator;
 import org.bukkit.generator.ChunkGenerator;
+import org.bukkit.generator.LimitedRegion;
 import org.bukkit.generator.WorldInfo;
 import org.bukkit.plugin.Plugin;
 
@@ -47,6 +54,42 @@ final class LimboCheck implements Listener {
             Material got = limbo.getBlockAt(at[0], FLOOR, at[1]).getType();
             out.accept("limbo floor " + at[0] + " " + at[1] + (got == want ? " ok" : " failed: " + got));
         }
+        trees();
+    }
+
+    /** Каждый {@code TreeType} через {@code LimitedRegion}: по дереву на чанк, корень в его центре. */
+    private void trees() {
+        World forest = new WorldCreator("probe_forest").generator(new Forest()).generateStructures(false)
+                .createWorld();
+        TreeType[] types = TreeType.values();
+        long start = System.nanoTime();
+        for (int i = 0; i < types.length; i++) {
+            forest.getChunkAt(i * 3, 0);
+        }
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        for (int i = 0; i < types.length; i++) {
+            int blocks = 0;
+            for (int x = -12; x <= 12; x++) {
+                for (int z = -12; z <= 12; z++) {
+                    for (int y = FLOOR + 1; y < FLOOR + 45; y++) {
+                        blocks += forest.getBlockAt(i * 48 + 8 + x, y, 8 + z).isEmpty() ? 0 : 1;
+                    }
+                }
+            }
+            String said = Forest.GROWN.get(i * 3);
+            out.accept("forest " + types[i] + (blocks > 3 && "true".equals(said) ? " ok " : " failed ")
+                    + blocks + " " + said);
+        }
+        out.accept("forest " + types.length + " chunks in " + ms + " ms");
+        // Живой мир: отбор видит дерево раньше мира.
+        int[] seen = new int[1];
+        Location at = new Location(forest, 24 + 8, FLOOR + 1, 200);
+        boolean grown = forest.generateTree(at, new Random(1), TreeType.TREE,
+                (Predicate<? super BlockState>) state -> {
+                    seen[0]++;
+                    return false;
+                });
+        out.accept("forest dry run " + (grown && seen[0] > 20 && at.getBlock().isEmpty() ? "ok " : "failed ") + seen[0]);
     }
 
     @EventHandler
@@ -79,6 +122,49 @@ final class LimboCheck implements Listener {
         if (held.contains(event.getPlayer().getUniqueId())) {
             event.setCancelled(true);
         }
+    }
+
+    /** Земля и по дереву на каждый третий чанк. */
+    private static final class Forest extends ChunkGenerator {
+        static final Map<Integer, String> GROWN = new ConcurrentHashMap<>();
+
+        @Override
+        public void generateSurface(WorldInfo info, Random random, int cx, int cz, ChunkData data) {
+            TreeType type = cx % 3 == 0 ? type(cx) : null;
+            Material soil = type == TreeType.CRIMSON_FUNGUS ? Material.CRIMSON_NYLIUM
+                    : type == TreeType.WARPED_FUNGUS ? Material.WARPED_NYLIUM : Material.GRASS_BLOCK;
+            data.setRegion(0, FLOOR - 3, 0, 16, FLOOR, 16, Material.DIRT);
+            data.setRegion(0, FLOOR, 0, 16, FLOOR + 1, 16, soil);
+        }
+
+        private static TreeType type(int cx) {
+            int i = cx / 3;
+            return cx >= 0 && i < TreeType.values().length ? TreeType.values()[i] : null;
+        }
+
+        @Override
+        public List<BlockPopulator> getDefaultPopulators(World world) {
+            return List.of(new BlockPopulator() {
+                @Override
+                public void populate(WorldInfo info, Random random, int cx, int cz, LimitedRegion region) {
+                    TreeType type = cz == 0 && cx % 3 == 0 ? type(cx) : null;
+                    if (type == null) {
+                        return;
+                    }
+                    Location at = new Location(null, cx * 16 + 8, FLOOR + 1, 8);
+                    boolean grown = false;
+                    // Крупные деревья отказывают на части сидов, как в ваниле.
+                    for (int i = 0; i < 20 && !grown; i++) {
+                        grown = region.generateTree(at, random, type);
+                    }
+                    GROWN.put(cx, String.valueOf(grown));
+                }
+            });
+        }
+
+        @Override public boolean shouldGenerateDecorations() { return false; }
+        @Override public boolean shouldGenerateMobs() { return false; }
+        @Override public boolean shouldGenerateStructures() { return false; }
     }
 
     /** Площадка 5×5. Флаги ванильных стадий выключены, свои методы Paper зовёт всё равно. */

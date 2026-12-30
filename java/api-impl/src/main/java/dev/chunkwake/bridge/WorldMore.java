@@ -75,7 +75,7 @@ interface WorldMore {
     // --- деревья ---
 
     /** {@code CraftTreeType.toFeature}. */
-    private static String feature(TreeType type, boolean normal) {
+    static String feature(TreeType type, boolean normal) {
         return switch (type.name()) {
             case "BIG_TREE" -> "fancy_oak";
             case "REDWOOD" -> "spruce";
@@ -99,12 +99,19 @@ interface WorldMore {
         };
     }
 
-    default boolean generateTree(Location at, TreeType type) {
-        return ask("blk tree " + at.getBlockX() + " " + at.getBlockY() + " " + at.getBlockZ() + " "
-                + feature(type, world().getEnvironment() == World.Environment.NORMAL)).trim().equals("1");
+    private String tree(String op, Location at, Random random, TreeType type) {
+        // `isNormalWorld()` — это настоящий мир, а не обычное измерение.
+        return ask("blk " + op + " " + at.getBlockX() + " " + at.getBlockY() + " " + at.getBlockZ() + " "
+                + feature(type, true) + " " + random.nextLong()).trim();
     }
 
-    default boolean generateTree(Location at, Random random, TreeType type) { return generateTree(at, type); }
+    default boolean generateTree(Location at, TreeType type) {
+        return generateTree(at, java.util.concurrent.ThreadLocalRandom.current(), type);
+    }
+
+    default boolean generateTree(Location at, Random random, TreeType type) {
+        return tree("tree", at, random, type).equals("1");
+    }
 
     default boolean generateTree(Location at, Random random, TreeType type, Consumer<? super BlockState> each) {
         return generateTree(at, random, type, (Predicate<? super BlockState>) state -> {
@@ -115,34 +122,18 @@ interface WorldMore {
         });
     }
 
-    /** Блоки дерева показываются плагину после роста; отказ возвращает прежний блок. */
+    /** {@code BlockStateListPopulator}: в мир попадает только то, что плагин оставил. */
     default boolean generateTree(Location at, Random random, TreeType type, Predicate<? super BlockState> keep) {
-        World w = world();
-        int r = 8;
-        int bottom = Math.max(w.getMinHeight(), at.getBlockY() - 4);
-        int top = Math.min(w.getMaxHeight() - 1, at.getBlockY() + 40);
-        var before = new java.util.HashMap<Long, BlockData>();
-        forBox(at, r, bottom, top, b -> before.put(b.getBlockKey(), b.getBlockData()));
-        if (!generateTree(at, type)) {
-            return false;
-        }
-        forBox(at, r, bottom, top, b -> {
-            BlockData was = before.get(b.getBlockKey());
-            if (!was.equals(b.getBlockData()) && !keep.test(b.getState())) {
-                b.setBlockData(was, false);
-            }
-        });
-        return true;
-    }
-
-    private static void forBox(Location at, int r, int bottom, int top, Consumer<Block> each) {
-        for (int x = at.getBlockX() - r; x <= at.getBlockX() + r; x++) {
-            for (int z = at.getBlockZ() - r; z <= at.getBlockZ() + r; z++) {
-                for (int y = bottom; y <= top; y++) {
-                    each.accept(at.getWorld().getBlockAt(x, y, z));
-                }
+        String[] f = tree("treelist", at, random, type).split(" ");
+        for (int i = 1; i + 3 < f.length; i += 4) {
+            BlockState state = world().getBlockAt(Integer.parseInt(f[i]), Integer.parseInt(f[i + 1]),
+                    Integer.parseInt(f[i + 2])).getState();
+            state.setBlockData(BlockDataImpl.fromId(Integer.parseInt(f[i + 3])));
+            if (keep == null || keep.test(state)) {
+                state.update(true, false);
             }
         }
+        return f[0].equals("1");
     }
 
     // --- жидкости ---
