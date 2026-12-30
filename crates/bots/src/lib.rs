@@ -399,6 +399,10 @@ impl Client {
                 2 => break,
                 3 => {
                     threshold = usize::try_from(r.var_int().map_err(err)?).ok();
+                    // В прежних версиях сжатие начинается сразу за этим пакетом.
+                    if protocol < chunkwake_protocol::PROTOCOL_VERSION {
+                        conn.codec.threshold = threshold;
+                    }
                 }
                 id => return Err(format!("unexpected login packet {id}")),
             }
