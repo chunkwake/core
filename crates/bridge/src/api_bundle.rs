@@ -32,14 +32,8 @@ pub fn present() -> bool {
 }
 
 /// Отпечаток архива: им подписан распакованный каталог.
-pub fn fingerprint() -> u64 {
-    // FNV-1a: нужен признак «этот же архив», а не криптостойкость.
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in ARCHIVE {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash ^ ARCHIVE.len() as u64
+pub const fn fingerprint() -> u64 {
+    include!(concat!(env!("OUT_DIR"), "/plugin-api.id"))
 }
 
 /// Каталог `dir` уже распакован из этого архива.

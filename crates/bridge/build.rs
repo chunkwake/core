@@ -26,6 +26,26 @@ fn main() {
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let target = out.join("plugin-api.bin");
+    bundle(&target);
+    let archive = std::fs::read(&target).unwrap_or_default();
+    std::fs::write(out.join("plugin-api.id"), fingerprint(&archive).to_string())
+        .expect("отпечаток архива API");
+}
+
+/// Отпечаток архива: им подписан распакованный каталог. Считается при сборке:
+/// на старте он поднимал в память все 54 МБ архива.
+fn fingerprint(archive: &[u8]) -> u64 {
+    // FNV-1a: нужен признак «этот же архив», а не криптостойкость.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in archive {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash ^ archive.len() as u64
+}
+
+/// Собирает архив API в `target`.
+fn bundle(target: &Path) {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let workspace = manifest
         .parent()
@@ -34,14 +54,14 @@ fn main() {
 
     let wanted = std::env::var("CHUNKWAKE_API_BUNDLE").unwrap_or_default();
     if wanted == "none" || wanted == "0" || wanted.eq_ignore_ascii_case("false") {
-        return empty(&target, "CHUNKWAKE_API_BUNDLE=none");
+        return empty(target, "CHUNKWAKE_API_BUNDLE=none");
     }
     if !wanted.is_empty() {
         let path = PathBuf::from(&wanted);
         println!("cargo:rerun-if-changed={}", path.display());
-        match std::fs::copy(&path, &target) {
+        match std::fs::copy(&path, target) {
             Ok(_) => {
-                announce(&target, &format!("приготовленный архив {}", path.display()));
+                announce(target, &format!("приготовленный архив {}", path.display()));
                 return;
             }
             Err(error) => {
@@ -53,7 +73,7 @@ fn main() {
     let dist = workspace.join("java/dist");
     if !dist.join("chunkwake-api.jar").is_file() {
         return empty(
-            &target,
+            target,
             "нет java/dist/chunkwake-api.jar; бинарь без встроенного API плагинов",
         );
     }
@@ -64,13 +84,13 @@ fn main() {
         dist.join("chunkwake-api.jar").display()
     );
 
-    match pack(&dist, &target) {
+    match pack(&dist, target) {
         Ok((jars, bytes)) => announce(
-            &target,
+            target,
             &format!("{jars} jar(s) из {} → {bytes} байт сжатого", dist.display()),
         ),
         Err(error) => empty(
-            &target,
+            target,
             &format!("упаковка {} сорвалась: {error}", dist.display()),
         ),
     }
