@@ -2174,8 +2174,8 @@ public final class PlayerImpl extends PlayerMore {
         control("cursor " + (line == null ? "-" : line));
     }
 
-    public double getHealth() { return state().health(); }
-    public double getMaxHealth() { return state().maxHealth(); }
+    public double getHealth() { return (float) state().health(); }
+    public double getMaxHealth() { return (float) state().maxHealth(); }
 
     public void setMaxHealth(double health) {
         var max = api.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
@@ -2191,6 +2191,7 @@ public final class PlayerImpl extends PlayerMore {
 
     /** Как {@code CraftLivingEntity.setHealth}: 0..max, 0 — смерть. */
     public void setHealth(double health) {
+        health = (float) health;
         if (health < 0 || health > getMaxHealth()) {
             throw new IllegalArgumentException("Health value (" + health + ") must be between 0 and " + getMaxHealth());
         }

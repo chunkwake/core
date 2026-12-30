@@ -25,6 +25,11 @@ pub trait Level {
     fn set(&mut self, x: i32, y: i32, z: i32, state: u32);
     /// `ensureCanWrite`: чанк в радиусе записи от центра.
     fn can_write(&self, x: i32, z: i32) -> bool;
+    /// `PlaceCommand.checkLoaded`: загружены ли все чанки коробки. Генерация
+    /// пишет в свой регион, вопрос есть только у команд.
+    fn resident(&self, _min: [i32; 3], _max: [i32; 3]) -> bool {
+        true
+    }
     /// `getHeight(type, x, z)`: первый свободный y над столбцом.
     fn surface(&self, kind: Heightmap, x: i32, z: i32) -> i32;
     /// `getSeaLevel`.
@@ -4042,6 +4047,8 @@ pub enum StructurePlace {
     Failed,
     /// Нет такого пула, разъёма или структуры.
     Missing,
+    /// Часть коробки в незагруженных чанках: не записано ничего.
+    Unloaded,
 }
 
 /// Configured feature в точку, без модификаторов размещения.

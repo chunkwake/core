@@ -271,6 +271,16 @@ final class ApiCheck {
                     java.util.List.copyOf(world.getNearbyEntitiesByType(org.bukkit.entity.Pig.class, at, 1)));
             same("число сущностей", world.getEntities().size(), world.getEntityCount());
             same("число чанков", world.getLoadedChunks().length, world.getChunkCount());
+            // 20 * 1.07 в double чуть больше 21.4: Paper сравнивает float.
+            pig.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH).setBaseValue(20 * 1.07);
+            pig.setHealth(20 * 1.07);
+            same("здоровье до дробного максимума", pig.getMaxHealth(), pig.getHealth());
+            // Тикет сам догружает чанк, `/place` в незагруженный ничего не пишет.
+            var owner = plugin;
+            same("чанк до тикета", false, world.isChunkLoaded(90, 90));
+            world.addPluginChunkTicket(90, 90, owner);
+            same("чанк с тикетом", true, world.isChunkLoaded(90, 90));
+            world.removePluginChunkTicket(90, 90, owner);
             int tiles = world.getTileEntityCount();
             var block = world.getBlockAt(6, -38, 6);
             block.setType(org.bukkit.Material.CHEST, false);

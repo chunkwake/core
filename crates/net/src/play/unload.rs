@@ -227,10 +227,15 @@ impl PlayPlan {
             let mut pois = state.pois.lock().unwrap();
             let mut announced = state.announced.lock().unwrap();
             let lent = state.lent.lock().unwrap();
+            // Тикет могли поставить, пока столбец писался на диск.
+            let forced = state.sim.forced.lock().unwrap();
             let mut skipped = FastSet::default();
             let mut n = 0;
             for &(pos, rev) in revs {
-                if lent.contains(&pos) || world.get(&pos).is_none_or(|e| e.1 != rev) {
+                if lent.contains(&pos)
+                    || forced.contains(&pos)
+                    || world.get(&pos).is_none_or(|e| e.1 != rev)
+                {
                     skipped.insert(pos);
                     continue;
                 }

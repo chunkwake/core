@@ -105,6 +105,8 @@ pub fn template_size(
 pub enum PlaceError {
     Missing(String),
     Strict,
+    /// Коробка шаблона задевает незагруженный чанк.
+    Unloaded,
 }
 
 /// Ставит шаблон в `level`: угол, поворот и зеркало как у `/place template`,
@@ -221,6 +223,11 @@ pub fn place_template(
     strict: bool,
 ) -> Result<i32, PlaceError> {
     let template = load_public(data_dir, palette, id).map_err(PlaceError::Missing)?;
+    // Ваниль берёт размер шаблона без поворота.
+    let far = std::array::from_fn(|i| origin[i] + template.size[i]);
+    if !level.resident(origin, far) {
+        return Err(PlaceError::Unloaded);
+    }
     place_into(
         palette, &template, level, origin, rotation, mirror, integrity, seed, strict,
     )

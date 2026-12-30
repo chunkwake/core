@@ -5090,6 +5090,8 @@ fn any_block(
 #[test]
 fn place_template_writes_loot_and_honors_integrity_and_strict() {
     let plan = world!();
+    hold_around(&plan, 8, 8);
+    hold_around(&plan, 40, 40);
     let y = ground_y(&plan, 40, 40);
     let placed = run(
         &plan,
@@ -5165,9 +5167,17 @@ fn place_template_writes_loot_and_honors_integrity_and_strict() {
     assert!(plan.block_name_at([0, 10000, 0]).is_none());
 }
 
+/// `/place` пишет только в загруженные чанки: держим 16×16 вокруг точки.
+fn hold_around(plan: &Arc<PlayPlan>, x: i32, z: i32) {
+    let area = format!("{} {} {} {}", x - 112, z - 112, x + 120, z + 120);
+    let said = run(plan, &format!("forceload add {area}"));
+    assert!(said.contains("forceload.added"), "{said}");
+}
+
 #[test]
 fn place_feature_jigsaw_and_structure() {
     let plan = world!();
+    hold_around(&plan, 8, 8);
     let y = ground_y(&plan, 8, 8);
     let oak = run(&plan, &format!("place feature minecraft:oak 8 {} 8", y + 1));
     assert!(oak.contains("commands.place.feature.success"), "{oak}");
@@ -5208,6 +5218,12 @@ fn place_feature_jigsaw_and_structure() {
         "{bad_pool}"
     );
 
+    // `PlaceCommand.checkLoaded`: в незагруженные чанки не пишется ничего.
+    let far = run(&plan, "place structure minecraft:igloo 1128 80 1128");
+    assert!(far.contains("argument.pos.unloaded"), "{far}");
+    let far = run(&plan, "place feature minecraft:oak 1128 80 1128");
+    assert!(far.contains("argument.pos.unloaded"), "{far}");
+    hold_around(&plan, 128, 128);
     let igloo = run(&plan, "place structure minecraft:igloo 128 80 128");
     assert!(
         igloo.contains("commands.place.structure.success"),
@@ -5235,6 +5251,7 @@ fn a_placed_structure_does_not_drop_its_own_blocks() {
         ("village_plains", 1000),
         ("pillager_outpost", 1400),
     ] {
+        hold_around(&plan, x, 600);
         let said = run(
             &plan,
             &format!("place structure minecraft:{structure} {x} 80 600"),
@@ -5249,6 +5266,7 @@ fn a_placed_structure_does_not_drop_its_own_blocks() {
 #[test]
 fn a_shipwreck_rests_on_the_sea_floor() {
     let plan = world!();
+    hold_around(&plan, 616, 616);
     let y = ground_y(&plan, 600, 600);
     for (from, to) in [(560, 599), (600, 639), (640, 679)] {
         let water = format!("fill {from} {y} 560 {to} {} 679 minecraft:water", y + 5);
@@ -5321,6 +5339,7 @@ fn a_structure_without_a_set_can_be_placed() {
     let props = Properties::parse("level-type=minecraft:flat").unwrap();
     let (plan, _storage) = build_play_plan(&merged, boot, &props, &world).unwrap();
     let plan = Arc::new(plan);
+    hold_around(&plan, 600, 600);
     let said = run(&plan, "place structure test:bastion 600 80 600");
     assert!(said.contains("success"), "{said}");
     assert!(any_block(&plan, 560, 640, 80, 100, 560, 640, |n| n

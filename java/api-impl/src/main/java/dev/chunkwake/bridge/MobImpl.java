@@ -418,8 +418,10 @@ final class MobImpl implements Stub.Chained {
     public boolean teleport(Location to, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) { return teleport(to); }
     public boolean teleport(Entity target) { return teleport(target.getLocation()); }
 
-    public double getHealth() { return num(7); }
+    public double getHealth() { return (float) num(7); }
     public void setHealth(double h) {
+        // Paper сравнивает числа, уже приведённые к float.
+        h = (float) h;
         if (h < 0 || h > getMaxHealth()) {
             throw new IllegalArgumentException("Health value (" + h + ") must be between 0 and " + getMaxHealth());
         }
@@ -467,7 +469,7 @@ final class MobImpl implements Stub.Chained {
     public void setSitting(boolean sitting) {
         set("sitting " + (sitting ? "1" : "0"));
     }
-    public double getMaxHealth() { return num(8); }
+    public double getMaxHealth() { return (float) num(8); }
 
     /** Слот `EquipmentSlot` → имя в запросах Rust; {@code null} — нет такого. */
     private static String gearSlot(org.bukkit.inventory.EquipmentSlot slot) {

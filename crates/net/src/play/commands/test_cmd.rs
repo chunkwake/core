@@ -740,7 +740,7 @@ fn place_structure(
             "commands.test.error.structure_not_found",
             vec![json!({"text": id})],
         )),
-        Err(PlaceError::Strict) => Err(failed(
+        Err(PlaceError::Strict | PlaceError::Unloaded) => Err(failed(
             "commands.test.error.structure_not_found",
             vec![json!({"text": id})],
         )),

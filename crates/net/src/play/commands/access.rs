@@ -1325,6 +1325,17 @@ impl PlayPlan {
                 .contains(&key)
     }
 
+    /// Можно ли писать во все чанки коробки. В мире с рельефом нужен сам
+    /// столбец: чанк под `/forceload` может ещё ждать чтения.
+    pub(crate) fn box_writable(&self, min: [i32; 3], max: [i32; 3]) -> bool {
+        if !self.dim_state().has_terrain() {
+            return self.box_resident(min, max);
+        }
+        let world = self.dim_state().edited.read().unwrap();
+        (min[0] >> 4..=max[0] >> 4)
+            .all(|x| (min[2] >> 4..=max[2] >> 4).all(|z| world.contains_key(&(x, z))))
+    }
+
     /// Тикают ли в чанке сущности (`FullChunkStatus.ENTITY_TICKING`).
     pub(crate) fn chunk_ticking(&self, x: i32, z: i32) -> bool {
         let key = (x >> 4, z >> 4);

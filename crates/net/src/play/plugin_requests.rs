@@ -742,9 +742,13 @@ impl PlayPlan {
                 return String::new();
             };
             let add = action == "add";
-            return self
-                .force_load_here([x as f64, 0.0, z as f64], add)
-                .to_string();
+            let held = self.force_load_here([x as f64, 0.0, z as f64], add);
+            // `CraftWorld.addPluginChunkTicket` и `ServerLevel.setChunkForced`
+            // догружают чанк сразу: он мог уйти, пока плагин ждал остальные.
+            if add {
+                self.load_chunk(x >> 4, z >> 4, true);
+            }
+            return held.to_string();
         }
         if let Some(rest) = line.strip_prefix("itemfromnbt ") {
             let line = crate::stack_nbt::unhex(rest.trim())

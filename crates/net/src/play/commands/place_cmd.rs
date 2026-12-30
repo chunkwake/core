@@ -101,6 +101,7 @@ fn template(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     ) {
         Ok(n) => n,
         Err(PlaceError::Strict) => return failed("commands.place.template.failed", Vec::new()),
+        Err(PlaceError::Unloaded) => return unloaded(),
         Err(PlaceError::Missing(error)) => return red(error),
     };
     if placed == 0 {
@@ -131,6 +132,9 @@ fn feature(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let data = &ctx.plan.survival.data_dir;
     if !data_file(data, "worldgen/feature", &name, "json").is_file() {
         return not_found(&name, "minecraft:worldgen/feature");
+    }
+    if !chunks_resident(ctx.plan, origin, 1) {
+        return unloaded();
     }
     let mut palette = palette(ctx);
     let mut level = BufLevel::new(ctx.plan);
@@ -195,6 +199,9 @@ fn jigsaw(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if !data_file(data, "worldgen/template_pool", &pool, "json").is_file() {
         return not_found(&pool, "minecraft:worldgen/template_pool");
     }
+    if !chunks_resident(ctx.plan, at, 0) {
+        return unloaded();
+    }
     let mut palette = palette(ctx);
     let mut level = BufLevel::new(ctx.plan);
     let (min_y, height) = world_span(ctx.plan);
@@ -217,6 +224,7 @@ fn jigsaw(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             level.commit();
             Outcome::Feedback(translate("commands.place.jigsaw.success", at_only(at)))
         }
+        Ok(StructurePlace::Unloaded) => unloaded(),
         Ok(StructurePlace::Failed) => red(format!("jigsaw {target} in {pool} did not place")),
         Ok(StructurePlace::Missing) => not_found(&target, "minecraft:worldgen/template_pool"),
         Err(error) => red(error),
@@ -267,10 +275,28 @@ fn structure(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 named_at(&name, origin),
             ))
         }
+        Ok(StructurePlace::Unloaded) => unloaded(),
         Ok(StructurePlace::Failed) => failed("commands.place.structure.failed", Vec::new()),
         Ok(StructurePlace::Missing) => not_found(&name, "minecraft:worldgen/structure"),
         Err(error) => red(error),
     }
+}
+
+/// `BlockPosArgument.ERROR_NOT_LOADED`.
+fn unloaded() -> Outcome {
+    failed("argument.pos.unloaded", Vec::new())
+}
+
+/// `PlaceCommand.checkLoaded`: чанк позиции и `ring` чанков вокруг.
+fn chunks_resident(plan: &PlayPlan, at: [i32; 3], ring: i32) -> bool {
+    let edge = |side: i32| {
+        [
+            ((at[0] >> 4) + side * ring) * 16,
+            at[1],
+            ((at[2] >> 4) + side * ring) * 16,
+        ]
+    };
+    plan.box_writable(edge(-1), edge(1))
 }
 
 /// Аргументы ответа `/place`: место, перед ним — что поставили.
@@ -493,6 +519,9 @@ impl Level for BufLevel<'_> {
         x.abs() < 30_000_000
             && z.abs() < 30_000_000
             && self.plan.block([x, self.plan.min_y(), z]).is_some()
+    }
+    fn resident(&self, min: [i32; 3], max: [i32; 3]) -> bool {
+        self.plan.box_writable(min, max)
     }
     fn surface(&self, kind: Heightmap, x: i32, z: i32) -> i32 {
         let span = (self.min_y(), self.height());

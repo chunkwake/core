@@ -868,6 +868,11 @@ impl Structures {
         if layout.pieces.is_empty() {
             return super::StructurePlace::Failed;
         }
+        if let Some((lo, hi)) = union_bounds(layout.pieces.iter().map(|p| (p.min, p.max)))
+            && !level.resident(lo, hi)
+        {
+            return super::StructurePlace::Unloaded;
+        }
         let features = command_features(palette, seed, min_y, false);
         paint(&layout, &features, level, seed);
         super::StructurePlace::Done
