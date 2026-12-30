@@ -48,15 +48,17 @@ impl PlayPlan {
         let day = self.day_time.load(Ordering::Relaxed);
         let mut moves: Vec<VillagerMove> = Vec::new();
         let newborn = self.newborn();
+        let simulated = self.simulated_set();
         let ids: Vec<i32> = self
             .sim()
             .villagers
             .lock()
             .unwrap()
-            .keys()
-            .copied()
-            // Появившийся в этой фазе (вылеченный зомби) ждёт следующего тика.
-            .filter(|&id| id < newborn)
+            .iter()
+            // Появившийся в этой фазе (вылеченный зомби) ждёт следующего тика,
+            // а житель вне симуляции — возвращения игрока.
+            .filter(|(id, v)| **id < newborn && self.mob_is_simulated(&simulated, v.pos))
+            .map(|(&id, _)| id)
             .collect();
         // Сенсор `NEAREST_VISIBLE_LIVING_ENTITIES` (упрощённо — без
         // проверки линии видимости): снимок жителей на этот тик.

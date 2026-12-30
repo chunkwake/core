@@ -111,6 +111,7 @@ impl PlayPlan {
             let keep = self.keep_test(dim);
             with_dim(dim, || self.flush_light());
             let ticks = with_dim(dim, || self.pending_ticks());
+            let now = self.server_ticks.load(Ordering::Relaxed);
             let (writes, revs) = {
                 let world = state.edited.read().unwrap();
                 let saved = state.saved.lock().unwrap();
@@ -134,6 +135,7 @@ impl PlayPlan {
                     if saved.get(&pos) != Some(rev) || ticks.has(pos) {
                         let mut c = column.clone();
                         ticks.stamp(pos, &mut c);
+                        with_dim(dim, || self.stamp_hoppers(now, &mut c));
                         jukebox::stamp_ticks(&mut c, &playing);
                         writes.push((pos, c));
                     }

@@ -330,11 +330,12 @@ impl PlayPlan {
         let mut moves = Vec::new();
         let mut frogspawn = Vec::new();
         let newborn = self.newborn();
+        let simulated = self.simulated_set();
         {
             let mut blocks = self.sim().falling_blocks.lock().unwrap();
             self.with_world(|w| {
                 for (&id, fb) in blocks.iter_mut() {
-                    if id >= newborn {
+                    if id >= newborn || !self.mob_is_simulated(&simulated, fb.pos) {
                         continue;
                     }
                     // Незагруженный чанк: сущность не тикает.

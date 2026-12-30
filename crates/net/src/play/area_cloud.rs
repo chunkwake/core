@@ -575,10 +575,11 @@ impl PlayPlan {
         type CloudHit<T> = (T, survival::Effect, Option<u128>, [f64; 3]);
         let mut player_hits: Vec<CloudHit<Uuid>> = Vec::new();
         let mut mob_hits: Vec<CloudHit<i32>> = Vec::new();
+        let simulated = self.simulated_set();
         {
             let mut clouds = self.sim().clouds.lock().unwrap();
             for (&id, cloud) in clouds.iter_mut() {
-                if id >= newborn {
+                if id >= newborn || !self.mob_is_simulated(&simulated, cloud.pos) {
                     continue;
                 }
                 cloud.age += 1;

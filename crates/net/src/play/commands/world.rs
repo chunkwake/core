@@ -482,6 +482,9 @@ pub(super) fn create(
         ctx.plan.keep_summoned_nbt(&target, nbt);
     }
     if let Some(id) = spawned {
+        if let Some(nbt) = nbt {
+            ctx.plan.board_summoned(id, nbt);
+        }
         return Ok(id);
     }
     let Some(species) = crate::mobs::Species::from_name(name) else {

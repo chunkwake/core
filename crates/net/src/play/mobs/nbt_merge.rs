@@ -459,6 +459,7 @@ impl PlayPlan {
             m.villager_gossips_nbt = nbt.get("Gossips").cloned();
             if let Some(t) = nbt.get("ConversionTime").and_then(Tag::as_i64) {
                 m.conversion_time = t.max(0) as i32;
+                super::nbt::resume_cure(m, &self.survival.effects);
             }
             if let Some(Tag::IntArray(a)) = nbt.get("ConversionPlayer")
                 && a.len() == 4

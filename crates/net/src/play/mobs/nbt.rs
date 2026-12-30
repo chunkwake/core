@@ -1637,7 +1637,9 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     }
     equipment_from_nbt(&mut m, c, items);
     mb::read_mannequin(&mut m, c);
-    (m.health > 0.0).then_some(m)
+    resume_cure(&mut m, effects);
+    // Умирающий тоже поднимается: он доигрывает `DeathTime` и исчезает сам.
+    Some(m)
 }
 
 /// `Phantom.readAdditionalSaveData` для `/data merge entity`: отсутствующие
@@ -1727,6 +1729,29 @@ pub(in crate::play) fn effects_from_nbt(
     };
     let list = c.get("active_effects").and_then(Tag::as_list);
     list.unwrap_or(&[]).iter().filter_map(one).collect()
+}
+
+/// `ZombieVillager.readAdditionalSaveData` зовёт `startConverting`: слабость
+/// снимается, а сила держится до конца обращения.
+pub(super) fn resume_cure(m: &mut Mob, effects: &std::collections::HashMap<String, i32>) {
+    if m.species != Species::ZombieVillager || m.conversion_time <= 0 {
+        return;
+    }
+    if let Some(weakness) = effects.get("minecraft:weakness") {
+        m.effects.retain(|e| e.id != *weakness);
+    }
+    if let Some(&strength) = effects.get("minecraft:strength")
+        && !m
+            .effects
+            .iter()
+            .any(|e| e.id == strength && e.amplifier > 0)
+    {
+        m.load_effect(crate::survival::Effect::plain(
+            strength,
+            0,
+            m.conversion_time,
+        ));
+    }
 }
 
 pub(super) fn note_uuids(c: &Compound, seen: &mut std::collections::HashSet<u128>) {

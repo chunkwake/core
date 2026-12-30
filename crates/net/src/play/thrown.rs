@@ -140,12 +140,16 @@ impl PlayPlan {
     pub(super) fn tick_eyes(&self) {
         let mut done = Vec::new();
         let mut moved = Vec::new();
+        let simulated = self.simulated_set();
         {
             let mut eyes = self.sim().eyes.lock().unwrap();
             if eyes.is_empty() {
                 return;
             }
             for (&id, e) in eyes.iter_mut() {
+                if !self.mob_is_simulated(&simulated, e.pos) {
+                    continue;
+                }
                 let next = [
                     e.pos[0] + e.vel[0],
                     e.pos[1] + e.vel[1],

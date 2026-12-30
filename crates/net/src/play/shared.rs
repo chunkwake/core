@@ -131,7 +131,7 @@ pub(crate) struct Registry {
 }
 
 /// ID сущности из UUID, выведенного `entity_uuid`.
-fn derived_id(uuid: Uuid) -> Option<i32> {
+pub(super) fn derived_id(uuid: Uuid) -> Option<i32> {
     let id = uuid.as_u128().rotate_right(32) as u32 as i32;
     (entity_uuid(id) == uuid).then_some(id)
 }
@@ -759,13 +759,17 @@ impl PlayPlan {
             out.push((chunk_of(cloud.pos), self.cloud_nbt(id, cloud)));
         }
         for (&id, f) in self.sim().falling_blocks.lock().unwrap().iter() {
-            let uuid = entity_uuid(id);
-            let mut c = entity_head("minecraft:falling_block", uuid, f.pos, f.vel, (0.0, 0.0));
-            f.write_nbt(&mut c);
-            c.insert("BlockState".into(), self.state_to_nbt(f.state));
-            out.push((chunk_of(f.pos), c));
+            out.push((chunk_of(f.pos), self.falling_nbt(id, f)));
         }
         out
+    }
+
+    fn falling_nbt(&self, id: i32, f: &falling::FallingBlock) -> Compound {
+        let kind = "minecraft:falling_block";
+        let mut c = entity_head(kind, entity_uuid(id), f.pos, f.vel, (0.0, 0.0));
+        f.write_nbt(&mut c);
+        c.insert("BlockState".into(), self.state_to_nbt(f.state));
+        c
     }
 
     /// NBT стойки, рамки, картины, дисплея или предмета; `None` — другой вид.
@@ -783,6 +787,9 @@ impl PlayPlan {
         }
         if let Some(d) = sim.dropped.lock().unwrap().get(&id) {
             return self.dropped_nbt(id, d);
+        }
+        if let Some(f) = sim.falling_blocks.lock().unwrap().get(&id) {
+            return Some(self.falling_nbt(id, f));
         }
         // Общий код сохранения отдаёт все сразу: на одну команду это терпимо.
         let list = if sim.armor_stands.lock().unwrap().contains_key(&id) {
@@ -948,10 +955,6 @@ impl PlayPlan {
     }
 
     /// Обратное к [`Self::loose_nbt`]: `false` — вид не отсюда.
-    pub(super) fn load_loose(&self, c: &Compound) -> bool {
-        self.load_loose_id(c).is_some()
-    }
-
     pub(super) fn load_loose_id(&self, c: &Compound) -> Option<i32> {
         let kind = c.get("id").and_then(Tag::as_str)?;
         let pos = <[f64; 3]>::try_from(mobs::list_f64(c.get("Pos"))).ok()?;

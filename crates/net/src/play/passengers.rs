@@ -150,8 +150,124 @@ pub(super) fn rider_links(riders: impl IntoIterator<Item = Uuid>) -> Option<Tag>
     (!list.is_empty()).then_some(Tag::List(list))
 }
 
+/// Копия записи, где у каждого пассажира есть UUID и место; `None` — пассажиров
+/// нет. В `/summon` их не пишут, а без места моб не разбирается.
+pub(super) fn with_rider_uuids(c: &Compound) -> Option<Compound> {
+    c.get("Passengers").and_then(Tag::as_list)?;
+    let mut c = c.clone();
+    let pos = c.get("Pos").cloned();
+    if let Some(Tag::List(list)) = c.get_mut("Passengers") {
+        for item in list {
+            if let Tag::Compound(rider) = item
+                && rider.contains_key("id")
+            {
+                if let Some(pos) = &pos {
+                    rider.entry("Pos".into()).or_insert_with(|| pos.clone());
+                }
+                rider
+                    .entry("UUID".into())
+                    .or_insert_with(|| boats::uuid_tag(Uuid::from_u128(rand::random())));
+            }
+        }
+    }
+    Some(c)
+}
+
+/// Кто на ком сидит: транспорт → седоки.
+type Seats = FastMap<Uuid, Vec<Uuid>>;
+
+fn seat_uuid(tag: &Tag) -> Option<Uuid> {
+    entities::nbt_uuid(tag.as_compound()?.get("UUID"))
+}
+
+/// Вписывает в `c` его седоков из `found`, и так на каждом этаже.
+fn nest(c: &mut Compound, found: &mut FastMap<Uuid, Compound>, seats: &Seats) {
+    // `Entity.saveWithoutId`: X и Z пассажира — от транспорта.
+    let base = c.get("Pos").and_then(Tag::as_list).map(<[Tag]>::to_vec);
+    let settle = |mut rider: Compound, found: &mut FastMap<Uuid, Compound>| {
+        if let (Some(base), Some(Tag::List(own))) = (&base, rider.get_mut("Pos"))
+            && let ([x, _, z], [own_x, _, own_z]) = (&base[..], &mut own[..])
+        {
+            *own_x = x.clone();
+            *own_z = z.clone();
+        }
+        nest(&mut rider, found, seats);
+        Tag::Compound(rider)
+    };
+    if let Some(Tag::List(list)) = c.get_mut("Passengers") {
+        for seat in list {
+            let whole = seat.as_compound().is_some_and(|p| p.contains_key("id"));
+            if whole {
+                if let Tag::Compound(rider) = seat {
+                    nest(rider, found, seats);
+                }
+            } else if let Some(rider) = seat_uuid(seat).and_then(|u| found.remove(&u)) {
+                *seat = settle(rider, found);
+            }
+        }
+    }
+    let own = entities::nbt_uuid(c.get("UUID")).and_then(|u| seats.get(&u));
+    for rider in own.into_iter().flatten() {
+        let Some(rider) = found.remove(rider) else {
+            continue;
+        };
+        let rider = settle(rider, found);
+        let list = c
+            .entry("Passengers".into())
+            .or_insert_with(|| Tag::List(Vec::new()));
+        if let Tag::List(list) = list {
+            list.push(rider);
+        }
+    }
+}
+
 #[own_unit]
 impl PlayPlan {
+    /// Поднимает пассажиров записи `c` транспорта `vehicle` и записывает их в
+    /// очередь посадки. `seated` уже сидят: очередь только их собственным.
+    pub(super) fn board_saved(
+        &self,
+        vehicle: Uuid,
+        c: &Compound,
+        known: &mut std::collections::HashSet<u128>,
+        seated: &[u128],
+    ) {
+        for mut rider in riders_of(c) {
+            let own = entities::nbt_uuid(rider.get("UUID"));
+            if let Some(own) = own.filter(|u| seated.contains(&u.as_u128())) {
+                let rider = with_rider_uuids(&rider).unwrap_or(rider);
+                self.board_saved(own, &rider, known, &[]);
+                continue;
+            }
+            if let Some(pos) = c.get("Pos") {
+                rider.insert("Pos".into(), pos.clone());
+            }
+            if let Some(key) = self.queue_saved(&rider, known) {
+                let mut waiting = self.sim().pending_rides.lock().unwrap();
+                waiting.push((vehicle, key));
+            }
+        }
+    }
+
+    /// `Passengers` из `/summon`: лодка и вагонетка сажают своих сами.
+    pub(super) fn board_summoned(&self, id: i32, c: &Compound) {
+        let Some(mut c) = with_rider_uuids(c) else {
+            return;
+        };
+        if self.sim().minecarts.lock().unwrap().contains_key(&id) {
+            return;
+        }
+        if self.sim().boats.lock().unwrap().contains_key(&id) {
+            return;
+        }
+        if let Some(at) = self.command_target(entity_uuid(id)) {
+            c.insert("Pos".into(), Tag::List(at.pos.map(Tag::Double).to_vec()));
+        }
+        let mut known = self.known_uuids();
+        self.board_saved(entity_uuid(id), &c, &mut known, &[]);
+        self.mark_work();
+    }
+
     /// Пассажиры лодки или вагонетки `vehicle` из её NBT (`Entity.load` через
     /// `EntityType.loadEntityRecursive`): каждый появляется в мире и ждёт
     /// посадки в [`Self::seat_waiting`].
@@ -167,8 +283,17 @@ impl PlayPlan {
             rider.insert("UUID".into(), boats::uuid_tag(uuid));
             rider.insert("Pos".into(), Tag::List(pos.map(Tag::Double).to_vec()));
             let mut known = self.known_uuids();
-            if self.queue_saved_entity(&rider, &mut known) {
+            let kind = rider.get("id").and_then(Tag::as_str).unwrap_or("");
+            let living = crate::mobs::Species::from_name(kind).is_some()
+                || matches!(kind, "minecraft:villager" | "minecraft:wandering_trader");
+            let Some(key) = self.queue_saved(&rider, &mut known) else {
+                continue;
+            };
+            if living {
                 wait.push((vehicle, uuid));
+            } else {
+                let mut waiting = self.sim().pending_rides.lock().unwrap();
+                waiting.push((entity_uuid(vehicle), key));
             }
         }
         let mut waiting = self.sim().pending_riders.lock().unwrap();
@@ -177,51 +302,50 @@ impl PlayPlan {
         waiting.extend(wait);
     }
 
-    /// Вписывает пассажиров транспорта внутрь него, как хранит ваниль.
-    pub(super) fn nest_riders(by_chunk: &mut std::collections::HashMap<(i32, i32), Vec<Compound>>) {
-        let links = |c: &Compound| -> Vec<Uuid> {
+    /// Вписывает пассажиров транспорта внутрь него, как хранит ваниль:
+    /// ссылки по UUID в самих записях и пары (транспорт, седок) из `rides`.
+    pub(super) fn nest_riders(
+        by_chunk: &mut std::collections::HashMap<(i32, i32), Vec<Compound>>,
+        rides: &[(Uuid, Uuid)],
+    ) {
+        fn links(c: &Compound, out: &mut FastSet<Uuid>) {
             let list = c.get("Passengers").and_then(Tag::as_list).unwrap_or(&[]);
-            let stubs = list.iter().filter_map(Tag::as_compound);
-            stubs
-                .filter(|p| !p.contains_key("id"))
-                .filter_map(|p| entities::nbt_uuid(p.get("UUID")))
-                .collect()
-        };
-        let wanted: FastSet<Uuid> = by_chunk.values().flatten().flat_map(links).collect();
+            for tag in list {
+                match tag.as_compound() {
+                    Some(p) if p.contains_key("id") => links(p, out),
+                    _ => out.extend(seat_uuid(tag)),
+                }
+            }
+        }
+        let mut wanted: FastSet<Uuid> = rides.iter().map(|r| r.1).collect();
+        for c in by_chunk.values().flatten() {
+            links(c, &mut wanted);
+        }
         if wanted.is_empty() {
             return;
         }
+        let mut seats = Seats::default();
+        for &(vehicle, rider) in rides {
+            seats.entry(vehicle).or_default().push(rider);
+        }
         let mut found: FastMap<Uuid, Compound> = FastMap::default();
-        for list in by_chunk.values_mut() {
+        let mut homes: FastMap<Uuid, (i32, i32)> = FastMap::default();
+        for (pos, list) in by_chunk.iter_mut() {
             for c in list.extract_if(.., |c| {
                 entities::nbt_uuid(c.get("UUID")).is_some_and(|u| wanted.contains(&u))
             }) {
                 if let Some(uuid) = entities::nbt_uuid(c.get("UUID")) {
+                    homes.insert(uuid, *pos);
                     found.insert(uuid, c);
                 }
             }
         }
         for c in by_chunk.values_mut().flatten() {
-            // `Entity.saveWithoutId`: X и Z пассажира — от транспорта.
-            let at = |tag: &Tag| tag.as_list().map(<[Tag]>::to_vec);
-            let base = c.get("Pos").and_then(at);
-            let Some(Tag::List(list)) = c.get_mut("Passengers") else {
-                continue;
-            };
-            for seat in list {
-                let uuid = seat
-                    .as_compound()
-                    .and_then(|p| entities::nbt_uuid(p.get("UUID")));
-                if let Some(mut rider) = uuid.and_then(|u| found.remove(&u)) {
-                    if let (Some(base), Some(Tag::List(own))) = (&base, rider.get_mut("Pos"))
-                        && let ([x, _, z], [own_x, _, own_z]) = (&base[..], &mut own[..])
-                    {
-                        *own_x = x.clone();
-                        *own_z = z.clone();
-                    }
-                    *seat = Tag::Compound(rider);
-                }
-            }
+            nest(c, &mut found, &seats);
+        }
+        // Транспорт в файл не попал: седок пишется сам по себе.
+        for (uuid, c) in found {
+            by_chunk.entry(homes[&uuid]).or_default().push(c);
         }
     }
 }
@@ -249,7 +373,7 @@ mod tests {
             ((0, 0), vec![boat]),
             ((1, 0), vec![rider, entity(3, &[])]),
         ]);
-        PlayPlan::nest_riders(&mut chunks);
+        PlayPlan::nest_riders(&mut chunks, &[]);
         assert_eq!(chunks[&(1, 0)].len(), 1, "пассажир не лежит отдельно");
         let inside = riders_of(&chunks[&(0, 0)][0]);
         assert_eq!(inside.len(), 1, "ссылка на игрока остаётся ссылкой");

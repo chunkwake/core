@@ -257,7 +257,9 @@ impl PlayPlan {
         {
             let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
             let mut queue = self.sim().hopper_ticks.lock().unwrap();
+            let mut clock = self.sim().hopper_clock.lock().unwrap();
             for (p, cooldown) in hoppers {
+                clock.arrived((p[0] >> 4, p[2] >> 4), now);
                 // Срок пережившей выгрузку воронки точнее записанного.
                 queue.schedule(p, now + cooldown, false);
             }
@@ -607,10 +609,6 @@ impl PlayPlan {
         // Снимок очередей тиков до блокировок чанков (без инверсии).
         let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
         let ticks = with_dim(dim, || self.pending_ticks());
-        let hoppers: Vec<([i32; 3], u64)> = {
-            let queue = state.sim.hopper_ticks.lock().unwrap();
-            queue.iter().filter(|(_, at)| *at > now).collect()
-        };
         let world = state.edited.read().unwrap();
         let saved = state.saved.lock().unwrap();
         let dirty = state.dirty.lock().unwrap();
@@ -623,19 +621,7 @@ impl PlayPlan {
             .map(|(pos, (c, rev))| {
                 let mut c = c.clone();
                 ticks.stamp(*pos, &mut c);
-                for be in c.block_entities.values_mut() {
-                    if be.id == "minecraft:hopper" {
-                        be.nbt.insert("TransferCooldown".into(), Tag::Int(0));
-                    }
-                }
-                for (p, at) in &hoppers {
-                    if (p[0] >> 4, p[2] >> 4) == *pos
-                        && let Some(be) = c.block_entities.get_mut(p)
-                    {
-                        let left = Tag::Int((at - now) as i32);
-                        be.nbt.insert("TransferCooldown".into(), left);
-                    }
-                }
+                with_dim(dim, || self.stamp_hoppers(now, &mut c));
                 jukebox::stamp_ticks(&mut c, &playing);
                 (*pos, c, *rev)
             })

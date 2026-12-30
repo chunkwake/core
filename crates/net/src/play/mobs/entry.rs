@@ -539,7 +539,7 @@ pub(in crate::play) struct MobEntry {
     /// Остальные игроки за передним: один на верблюде, трое на счастливом
     /// гасте. У прочих мобов пусто.
     pub(in crate::play) rear_riders: Vec<(Uuid, i32)>,
-    pub(super) fall: f64,
+    pub(in crate::play) fall: f64,
     /// Пройденный путь: когда звучит следующий шаг.
     pub(super) stride: mb::steps::Stride,
     /// Клиентам разослан флаг «агрессивен» (зомби с поднятыми руками).

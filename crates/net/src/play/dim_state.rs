@@ -86,6 +86,8 @@ pub(crate) struct DimSim {
     pub(super) edits: std::sync::atomic::AtomicU64,
     /// Воронки мира и их пауза в тиках.
     pub(super) hopper_ticks: Mutex<crate::ticks::TickQueue>,
+    /// Когда остановились паузы воронок чанков, ушедших из симуляции.
+    pub(super) hopper_clock: Mutex<hopper_ticks::HopperClock>,
     /// Воронки без дела и номера правок их чанков на прошлой попытке: пока
     /// вокруг ничего не изменилось, пробовать снова незачем.
     pub(super) idle_hoppers: Mutex<Vec<([i32; 3], [u64; 2])>>,
@@ -133,6 +135,9 @@ pub(crate) struct DimSim {
     pub(super) minecarts: Mutex<FastMap<i32, minecarts::MinecartEntry>>,
     /// Пассажиры вагонеток из NBT: (id вагонетки, UUID), пока сущность не загружена.
     pub(super) pending_riders: Mutex<Vec<(i32, Uuid)>>,
+    /// (транспорт, седок) из NBT, которых ещё предстоит посадить: обоих ждёт
+    /// [`PlayPlan::seat_saved`].
+    pub(super) pending_rides: Mutex<Vec<(Uuid, Uuid)>>,
     /// Седоки транспорта без своих мест (`/ride` на дисплей или стойку).
     pub(super) loose_rides: Mutex<Vec<mounting::LooseRide>>,
     /// Рамки для предметов по ID сущности.

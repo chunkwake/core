@@ -7549,6 +7549,206 @@ fn a_boat_with_a_sheep_waits_in_an_empty_world() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Игрок ушёл и вернулся, потом сервер перезапустили: кто на ком сидел, тот там
+/// и сидит, часы без игрока стоят, умирающий доигрывает смерть и исчезает.
+#[test]
+fn towers_and_clocks_survive_an_empty_world() {
+    let Some(data) = data_dir() else { return };
+    let dir = std::env::temp_dir().join(format!("chunkwake-tower-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = || {
+        let boot = chunkwake_data::boot::load_or_build(&data).unwrap();
+        let props = Properties::parse("").unwrap();
+        let (plan, storage) = build_play_plan(&data, boot, &props, &dir).unwrap();
+        let storage = Arc::new(storage);
+        for (dim, template, min_y) in plan.dimension_layouts() {
+            storage.enable_dimension_with(dim.key(), template, min_y);
+        }
+        plan.set_source(storage.clone());
+        (plan, storage)
+    };
+    let settle = |plan: &PlayPlan, ticks: usize| {
+        for _ in 0..ticks {
+            plan.tick_once();
+        }
+    };
+    let (plan, storage) = open();
+    run(&plan, "forceload add 0 0 31 31");
+    settle(&plan, 20);
+    run(&plan, "fill 0 200 0 31 200 31 minecraft:stone");
+    // (низ, что на нём сидит этажами вверх)
+    let towers: [&[&str]; 6] = [
+        &["cow", "pig", "chicken"],
+        &["oak_boat", "rabbit", "husk"],
+        &["armor_stand", "goat"],
+        &["sheep", "item_display"],
+        &["panda", "item"],
+        &["block_display", "text_display"],
+    ];
+    for (i, tower) in towers.iter().enumerate() {
+        let mut nbt = String::new();
+        for kind in tower.iter().rev() {
+            let own = match *kind {
+                "item" => "Item:{id:\"minecraft:stone\"},Age:-32768s,",
+                "husk" => "NoAI:1b,IsBaby:1b,",
+                _ => "NoAI:1b,",
+            };
+            let seat = match nbt.is_empty() {
+                true => String::new(),
+                false => format!(",Passengers:[{nbt}]"),
+            };
+            nbt = format!("{{{own}id:\"minecraft:{kind}\"{seat}}}");
+        }
+        let line = format!("summon {} {}.5 201 8.5 {nbt}", tower[0], 3 + i * 5);
+        let made = run(&plan, &line);
+        assert!(made.contains("commands.summon.success"), "{line}: {made}");
+    }
+    run(
+        &plan,
+        "summon wandering_trader 3.5 201 25.5 {NoAI:1b,DespawnDelay:5000}",
+    );
+    run(
+        &plan,
+        "summon area_effect_cloud 10.5 201 25.5 {Duration:30000,Radius:2f}",
+    );
+    run(
+        &plan,
+        "summon falling_block 17.5 230 25.5 {NoGravity:1b,Time:1}",
+    );
+    let seated = |plan: &PlayPlan, when: &str| {
+        for tower in towers {
+            for pair in tower.windows(2) {
+                let count = run(plan, &format!("execute if entity @e[type={}]", pair[1]));
+                assert!(count.contains("1"), "{when}: {} {count}", pair[1]);
+                let ask = format!(
+                    "execute as @e[type={}] on vehicle if entity @s[type={}]",
+                    pair[1], pair[0]
+                );
+                let got = run(plan, &ask);
+                assert!(got.contains("conditional.pass"), "{when}: {pair:?}: {got}");
+            }
+        }
+    };
+    settle(&plan, 5);
+    seated(&plan, "после summon");
+    run(&plan, "gamerule mob_drops false");
+    run(&plan, "summon parrot 25.5 201 25.5 {NoAI:1b}");
+    settle(&plan, 2);
+    run(&plan, "kill @e[type=parrot]");
+    settle(&plan, 3);
+
+    let clock = |path: &str| {
+        let text = run(&plan, &format!("data get entity {path}"));
+        let digits: String = text
+            .chars()
+            .rev()
+            .skip_while(|c| !c.is_ascii_digit())
+            .collect();
+        let digits = digits
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>();
+        let digits: String = digits.chars().rev().collect();
+        digits
+            .parse::<i64>()
+            .unwrap_or_else(|_| panic!("{path}: {text}"))
+    };
+    let clocks = [
+        "@e[type=wandering_trader,limit=1] DespawnDelay",
+        "@e[type=area_effect_cloud,limit=1] Age",
+        "@e[type=falling_block,limit=1] Time",
+    ];
+    let before = clocks.map(clock);
+    run(&plan, "forceload remove all");
+    settle(&plan, 1);
+    assert!(storage.unload(&plan).0 > 0, "столбцы не выгрузились");
+    settle(&plan, 400);
+    run(&plan, "forceload add 0 0 31 31");
+    settle(&plan, 30);
+    for (path, was) in clocks.into_iter().zip(before) {
+        let moved = (clock(path) - was).abs();
+        assert!((1..=60).contains(&moved), "{path}: {was}, сдвиг {moved}");
+    }
+    seated(&plan, "после выгрузки");
+    let dying = |plan: &PlayPlan| {
+        run(plan, "execute if entity @e[type=parrot]").contains("conditional.pass")
+    };
+    assert!(!dying(&plan), "умиравший не исчез");
+    storage.save(&plan).unwrap();
+    let left = plan.unsaved_entities();
+    let parked = left.iter().flat_map(|(_, list)| list);
+    let ids: Vec<_> = parked.filter_map(|c| c.get("id")?.as_str()).collect();
+    assert!(!ids.contains(&"minecraft:parrot"), "{ids:?}");
+    drop((plan, storage));
+
+    let (plan, _storage) = open();
+    run(&plan, "forceload add 0 0 31 31");
+    for _ in 0..200 {
+        plan.tick_once();
+        if run(&plan, "execute if entity @e[type=husk]").contains("conditional.pass") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    settle(&plan, 5);
+    seated(&plan, "после перезапуска");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Пауза воронок стоит вместе с чанком: встречные воронки не сбиваются с ритма.
+#[test]
+fn hoppers_keep_their_rhythm_while_unloaded() {
+    let Some(data) = data_dir() else { return };
+    let dir = std::env::temp_dir().join(format!("chunkwake-hopper-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let boot = chunkwake_data::boot::load_or_build(&data).unwrap();
+    let props = Properties::parse("").unwrap();
+    let (plan, storage) = build_play_plan(&data, boot, &props, &dir).unwrap();
+    let storage = Arc::new(storage);
+    for (dim, template, min_y) in plan.dimension_layouts() {
+        storage.enable_dimension_with(dim.key(), template, min_y);
+    }
+    plan.set_source(storage.clone());
+    run(&plan, "forceload add 0 0 31 31");
+    for _ in 0..20 {
+        plan.tick_once();
+    }
+    run(
+        &plan,
+        "setblock 8 200 8 hopper[facing=east]{Items:[{Slot:0b,id:\"minecraft:stone\",count:5}]}",
+    );
+    run(&plan, "setblock 9 200 8 hopper[facing=west]");
+    // Сколько тиков из сорока в левой воронке лежит вся стопка.
+    let full = || {
+        let ask =
+            "execute if block 8 200 8 hopper{Items:[{Slot:0b,id:\"minecraft:stone\",count:5}]}";
+        let mut n = 0;
+        for _ in 0..40 {
+            plan.tick_once();
+            n += u32::from(run(&plan, ask).contains("conditional.pass"));
+        }
+        n
+    };
+    for _ in 0..37 {
+        plan.tick_once();
+    }
+    let before = full();
+    assert!(before > 0 && before < 40, "{before}");
+    run(&plan, "forceload remove all");
+    plan.tick_once();
+    assert!(storage.unload(&plan).0 > 0);
+    for _ in 0..403 {
+        plan.tick_once();
+    }
+    run(&plan, "forceload add 0 0 31 31");
+    for _ in 0..20 {
+        plan.tick_once();
+    }
+    let after = full();
+    assert!(after.abs_diff(before) <= 2, "{before} → {after}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn cushion_and_knot_break_from_a_dry_explosion_only() {
     let plan = world!();

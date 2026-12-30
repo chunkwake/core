@@ -227,7 +227,7 @@ impl PlayPlan {
         let ride = {
             let mut rides = self.sim().loose_rides.lock().unwrap();
             let at = rides.iter().position(|r| r.rider.0 == uuid)?;
-            rides.swap_remove(at)
+            rides.remove(at)
         };
         self.unlink_rider(uuid);
         self.send_loose(ride.vehicle.0, ride.vehicle.1);
@@ -293,10 +293,66 @@ impl PlayPlan {
                 seats.push((ride.rider.0, [x, y - PLAYER_SINK, z]));
             } else {
                 self.set_place(ride.rider.1, [x, y, z]);
+                self.still(ride.rider.1);
             }
         }
         if !seats.is_empty() {
             self.seat_players(seats);
+        }
+    }
+
+    /// Сажает поднятых из NBT седоков, когда в мире есть оба. Зовётся до тика
+    /// лодок и вагонеток: они подбирают мобов, которые ни на ком не сидят.
+    pub(super) fn seat_saved(&self) {
+        let waiting = std::mem::take(&mut *self.sim().pending_rides.lock().unwrap());
+        for (vehicle, rider) in waiting {
+            match (self.command_target(vehicle), self.command_target(rider)) {
+                (Some(on), Some(who)) => {
+                    self.start_riding(&who, &on);
+                }
+                // Моб ещё в очереди или выгружен вместе со столбцом.
+                _ => {
+                    let mut waiting = self.sim().pending_rides.lock().unwrap();
+                    waiting.push((vehicle, rider));
+                }
+            }
+        }
+    }
+
+    /// Номера всех, кто сидит без мест или везёт таких седоков.
+    pub(super) fn loose_ids(sim: &DimSim) -> FastSet<i32> {
+        let rides = sim.loose_rides.lock().unwrap();
+        rides
+            .iter()
+            .flat_map(|r| [r.rider.1, r.vehicle.1])
+            .collect()
+    }
+
+    /// (транспорт, седок) под теми UUID, с которыми сущности пишутся в файл.
+    pub(super) fn saved_rides(&self) -> Vec<(Uuid, Uuid)> {
+        let native = |id: i32| match self.mob_uuid(id) {
+            Some(uuid) => Uuid::from_u128(uuid),
+            None => self.native_uuid(id),
+        };
+        let rides = self.sim().loose_rides.lock().unwrap().clone();
+        let mut out: Vec<_> = rides
+            .iter()
+            .map(|r| (native(r.vehicle.1), native(r.rider.1)))
+            .collect();
+        let waiting = self.sim().pending_rides.lock().unwrap().clone();
+        let saved = |uuid| shared::derived_id(uuid).map_or(uuid, native);
+        out.extend(waiting.into_iter().map(|(v, r)| (saved(v), saved(r))));
+        out
+    }
+
+    /// `Entity.rideTick` гасит скорость: иначе падение копилось бы до высадки.
+    fn still(&self, id: i32) {
+        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            (e.mob.vel, e.fall) = ([0.0; 3], 0.0);
+        } else if let Some(d) = self.sim().dropped.lock().unwrap().get_mut(&id) {
+            d.vel = [0.0; 3];
+        } else if let Some(s) = self.sim().armor_stands.lock().unwrap().get_mut(&id) {
+            s.vel = [0.0; 3];
         }
     }
 

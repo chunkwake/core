@@ -824,16 +824,27 @@ impl PlayPlan {
             .and_then(|tag| tag.get("Passengers"))
             .and_then(Tag::as_list)
         {
-            let riders: Vec<_> = list
-                .iter()
-                .filter_map(|item| {
-                    let tag = item.as_compound()?;
-                    let kind = Species::from_name(tag.get("id")?.as_str()?)?;
-                    self.spawn_saved_rider(kind, pos, yaw, reason, tag)
-                })
-                .take(mob_seats(species))
-                .collect();
+            let mut riders = Vec::new();
+            let mut rest = Vec::new();
+            for item in list {
+                let Some(tag) = item.as_compound() else {
+                    continue;
+                };
+                let kind = tag.get("id").and_then(Tag::as_str);
+                let kind = kind.and_then(Species::from_name);
+                if let Some(kind) = kind.filter(|_| riders.len() < mob_seats(species)) {
+                    riders.extend(self.spawn_saved_rider(kind, pos, yaw, reason, tag));
+                } else {
+                    rest.push(item.clone());
+                }
+            }
             self.seat_riders(id, &riders);
+            // Предметам, дисплеям и лишним мобам своих мест на мобе нет.
+            if !rest.is_empty() {
+                let mut c = Compound::from([("Passengers".into(), Tag::List(rest))]);
+                c.insert("Pos".into(), Tag::List(pos.map(Tag::Double).to_vec()));
+                self.board_summoned(id, &c);
+            }
         }
         Some(id)
     }

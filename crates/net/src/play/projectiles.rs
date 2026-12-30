@@ -1320,6 +1320,15 @@ impl PlayPlan {
                 ar::ThrownKind::WitherSkull => {
                     self.explode_skull(id, pos, yields.get(&id).copied(), blues.contains(&id));
                 }
+                // `ShulkerBullet.onHitBlock`.
+                ar::ThrownKind::ShulkerBullet => self.play_sound(
+                    None,
+                    "minecraft:entity.shulker_bullet.hit",
+                    crate::sounds::HOSTILE,
+                    pos,
+                    1.0,
+                    1.0,
+                ),
                 _ => {}
             }
         }

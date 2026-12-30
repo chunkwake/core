@@ -1897,13 +1897,10 @@ impl PlayPlan {
         let _there = self.enter(target);
         let mut base = self.entity_base(target);
         // Что моб хранит сам, свежее записанного хвоста.
+        let id = target.entity_id;
         let live = target.game_mode.is_none()
-            && self
-                .sim()
-                .mobs
-                .lock()
-                .unwrap()
-                .contains_key(&target.entity_id);
+            && (self.sim().mobs.lock().unwrap().contains_key(&id)
+                || self.sim().falling_blocks.lock().unwrap().contains_key(&id));
         if let Some(extra) = self.entity_extra.lock().unwrap().get(&target.uuid) {
             for (key, value) in extra {
                 if !is_live_key(key) && !(live && base.contains_key(key)) {
@@ -2754,6 +2751,17 @@ impl PlayPlan {
                 }
             }
             return;
+        }
+        {
+            let state = nbt.get("BlockState").and_then(|b| self.state_from_nbt(b));
+            let mut blocks = self.sim().falling_blocks.lock().unwrap();
+            if let Some(b) = blocks.get_mut(&target.entity_id) {
+                b.read_nbt(nbt);
+                b.pos = list3(nbt.get("Pos")).unwrap_or(b.pos);
+                b.vel = list3(nbt.get("Motion")).unwrap_or(b.vel);
+                b.state = state.unwrap_or(b.state);
+                return;
+            }
         }
         // Житель живёт отдельно от `mobs`: применяем NBT к его состоянию.
         if self

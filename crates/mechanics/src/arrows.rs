@@ -829,6 +829,10 @@ pub fn step_fixtures<'s>(
             ];
         }
     }
+    if a.thrown_kind == Some(ThrownKind::ShulkerBullet) && !guided && !a.no_gravity {
+        // Цели нет: `applyGravity` до движения, `getDefaultGravity` 0.04.
+        a.vel[1] -= 0.04;
+    }
     a.has_been_shot = true;
     if a.firework && !a.angled {
         // `FireworkRocketEntity.tick`: разгон до движения.
@@ -891,9 +895,7 @@ pub fn step_fixtures<'s>(
     let mut prev = start;
     let mut hits = Vec::new();
     // `ProjectileUtil.getHitResultOnMoveVector`: по форме блоков, не по клеткам.
-    let wall = (a.thrown_kind != Some(ThrownKind::ShulkerBullet))
-        .then(|| crate::ray::clip(start, a.vel, &boxes))
-        .flatten();
+    let wall = crate::ray::clip(start, a.vel, &boxes);
     for i in 1..=n {
         let t = i as f64 / n as f64;
         let p = [
@@ -1053,8 +1055,8 @@ pub fn step_fixtures<'s>(
         // Разгон и трение — в начале тика (`apply_inertia`).
         return hits;
     }
-    if a.thrown_kind == Some(ThrownKind::ShulkerBullet) && guided {
-        // Наведение и отсутствие гравитации посчитаны выше.
+    if a.thrown_kind == Some(ThrownKind::ShulkerBullet) {
+        // Наведение и тяжесть посчитаны до движения.
         return hits;
     }
     if a.thrown_kind == Some(ThrownKind::LlamaSpit) {
@@ -1728,6 +1730,32 @@ mod tests {
         assert!(a.vel[0] > 0.0, "{:?}", a.vel);
         assert_eq!(a.vel[1], 0.0);
         assert!(a.pos[0] > 0.0);
+    }
+
+    #[test]
+    fn shulker_bullet_without_target_falls_on_the_floor() {
+        let mut a = Arrow::flight([0.5, 65.0, 0.5], [0.0; 3], true);
+        a.thrown_kind = Some(ThrownKind::ShulkerBullet);
+        let mut ticks = 0;
+        let hit = loop {
+            ticks += 1;
+            let hits = step(
+                &mut a,
+                &[],
+                &[],
+                |_, _| true,
+                |c| c[1] < 64,
+                |_| false,
+                |_, to| to,
+            );
+            if !hits.is_empty() || ticks > 40 {
+                break hits;
+            }
+        };
+        // `applyGravity` 0.04 до движения: 0.04 * (1 + 2 + … + 7) = 1.12.
+        assert_eq!(ticks, 7);
+        assert!(matches!(hit[..], [Hit::Block(Some([0, 63, 0]), _)]));
+        assert_eq!(a.pos[1], 64.0);
     }
 
     #[test]

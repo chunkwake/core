@@ -2,8 +2,96 @@
 
 use super::*;
 
+/// Паузы воронок (`cooldownTime`) идут, только пока чанк тикает.
+///
+/// Очередь держит абсолютный срок, поэтому у чанка, ушедшего из симуляции,
+/// запоминается тик остановки, а по возвращении сроки сдвигаются. Без этого
+/// встречные воронки просыпались в одном тике и сбивались с ритма.
+#[derive(Default)]
+pub(super) struct HopperClock {
+    /// Последний тик фазы воронок и набор чанков, который тогда тикал.
+    last: u64,
+    set: Arc<FastSet<(i32, i32)>>,
+    stopped: FastMap<(i32, i32), u64>,
+}
+
+#[own_unit]
+impl HopperClock {
+    /// Остаток паузы воронки со сроком `due`.
+    pub(super) fn left(&self, p: [i32; 3], due: u64, now: u64) -> u64 {
+        let stop = self.stopped.get(&(p[0] >> 4, p[2] >> 4));
+        due.saturating_sub(stop.copied().unwrap_or(now).min(now))
+    }
+
+    /// Чанк с воронками прочитан с диска: пауза ждёт первого тика чанка.
+    pub(super) fn arrived(&mut self, c: (i32, i32), now: u64) {
+        if !self.set.is_empty() && !self.set.contains(&c) {
+            self.stopped.entry(c).or_insert(now);
+        }
+    }
+
+    /// Новый тик: чанки, вышедшие из `set`, останавливаются, вернувшиеся идут дальше.
+    fn turn(
+        &mut self,
+        now: u64,
+        set: &Arc<FastSet<(i32, i32)>>,
+        queue: &mut crate::ticks::TickQueue,
+    ) {
+        let stop = self.last + 1;
+        // Измерение без игроков не тикает вовсе: стояли все.
+        let slept = self.last != 0 && now > stop;
+        self.last = now;
+        if Arc::ptr_eq(&self.set, set) && !slept {
+            return;
+        }
+        let ticks = |s: &FastSet<(i32, i32)>, c: &(i32, i32)| s.is_empty() || s.contains(c);
+        let waiting: Vec<([i32; 3], u64)> = queue.iter().collect();
+        let chunks: FastSet<(i32, i32)> = waiting
+            .iter()
+            .map(|(p, _)| (p[0] >> 4, p[2] >> 4))
+            .collect();
+        for c in &chunks {
+            if ticks(&self.set, c) && (slept || !ticks(set, c)) {
+                self.stopped.entry(*c).or_insert(stop);
+            }
+        }
+        for (p, due) in waiting {
+            let c = (p[0] >> 4, p[2] >> 4);
+            let Some(&stop) = self.stopped.get(&c).filter(|_| ticks(set, &c)) else {
+                continue;
+            };
+            // Срок поставили уже после остановки — он верный.
+            let left = due.saturating_sub(stop);
+            if left <= u64::from(crate::hoppers::COOLDOWN) {
+                queue.schedule(p, now + left, true);
+            }
+        }
+        self.stopped
+            .retain(|c, _| chunks.contains(c) && !ticks(set, c));
+        self.set = set.clone();
+    }
+}
+
 #[own_unit]
 impl PlayPlan {
+    /// `TransferCooldown` воронок столбца `c` как в его записи.
+    pub(super) fn stamp_hoppers(&self, now: u64, c: &mut ChunkColumn) {
+        let hoppers = c.block_entities.iter_mut();
+        let mut hoppers = hoppers
+            .filter(|(_, be)| be.id == "minecraft:hopper")
+            .peekable();
+        if hoppers.peek().is_none() {
+            return;
+        }
+        let queue = self.sim().hopper_ticks.lock().unwrap();
+        let clock = self.sim().hopper_clock.lock().unwrap();
+        for (p, be) in hoppers {
+            let left = queue.due(*p).map_or(0, |at| clock.left(*p, at, now));
+            be.nbt
+                .insert("TransferCooldown".into(), Tag::Int(left as i32));
+        }
+    }
+
     /// Содержимое контейнера в `p` для воронок и выбрасывателей.
     pub(super) fn cont_get(&self, p: [i32; 3]) -> Option<Cont> {
         // `HopperBlockEntity.getContainerAt`: блок-контейнер, иначе
@@ -176,6 +264,12 @@ impl PlayPlan {
     pub(super) fn tick_hoppers(&self) {
         let now = self.server_ticks.load(Ordering::Relaxed);
         let sim = self.sim();
+        let ticking = self.block_ticking_set();
+        {
+            let mut queue = sim.hopper_ticks.lock().unwrap();
+            let mut clock = sim.hopper_clock.lock().unwrap();
+            clock.turn(now, &ticking, &mut queue);
+        }
         let mut idle = std::mem::take(&mut *sim.idle_hoppers.lock().unwrap());
         if idle.is_empty() && sim.hopper_ticks.lock().unwrap().is_empty() {
             return;
@@ -281,8 +375,9 @@ impl PlayPlan {
     /// `TransferCooldown` воронки сейчас: в блок-сущности он не обновляется.
     pub(super) fn hopper_cooldown(&self, p: [i32; 3]) -> i32 {
         let now = self.server_ticks.load(Ordering::Relaxed);
-        let due = self.sim().hopper_ticks.lock().unwrap().due(p);
-        due.map_or(0, |at| at.saturating_sub(now) as i32)
+        let queue = self.sim().hopper_ticks.lock().unwrap();
+        let clock = self.sim().hopper_clock.lock().unwrap();
+        queue.due(p).map_or(0, |at| clock.left(p, at, now) as i32)
     }
 
     /// Куда в контейнер `t` с грани `face` можно положить `st`

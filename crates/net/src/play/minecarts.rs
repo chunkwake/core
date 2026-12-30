@@ -1208,7 +1208,7 @@ impl PlayPlan {
         if !self.sim().pending_riders.lock().unwrap().is_empty() {
             self.admit_villagers();
         }
-        let mut wait = self.sim().pending_riders.lock().unwrap();
+        let mut wait = std::mem::take(&mut *self.sim().pending_riders.lock().unwrap());
         if wait.is_empty() {
             return;
         }
@@ -1275,6 +1275,7 @@ impl PlayPlan {
                 true
             });
         }
+        self.sim().pending_riders.lock().unwrap().append(&mut wait);
         for (uuid, vehicle) in linked {
             self.link_rider(uuid, vehicle);
         }
@@ -1387,6 +1388,7 @@ impl PlayPlan {
 
     pub(super) fn tick_minecarts(&self) {
         self.seat_waiting();
+        self.seat_saved();
         if self.sim().minecarts.lock().unwrap().is_empty() {
             return;
         }

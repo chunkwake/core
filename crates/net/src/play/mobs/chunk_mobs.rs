@@ -14,15 +14,14 @@ pub(super) fn pack_living(
     mut save: impl FnMut(&MobEntry) -> Compound,
 ) -> Vec<PackedMob> {
     let mut riders = FastMap::<i32, Vec<i32>>::default();
+    let mut seated = FastSet::<i32>::default();
     for (&id, e) in mobs.iter() {
         if let Some(v) = e.vehicle
             && e.mob.alive()
-            && mobs
-                .get(&v)
-                // Третий этаж пишется отдельно: `Passengers` здесь в один уровень.
-                .is_some_and(|mount| mount.mob.alive() && mount.vehicle.is_none())
+            && mobs.get(&v).is_some_and(|mount| mount.mob.alive())
         {
             riders.entry(v).or_default().push(id);
+            seated.insert(id);
         }
     }
     for ids in riders.values_mut() {
@@ -34,36 +33,11 @@ pub(super) fn pack_living(
         let dying = e.mob.death_time > 0 && e.mob.species != Species::EnderDragon;
         (e.mob.alive() || dying) && !e.transient()
     }) {
-        if e.vehicle
-            .and_then(|v| riders.get(&v))
-            .is_some_and(|list| list.contains(&id))
-        {
+        if seated.contains(&id) {
             continue;
         }
-        let mut ids = vec![id];
-        let mut nbt = save(e);
-        if let Some(passengers) = riders.get(&id) {
-            ids.extend(passengers.iter().copied());
-            nbt.insert(
-                "Passengers".into(),
-                Tag::List(
-                    passengers
-                        .iter()
-                        .map(|rid| {
-                            let mut rider = save(&mobs[rid]);
-                            // `Entity.saveWithoutId`: x и z — от скакуна.
-                            if let Some(Tag::List(pos)) = rider.get_mut("Pos")
-                                && let [x, _, z] = &mut pos[..]
-                            {
-                                *x = Tag::Double(e.mob.pos[0]);
-                                *z = Tag::Double(e.mob.pos[2]);
-                            }
-                            Tag::Compound(rider)
-                        })
-                        .collect(),
-                ),
-            );
-        }
+        let mut ids = Vec::new();
+        let nbt = pack_tower(mobs, &riders, id, &mut ids, &mut save);
         out.push(PackedMob {
             chunk: mob_chunk(e.mob.pos),
             ids,
@@ -71,6 +45,38 @@ pub(super) fn pack_living(
         });
     }
     out
+}
+
+/// Моб со всеми, кто на нём сидит, на любую высоту (`Entity.saveWithoutId`).
+fn pack_tower(
+    mobs: &FastMap<i32, MobEntry>,
+    riders: &FastMap<i32, Vec<i32>>,
+    id: i32,
+    ids: &mut Vec<i32>,
+    save: &mut impl FnMut(&MobEntry) -> Compound,
+) -> Compound {
+    ids.push(id);
+    let e = &mobs[&id];
+    let mut nbt = save(e);
+    let mut list = Vec::new();
+    for &rider in riders.get(&id).into_iter().flatten() {
+        if ids.contains(&rider) {
+            continue;
+        }
+        let mut rider = pack_tower(mobs, riders, rider, ids, save);
+        // `Entity.saveWithoutId`: x и z — от скакуна.
+        if let Some(Tag::List(pos)) = rider.get_mut("Pos")
+            && let [x, _, z] = &mut pos[..]
+        {
+            *x = Tag::Double(e.mob.pos[0]);
+            *z = Tag::Double(e.mob.pos[2]);
+        }
+        list.push(Tag::Compound(rider));
+    }
+    if !list.is_empty() {
+        nbt.insert("Passengers".into(), Tag::List(list));
+    }
+    nbt
 }
 
 /// Мобы, снятые с карты на время выгрузки столбца. Если столбец всё же
@@ -139,29 +145,45 @@ impl PlayPlan {
         c: &Compound,
         known: &mut std::collections::HashSet<u128>,
     ) -> bool {
-        if self.load_boat(c)
-            || self.load_minecart(c)
-            || self.load_item_frame(c).is_some()
-            || self.load_painting(c).is_some()
-            || self.load_armor_stand(c).is_some()
-            || self.load_villager(c)
-        {
+        self.queue_saved(c, known).is_some()
+    }
+
+    /// То же; возвращает UUID, под которым сущность найдёт
+    /// [`Self::command_target`]. Седоки появляются сами и садятся следом.
+    pub(in crate::play) fn queue_saved(
+        &self,
+        c: &Compound,
+        known: &mut std::collections::HashSet<u128>,
+    ) -> Option<Uuid> {
+        let named = passengers::with_rider_uuids(c);
+        let c = named.as_ref().unwrap_or(c);
+        let native = || compound_uuid(c).map(Uuid::from_u128).unwrap_or_default();
+        // Своих седоков лодка и вагонетка сажают сами (`load_riders`).
+        if self.load_boat(c) || self.load_minecart(c) {
             self.keep_loaded_nbt(c);
-            return true;
+            return Some(native());
         }
-        if self.load_loose(c) {
-            return true;
+        let hung = self
+            .load_item_frame(c)
+            .or_else(|| self.load_painting(c))
+            .or_else(|| self.load_armor_stand(c))
+            .map(entity_uuid)
+            .or_else(|| self.load_villager(c).then(native));
+        if hung.is_some() {
+            self.keep_loaded_nbt(c);
         }
-        let Some(mut m) = mob_from_nbt_with_blocks(
+        if let Some(key) = hung.or_else(|| self.load_loose_id(c).map(entity_uuid)) {
+            self.board_saved(key, c, known, &[]);
+            return Some(key);
+        }
+        let mut m = mob_from_nbt_with_blocks(
             c,
             &self.survival.effects,
             &self.survival.item_ids,
             &self.survival.block_defaults,
-        ) else {
-            return false;
-        };
+        )?;
         if !known.insert(m.uuid) {
-            return false;
+            return None;
         }
         self.keep_known_raid(&mut m);
         let riders = saved_jockeys(
@@ -177,12 +199,15 @@ impl PlayPlan {
             },
             |uuid| known.insert(uuid),
         );
+        let uuid = Uuid::from_u128(m.uuid);
+        let seated: Vec<u128> = riders.iter().map(|r| r.mob.uuid).collect();
+        self.board_saved(uuid, c, known, &seated);
         self.sim()
             .mobs_loaded
             .lock()
             .unwrap()
             .push((MobEntry::saved(m, c), riders));
-        true
+        Some(uuid)
     }
 
     /// Сущности генерации: сырой NBT в очередь тика и пометка чанков для
@@ -555,7 +580,7 @@ impl PlayPlan {
         for &pos in self.sim().entity_new.lock().unwrap().iter() {
             by_chunk.entry(pos).or_default();
         }
-        Self::nest_riders(&mut by_chunk);
+        Self::nest_riders(&mut by_chunk, &self.saved_rides());
         by_chunk.into_iter().collect()
     }
 
@@ -693,6 +718,7 @@ impl PlayPlan {
                 }
             }
         }
+        let loose = Self::loose_ids(sim);
         let mut mobs = sim.mobs.lock().unwrap();
         let packed = pack_living(&mobs, |e| self.mob_entry_nbt(e));
         let mut pull = Vec::new();
@@ -703,6 +729,8 @@ impl PlayPlan {
             let rides = mobs
                 .get(&packed.ids[0])
                 .is_some_and(|e| e.vehicle.is_some());
+            // То же с дисплеем или стойкой: они выгрузку переживают в памяти.
+            let rides = rides || packed.ids.iter().any(|id| loose.contains(id));
             if rides || !chunks.contains(&packed.chunk) {
                 continue;
             }
