@@ -69,15 +69,13 @@ impl PlayPlan {
         let key = (x >> 4, z >> 4);
         let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
         // Колонка могла быть выгружена (`unload_far`) и лежать на диске:
-        // поднимаем регион, иначе правка ляжет в шаблон и сотрёт всё, что
-        // было сохранено в этом чанке (баг «запись из плагина пропала»).
-        // Но только для отсутствующего столбца: у частично выгруженного
-        // региона флаг `evicted` иначе перечитывал бы файл на каждую правку.
+        // читаем её, иначе правка ляжет в шаблон и сотрёт всё, что было
+        // сохранено в этом чанке (баг «запись из плагина пропала»).
         if !self.dim_state().edited.read().unwrap().contains_key(&key) {
             if self.has_terrain() && LoadedOnly::active() {
                 return None;
             }
-            self.ensure_region(key.0, key.1);
+            self.ensure_saved(key.0, key.1);
         }
         // Чанк шума появится при отправке игроку, а не из тика.
         // В шумовом мире чанк появляется при первом обращении: `/setblock` и
@@ -443,7 +441,7 @@ impl PlayPlan {
         let mut ready: FastSet<(i32, i32)> = FastSet::default();
         for key in keys {
             if !self.dim_state().edited.read().unwrap().contains_key(&key) {
-                self.ensure_region(key.0, key.1);
+                self.ensure_saved(key.0, key.1);
             }
             if self.has_terrain() && !self.dim_state().edited.read().unwrap().contains_key(&key) {
                 self.generate_chunk(key.0, key.1);

@@ -330,7 +330,7 @@ final class ObjectFacets {
     static final class FrameFacet extends HangingFacet {
         FrameFacet(Ctx c) { super(c, "Facing", 0); }
         public ItemStack getItem() {
-            ItemStack out = item(nbt.read().get("cw.item"));
+            ItemStack out = item(nbt.get("cw.item"));
             return out == null ? new ItemStack(org.bukkit.Material.AIR) : out;
         }
         public void setItem(ItemStack stack) { nbt.write("cw.item", item(stack)); }
@@ -364,13 +364,13 @@ final class ObjectFacets {
         ItemFacet(Ctx c) { super(c); }
         private final SlotMirrors mirrors = new SlotMirrors(1, new SlotMirrors.Port() {
             @Override public String read(int slot) {
-                return nbt.read().get("cw.item") instanceof String line ? line : "";
+                return nbt.get("cw.item") instanceof String line ? line : "";
             }
             @Override public void write(int slot, String line) { nbt.write("cw.item", line.equals("-") ? "" : line); }
         });
         /** {@code CraftItem.getItemStack}: правка стопки меняет лежащий предмет. */
         public ItemStack getItemStack() {
-            return mirrors.get(0, nbt.read().get("cw.item") instanceof String line ? line : "");
+            return mirrors.get(0, nbt.get("cw.item") instanceof String line ? line : "");
         }
         public void setItemStack(ItemStack stack) { mirrors.detach(0); nbt.write("cw.item", item(SpeciesFacets.need(stack))); }
         public int getPickupDelay() { return nbt.i("PickupDelay"); }
@@ -416,11 +416,11 @@ final class ObjectFacets {
         public void setLifetimeTicks(int ticks) { nbt.write("life", ticks); }
         public int getFireTicks() { return nbt.i("Fire"); }
         public void setFireTicks(int ticks) { nbt.write("Fire", Math.max(0, ticks)); }
-        public ItemStack getItem() { return item(nbt.read().get("cw.item")); }
+        public ItemStack getItem() { return item(nbt.get("cw.item")); }
         public ItemStack getItemStack() { return getItem(); }
         public void setItem(ItemStack stack) { nbt.write("cw.item", item(stack)); }
         public void setItemStack(ItemStack stack) { setItem(stack); }
-        public ItemStack getWeapon() { return item(nbt.read().get("cw.weapon")); }
+        public ItemStack getWeapon() { return item(nbt.get("cw.weapon")); }
         public void setWeapon(ItemStack stack) { nbt.write("cw.weapon", item(SpeciesFacets.need(stack))); }
     }
 
@@ -505,7 +505,7 @@ final class ObjectFacets {
         public void setDropItem(boolean v) { nbt.write("cw.drop", v); }
         public int getDespawnTimer() { return nbt.i("cw.life"); }
         public void setDespawnTimer(int t) { nbt.write("cw.life", t); }
-        public ItemStack getItem() { return item(nbt.read().get("cw.item")); }
+        public ItemStack getItem() { return item(nbt.get("cw.item")); }
         public void setItem(ItemStack stack) { nbt.write("cw.item", item(stack)); }
     }
 

@@ -82,41 +82,29 @@ pub trait PlayerSource: Send + Sync {
     fn schedule_save(&self);
 }
 
-/// Источник сохранённых чанков: регион 32×32 читается целиком при первом обращении.
+/// Источник сохранённых чанков. Измерение задаётся ключом (`minecraft:the_nether`).
 pub trait ChunkSource: Send + Sync {
-    fn load_region(&self, rx: i32, rz: i32) -> Result<Vec<LoadedChunk>, String>;
     /// Создан динамический мир: хранилищу нужен шаблон столбца и нижняя
     /// граница измерения для чтения и записи его регионов.
     fn register_dimension(&self, _dimension: &str, _template: ChunkColumn, _min_y: i32) {}
-    /// Корни NBT чанков `entities/*.mca` региона.
-    fn load_entities(&self, _rx: i32, _rz: i32) -> Result<Vec<StoredEntities>, String> {
-        Ok(Vec::new())
-    }
-    /// Регион измерения `dimension` (`minecraft:the_nether`). По умолчанию с
-    /// диска читается только оверворлд.
-    fn load_region_in(
+    /// Какие чанки региона записаны в файл.
+    fn saved_chunks_in(&self, dimension: &str, rx: i32, rz: i32) -> Result<RegionBits, String>;
+    /// Чанк с диска; пусто — его там нет или он недогенерирован. Чанк без
+    /// света приходит с соседями по региону: по одному их не осветить.
+    fn load_chunk_in(&self, dimension: &str, x: i32, z: i32) -> Result<Vec<LoadedChunk>, String>;
+    /// Чанки региона из `among`, в чьих данных встречается `needle`.
+    fn chunks_with_in(
         &self,
         dimension: &str,
-        rx: i32,
-        rz: i32,
-    ) -> Result<Vec<LoadedChunk>, String> {
-        if dimension == "minecraft:overworld" {
-            self.load_region(rx, rz)
-        } else {
-            Ok(Vec::new())
-        }
-    }
-    /// Сущности региона измерения `dimension`.
+        region: (i32, i32),
+        among: &RegionBits,
+        needle: &str,
+    ) -> Result<Vec<(i32, i32)>, String>;
+    /// Корни NBT чанков `entities/*.mca` региона.
     fn load_entities_in(
         &self,
         dimension: &str,
         rx: i32,
         rz: i32,
-    ) -> Result<Vec<StoredEntities>, String> {
-        if dimension == "minecraft:overworld" {
-            self.load_entities(rx, rz)
-        } else {
-            Ok(Vec::new())
-        }
-    }
+    ) -> Result<Vec<StoredEntities>, String>;
 }

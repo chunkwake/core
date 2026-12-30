@@ -243,6 +243,7 @@ impl PlayPlan {
         };
         self.flush_light();
         self.refresh_simulated();
+        self.admit_arrived();
         self.watch_lifecycle();
         self.drain_force_queue();
         self.tick_game_tests();

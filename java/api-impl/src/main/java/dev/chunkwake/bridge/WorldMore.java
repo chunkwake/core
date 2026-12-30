@@ -41,14 +41,6 @@ interface WorldMore {
         return new EmptyChunk(world(), x, z);
     }
 
-    default int getTileEntityCount() {
-        int n = 0;
-        for (org.bukkit.Chunk chunk : world().getLoadedChunks()) {
-            n += chunk.getTileEntities(false).length;
-        }
-        return n;
-    }
-
     default boolean hasBonusChest() { return false; }
 
     /** {@code ServerLevel.findLightningRod}: ближайший громоотвод под открытым небом в 128 блоках. */

@@ -20,15 +20,33 @@ pub(super) fn region_shard((rx, rz): (i32, i32)) -> usize {
 /// Столбец с диска и его координаты.
 pub type LoadedChunk = ((i32, i32), ChunkColumn);
 
+/// Чанки региона 32×32 битами: `x + z * 32`.
+pub type RegionBits = [u64; 16];
+
+pub(super) fn has_chunk(bits: &RegionBits, (x, z): (i32, i32)) -> bool {
+    let i = (x & 31) as usize + (z & 31) as usize * 32;
+    bits[i / 64] >> (i % 64) & 1 != 0
+}
+
+pub(super) fn set_chunk(bits: &mut RegionBits, (x, z): (i32, i32), on: bool) {
+    let i = (x & 31) as usize + (z & 31) as usize * 32;
+    let bit = 1 << (i % 64);
+    if on {
+        bits[i / 64] |= bit;
+    } else {
+        bits[i / 64] &= !bit;
+    }
+}
+
 /// Чанк `entities/*.mca`: координаты и NBT-корень.
 pub type StoredEntities = ((i32, i32), Compound);
 
-/// Мир, регион и эпоха выгрузки ([`DimState::region_epoch`]).
-pub(super) type RegionKey = (usize, (i32, i32), u64);
+/// Мир, чанк и эпоха выгрузки ([`DimState::region_epoch`]).
+pub(super) type ChunkKey = (usize, (i32, i32), u64);
 
 thread_local! {
-    /// Последний загруженный регион, к которому обращался поток: (мир, регион).
-    pub(super) static LAST_REGION: std::cell::Cell<Option<RegionKey>> =
+    /// Последний прочитанный чанк, к которому обращался поток: (мир, чанк).
+    pub(super) static LAST_CHUNK: std::cell::Cell<Option<ChunkKey>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -736,9 +754,7 @@ impl PlayPlan {
     /// `true` - колонка доступна для чтения и тика.
     pub(crate) fn ensure_chunk(&self, x: i32, z: i32, generate: bool) -> bool {
         // Рельеф уже вставлен волной. Мобы — после него, не на плоском шаблоне.
-        // Регион читаем только когда столбца нет: у частично выгруженного
-        // региона `evicted` иначе перечитывал бы файл на каждое обращение к
-        // оставшимся в памяти чанкам (циклическая выгрузка/загрузка).
+        // Диск нужен только когда столбца нет в памяти.
         if !self
             .dim_state()
             .edited
@@ -746,7 +762,7 @@ impl PlayPlan {
             .unwrap()
             .contains_key(&(x, z))
         {
-            self.ensure_region(x, z);
+            self.ensure_saved(x, z);
         }
         let missing = !self
             .dim_state()
@@ -777,7 +793,6 @@ impl PlayPlan {
     /// индексы, свет (sky/block по 2048 на секцию) и heightmap.
     pub(crate) fn load_chunk(&self, x: i32, z: i32, generate: bool) -> bool {
         // Сначала диск: flat-чанк мог быть сохранён плагином/WorldEdit.
-        // Читаем регион только для отсутствующего столбца (см. `ensure_chunk`).
         if !self
             .dim_state()
             .edited
@@ -785,7 +800,7 @@ impl PlayPlan {
             .unwrap()
             .contains_key(&(x, z))
         {
-            self.ensure_region(x, z);
+            self.ensure_saved(x, z);
         }
         if !self.has_terrain() {
             let template = self.template().clone();

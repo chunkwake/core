@@ -37,10 +37,10 @@ final class LootAndSpawnerFacets {
         LootFacet(Ctx c) { super(c); }
         public org.bukkit.entity.Entity getEntity() { return c.api.get(); }
         public org.bukkit.loot.LootTable getLootTable() {
-            return nbt.read().get("LootTable") instanceof String s && !s.isEmpty() ? TileNbt.lootTable(s) : null;
+            return nbt.get("LootTable") instanceof String s && !s.isEmpty() ? TileNbt.lootTable(s) : null;
         }
 
-        public long getSeed() { return nbt.read().get("LootTableSeed") instanceof Number n ? n.longValue() : 0L; }
+        public long getSeed() { return nbt.get("LootTableSeed") instanceof Number n ? n.longValue() : 0L; }
         public boolean hasLootTable() { return getLootTable() != null; }
         public void setLootTable(org.bukkit.loot.LootTable table) { setLootTable(table, getSeed()); }
 

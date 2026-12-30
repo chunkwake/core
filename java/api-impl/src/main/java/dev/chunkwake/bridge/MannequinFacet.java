@@ -59,7 +59,7 @@ final class MannequinFacet extends Facet {
         if (nbt.bool("hide_description")) {
             return null;
         }
-        Object text = nbt.read().get("description");
+        Object text = nbt.get("description");
         return text == null ? Component.translatable("entity.minecraft.mannequin.label")
                 : ItemNbtCodec.tagToComponent(ItemNbtCodec.valueToTag(text));
     }

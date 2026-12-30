@@ -253,9 +253,18 @@ final class MobImpl implements Stub.Chained {
     }
 
     public int getEntityId() { return id; }
+    private volatile UUID uuid;
+
     public UUID getUniqueId() {
-        String[] s = state();
-        return s == null ? new UUID(0, id) : UUID.fromString(s[1]);
+        UUID known = uuid;
+        if (known == null) {
+            String[] s = state();
+            if (s == null) {
+                return new UUID(0, id);
+            }
+            uuid = known = UUID.fromString(s[1]);
+        }
+        return known;
     }
     /** Атрибут моба: набор вида, как у `/attribute` (`null` — у вида его нет). */
     public org.bukkit.attribute.AttributeInstance getAttribute(org.bukkit.attribute.Attribute a) {

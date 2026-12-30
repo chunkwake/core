@@ -26,7 +26,7 @@ SOURCES = [
     "mobs/src/**/*.rs",
 ]
 # За этим следит `LoadedOnly` (`chunks.rs`): под ним выгруженный чанк не грузят.
-LOADERS = ["net:ensure_region"]
+LOADERS = ["net:ensure_saved", "net:open_region"]
 # Голема собирает только поставленная тыква; под замком сущностей меняют двери,
 # кровати и прочее, поэтому повторный захват через него невозможен.
 PLACED_ONLY = ["net:try_spawn_golem"]
@@ -140,7 +140,7 @@ def main():
             events.append((file, name, kind, what, under, line + body.count("\n", 0, at)))
             if kind == "lock":
                 takes.setdefault(name, set()).add(what)
-    # Чтение региона с диска берёт почти всё, но под замком сущностей регион уже
+    # Чтение чанка с диска берёт почти всё, но под замком сущностей чанк уже
     # в памяти: правят блоки рядом с тикающей сущностью.
     for name in LOADERS:
         twice[name] = 2

@@ -101,41 +101,48 @@ pub(in crate::play) enum UnloadedMob {
 
 #[own_unit]
 impl PlayPlan {
-    /// Мобы региона из `entities/*.mca`: чанки с записью уже заселены.
-    pub(in crate::play) fn load_mobs(&self, chunks: Vec<((i32, i32), Compound)>) {
+    /// Сущности региона из `entities/*.mca`: ждут в `parked_mobs` чтения своего
+    /// чанка. Возвращает чанки, где кто-то есть; они уже заселены.
+    pub(in crate::play) fn park_saved(
+        &self,
+        chunks: Vec<((i32, i32), Compound)>,
+    ) -> Vec<(i32, i32)> {
+        // Дедуп по UUID: старые сохранения могли оставить моба в двух чанках,
+        // а снятый выгрузкой или живой новее копии на диске.
+        let mut known = self.known_mobs();
         let mut populated = self.sim().populated.lock().unwrap();
         let mut written = self.sim().entity_written.lock().unwrap();
-        // Дедуп по UUID: старые сохранения могли оставить моба в двух чанках.
-        let mut known: std::collections::HashSet<u128> = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .values()
-            .map(|e| e.mob.uuid)
-            .collect();
-        register_queued_mobs(&mut known, &self.sim().mobs_loaded.lock().unwrap());
-        for (pos, root) in chunks {
+        let mut parked = self.sim().parked_mobs.lock().unwrap();
+        known.extend(parked.values().flatten().filter_map(compound_uuid));
+        let mut homes = Vec::new();
+        for (pos, mut root) in chunks {
             populated.insert(pos);
-            // Выгрузка уже забрала мобов в NBT: они новее копии на диске.
-            let parked = self.sim().parked_mobs.lock().unwrap().get(&pos).cloned();
-            if let Some(saved) = parked {
-                for c in &saved {
-                    if self.queue_saved_entity(c, &mut known) {
-                        written.insert(pos);
-                    }
-                }
-            }
-            let Some(Tag::List(list)) = root.get("Entities") else {
+            let Some(Tag::List(list)) = root.remove("Entities") else {
                 continue;
             };
+            let mut fresh: Vec<Compound> = Vec::new();
             for e in list {
-                let Tag::Compound(c) = e else { continue };
-                if self.queue_saved_entity(c, &mut known) {
-                    written.insert(pos);
+                if let Tag::Compound(c) = e
+                    && compound_uuid(&c).is_none_or(|u| known.insert(u))
+                {
+                    fresh.push(c);
                 }
             }
+            if !fresh.is_empty() {
+                written.insert(pos);
+                homes.push(pos);
+                parked.entry(pos).or_default().extend(fresh);
+            }
         }
+        homes
+    }
+
+    /// UUID мобов в мире и в очереди на вход в него.
+    fn known_mobs(&self) -> std::collections::HashSet<u128> {
+        let mut known = std::collections::HashSet::new();
+        register_queued_mobs(&mut known, &self.sim().mobs_loaded.lock().unwrap());
+        known.extend(self.sim().mobs.lock().unwrap().values().map(|e| e.mob.uuid));
+        known
     }
 
     /// Одна сущность из `Entities` или из `parked_mobs`. `false` — дубль UUID
@@ -279,29 +286,36 @@ impl PlayPlan {
         );
     }
 
-    /// Регион читают снова, а файл сущностей — нет: мобы остались в `parked_mobs`.
-    pub(in crate::play) fn requeue_parked_region(&self, region: (i32, i32)) {
-        let saved: Vec<Compound> = {
-            let parked = self.sim().parked_mobs.lock().unwrap();
-            parked
-                .iter()
-                .filter(|(pos, _)| (pos.0 >> 5, pos.1 >> 5) == region)
-                .flat_map(|(_, list)| list.iter().cloned())
-                .collect()
-        };
-        if saved.is_empty() {
+    /// Впускает в мир сущности прочитанных чанков. Зовут без замков.
+    pub(in crate::play) fn admit_arrived(&self) {
+        let arrived = std::mem::take(&mut *self.sim().arrived.lock().unwrap());
+        for pos in arrived {
+            // Чанк успели выгрузить: его сущности дождутся следующего чтения.
+            if self.dim_state().unread(pos) != Some(true) {
+                self.requeue_parked(pos);
+            }
+        }
+    }
+
+    /// Чанк прочитан: его сущности возвращаются в мир. Мобы остаются в
+    /// `parked_mobs`, пока тик не заберёт их из очереди, прочие сразу в мире.
+    fn requeue_parked(&self, pos: (i32, i32)) {
+        let saved = self.sim().parked_mobs.lock().unwrap().get(&pos).cloned();
+        let Some(saved) = saved else {
             return;
-        }
-        let mut known = std::collections::HashSet::new();
-        {
-            let queued = self.sim().mobs_loaded.lock().unwrap();
-            register_queued_mobs(&mut known, &queued);
-        }
-        for e in self.sim().mobs.lock().unwrap().values() {
-            known.insert(e.mob.uuid);
-        }
+        };
+        let mut known = self.known_mobs();
         for c in &saved {
             self.queue_saved_entity(c, &mut known);
+        }
+        let mut queued = std::collections::HashSet::new();
+        register_queued_mobs(&mut queued, &self.sim().mobs_loaded.lock().unwrap());
+        let mut parked = self.sim().parked_mobs.lock().unwrap();
+        if let Some(list) = parked.get_mut(&pos) {
+            list.retain(|c| compound_uuid(c).is_some_and(|u| queued.contains(&u)));
+            if list.is_empty() {
+                parked.remove(&pos);
+            }
         }
     }
 
@@ -310,9 +324,7 @@ impl PlayPlan {
         if self.sim().populated.lock().unwrap().contains(&(cx, cz)) {
             return;
         }
-        // Регион с диска помечает свои чанки заселёнными. Читаем его только
-        // для отсутствующего столбца: иначе `evicted` у частично выгруженного
-        // региона перечитывал бы файл на каждое обращение к живым чанкам.
+        // Чанк с диска уже заселён, и чтение это отметит.
         if !self
             .dim_state()
             .edited
@@ -320,7 +332,7 @@ impl PlayPlan {
             .unwrap()
             .contains_key(&(cx, cz))
         {
-            self.ensure_region(cx, cz);
+            self.ensure_saved(cx, cz);
         }
         // Рельефа ещё нет: не сажать мобов на плоский шаблон (они оказывались
         // в океане, когда настоящий чанк приходил позже).
@@ -501,10 +513,10 @@ impl PlayPlan {
         // Регион, где ещё не читали ни одного блока, с диска не поднят. Запись
         // затёрла бы лежащих там, а поздняя загрузка удвоила бы записанных.
         let mut absent: Vec<(i32, i32)> = {
-            let regions = self.dim_state().regions.lock().unwrap();
+            let disk = self.dim_state().disk.lock().unwrap();
             out.iter()
                 .map(|((x, z), _)| (x >> 5, z >> 5))
-                .filter(|key| !regions.contains(key))
+                .filter(|key| !disk.contains_key(key))
                 .collect()
         };
         if absent.is_empty() {
@@ -512,8 +524,8 @@ impl PlayPlan {
         }
         absent.sort_unstable();
         absent.dedup();
-        for (x, z) in absent {
-            self.ensure_region(x << 5, z << 5);
+        for key in absent {
+            self.open_region(key);
         }
         self.collect_entities()
     }

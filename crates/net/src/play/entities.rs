@@ -52,6 +52,22 @@ pub(super) fn list_area(f: &[&str]) -> Option<[f64; 4]> {
     Some([at(2)?, at(3)?, at(4)?, at(5)?])
 }
 
+/// Ящик `list <after> <minX> <minY> <minZ> <maxX> <maxY> <maxZ>`: сущность
+/// входит, если её прямоугольник его пересекает (`AABB.intersects`).
+pub(super) fn list_box(f: &[&str]) -> Option<[f64; 6]> {
+    let at = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
+    Some([at(2)?, at(3)?, at(4)?, at(5)?, at(6)?, at(7)?])
+}
+
+pub(super) fn in_box(
+    [x0, y0, z0, x1, y1, z1]: [f64; 6],
+    [x, y, z]: [f64; 3],
+    (width, height): (f64, f64),
+) -> bool {
+    let half = width / 2.0;
+    x - half < x1 && x + half > x0 && y < y1 && y + height > y0 && z - half < z1 && z + half > z0
+}
+
 pub(super) fn in_area(area: Option<[f64; 4]>, [x, _, z]: [f64; 3]) -> bool {
     area.is_none_or(|[x0, z0, x1, z1]| x >= x0 && x < x1 && z >= z0 && z < z1)
 }
@@ -298,8 +314,15 @@ impl PlayPlan {
                     .and_then(|v| v.parse::<i32>().ok())
                     .unwrap_or(i32::MIN);
                 let mut entities = self.plugin_entities();
-                let area = list_area(&f);
-                entities.retain(|e| in_area(area, e.pos));
+                if let Some(near) = list_box(&f) {
+                    entities.retain(|e| {
+                        let (w, h) = crate::mobs::type_size(&e.kind).unwrap_or_default();
+                        in_box(near, e.pos, (f64::from(w), f64::from(h)))
+                    });
+                } else {
+                    let area = list_area(&f);
+                    entities.retain(|e| in_area(area, e.pos));
+                }
                 entities.sort_unstable_by_key(|e| e.id);
                 let mut out = String::new();
                 for e in entities.into_iter().filter(|e| e.id > after) {
@@ -468,7 +491,7 @@ impl PlayPlan {
     }
 
     /// Все поддерживаемые немобовые сущности, по одной карте за раз.
-    fn plugin_entities(&self) -> Vec<PluginEntity> {
+    pub(super) fn plugin_entities(&self) -> Vec<PluginEntity> {
         let mut out = Vec::new();
         for (&id, item) in self.sim().dropped.lock().unwrap().iter() {
             out.push(PluginEntity {
@@ -1989,9 +2012,14 @@ impl PlayPlan {
                     .is_some_and(|e| e.mob.species.is_food(item))
                     .to_string()
             }
-            "nbt" => self
-                .entity_snapshot(id)
-                .map_or_else(String::new, |c| typed(&c)),
+            // `nbt <id> [ключ]`: весь снимок или одно поле.
+            "nbt" => self.entity_snapshot(id).map_or_else(String::new, |mut c| {
+                let Some(key) = f.get(2) else {
+                    return typed(&c);
+                };
+                let one = c.remove(*key).map(|v| ((*key).to_owned(), v));
+                typed(&one.into_iter().collect())
+            }),
             "nbtset" => {
                 let body = line.splitn(3, ' ').nth(2)?;
                 let patch = serde_json::from_str(body)

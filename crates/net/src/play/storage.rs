@@ -43,78 +43,176 @@ impl PlayPlan {
         }
     }
 
-    /// Гарантирует, что регион чанка `(x, z)` прочитан с диска.
-    ///
-    /// Вызывается только с потоков генерации (задачи пула) и загрузки чанков,
-    /// но не из тика и не из задачи сессии игрока: разбор региона — это до
-    /// 1024 чанков NBT, на тике он превращался в замирание мира.
-    /// Загрузка синхронна намеренно: `generate_chunk` должен видеть уже
-    /// прочитанный столбец, иначе сгенерирует поверх сохранённого.
     /// Помечает чанк сущности к перезаписи в `entities/*.mca`.
     pub(crate) fn mark_entity_changed(&self, pos: [f64; 3]) {
         let key = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
-        // Сущность живёт в уже загруженном чанке; регион нужен только когда
-        // столбца нет (иначе частичная выгрузка вызывала бы перечитывание).
+        // Сущность живёт в уже загруженном чанке; диск нужен только без него.
         if !self.dim_state().edited.read().unwrap().contains_key(&key) {
-            self.ensure_region(key.0, key.1);
+            self.ensure_saved(key.0, key.1);
         }
         self.sim().entity_new.lock().unwrap().insert(key);
     }
 
-    pub(super) fn ensure_region(&self, x: i32, z: i32) {
+    /// Гарантирует, что чанк `(x, z)` прочитан с диска, если он там есть.
+    ///
+    /// Читается один чанк, как в `ChunkMap`: раньше обращение к одному блоку
+    /// поднимало весь регион 32×32, а выгрузка тут же снимала его обратно.
+    /// Загрузка синхронна намеренно: `generate_chunk` должен видеть уже
+    /// прочитанный столбец, иначе сгенерирует поверх сохранённого.
+    pub(super) fn ensure_saved(&self, x: i32, z: i32) {
         let Some(source) = self.source.get() else {
             return;
         };
-        let key = (x >> 5, z >> 5);
+        let pos = (x, z);
         let dim = self.active_dim();
-        // Регионы только добавляются: последний известный в потоке — без замка.
-        // Измерение входит в ключ: тот же регион Ада — другой файл.
         let state = self.dim_state();
+        // Последний прочитанный чанк потока — без замка. Измерение входит в
+        // ключ: тот же чанк Ада — другой файл.
         let epoch = state.region_epoch.load(Ordering::Acquire);
         let me = (
             self as *const Self as usize + dim.slot() as usize,
-            key,
+            pos,
             epoch,
         );
-        if LAST_REGION.with(|c| c.get() == Some(me)) {
+        if LAST_CHUNK.with(|c| c.get() == Some(me)) {
             return;
         }
-        let loaded = |s: &DimState| {
-            s.regions.lock().unwrap().contains(&key) && !s.evicted.lock().unwrap().contains(&key)
-        };
-        if loaded(state) {
-            LAST_REGION.with(|c| c.set(Some(me)));
-            return;
-        }
-        // Замок своего шарда: разные регионы читаются параллельно, а один и
-        // тот же — один раз. Второй проверки под замком достаточно: пока
-        // первый загрузчик держал шард, второй ждал и увидит готовый регион.
-        let _guard = self.region_load[region_shard(key)].lock().unwrap();
-        if loaded(state) {
-            LAST_REGION.with(|c| c.set(Some(me)));
-            return;
-        }
-        match source.load_region_in(dim.key(), key.0, key.1) {
-            Ok(columns) => self.install_region(columns),
-            Err(e) => tracing::error!("region {key:?}: {e}"),
-        }
-        // Файл сущностей читается один раз. После выгрузки мобы лежат в
-        // `parked_mobs`: повторный заход в регион поднимает их оттуда.
-        if !state.regions.lock().unwrap().contains(&key) {
-            match source.load_entities_in(dim.key(), key.0, key.1) {
-                Ok(chunks) => self.load_mobs(chunks),
-                Err(e) => tracing::error!("entities {key:?}: {e}"),
+        self.open_region((x >> 5, z >> 5));
+        // Повтор: прочитанное успела снять выгрузка.
+        while state.unread(pos) == Some(true) {
+            let mut reading = state.reading.lock().unwrap();
+            while reading.contains(&pos) {
+                reading = state.read_done.wait(reading).unwrap();
             }
-        } else {
-            self.requeue_parked_region(key);
+            if state.unread(pos) == Some(true) {
+                reading.insert(pos);
+                drop(reading);
+                self.read_saved(&**source, state, pos);
+            }
         }
-        state.evicted.lock().unwrap().remove(&key);
-        state.regions.lock().unwrap().insert(key);
+        LAST_CHUNK.with(|c| c.set(Some(me)));
     }
 
-    /// Вставляет прочитанный регион: только те столбцы, которых ещё нет,
+    /// Читает и вставляет чанк, занятый этим потоком в `reading`. Выгрузчик его
+    /// не тронет: он пишет только столбцы из памяти, а этого там ещё нет.
+    fn read_saved(&self, source: &dyn ChunkSource, state: &DimState, pos: (i32, i32)) {
+        struct Done<'a>(&'a DimState, (i32, i32));
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.reading.lock().unwrap().remove(&self.1);
+                self.0.read_done.notify_all();
+            }
+        }
+        let _done = Done(state, pos);
+        let key = self.active_dim().key();
+        // Чанк без света приходит вместе с остальными чанками региона.
+        let mut read = vec![pos];
+        let mut installed = FastSet::default();
+        match source.load_chunk_in(key, pos.0, pos.1) {
+            Ok(columns) => {
+                installed.extend(columns.iter().map(|(pos, _)| *pos));
+                read.extend(installed.iter().copied());
+                self.install_columns(columns);
+            }
+            Err(e) => tracing::error!("chunk {pos:?} of {key}: {e}"),
+        }
+        read.sort_unstable();
+        read.dedup();
+        state.arrive(&read);
+        // Отметка после вставки: иначе сосед решил бы, что чанка нет вовсе, и
+        // сгенерировал новый. Снятый выгрузкой за это время чанк остаётся
+        // непрочитанным: она отмечает его под записью в `edited`.
+        let world = state.edited.read().unwrap();
+        let mut disk = state.disk.lock().unwrap();
+        for pos in read {
+            if installed.contains(&pos) && !world.contains_key(&pos) {
+                continue;
+            }
+            if let Some(bits) = disk.get_mut(&(pos.0 >> 5, pos.1 >> 5)) {
+                set_chunk(bits, pos, false);
+            }
+        }
+    }
+
+    /// Заголовок региона и его сущности: читаются один раз. Сущности ждут в
+    /// `parked_mobs`, пока не прочтут их чанк.
+    pub(super) fn open_region(&self, key: (i32, i32)) {
+        let Some(source) = self.source.get() else {
+            return;
+        };
+        let state = self.dim_state();
+        if state.disk.lock().unwrap().contains_key(&key) {
+            return;
+        }
+        // Замок своего шарда: разные регионы открываются параллельно, а один
+        // и тот же — один раз.
+        let _guard = self.region_load[region_shard(key)].lock().unwrap();
+        if state.disk.lock().unwrap().contains_key(&key) {
+            return;
+        }
+        let dim = self.active_dim().key();
+        let mut bits = source
+            .saved_chunks_in(dim, key.0, key.1)
+            .unwrap_or_else(|e| {
+                tracing::error!("region {key:?} of {dim}: {e}");
+                RegionBits::default()
+            });
+        let homes = match source.load_entities_in(dim, key.0, key.1) {
+            Ok(chunks) => self.park_saved(chunks),
+            Err(e) => {
+                tracing::error!("entities {key:?} of {dim}: {e}");
+                Vec::new()
+            }
+        };
+        for &pos in &homes {
+            set_chunk(&mut bits, pos, true);
+        }
+        state.disk.lock().unwrap().insert(key, bits);
+        // Столбец мог появиться раньше региона: его больше не прочтут.
+        let world = state.edited.read().unwrap();
+        let here: Vec<_> = homes
+            .into_iter()
+            .filter(|pos| world.contains_key(pos))
+            .collect();
+        drop(world);
+        state.arrive(&here);
+    }
+
+    /// Читает с диска те чанки квадрата, где встречается `needle`: порталы и
+    /// прочие точки интереса ищут и там, где чанки не загружены
+    /// (`PoiManager.ensureLoadedAndValid`).
+    pub(super) fn ensure_saved_with(&self, from: (i32, i32), to: (i32, i32), needle: &str) {
+        let Some(source) = self.source.get() else {
+            return;
+        };
+        let state = self.dim_state();
+        for rx in from.0 >> 5..=to.0 >> 5 {
+            for rz in from.1 >> 5..=to.1 >> 5 {
+                self.open_region((rx, rz));
+                let mut want = RegionBits::default();
+                let mut any = false;
+                for x in from.0.max(rx << 5)..=to.0.min((rx << 5) + 31) {
+                    for z in from.1.max(rz << 5)..=to.1.min((rz << 5) + 31) {
+                        if state.unread((x, z)) == Some(true) {
+                            set_chunk(&mut want, (x, z), true);
+                            any = true;
+                        }
+                    }
+                }
+                if !any {
+                    continue;
+                }
+                match source.chunks_with_in(self.active_dim().key(), (rx, rz), &want, needle) {
+                    Ok(found) => found.iter().for_each(|&(x, z)| self.ensure_saved(x, z)),
+                    Err(e) => tracing::error!("region {rx} {rz}: {e}"),
+                }
+            }
+        }
+    }
+
+    /// Вставляет прочитанные столбцы: только те, которых ещё нет,
     /// поэтому правка, сделанная до загрузки, не затирается диском.
-    pub(super) fn install_region(&self, columns: Vec<LoadedChunk>) {
+    pub(super) fn install_columns(&self, columns: Vec<LoadedChunk>) {
         // Точки интереса и огонь ищутся до всякого замка: это до тысячи чанков
         // по 98 тыс. блоков. Под замком (даже чтения — рядом ждёт писатель)
         // такой обход останавливал тик на сотни миллисекунд.
@@ -310,7 +408,7 @@ impl PlayPlan {
             .unwrap()
             .contains_key(&(x, z))
         {
-            self.ensure_region(x, z);
+            self.ensure_saved(x, z);
         }
         self.dim_state()
             .edited
@@ -322,8 +420,7 @@ impl PlayPlan {
     /// Блоки чанка, если его ещё нет. `true` — столбец только что вставлен.
     /// Диск не затирается. Свет ставит [`Self::light_ring`], не этот вызов.
     pub(super) fn generate_chunk(&self, x: i32, z: i32) -> bool {
-        // Столбец уже в памяти: не перечитываем регион из-за `evicted`
-        // (частичная выгрузка оставляет флаг на весь регион).
+        // Столбец уже в памяти: диск не нужен.
         if self
             .dim_state()
             .edited
@@ -333,7 +430,7 @@ impl PlayPlan {
         {
             return false;
         }
-        self.ensure_region(x, z);
+        self.ensure_saved(x, z);
         let Some(generate) = &self.terrain() else {
             return false;
         };

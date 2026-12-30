@@ -1573,7 +1573,7 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     public <T extends Entity> Collection<T> getEntitiesByClass(Class<T> type) {
         List<T> out = new ArrayList<>();
-        for (var e : getEntities()) {
+        for (Entity e : onlyPlayers(type) ? getPlayers() : getEntities()) {
             if (type.isInstance(e)) {
                 out.add(type.cast(e));
             }
@@ -1595,17 +1595,47 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
     /** Как в ваниле: сущность входит, если её прямоугольник пересекает ящик. */
     public Collection<Entity> getNearbyEntities(org.bukkit.util.BoundingBox box,
             java.util.function.Predicate<? super Entity> filter) {
-        EntityBoxes.Snapshot boxes = new EntityBoxes.Snapshot(api);
+        List<Entity> out = playersIn(box);
+        String area = EntityBoxes.area(box);
+        out.addAll(MobImpl.all(this, area));
+        out.addAll(NonMobImpl.all(this, area));
+        if (filter != null) {
+            out.removeIf(e -> !filter.test(e));
+        }
+        return out;
+    }
+
+    private List<Entity> playersIn(org.bukkit.util.BoundingBox box) {
         List<Entity> out = new ArrayList<>();
-        // Точка сущности может лежать вне ящика: запас на половину самой широкой.
-        double near = boxes.reach();
-        for (var e : entitiesIn(box.getMinX() - near, box.getMinZ() - near,
-                box.getMaxX() + near, box.getMaxZ() + near)) {
-            if (boxes.of(e).overlaps(box) && (filter == null || filter.test(e))) {
-                out.add(e);
+        for (Player p : getPlayers()) {
+            if (p.getBoundingBox().overlaps(box)) {
+                out.add(p);
             }
         }
         return out;
+    }
+
+    /** Поиск игроков рядом ({@code getNearbyPlayers}) не перебирает остальных сущностей. */
+    public <T extends Entity> Collection<T> getNearbyEntitiesByType(Class<? extends T> type, Location l,
+            double x, double y, double z, java.util.function.Predicate<? super T> filter) {
+        var box = new org.bukkit.util.BoundingBox(l.getX() - x, l.getY() - y, l.getZ() - z,
+                l.getX() + x, l.getY() + y, l.getZ() + z);
+        Class<?> want = type == null ? Entity.class : type;
+        List<T> out = new ArrayList<>();
+        for (Entity e : onlyPlayers(want) ? playersIn(box) : getNearbyEntities(box, null)) {
+            if (want.isInstance(e)) {
+                @SuppressWarnings("unchecked")
+                T near = (T) e;
+                if (filter == null || filter.test(near)) {
+                    out.add(near);
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean onlyPlayers(Class<?> type) {
+        return Player.class.isAssignableFrom(type);
     }
 
     // --- Лучи ---
@@ -1874,8 +1904,12 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         }
     }
 
-    public int getChunkCount() { return getLoadedChunks().length; }
-    public int getEntityCount() { return getEntities().size(); }
+    /** Счётчики зовут каждый тик (замеры плагинов): считает ядро, без обёрток и чтения чанков. */
+    private int count(String what) { return Integer.parseInt(request("wq count " + what).trim()); }
+
+    public int getChunkCount() { return count("chunks"); }
+    public int getEntityCount() { return getPlayers().size() + count("entities"); }
+    public int getTileEntityCount() { return count("tiles"); }
 
     public Collection<org.bukkit.Chunk> getIntersectingChunks(org.bukkit.util.BoundingBox box) {
         List<org.bukkit.Chunk> out = new ArrayList<>();

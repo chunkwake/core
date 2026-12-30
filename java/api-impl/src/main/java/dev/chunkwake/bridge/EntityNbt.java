@@ -17,6 +17,9 @@ final class EntityNbt {
     private final java.util.function.Supplier<WorldImpl> world;
     final int id;
     private volatile Map<String, Object> last = Map.of();
+    /** Ключи, прочитанные по одному: ответ об удалённой сущности. */
+    private volatile Map<String, Object> seen;
+    private static final Object ABSENT = new Object();
 
     EntityNbt(java.util.function.Supplier<WorldImpl> world, int id) {
         this.world = world;
@@ -36,6 +39,25 @@ final class EntityNbt {
             last = now;
         }
         return last;
+    }
+
+    /** Один ключ: весь снимок моба — сотня полей, а геттеру нужно одно. */
+    Object get(String key) {
+        Map<String, Object> now = parse(world.get().request("entity nbt " + id + " " + key));
+        if (now == null) {
+            Object old = seen == null ? null : seen.get(key);
+            return old == null ? last.get(key) : old == ABSENT ? null : old;
+        }
+        Object value = now.get(key);
+        if (seen == null) {
+            seen = new java.util.concurrent.ConcurrentHashMap<>();
+        }
+        seen.put(key, value == null ? ABSENT : value);
+        return value;
+    }
+
+    double num(String key, double def) {
+        return get(key) instanceof Number n ? n.doubleValue() : def;
     }
 
     boolean present() {
@@ -67,11 +89,11 @@ final class EntityNbt {
     }
 
     boolean has(String key) {
-        return read().containsKey(key);
+        return get(key) != null;
     }
 
     double d(String key) {
-        return num(read(), key, 0);
+        return num(key, 0);
     }
 
     float f(String key) {
@@ -83,7 +105,7 @@ final class EntityNbt {
     }
 
     long l(String key) {
-        return read().get(key) instanceof Number n ? n.longValue() : 0;
+        return get(key) instanceof Number n ? n.longValue() : 0;
     }
 
     boolean bool(String key) {
@@ -91,11 +113,11 @@ final class EntityNbt {
     }
 
     String s(String key) {
-        return read().get(key) instanceof String v ? v : "";
+        return get(key) instanceof String v ? v : "";
     }
 
     UUID uuid(String key) {
-        return uuidOf(read().get(key));
+        return uuidOf(get(key));
     }
 
     /** UUID строкой ({@code cw.*}) или массивом из четырёх int (ванильный NBT). */
@@ -111,14 +133,14 @@ final class EntityNbt {
 
     @SuppressWarnings("unchecked")
     Map<String, Object> compound(String key) {
-        return read().get(key) instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        return get(key) instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
     }
 
     List<?> list(String key) {
-        return read().get(key) instanceof List<?> l ? l : List.of();
+        return get(key) instanceof List<?> l ? l : List.of();
     }
 
     int[] ints(String key) {
-        return read().get(key) instanceof int[] a ? a : new int[0];
+        return get(key) instanceof int[] a ? a : new int[0];
     }
 }

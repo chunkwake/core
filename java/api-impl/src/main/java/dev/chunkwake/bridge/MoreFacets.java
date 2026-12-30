@@ -103,7 +103,7 @@ final class MoreFacets {
             setAcceleration(SpeciesFacets.need(direction).isZero() ? direction
                     : direction.clone().normalize().multiply(now.length()));
         }
-        public ItemStack getDisplayItem() { return stack(nbt.read().get("cw.item")); }
+        public ItemStack getDisplayItem() { return stack(nbt.get("cw.item")); }
         public void setDisplayItem(ItemStack item) { nbt.write("cw.item", line(SpeciesFacets.need(item))); }
         public boolean isCharged() { return nbt.bool("dangerous"); }
     }
@@ -125,7 +125,7 @@ final class MoreFacets {
     static final class FireworkFacet extends Facet {
         FireworkFacet(Ctx c) { super(c); }
         public ItemStack getItem() {
-            ItemStack item = stack(nbt.read().get("cw.item"));
+            ItemStack item = stack(nbt.get("cw.item"));
             return item == null ? new ItemStack(Material.FIREWORK_ROCKET) : item;
         }
         public void setItem(ItemStack item) {
@@ -173,7 +173,7 @@ final class MoreFacets {
 
     static class ThrownFacet extends Facet {
         ThrownFacet(Ctx c) { super(c); }
-        public ItemStack getItem() { return stack(nbt.read().get("cw.item")); }
+        public ItemStack getItem() { return stack(nbt.get("cw.item")); }
         public void setItem(ItemStack item) { nbt.write("cw.item", line(SpeciesFacets.need(item))); }
     }
 
@@ -350,7 +350,7 @@ final class MoreFacets {
         public Vector getFlyingVelocityMod() { return vector(nbt.list("cw.flying"), 0.95); }
         public void setFlyingVelocityMod(Vector v) { nbt.write("cw.flying", list(v)); }
         public BlockData getDisplayBlockData() {
-            if (nbt.read().get("cw.display") instanceof String s && !s.isEmpty()) {
+            if (nbt.get("cw.display") instanceof String s && !s.isEmpty()) {
                 return Bukkit.createBlockData(s);
             }
             return Bukkit.createBlockData(switch (c.api.get().getType()) {

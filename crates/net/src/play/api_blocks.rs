@@ -159,6 +159,27 @@ impl PlayPlan {
                         .count()
                 })
                 .to_string(),
+            // `count chunks|tiles|entities`: счётчики мира, игроки не в счёт.
+            "count" => {
+                let state = self.dim_state();
+                match f.get(1).copied() {
+                    Some("chunks") => state.loaded_chunk_count().to_string(),
+                    Some("tiles") => self
+                        .with_world(|w| {
+                            w.columns
+                                .values()
+                                .map(|(column, _)| column.block_entities.len())
+                                .sum::<usize>()
+                        })
+                        .to_string(),
+                    _ => {
+                        let mobs = self.sim().mobs.lock().unwrap();
+                        let alive = mobs.values().filter(|e| e.mob.alive()).count();
+                        drop(mobs);
+                        (alive + self.plugin_entities().len()).to_string()
+                    }
+                }
+            }
             // `void [on|amount|offset <значение>]`: ответ `вкл урон сдвиг`.
             "void" => {
                 let rules = &self.dim_state().api_rules;

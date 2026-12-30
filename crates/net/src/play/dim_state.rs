@@ -180,6 +180,9 @@ pub(crate) struct DimSim {
     /// Мобы снятых столбцов: NBT ждёт тот же проход, что `unsaved_entities`,
     /// в `mobs` их уже нет. Чанк при повторном чтении забирает записи обратно.
     pub(super) parked_mobs: Mutex<FastMap<(i32, i32), Vec<Compound>>>,
+    /// Прочитанные чанки, чьи сущности ещё ждут в `parked_mobs`: читать чанк
+    /// могут под замками сущностей, поэтому в мир их впускает тик.
+    pub(super) arrived: Mutex<Vec<(i32, i32)>>,
     /// Кто смотрит сундук или бочку: крышка открыта, пока список не пуст.
     pub(super) open_blocks: Mutex<FastMap<[i32; 3], Vec<Uuid>>>,
     /// Ревизия содержимого контейнера: открытые окна догоняют её тиком.
@@ -249,12 +252,13 @@ pub(crate) struct DimState {
     /// У колокола до 32 владельцев (`PoiType.maxTickets`), у кроватей и
     /// рабочих мест — один.
     pub(super) poi_claims: Mutex<FastMap<[i32; 3], Vec<i32>>>,
-    /// Уже прочитанные с диска регионы.
-    pub(super) regions: Mutex<FastSet<(i32, i32)>>,
-    /// Регионы, из которых выгружали столбцы: блоки читаются заново при
-    /// следующем обращении (сущности — нет, они живут в памяти).
-    pub(super) evicted: Mutex<FastSet<(i32, i32)>>,
-    /// Растёт при каждой выгрузке: сбрасывает кэш региона в потоках.
+    /// Открытые регионы: какие их чанки лежат на диске и ещё не прочитаны.
+    /// Выгрузка возвращает чанк сюда, следующее обращение читает его заново.
+    pub(super) disk: Mutex<FastMap<(i32, i32), RegionBits>>,
+    /// Чанки, которые сейчас читает другой поток.
+    pub(super) reading: Mutex<FastSet<(i32, i32)>>,
+    pub(super) read_done: std::sync::Condvar,
+    /// Растёт при каждой выгрузке: сбрасывает кэш чанка в потоках.
     pub(super) region_epoch: std::sync::atomic::AtomicU64,
     /// Кадры `level_chunk_with_light`, уже сжатые.
     pub(super) chunk_frames: Mutex<FastMap<(i32, i32), Frame>>,
@@ -325,8 +329,9 @@ impl DimState {
             dirty: Mutex::new(FastSet::default()),
             pois: Mutex::new(FastMap::default()),
             poi_claims: Mutex::new(FastMap::default()),
-            regions: Mutex::new(FastSet::default()),
-            evicted: Mutex::new(FastSet::default()),
+            disk: Mutex::new(FastMap::default()),
+            reading: Mutex::new(FastSet::default()),
+            read_done: std::sync::Condvar::new(),
             region_epoch: std::sync::atomic::AtomicU64::new(0),
             chunk_frames: Mutex::new(FastMap::default()),
             announced: Mutex::default(),
@@ -484,14 +489,49 @@ impl DimState {
         }
     }
 
+    /// Загруженные чанки без своего столбца: в плоском мире он появляется
+    /// только с первой правкой.
+    pub(super) fn unstored_chunks(&self) -> FastSet<(i32, i32)> {
+        // Набор симуляции целиком лежит в `block_ticking`.
+        let ticking = self.block_ticking.lock().unwrap().clone();
+        let mut out: FastSet<(i32, i32)> = FastSet::default();
+        out.extend(self.chunk_frames.lock().unwrap().keys().copied());
+        out.extend(ticking.iter().copied());
+        out.extend(self.simulated.lock().unwrap().iter().copied());
+        out.remove(&simulation::NOWHERE);
+        let world = self.edited.read().unwrap();
+        out.retain(|c| !world.contains_key(c));
+        out
+    }
+
+    pub(super) fn loaded_chunk_count(&self) -> usize {
+        let more = self.unstored_chunks().len();
+        more + self.edited.read().unwrap().len()
+    }
+
+    /// Сущности этих чанков пора впустить ([`PlayPlan::admit_arrived`]).
+    pub(super) fn arrive(&self, chunks: &[(i32, i32)]) {
+        let parked = self.sim.parked_mobs.lock().unwrap();
+        let mut here = chunks.iter().filter(|p| parked.contains_key(p)).peekable();
+        if here.peek().is_some() {
+            self.sim.arrived.lock().unwrap().extend(here);
+        }
+    }
+
+    /// Чанк ещё лежит на диске непрочитанным. `None` — регион не открывали.
+    pub(super) fn unread(&self, pos: (i32, i32)) -> Option<bool> {
+        let disk = self.disk.lock().unwrap();
+        disk.get(&(pos.0 >> 5, pos.1 >> 5))
+            .map(|bits| has_chunk(bits, pos))
+    }
+
     pub(super) fn clear_custom_state(&self) {
         self.edited.write().unwrap().clear();
         self.saved.lock().unwrap().clear();
         self.dirty.lock().unwrap().clear();
         self.pois.lock().unwrap().clear();
         self.poi_claims.lock().unwrap().clear();
-        self.regions.lock().unwrap().clear();
-        self.evicted.lock().unwrap().clear();
+        self.disk.lock().unwrap().clear();
         self.chunk_frames.lock().unwrap().clear();
         self.lent.lock().unwrap().clear();
         self.generating.lock().unwrap().clear();

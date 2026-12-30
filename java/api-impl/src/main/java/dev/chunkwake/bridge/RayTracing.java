@@ -194,7 +194,7 @@ final class RayTracing {
                 .expand(raySize + 4);
         RayTraceResult best = null;
         double bestSq = Double.MAX_VALUE;
-        EntityBoxes.Snapshot boxes = new EntityBoxes.Snapshot(world);
+        EntityBoxes.Snapshot boxes = new EntityBoxes.Snapshot(world, search);
         for (Entity entity : within(world, search)) {
             if (filter != null && !filter.test(entity)) {
                 continue;

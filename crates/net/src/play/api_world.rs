@@ -667,7 +667,7 @@ impl PlayPlan {
                 let there = if self.has_terrain() {
                     self.load_chunk(x, z, false)
                 } else {
-                    self.ensure_region(x, z);
+                    self.ensure_saved(x, z);
                     self.dim_state()
                         .edited
                         .read()
@@ -719,10 +719,15 @@ impl PlayPlan {
                 .get(1)
                 .and_then(|name| crate::mobs::type_size(name))
                 .map_or_else(String::new, |(w, h)| format!("{w} {h}")),
-            // Живые размеры мобов (детёныши, слизни): `id ширина высота`.
+            // Живые размеры мобов (детёныши, слизни): `id ширина высота`;
+            // ящик `boxes x0 y0 z0 x1 y1 z1` — только пересекающие его.
             "boxes" => {
+                let at = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
+                let near = [1, 2, 3, 4, 5, 6].map(|i| at(i).unwrap_or(f64::NAN));
+                let any = near.iter().any(|v| v.is_nan());
                 let mobs = self.sim().mobs.lock().unwrap();
                 mobs.iter()
+                    .filter(|(_, e)| any || super::entities::in_box(near, e.mob.pos, e.mob.size()))
                     .map(|(id, e)| {
                         let (w, h) = e.mob.size();
                         format!("{id} {w} {h}")

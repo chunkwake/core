@@ -126,7 +126,7 @@ final class ChunkImpl {
     }
     public BlockState[] getTileEntities(boolean useSnapshot) {
         java.util.List<BlockState> out = new java.util.ArrayList<>();
-        String page = this.world.request("blockentities " + this.x + " " + this.z);
+        String page = this.world.requestLarge("blockentities " + this.x + " " + this.z);
         for (String line : page.split("\n")) {
             if (line.isEmpty()) {
                 continue;
@@ -139,7 +139,7 @@ final class ChunkImpl {
                 int bx = Integer.parseInt(f[0]);
                 int by = Integer.parseInt(f[1]);
                 int bz = Integer.parseInt(f[2]);
-                out.add(this.world.getBlockAt(bx, by, bz).getState());
+                out.add(this.world.getBlockAt(bx, by, bz).getState(useSnapshot));
             } catch (NumberFormatException ignored) {
                 // Битый ответ Rust — пропускаем строку.
             }

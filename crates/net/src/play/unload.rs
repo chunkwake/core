@@ -4,8 +4,7 @@
 //! остановки сервера: полёт на обзоре 32 за минуту набирал 13 тыс. столбцов
 //! и больше гигабайта секций и света. Теперь столбец за пределом обзора
 //! всех игроков (с запасом) пишется на диск, если там его ещё нет, и
-//! уходит из памяти; регион помечается, и следующее обращение читает его
-//! блоки заново.
+//! уходит из памяти; следующее обращение прочтёт его заново.
 
 use super::*;
 
@@ -220,10 +219,8 @@ impl PlayPlan {
         let taken = self.take_unloaded_mobs(&state.sim, revs);
         let (n, skipped) = {
             let mut world = state.edited.write().unwrap();
-            // Отметка до снятия и под тем же замком: читатель, не нашедший
-            // столбца, уже увидит регион невычитанным.
-            state.evicted.lock().unwrap().insert(region);
             state.region_epoch.fetch_add(1, Ordering::AcqRel);
+            let mut disk = state.disk.lock().unwrap();
             let mut frames = state.chunk_frames.lock().unwrap();
             let mut saved = state.saved.lock().unwrap();
             let mut dirty = state.dirty.lock().unwrap();
@@ -236,6 +233,11 @@ impl PlayPlan {
                 if lent.contains(&pos) || world.get(&pos).is_none_or(|e| e.1 != rev) {
                     skipped.insert(pos);
                     continue;
+                }
+                // Отметка до снятия и под тем же замком: читатель, не нашедший
+                // столбца, уже увидит чанк непрочитанным.
+                if let Some(bits) = disk.get_mut(&region) {
+                    set_chunk(bits, pos, true);
                 }
                 world.remove(&pos);
                 frames.remove(&pos);

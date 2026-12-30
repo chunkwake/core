@@ -3,7 +3,7 @@
 use super::*;
 
 /// Чанк за краем мира: держит набор непустым, пока живых чанков нет.
-const NOWHERE: (i32, i32) = (1 << 26, 1 << 26);
+pub(super) const NOWHERE: (i32, i32) = (1 << 26, 1 << 26);
 
 #[own_unit]
 impl PlayPlan {
@@ -60,11 +60,15 @@ impl PlayPlan {
         // памяти, не живёт. Без этого после возвращения игрока лодки и
         // вагонетки проваливались сквозь непрочитанные с диска блоки.
         let absent = {
-            let evicted = state.evicted.lock().unwrap().clone();
+            let disk = state.disk.lock().unwrap().clone();
             let world = state.edited.read().unwrap();
             let flat = !self.has_terrain();
             let here = |c: &(i32, i32)| {
-                world.contains_key(c) || flat && !evicted.contains(&(c.0 >> 5, c.1 >> 5))
+                let unread = || {
+                    disk.get(&(c.0 >> 5, c.1 >> 5))
+                        .is_some_and(|bits| has_chunk(bits, *c))
+                };
+                world.contains_key(c) || flat && !unread()
             };
             let all = block.len();
             block.retain(here);

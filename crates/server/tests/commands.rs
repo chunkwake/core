@@ -7663,6 +7663,65 @@ fn plain_entities_survive_a_restart() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Обращение к одному блоку читает с диска один чанк, а не весь регион, и
+/// выгрузка возвращает его обратно. Мобы и сундуки остальных ждут своего часа.
+#[test]
+fn one_block_reads_one_chunk() {
+    let Some(data) = data_dir() else { return };
+    let dir = std::env::temp_dir().join(format!("chunkwake-one-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = || {
+        let boot = chunkwake_data::boot::load_or_build(&data).unwrap();
+        let props = Properties::parse("level-type=minecraft:flat").unwrap();
+        let (plan, storage) = build_play_plan(&data, boot, &props, &dir).unwrap();
+        let storage = Arc::new(storage);
+        for (dim, template, min_y) in plan.dimension_layouts() {
+            storage.enable_dimension_with(dim.key(), template, min_y);
+        }
+        plan.set_source(storage.clone());
+        (plan, storage)
+    };
+    let tiles = |plan: &PlayPlan| plan.world_request("wq count tiles");
+    let entities = |plan: &PlayPlan| plan.world_request("wq count entities");
+    let (plan, storage) = open();
+    for at in [8, 88, 168] {
+        run(&plan, &format!("setblock {at} 100 {at} chest"));
+        run(&plan, &format!("setblock {at} 99 {at} stone"));
+        run(&plan, &format!("summon armor_stand {at} 101 {at}"));
+        run(&plan, &format!("summon pig {at} 101 {at} {{NoAI:1b}}"));
+    }
+    storage.save(&plan).unwrap();
+    drop((plan, storage));
+
+    let (plan, storage) = open();
+    assert!(plan.plugin_block(0, [8, 100, 8]).is_some());
+    assert_eq!(tiles(&plan), "1");
+    plan.tick_once();
+    assert_eq!(entities(&plan), "2", "свинья и стойка своего чанка");
+    // Непрочитанные сущности не пропадают из файла.
+    storage.save(&plan).unwrap();
+    let _ = plan.plugin_block(0, [88, 100, 88]);
+    plan.tick_once();
+    assert_eq!((tiles(&plan), entities(&plan)), ("2".into(), "4".into()));
+    storage.unload(&plan);
+    assert_eq!(tiles(&plan), "0");
+    for at in [8, 88, 168] {
+        let _ = plan.plugin_block(0, [at, 100, at]);
+    }
+    plan.tick_once();
+    assert_eq!((tiles(&plan), entities(&plan)), ("3".into(), "6".into()));
+    storage.save(&plan).unwrap();
+    drop((plan, storage));
+
+    let (plan, _storage) = open();
+    for at in [8, 88, 168] {
+        let _ = plan.plugin_block(0, [at, 100, at]);
+    }
+    plan.tick_once();
+    assert_eq!(entities(&plan), "6", "ни дублей, ни потерь");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Плагины одним слушателем `EntitiesUnloadEvent`: их поток сохраняет мир и
 /// включает новое измерение, прежде чем ответить.
 struct BusyPlugins {

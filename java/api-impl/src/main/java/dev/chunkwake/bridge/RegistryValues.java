@@ -445,12 +445,12 @@ final class RegistryValues {
 
         /** Текущее значение мира в типе правила; {@code null} — нет такого правила. */
         static Object value(WorldImpl world, GameRuleImpl<?> rule) {
-            String[] f = parse(world.request("gamerules")).get(rule.key.getKey());
-            if (f == null) {
+            String now = world.request("ruleget " + rule.key.getKey()).trim();
+            if (now.isEmpty()) {
                 return null;
             }
-            Object modern = rule.modernType == Integer.class ? (Object) Integer.parseInt(f[3])
-                    : (Object) Boolean.parseBoolean(f[3]);
+            Object modern = rule.modernType == Integer.class ? (Object) Integer.parseInt(now)
+                    : (Object) Boolean.parseBoolean(now);
             return rule.toLegacy(modern);
         }
 

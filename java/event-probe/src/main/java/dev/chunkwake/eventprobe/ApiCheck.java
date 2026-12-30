@@ -50,6 +50,7 @@ final class ApiCheck {
         check.step("nested", () -> check.nested(player));
         check.step("summon", () -> check.summon(player.getWorld()));
         check.step("equality", () -> check.equality(player));
+        check.step("neighbours", () -> check.neighbours(player));
         check.step("recipes", () -> check.recipes(player));
         BlocksCheck blocks = new BlocksCheck(player.getWorld(), check::same);
         check.step("supports", blocks::start);
@@ -253,6 +254,39 @@ final class ApiCheck {
         } finally {
             org.bukkit.event.HandlerList.unregisterAll(listener);
         }
+    }
+
+    /** Соседи по точным границам ящика, счётчики мира равны длинам списков. */
+    private void neighbours(Player player) {
+        World world = player.getWorld();
+        Location at = new Location(world, 6.5, -40, 6.5);
+        var pig = world.spawn(at, org.bukkit.entity.Pig.class, p -> p.setAI(false));
+        var stand = world.spawn(at, org.bukkit.entity.ArmorStand.class, s -> s.setGravity(false));
+        try {
+            // Свинья 0,9×0,9, стойка 0,5×1,975: ящик справа от точки.
+            same("соседи: задет край свиньи", java.util.Set.of(pig), beside(at, 0.40));
+            same("соседи: мимо обоих", java.util.Set.of(), beside(at, 0.46));
+            same("соседи: задеты оба", java.util.Set.of(pig, stand), beside(at, 0.20));
+            same("соседи по типу", java.util.List.of(pig),
+                    java.util.List.copyOf(world.getNearbyEntitiesByType(org.bukkit.entity.Pig.class, at, 1)));
+            same("число сущностей", world.getEntities().size(), world.getEntityCount());
+            same("число чанков", world.getLoadedChunks().length, world.getChunkCount());
+            int tiles = world.getTileEntityCount();
+            var block = world.getBlockAt(6, -38, 6);
+            block.setType(org.bukkit.Material.CHEST, false);
+            same("число блок-сущностей", tiles + 1, world.getTileEntityCount());
+            block.setType(org.bukkit.Material.AIR, false);
+            same("блок-сущность убрана", tiles, world.getTileEntityCount());
+        } finally {
+            pig.remove();
+            stand.remove();
+        }
+    }
+
+    private static java.util.Set<org.bukkit.entity.Entity> beside(Location at, double from) {
+        var box = new org.bukkit.util.BoundingBox(at.getX() + from, at.getY(), at.getZ() - 0.1,
+                at.getX() + from + 1, at.getY() + 0.5, at.getZ() + 0.1);
+        return new java.util.HashSet<>(at.getWorld().getNearbyEntities(box));
     }
 
     /** Обёртки одного объекта равны и годятся ключами {@code HashMap}. */

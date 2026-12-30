@@ -233,13 +233,11 @@ final class EntityFacet extends Facet implements EntityExtras {
     // --- размеры ---
 
     public double getWidth() {
-        Map<String, Object> t = nbt.read();
-        return t.containsKey("cw.width") ? EntityNbt.num(t, "cw.width", 0) : size()[0];
+        return nbt.get("cw.width") instanceof Number n ? n.doubleValue() : size()[0];
     }
 
     public double getHeight() {
-        Map<String, Object> t = nbt.read();
-        return t.containsKey("cw.height") ? EntityNbt.num(t, "cw.height", 0) : size()[1];
+        return nbt.get("cw.height") instanceof Number n ? n.doubleValue() : size()[1];
     }
 
     /** Размеры немобовых сущностей из {@code EntityType.Builder.sized}. */
@@ -443,8 +441,7 @@ final class EntityFacet extends Facet implements EntityExtras {
     public String getScoreboardEntryName() { return self().getUniqueId().toString(); }
 
     public Pose getPose() {
-        Map<String, Object> t = nbt.read();
-        int pose = (int) EntityNbt.num(t, "cw.pose", 0);
+        int pose = (int) nbt.num("cw.pose", 0);
         return pose >= 0 && pose < Pose.values().length ? Pose.values()[pose] : Pose.STANDING;
     }
 

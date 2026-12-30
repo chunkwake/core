@@ -272,11 +272,6 @@ impl PlayPlan {
         None
     }
 
-    /// Сколько столбцов мира прочитано с диска.
-    pub(super) fn regions_loaded(&self) -> usize {
-        self.dim_state().regions.lock().unwrap().len() * 1024
-    }
-
     /// Телепорт игрока сервером: позиция клиенту, всем остальным и сдвиг чанков.
     /// Возвращает новый центр.
     #[allow(clippy::too_many_arguments)]

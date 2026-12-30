@@ -928,14 +928,9 @@ impl PlayPlan {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Сколько столбцов знает мир: изменённые и прочитанные с диска.
+    /// Сколько столбцов мира в памяти.
     pub(crate) fn loaded_columns(&self) -> usize {
-        self.dim_state()
-            .edited
-            .read()
-            .unwrap()
-            .len()
-            .max(self.regions_loaded())
+        self.dim_state().edited.read().unwrap().len()
     }
 
     /// Просьба остановить сервер (`/stop`).

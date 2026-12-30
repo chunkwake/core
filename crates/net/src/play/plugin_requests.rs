@@ -1,6 +1,7 @@
 //! Строковые запросы плагинов к миру.
 
 use super::*;
+use std::fmt::Write as _;
 
 /// Запрос моста, который никто не понял: ошибка в обёртке, а не у плагина.
 /// Молча вернуть пустоту — значит спрятать её.
@@ -289,11 +290,7 @@ impl PlayPlan {
             };
             let mut out = String::new();
             for ([bx, by, bz], be) in &column.block_entities {
-                let line = format!("{bx} {by} {bz} {}\n", be.id);
-                if out.len() + line.len() > 7000 {
-                    break;
-                }
-                out.push_str(&line);
+                let _ = writeln!(out, "{bx} {by} {bz} {}", be.id);
             }
             return out;
         }
@@ -379,16 +376,14 @@ impl PlayPlan {
         if line == "loadedchunks" {
             let state = self.dim_state();
             let mut keys: Vec<(i32, i32)> = state.edited.read().unwrap().keys().copied().collect();
-            keys.extend(state.simulated.lock().unwrap().iter().copied());
-            keys.extend(state.block_ticking.lock().unwrap().iter().copied());
-            keys.extend(state.chunk_frames.lock().unwrap().keys().copied());
+            keys.extend(state.unstored_chunks());
             keys.sort_unstable();
-            keys.dedup();
-            return keys
-                .iter()
-                .map(|(x, z)| format!("{x} {z}"))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let mut out = String::with_capacity(keys.len() * 8);
+            for (x, z) in keys {
+                let _ = writeln!(out, "{x} {z}");
+            }
+            out.pop();
+            return out;
         }
         // `pvp` / `pvp 0|1`: серверный PvP (`server.properties` / gamerule pvp).
         if line == "pvp" {
@@ -1104,6 +1099,10 @@ impl PlayPlan {
                 .collect::<Vec<_>>()
                 .join("\n");
         }
+        // `ruleget имя`: значение правила мира, пусто — такого нет.
+        if let Some(name) = line.strip_prefix("ruleget ") {
+            return self.rule(name).map_or_else(String::new, |v| v.render());
+        }
         // `gamerule имя значение`: `1` — записано, пусто — нет правила или
         // значение не того типа (`World.setGameRule`).
         if let Some(rest) = line.strip_prefix("gamerule ") {
@@ -1206,6 +1205,7 @@ impl PlayPlan {
             .contains_key(&(x, z));
         if !present {
             self.load_chunk(x, z, true);
+            self.admit_arrived();
         }
     }
 

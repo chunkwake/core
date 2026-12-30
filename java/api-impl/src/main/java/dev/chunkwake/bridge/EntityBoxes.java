@@ -17,23 +17,15 @@ final class EntityBoxes {
     static final class Snapshot {
         private final Map<Integer, double[]> mobs = new HashMap<>();
 
-        Snapshot(org.bukkit.World world) {
-            for (String line : WorldImpl.request(world, "wq boxes").split("\n")) {
+        /** Мобы, чей прямоугольник пересекает {@code near}. */
+        Snapshot(org.bukkit.World world, BoundingBox near) {
+            for (String line : WorldImpl.requestLarge(world, "wq boxes" + area(near)).split("\n")) {
                 String[] f = line.split(" ");
                 if (f.length == 3) {
                     this.mobs.put(Integer.parseInt(f[0]),
                             new double[] {Double.parseDouble(f[1]), Double.parseDouble(f[2])});
                 }
             }
-        }
-
-        /** Половина ширины самой широкой сущности; у немобов она не больше восьми. */
-        double reach() {
-            double widest = 16;
-            for (double[] size : this.mobs.values()) {
-                widest = Math.max(widest, size[0]);
-            }
-            return widest / 2 + 1;
         }
 
         BoundingBox of(Entity entity) {
@@ -47,6 +39,12 @@ final class EntityBoxes {
             }
             return box(at, size[0], size[1]);
         }
+    }
+
+    /** Ящик словами запроса: {@code " minX minY minZ maxX maxY maxZ"}. */
+    static String area(BoundingBox b) {
+        return " " + b.getMinX() + " " + b.getMinY() + " " + b.getMinZ() + " " + b.getMaxX() + " " + b.getMaxY()
+                + " " + b.getMaxZ();
     }
 
     static BoundingBox box(Location at, double width, double height) {

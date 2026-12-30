@@ -162,12 +162,16 @@ impl PlayPlan {
                     .get(1)
                     .and_then(|v| v.parse::<i32>().ok())
                     .unwrap_or(i32::MIN);
+                let near = super::entities::list_box(&f);
                 let area = super::entities::list_area(&f);
                 let mobs = self.sim().mobs.lock().unwrap();
                 let mut ids: Vec<i32> = mobs
                     .iter()
                     .filter(|(id, e)| **id > after && e.mob.alive())
-                    .filter(|(_, e)| super::entities::in_area(area, e.mob.pos))
+                    .filter(|(_, e)| match near {
+                        Some(near) => super::entities::in_box(near, e.mob.pos, e.mob.size()),
+                        None => super::entities::in_area(area, e.mob.pos),
+                    })
                     .map(|(id, _)| *id)
                     .collect();
                 ids.sort_unstable();

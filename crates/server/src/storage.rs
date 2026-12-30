@@ -4,7 +4,7 @@
 use crate::players::PlayerFiles;
 use chunkwake_data::world::Blocks;
 use chunkwake_net::Uuid;
-use chunkwake_net::play::{ChunkSource, LoadedChunk, PlayPlan, PlayerSource};
+use chunkwake_net::play::{ChunkSource, LoadedChunk, PlayPlan, PlayerSource, RegionBits};
 use chunkwake_net::survival::PlayerSave;
 use chunkwake_world::ChunkColumn;
 use chunkwake_world::anvil::{self, Format, Names, RegionStore};
@@ -546,15 +546,70 @@ impl PlayerSource for WorldStorage {
 }
 
 impl ChunkSource for WorldStorage {
-    fn load_region(&self, rx: i32, rz: i32) -> Result<Vec<LoadedChunk>, String> {
-        self.load_region_in("minecraft:overworld", rx, rz)
-    }
-
     fn register_dimension(&self, dimension: &str, template: ChunkColumn, min_y: i32) {
         self.enable_dimension_with(dimension, template, min_y);
     }
 
-    fn load_region_in(
+    fn saved_chunks_in(&self, dimension: &str, rx: i32, rz: i32) -> Result<RegionBits, String> {
+        self.dim(dimension)
+            .get(dimension)
+            .ok_or_else(|| format!("no dimension {dimension}"))?
+            .store
+            .saved_chunks(rx, rz)
+    }
+
+    fn load_chunk_in(&self, dimension: &str, x: i32, z: i32) -> Result<Vec<LoadedChunk>, String> {
+        let (column, lit) = {
+            let dims = self.dim(dimension);
+            let store = dims
+                .get(dimension)
+                .ok_or_else(|| format!("no dimension {dimension}"))?;
+            let (template, format) = self.layout(store);
+            let Some(nbt) = store.store.load_chunk((x, z))? else {
+                return Ok(Vec::new());
+            };
+            if !anvil::is_full(&nbt) {
+                return Ok(Vec::new());
+            }
+            anvil::chunk_from_nbt(&nbt, template, format, &self.names)?
+        };
+        if lit {
+            return Ok(vec![((x, z), column)]);
+        }
+        self.load_dark_region(dimension, x >> 5, z >> 5)
+    }
+
+    fn chunks_with_in(
+        &self,
+        dimension: &str,
+        region: (i32, i32),
+        among: &RegionBits,
+        needle: &str,
+    ) -> Result<Vec<(i32, i32)>, String> {
+        self.dim(dimension)
+            .get(dimension)
+            .ok_or_else(|| format!("no dimension {dimension}"))?
+            .store
+            .chunks_with(region, among, needle.as_bytes())
+    }
+
+    fn load_entities_in(
+        &self,
+        dimension: &str,
+        rx: i32,
+        rz: i32,
+    ) -> Result<Vec<chunkwake_net::play::StoredEntities>, String> {
+        self.dim(dimension)
+            .get(dimension)
+            .ok_or_else(|| format!("no dimension {dimension}"))?
+            .entities
+            .load_region(rx, rz)
+    }
+}
+
+impl WorldStorage {
+    /// Весь регион, в котором есть чанк без света.
+    fn load_dark_region(
         &self,
         dimension: &str,
         rx: i32,
@@ -595,27 +650,6 @@ impl ChunkSource for WorldStorage {
             out = columns.into_iter().map(|(pos, c)| (pos, c, true)).collect();
         }
         Ok(out.into_iter().map(|(pos, c, _)| (pos, c)).collect())
-    }
-
-    fn load_entities(
-        &self,
-        rx: i32,
-        rz: i32,
-    ) -> Result<Vec<chunkwake_net::play::StoredEntities>, String> {
-        self.load_entities_in("minecraft:overworld", rx, rz)
-    }
-
-    fn load_entities_in(
-        &self,
-        dimension: &str,
-        rx: i32,
-        rz: i32,
-    ) -> Result<Vec<chunkwake_net::play::StoredEntities>, String> {
-        self.dim(dimension)
-            .get(dimension)
-            .ok_or_else(|| format!("no dimension {dimension}"))?
-            .entities
-            .load_region(rx, rz)
     }
 }
 

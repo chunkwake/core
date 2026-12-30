@@ -55,7 +55,7 @@ final class LivingFacet extends Facet implements LivingExtras {
     public int getNoDamageTicks() { return nbt.i("cw.invulnerable"); }
     public void setNoDamageTicks(int ticks) { nbt.write("cw.invulnerable", Math.clamp(ticks, 0, 255)); }
     public int getMaximumNoDamageTicks() {
-        return (int) EntityNbt.num(nbt.read(), "cw.invulnerable_duration", 20);
+        return (int) nbt.num("cw.invulnerable_duration", 20);
     }
     public double getAbsorptionAmount() { return nbt.d("cw.absorption"); }
     public void setHurtDirection(float direction) {
@@ -72,7 +72,7 @@ final class LivingFacet extends Facet implements LivingExtras {
     }
     public int getRemainingAir() { return nbt.i("Air"); }
     public void setRemainingAir(int air) { nbt.write("Air", air); }
-    public int getMaximumAir() { return (int) EntityNbt.num(nbt.read(), "cw.max_air", 300); }
+    public int getMaximumAir() { return (int) nbt.num("cw.max_air", 300); }
     public boolean isFreezeTickingLocked() { return nbt.bool("cw.freeze_locked"); }
     public boolean hasNoPhysics() { return nbt.bool("cw.no_physics"); }
     public boolean isGliding() { return (posture("") & 0x80) != 0; }

@@ -973,6 +973,98 @@ impl RegionStore {
         Ok(())
     }
 
+    /// Чанки региона, записанные в файл, битами `x + z * 32`.
+    pub fn saved_chunks(&self, rx: i32, rz: i32) -> Result<[u64; 16], String> {
+        let mut bits = [0; 16];
+        let path = self.path(rx, rz);
+        let mut file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(bits),
+            Err(e) => return Err(format!("open {}: {e}", path.display())),
+        };
+        let mut header = [0u8; SECTOR];
+        file.read_exact(&mut header)
+            .map_err(|e| format!("{}: region header: {e}", path.display()))?;
+        for i in 0..1024 {
+            if location(&header, i) != (0, 0) {
+                bits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        Ok(bits)
+    }
+
+    /// Один чанк как NBT-корень; `None` — в файле его нет.
+    pub fn load_chunk(&self, pos: (i32, i32)) -> Result<Option<Compound>, String> {
+        let region = (pos.0 >> 5, pos.1 >> 5);
+        let i = region_index(pos);
+        let path = self.path(region.0, region.1);
+        let mut file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("open {}: {e}", path.display())),
+        };
+        let fail = |e: std::io::Error| format!("{}: chunk {pos:?}: {e}", path.display());
+        let mut four = [0u8; 4];
+        file.seek(SeekFrom::Start(i as u64 * 4))
+            .and_then(|_| file.read_exact(&mut four))
+            .map_err(fail)?;
+        let (offset, count) = location(&four, 0);
+        if (offset, count) == (0, 0) {
+            return Ok(None);
+        }
+        file.seek(SeekFrom::Start((offset * SECTOR) as u64))
+            .and_then(|_| file.read_exact(&mut four))
+            .map_err(fail)?;
+        let len = u32::from_be_bytes(four) as usize;
+        if offset < 2 || len + 4 > count * SECTOR {
+            return Err(format!(
+                "{}: invalid chunk {pos:?} location",
+                path.display()
+            ));
+        }
+        let mut payload = vec![0u8; len];
+        file.read_exact(&mut payload).map_err(fail)?;
+        let raw = self
+            .unpack(region, i, &payload)
+            .map_err(|e| format!("{}: chunk {pos:?}: {e}", path.display()))?;
+        nbt::read_root(&raw)
+            .map(Some)
+            .map_err(|e| format!("{}: chunk {pos:?}: {e}", path.display()))
+    }
+
+    /// Чанки региона из `among`, в чьём NBT встречаются байты `needle`.
+    pub fn chunks_with(
+        &self,
+        region: (i32, i32),
+        among: &[u64; 16],
+        needle: &[u8],
+    ) -> Result<Vec<(i32, i32)>, String> {
+        let (bytes, mut slices) = Self::read_region_slices(&self.path(region.0, region.1))?;
+        slices.retain(|(i, _)| among[i / 64] >> (i % 64) & 1 != 0);
+        let found = decompress_parallel(slices, |(i, range): (usize, std::ops::Range<usize>)| {
+            self.unpack(region, i, &bytes[range])
+                .map(|raw| raw.windows(needle.len()).any(|w| w == needle))
+        });
+        let mut out = Vec::new();
+        for (i, hit) in found {
+            if hit? {
+                out.push(index_pos(region, i));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Распаковывает payload чанка; большой чанк лежит в своём файле.
+    fn unpack(&self, region: (i32, i32), i: usize, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let (&kind, data) = payload.split_first().ok_or("empty chunk")?;
+        if kind & EXTERNAL == 0 {
+            return region_codec::decode(kind, data);
+        }
+        let ext = self.external_path(index_pos(region, i));
+        let data = std::fs::read(&ext).map_err(|e| format!("read {}: {e}", ext.display()))?;
+        region_codec::decode(kind & !EXTERNAL, &data)
+    }
+
     /// Все чанки одного региона как NBT-корни (нет файла — пусто).
     ///
     /// Чанки распаковываются и разбираются параллельно: zlib и NBT по чанкам
@@ -998,17 +1090,9 @@ impl RegionStore {
         }
         let name = path.display().to_string();
         let decode = |(i, range): (usize, std::ops::Range<usize>)| {
-            let payload = &bytes[range];
-            let (&kind, data) = payload.split_first().ok_or("empty chunk")?;
-            let raw = if kind & EXTERNAL != 0 {
-                let ext = self.external_path(index_pos((rx, rz), i));
-                std::fs::read(&ext)
-                    .map_err(|e| format!("read {}: {e}", ext.display()))
-                    .and_then(|data| region_codec::decode(kind & !EXTERNAL, &data))
-            } else {
-                region_codec::decode(kind, data)
-            }
-            .map_err(|e| format!("{name}: chunk {i}: {e}"))?;
+            let raw = self
+                .unpack((rx, rz), i, &bytes[range])
+                .map_err(|e| format!("{name}: chunk {i}: {e}"))?;
             if !keep(&raw) {
                 return Ok(None);
             }
@@ -1332,6 +1416,21 @@ mod tests {
         assert_eq!(by_pos.get(&(1, 0)), Some(&b), "сосед не должен пострадать");
         let got = by_pos.get(&(0, 0)).expect("изменённый чанк на месте");
         assert_eq!(got.get("LastUpdate").and_then(Tag::as_i64), Some(777));
+        // По одному чанку: те же данные, чужих и лишних нет.
+        assert_eq!(store.saved_chunks(0, 0).unwrap()[0], 0b11);
+        assert_eq!(store.saved_chunks(5, 5).unwrap(), [0; 16]);
+        assert_eq!(store.load_chunk((0, 0)).unwrap(), Some(changed));
+        assert_eq!(store.load_chunk((1, 0)).unwrap(), Some(b));
+        assert_eq!(store.load_chunk((2, 0)).unwrap(), None);
+        assert_eq!(store.load_chunk((200, 0)).unwrap(), None);
+        let with = |among: u64, needle: &str| {
+            let mut bits = [0; 16];
+            bits[0] = among;
+            store.chunks_with((0, 0), &bits, needle.as_bytes()).unwrap()
+        };
+        assert_eq!(with(0b11, "LastUpdate").len(), 2);
+        assert_eq!(with(0b10, "LastUpdate"), [(1, 0)]);
+        assert!(with(0b11, "no such tag").is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1389,6 +1488,7 @@ mod tests {
         store.save(&[((33, -2), big.clone())]).unwrap();
         let mcc = dir.join("c.33.-2.mcc");
         assert!(mcc.exists());
+        assert_eq!(store.load_chunk((33, -2)).unwrap().as_ref(), Some(&big));
         assert_eq!(store.load_region(1, -1).unwrap(), vec![((33, -2), big)]);
         store.save(&[((33, -2), base.clone())]).unwrap();
         assert!(!mcc.exists(), "внешний файл должен уйти");

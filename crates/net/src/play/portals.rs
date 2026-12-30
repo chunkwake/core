@@ -600,13 +600,10 @@ impl PlayPlan {
     ) -> Option<[i32; 3]> {
         let now = self.game_time.load(Ordering::Relaxed);
         let border = self.vars.border_at(dim, now);
-        // `ensureLoadedAndValid`: регионы квадрата читаются с диска.
+        // `ensureLoadedAndValid`: чанки квадрата с порталами читаются с диска.
         with_dim(dim, || {
-            for rx in (around[0] - radius) >> 9..=(around[0] + radius) >> 9 {
-                for rz in (around[2] - radius) >> 9..=(around[2] + radius) >> 9 {
-                    self.ensure_region(rx << 9, rz << 9);
-                }
-            }
+            let corner = |by: i32| ((around[0] + by) >> 4, (around[2] + by) >> 4);
+            self.ensure_saved_with(corner(-radius), corner(radius), "minecraft:nether_portal");
         });
         let candidates: Vec<[i32; 3]> = {
             let map = self.dims.get(&dim)?.pois.lock().unwrap();
