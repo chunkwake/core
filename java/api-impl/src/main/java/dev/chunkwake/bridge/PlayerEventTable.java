@@ -566,7 +566,7 @@ final class PlayerEventTable {
             return "";
         }, PlayerRecipeBookSettingsChangeEvent.getHandlerList());
         on(136, (c, p) -> {
-            var item = Events.item((PlayerImpl) c.impl(), c.f(0), c.i(1));
+            var item = Events.lying((PlayerImpl) c.impl(), c.f(0), c.f(1));
             return c.cancel(new PlayerAttemptPickupItemEvent(p, item, c.i(2)));
         }, PlayerAttemptPickupItemEvent.getHandlerList());
         on(137, (c, p) -> {

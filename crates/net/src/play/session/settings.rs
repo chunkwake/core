@@ -117,7 +117,7 @@ impl PlayPlan {
         // блокировке `MinecraftServer.setDifficulty` ничего не меняет.
         let level = r.u8()?;
         if self.op_level(uuid) >= 2 {
-            self.set_difficulty(level);
+            self.set_difficulty(level, false);
         }
         Ok(Flow::Done)
     }

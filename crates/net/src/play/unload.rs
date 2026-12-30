@@ -74,9 +74,14 @@ impl PlayPlan {
     /// идёт под замком своего шарда загрузки: чтение того же региона не
     /// застанет файл до записи, а столбцы ещё в памяти. Возвращает число
     /// выгруженных столбцов.
-    pub fn unload_far(
+    ///
+    /// `pause_saves` не даёт автосейву записать столбец между снимком и
+    /// `write`. Пока плагины отвечают на `EntitiesUnloadEvent`, свободны оба
+    /// замка: их поток может сам сохранять, грузить или создавать мир.
+    pub fn unload_far<'a>(
         &self,
         dim: Dimension,
+        pause_saves: &dyn Fn() -> std::sync::MutexGuard<'a, ()>,
         write: &dyn Fn(&[UnloadWrite]) -> Result<(), String>,
     ) -> usize {
         let keep = self.keep_test(dim);
@@ -106,6 +111,7 @@ impl PlayPlan {
         }
         let mut total = 0;
         for (region, list) in regions {
+            let paused = pause_saves();
             let guard = self.region_load[region_shard(region)].lock().unwrap();
             // Игрок мог подойти, пока шли предыдущие регионы.
             let keep = self.keep_test(dim);
@@ -156,7 +162,9 @@ impl PlayPlan {
             // Обработчик может читать мир и поднять чанк этого же региона: ему
             // нужен тот же шард. Правки за время события заметит сверка ревизий.
             drop(guard);
+            drop(paused);
             with_dim(dim, || self.entities_unload_event(&revs));
+            let _paused = pause_saves();
             let _guard = self.region_load[region_shard(region)].lock().unwrap();
             total += self.unload_commit(state, region, &revs);
             with_dim(dim, || {

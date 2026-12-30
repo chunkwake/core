@@ -44,8 +44,24 @@ class WorldsTest {
         assertEquals(World.Environment.NETHER, nether.api.getEnvironment());
         assertEquals(NamespacedKey.minecraft("the_end"), end.api.getKey());
         assertEquals(Path.of("world", "dimensions", "minecraft", "the_nether"), nether.getWorldPath());
-        assertEquals(-64, over.api.getMinHeight());
-        assertEquals(0, end.api.getMinHeight());
+    }
+
+    /** Высоты отдаёт ядро: их мог поменять датапак. Пока ответа нет — ванильные. */
+    @Test
+    void heightsComeFromTheCore() {
+        var before = Bridge.offline;
+        try {
+            Bridge.offline = line -> "";
+            WorldImpl over = new WorldImpl(server, WorldImpl.OVERWORLD);
+            assertEquals(-64, over.api.getMinHeight());
+            assertEquals(320, over.api.getMaxHeight());
+            assertEquals(0, new WorldImpl(server, WorldImpl.END).api.getMinHeight());
+            Bridge.offline = line -> line.endsWith("wq height") ? "-512 1536" : "";
+            assertEquals(-512, over.api.getMinHeight());
+            assertEquals(1024, over.api.getMaxHeight());
+        } finally {
+            Bridge.offline = before;
+        }
     }
 
     @Test

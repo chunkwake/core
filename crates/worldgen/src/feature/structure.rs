@@ -643,6 +643,7 @@ pub(crate) struct Structures {
 }
 
 impl Structures {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn load(
         data_dir: &Path,
         palette: &mut Palette,
@@ -651,6 +652,7 @@ impl Structures {
         read: &super::Read<'_>,
         min_y: i32,
         height: i32,
+        loose: bool,
     ) -> Result<Self, String> {
         let mut loader = Loader {
             data_dir,
@@ -694,6 +696,22 @@ impl Structures {
                         eprintln!("{name}: {e}");
                     }
                     failures.push((name, e));
+                }
+            }
+        }
+        // `/place structure` берёт структуру прямо из реестра: набор ей не нужен.
+        if loose {
+            let named: HashSet<String> = sets
+                .iter()
+                .flat_map(|set| set.kinds.iter().map(|kind| kind.name.clone()))
+                .collect();
+            for name in crate::json_names(data_dir, "worldgen/structure")? {
+                if named.contains(&name) {
+                    continue;
+                }
+                match loader.kind(&name) {
+                    Ok(kind) => sets.push(RawSet::alone(&name, kind)),
+                    Err(e) => failures.push((name, e)),
                 }
             }
         }
@@ -795,6 +813,7 @@ impl Structures {
             &read,
             min_y,
             height,
+            true,
         )?);
         *guard = Some((key, min_y, height, Arc::clone(&loaded)));
         Ok(loaded)
@@ -3278,6 +3297,23 @@ struct RawSet {
 }
 
 impl RawSet {
+    /// Структура без набора: сама по себе в мире не появляется.
+    fn alone(name: &str, kind: Kind) -> Self {
+        Self {
+            name: format!("#{name}"),
+            spacing: 1,
+            separation: 0,
+            salt: 0,
+            triangular: false,
+            frequency: Freq::Always,
+            locate_offset: [0; 3],
+            exclusion: None,
+            kinds: vec![kind],
+            weights: vec![1],
+            rings: None,
+        }
+    }
+
     fn finish(self, names: &[String]) -> Result<Set, String> {
         let exclusion = match self.exclusion {
             Some((name, count)) => {
@@ -4737,8 +4773,17 @@ mod tests {
         let order = crate::Generator::load_with_version(&data, 12345, None)
             .unwrap()
             .feature_biomes();
-        let structures =
-            Structures::load(&data, &mut palette, &order, &biome_ids, &read, -64, 384).unwrap();
+        let structures = Structures::load(
+            &data,
+            &mut palette,
+            &order,
+            &biome_ids,
+            &read,
+            -64,
+            384,
+            false,
+        )
+        .unwrap();
         let mut noise = crate::Generator::load_with_version(&data, 12345, None).unwrap();
         noise.bind_biomes(biome_ids.clone());
         let cols = crate::pipeline::Cols {
@@ -4841,8 +4886,17 @@ mod tests {
         let order = crate::Generator::load_with_version(&data, 12345, None)
             .unwrap()
             .feature_biomes();
-        let structures =
-            Structures::load(&data, &mut palette, &order, &biome_ids, &read, -64, 384).unwrap();
+        let structures = Structures::load(
+            &data,
+            &mut palette,
+            &order,
+            &biome_ids,
+            &read,
+            -64,
+            384,
+            false,
+        )
+        .unwrap();
         let mut noise = crate::Generator::load_with_version(&data, 12345, None).unwrap();
         noise.bind_biomes(biome_ids.clone());
         let cols = crate::pipeline::Cols {
@@ -4983,8 +5037,17 @@ mod tests {
         let order = crate::Generator::load_with_version(&data, 12345, None)
             .unwrap()
             .feature_biomes();
-        let structures =
-            Structures::load(&data, &mut palette, &order, &biome_ids, &read, -64, 384).unwrap();
+        let structures = Structures::load(
+            &data,
+            &mut palette,
+            &order,
+            &biome_ids,
+            &read,
+            -64,
+            384,
+            false,
+        )
+        .unwrap();
         let biome = structures
             .one_biome("minecraft:village_plains")
             .expect("у деревни есть биом");
@@ -5064,8 +5127,17 @@ mod tests {
         let order = crate::Generator::load_with_version(&data, 12345, None)
             .unwrap()
             .feature_biomes();
-        let structures =
-            Structures::load(&data, &mut palette, &order, &biome_ids, &read, -64, 384).unwrap();
+        let structures = Structures::load(
+            &data,
+            &mut palette,
+            &order,
+            &biome_ids,
+            &read,
+            -64,
+            384,
+            false,
+        )
+        .unwrap();
         let biome = structures
             .one_biome("minecraft:village_plains")
             .expect("у деревни есть биом");

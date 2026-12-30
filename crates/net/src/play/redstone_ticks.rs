@@ -593,7 +593,8 @@ impl PlayPlan {
                         (rests && near(0) && near(2)).then_some((*id, i.pos[1]))
                     });
                 if let Some((id, y)) = item {
-                    self.step_on_dripleaf(p, y, &format!("E:{id}"));
+                    let by = self.object_token(id, "minecraft:item");
+                    self.step_on_dripleaf(p, y, &by);
                 }
                 continue;
             }

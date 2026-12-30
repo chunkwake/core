@@ -60,7 +60,26 @@ pub fn tune_allocator() {
         libmimalloc_sys::mi_option_set(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
     }
     let _ = chunkwake_net::play::THREAD_TRIM.set(trim_thread);
+    limit_malloc_arenas();
 }
+
+/// Rust живёт в mimalloc, но JVM и её библиотеки берут память у glibc, а та
+/// заводит до восьми арен на ядро: на 32 потоках в них оседал гигабайт.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn limit_malloc_arenas() {
+    const M_ARENA_MAX: i32 = -8;
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    // Свой выбор администратора важнее.
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: принимает числа; других потоков ещё нет.
+        unsafe { mallopt(M_ARENA_MAX, 4) };
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn limit_malloc_arenas() {}
 
 /// Номер последней просьбы отдать память.
 static TRIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

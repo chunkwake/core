@@ -106,6 +106,11 @@ pub(super) fn container_entity(block: &str) -> Option<&'static str> {
     }
 }
 
+/// NBT блок-сущности, записанный популятором плагина (`PdcImpl.Nbt.encode`).
+pub fn plugin_tile_nbt(json: &str) -> Option<Compound> {
+    crate::stack_nbt::untyped_compound(&serde_json::from_str(json).ok()?)
+}
+
 /// Блок-сущность по умолчанию для блока, пришедшего из генератора или
 /// популятора плагина: такой чанк не проходит через `LevelChunk.setBlockState`,
 /// который в ванили сам создаёт блок-сущность по состоянию блока.

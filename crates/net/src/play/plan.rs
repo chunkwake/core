@@ -116,6 +116,7 @@ pub struct PlayPlan {
     pub(super) parsers: text::CommandParsers,
     pub(super) survival: SurvivalData,
     pub(super) hooks: std::sync::OnceLock<Arc<dyn PluginHooks>>,
+    pub(super) hooks_dead: AtomicBool,
     /// Команды плагинов для дерева `commands` у клиента.
     pub(super) plugin_commands: Mutex<Vec<crate::play::commands::PluginCommand>>,
     /// До какого тика игроку нельзя входить в портал снова
@@ -779,6 +780,7 @@ impl PlayPlan {
             parsers,
             survival,
             hooks: std::sync::OnceLock::new(),
+            hooks_dead: AtomicBool::new(false),
             plugin_commands: Mutex::new(Vec::new()),
             plugin_invs: Mutex::new(FastMap::default()),
             next_plugin_inv: std::sync::atomic::AtomicI32::new(1),

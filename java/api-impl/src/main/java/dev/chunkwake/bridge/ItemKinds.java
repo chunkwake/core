@@ -64,52 +64,65 @@ final class ItemKinds {
             + "SCULK_SHRIEKER|CHISELED_BOOKSHELF|.*_SHELF|SUSPICIOUS_SAND|SUSPICIOUS_GRAVEL|DECORATED_POT|CRAFTER|"
             + "TRIAL_SPAWNER|VAULT|TEST_BLOCK|TEST_INSTANCE_BLOCK|.*COPPER_GOLEM_STATUE|POTENT_SULFUR");
 
+    /** Вид меты по предмету: имя разбирается один раз, а не на каждый {@code getItemMeta}. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static final java.util.function.BiFunction<Material, StackImpl.Data, ItemMetaImpl>[] KINDS =
+            new java.util.function.BiFunction[Material.values().length];
+
     /** Мета стопки типа {@code type} над {@code data} (без копии); для воздуха — {@code null}. */
     static ItemMetaImpl create(Material type, StackImpl.Data data) {
         if (type == null || type == Material.AIR || type == Material.CAVE_AIR || type == Material.VOID_AIR) {
             return null;
         }
-        String name = type.name();
+        var kind = KINDS[type.ordinal()];
+        if (kind == null) {
+            kind = kind(type.name());
+            KINDS[type.ordinal()] = kind;
+        }
+        return kind.apply(type, data);
+    }
+
+    private static java.util.function.BiFunction<Material, StackImpl.Data, ItemMetaImpl> kind(String name) {
         if (HEADS.contains(name)) {
-            return new SkullMetaImpl(type, data);
+            return SkullMetaImpl::new;
         }
         if (name.matches("(CHAINMAIL|DIAMOND|GOLDEN|IRON|NETHERITE|COPPER)_(HELMET|CHESTPLATE|LEGGINGS|BOOTS)")
                 || name.equals("TURTLE_HELMET")) {
-            return new Armor(type, data);
+            return Armor::new;
         }
         if (name.matches("LEATHER_(HELMET|CHESTPLATE|LEGGINGS|BOOTS)") || name.equals("WOLF_ARMOR")) {
-            return new ColorableArmor(type, data);
+            return ColorableArmor::new;
         }
         if (name.endsWith("_BANNER") && !name.startsWith("LEGACY_")) {
-            return new Banner(type, data);
+            return Banner::new;
         }
         if (name.endsWith("_SPAWN_EGG")) {
-            return new SpawnEgg(type, data);
+            return SpawnEgg::new;
         }
         if (name.equals("BUNDLE") || name.endsWith("_BUNDLE")) {
-            return new Bundle(type, data);
+            return Bundle::new;
         }
         return switch (name) {
-            case "WRITTEN_BOOK" -> new Book(type, data);
-            case "WRITABLE_BOOK" -> new Book(type, data);
-            case "LEATHER_HORSE_ARMOR" -> new Leather(type, data);
-            case "POTION", "SPLASH_POTION", "LINGERING_POTION", "TIPPED_ARROW" -> new Potion(type, data);
-            case "FILLED_MAP" -> new Map_(type, data);
-            case "FIREWORK_ROCKET" -> new Firework(type, data);
-            case "FIREWORK_STAR" -> new Charge(type, data);
-            case "ENCHANTED_BOOK" -> new EnchantedBook(type, data);
-            case "ARMOR_STAND" -> new ArmorStand(type, data);
-            case "KNOWLEDGE_BOOK" -> new KnowledgeBook(type, data);
-            case "SHIELD" -> new Shield(type, data);
-            case "TROPICAL_FISH_BUCKET" -> new TropicalFishBucket(type, data);
-            case "AXOLOTL_BUCKET" -> new AxolotlBucket(type, data);
-            case "CROSSBOW" -> new Crossbow(type, data);
-            case "SUSPICIOUS_STEW" -> new Stew(type, data);
-            case "COMPASS" -> new Compass(type, data);
-            case "GOAT_HORN" -> new Horn(type, data);
-            case "OMINOUS_BOTTLE" -> new Ominous(type, data);
+            case "WRITTEN_BOOK" -> Book::new;
+            case "WRITABLE_BOOK" -> Book::new;
+            case "LEATHER_HORSE_ARMOR" -> Leather::new;
+            case "POTION", "SPLASH_POTION", "LINGERING_POTION", "TIPPED_ARROW" -> Potion::new;
+            case "FILLED_MAP" -> Map_::new;
+            case "FIREWORK_ROCKET" -> Firework::new;
+            case "FIREWORK_STAR" -> Charge::new;
+            case "ENCHANTED_BOOK" -> EnchantedBook::new;
+            case "ARMOR_STAND" -> ArmorStand::new;
+            case "KNOWLEDGE_BOOK" -> KnowledgeBook::new;
+            case "SHIELD" -> Shield::new;
+            case "TROPICAL_FISH_BUCKET" -> TropicalFishBucket::new;
+            case "AXOLOTL_BUCKET" -> AxolotlBucket::new;
+            case "CROSSBOW" -> Crossbow::new;
+            case "SUSPICIOUS_STEW" -> Stew::new;
+            case "COMPASS" -> Compass::new;
+            case "GOAT_HORN" -> Horn::new;
+            case "OMINOUS_BOTTLE" -> Ominous::new;
             default -> !name.startsWith("LEGACY_") && BLOCK_ENTITY.matcher(name).matches()
-                    ? new BlockStateKind(type, data) : new ItemMetaImpl(type, data);
+                    ? BlockStateKind::new : ItemMetaImpl::new;
         };
     }
 

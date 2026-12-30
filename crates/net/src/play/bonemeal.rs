@@ -109,17 +109,8 @@ impl chunkwake_worldgen::feature::Level for Growth<'_> {
         self.plan.block([x, self.plan.min_y(), z]).is_some()
     }
     fn surface(&self, kind: chunkwake_worldgen::feature::Heightmap, x: i32, z: i32) -> i32 {
-        use chunkwake_worldgen::feature::Heightmap;
-        let min = self.plan.min_y();
-        for y in (min..min + self.plan.template().height() as i32).rev() {
-            let name = self.name([x, y, z]);
-            let leaves =
-                matches!(kind, Heightmap::MotionBlockingNoLeaves) && name.ends_with("_leaves");
-            if !name.ends_with(":air") && !leaves {
-                return y + 1;
-            }
-        }
-        min
+        let span = (self.min_y(), self.height());
+        self.plan.height_by(kind, span, |y| self.get(x, y, z))
     }
     fn sea_level(&self) -> i32 {
         self.plan.login.spawn.sea_level

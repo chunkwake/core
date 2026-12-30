@@ -109,12 +109,7 @@ fn template(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     level.commit();
     Outcome::Feedback(translate(
         "commands.place.template.success",
-        vec![
-            json!({"text": name}),
-            json!(origin[0]),
-            json!(origin[1]),
-            json!(origin[2]),
-        ],
+        named_at(&name, origin),
     ))
 }
 
@@ -155,7 +150,7 @@ fn feature(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             level.commit();
             Outcome::Feedback(translate(
                 "commands.place.feature.success",
-                vec![json!({"text": name})],
+                named_at(&name, origin),
             ))
         }
         Ok(false) => failed("commands.place.feature.failed", Vec::new()),
@@ -220,10 +215,7 @@ fn jigsaw(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     ) {
         Ok(StructurePlace::Done) => {
             level.commit();
-            Outcome::Feedback(translate(
-                "commands.place.jigsaw.success",
-                vec![json!({"text": pool})],
-            ))
+            Outcome::Feedback(translate("commands.place.jigsaw.success", at_only(at)))
         }
         Ok(StructurePlace::Failed) => red(format!("jigsaw {target} in {pool} did not place")),
         Ok(StructurePlace::Missing) => not_found(&target, "minecraft:worldgen/template_pool"),
@@ -272,13 +264,24 @@ fn structure(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             level.commit();
             Outcome::Feedback(translate(
                 "commands.place.structure.success",
-                vec![json!({"text": name})],
+                named_at(&name, origin),
             ))
         }
         Ok(StructurePlace::Failed) => failed("commands.place.structure.failed", Vec::new()),
         Ok(StructurePlace::Missing) => not_found(&name, "minecraft:worldgen/structure"),
         Err(error) => red(error),
     }
+}
+
+/// Аргументы ответа `/place`: место, перед ним — что поставили.
+fn at_only(at: [i32; 3]) -> Vec<serde_json::Value> {
+    at.map(|v| json!(v)).to_vec()
+}
+
+fn named_at(name: &str, at: [i32; 3]) -> Vec<serde_json::Value> {
+    let mut args = vec![json!({"text": name})];
+    args.extend(at_only(at));
+    args
 }
 
 fn read_pos(
@@ -372,6 +375,8 @@ fn red(text: String) -> Outcome {
 
 /// Первый свободный Y над самым верхним не-воздухом. Нет блока — низ мира.
 pub(crate) fn column_top(plan: &PlayPlan, x: i32, z: i32) -> i32 {
+    // Выгруженный столбец читался бы шаблоном мира, без рельефа.
+    plan.load_for_plugin(x >> 4, z >> 4);
     let min = plan.min_y();
     let mut y = min + plan.template().height() as i32 - 1;
     while y >= min {
@@ -456,9 +461,10 @@ impl<'a> BufLevel<'a> {
     }
 
     pub(crate) fn commit(self) {
-        for (pos, state) in self.blocks {
-            self.plan.place_block(pos, state);
-        }
+        // Порядок `HashMap` случаен: ковёр мог лечь раньше пола и тут же выпасть.
+        let mut blocks: Vec<_> = self.blocks.into_iter().collect();
+        blocks.sort_unstable_by_key(|(at, _)| [at[1], at[2], at[0]]);
+        self.plan.place_blocks(&blocks);
         for (pos, (id, nbt)) in self.entities {
             self.plan
                 .set_block_entity(pos, Some(chunkwake_world::BlockEntity { id, nbt }));
@@ -488,32 +494,9 @@ impl Level for BufLevel<'_> {
             && z.abs() < 30_000_000
             && self.plan.block([x, self.plan.min_y(), z]).is_some()
     }
-    fn surface(&self, _kind: Heightmap, x: i32, z: i32) -> i32 {
-        let min = self.min_y();
-        let mut y = min + self.height() - 1;
-        while y >= min {
-            let name = self
-                .plan
-                .block([x, y, z])
-                .map(|state| self.plan.state_name(state))
-                .unwrap_or("minecraft:air");
-            if let Some(state) = self.blocks.get(&[x, y, z]) {
-                let written = self.plan.state_name(*state);
-                if written != "minecraft:air"
-                    && written != "minecraft:cave_air"
-                    && written != "minecraft:void_air"
-                {
-                    return y + 1;
-                }
-            } else if name != "minecraft:air"
-                && name != "minecraft:cave_air"
-                && name != "minecraft:void_air"
-            {
-                return y + 1;
-            }
-            y -= 1;
-        }
-        min
+    fn surface(&self, kind: Heightmap, x: i32, z: i32) -> i32 {
+        let span = (self.min_y(), self.height());
+        self.plan.height_by(kind, span, |y| self.get(x, y, z))
     }
     fn sea_level(&self) -> i32 {
         self.plan.login.spawn.sea_level

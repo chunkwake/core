@@ -26,6 +26,8 @@ impl Default for TargetState {
 pub struct Wrapped {
     pub priority: u8,
     pub running: bool,
+    /// Цель снял плагин (`MobGoals.removeGoal`).
+    pub removed: bool,
     pub goal: Goal,
 }
 
@@ -46,6 +48,7 @@ impl Selector {
                 .map(|(priority, goal)| Wrapped {
                     priority,
                     running: false,
+                    removed: false,
                     goal,
                 })
                 .collect(),
@@ -75,7 +78,9 @@ impl Selector {
     /// `GoalSelector.tick`: снять отпавшие, запустить подходящие, тикнуть.
     pub fn tick(&mut self, m: &mut Mob, c: &mut Ctx) {
         for i in 0..self.goals.len() {
-            if self.goals[i].running && !can_continue(&mut self.goals[i].goal, m, c) {
+            if self.goals[i].running
+                && (self.goals[i].removed || !can_continue(&mut self.goals[i].goal, m, c))
+            {
                 self.stop(i, m, c);
             }
         }
@@ -85,7 +90,7 @@ impl Selector {
             }
         }
         for i in 0..self.goals.len() {
-            if self.goals[i].running {
+            if self.goals[i].running || self.goals[i].removed {
                 continue;
             }
             let flags = self.goals[i].goal.flags();
@@ -117,7 +122,7 @@ impl Selector {
     /// `tickRunningGoals`.
     pub fn tick_running(&mut self, all: bool, m: &mut Mob, c: &mut Ctx) {
         for g in &mut self.goals {
-            if g.running && (all || g.goal.every_tick()) {
+            if g.running && !g.removed && (all || g.goal.every_tick()) {
                 tick(&mut g.goal, m, c);
             }
         }

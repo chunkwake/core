@@ -52,6 +52,7 @@ final class ChunkGeneratorHost {
     private static final class CachedChunk {
         final ChunkDataImpl data;
         boolean populated;
+        java.util.List<PopulatorRegion.Spawn> spawns = java.util.List.of();
         long used;
 
         CachedChunk(ChunkDataImpl data) {
@@ -378,6 +379,7 @@ final class ChunkGeneratorHost {
             };
             PopulatorRegion region = new PopulatorRegion(
                     center.data, world, info, cx, cz, entry.provider(), chunks);
+            center.spawns = region.spawns();
             for (int i = 0; i < populators.size(); i++) {
                 org.bukkit.generator.BlockPopulator populator = populators.get(i);
                 Random randomPopulator = decorationRandom(world.getSeed(), cx, cz);
@@ -399,14 +401,69 @@ final class ChunkGeneratorHost {
         center.populated = true;
     }
 
-    private static String generateChunk(Entry entry, int cx, int cz) {
-        // Популятор чанка видит буфер 16 (радиус 1 чанка), поэтому для 3×3
-        // центров вокруг запрошенного чанка нужен базовый рельеф 5×5.
+    /** Сущности популяторов этого и соседних чанков, стоящие в отдаваемом чанке. */
+    private static void releaseSpawns(Entry entry, int cx, int cz) {
+        java.util.List<PopulatorRegion.Spawn> ready = new java.util.ArrayList<>();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (var spawn : cachedChunk(entry, cx + dx, cz + dz).spawns) {
+                    if (spawn.in(cx, cz)) {
+                        ready.add(spawn);
+                    }
+                }
+            }
+        }
+        WorldImpl world = ready.isEmpty() ? null : WorldImpl.of(entry.world);
+        if (world == null) {
+            return;
+        }
+        Bridge.server.scheduler().post(() -> world.loadAsync(cx, cz, true, false, chunk -> {
+            for (var spawn : ready) {
+                try {
+                    world.spawn(spawn.at(), spawn.type(), spawn.reason(), spawn.init());
+                } catch (Throwable t) {
+                    Bridge.log(1, "LimitedRegion.spawn " + spawn.type().getSimpleName() + ": " + t);
+                }
+            }
+        }));
+    }
+
+    /** Помощники, считающие рельеф соседних чанков: у Paper это потоки генерации. */
+    private static final java.util.concurrent.ForkJoinPool BASES = new java.util.concurrent.ForkJoinPool(
+            Math.clamp(Runtime.getRuntime().availableProcessors() / 4, 1, 4));
+
+    /**
+     * Базовый рельеф 5×5. Генератор с {@code isParallelCapable} зовётся из
+     * нескольких потоков сразу, остальные — по одному чанку.
+     */
+    private static void prepareBases(Entry entry, int cx, int cz) {
+        java.util.List<int[]> missing = new java.util.ArrayList<>();
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                if (!entry.chunkCache.containsKey(chunkKey(cx + dx, cz + dz))) {
+                    missing.add(new int[] {cx + dx, cz + dz});
+                }
+            }
+        }
+        if (missing.size() > 1 && BASES.getParallelism() > 1 && entry.generator.isParallelCapable()) {
+            java.util.List<ChunkDataImpl> made = BASES.submit(() -> missing.parallelStream()
+                    .map(at -> generateBase(entry, at[0], at[1])).toList()).join();
+            for (int i = 0; i < made.size(); i++) {
+                int[] at = missing.get(i);
+                entry.chunkCache.put(chunkKey(at[0], at[1]), new CachedChunk(made.get(i)));
+            }
+        }
         for (int dx = -2; dx <= 2; dx++) {
             for (int dz = -2; dz <= 2; dz++) {
                 cachedChunk(entry, cx + dx, cz + dz);
             }
         }
+    }
+
+    private static String generateChunk(Entry entry, int cx, int cz) {
+        // Популятор чанка видит буфер 16 (радиус 1 чанка), поэтому для 3×3
+        // центров вокруг запрошенного чанка нужен базовый рельеф 5×5.
+        prepareBases(entry, cx, cz);
         // Перед отдачей чанка запускаем популяторы всех чанков, которые могут
         // в него писать (он сам и 8 соседей). Повторно они уже не запустятся,
         // а их записи в соседей сохраняются в кэше.
@@ -419,6 +476,7 @@ final class ChunkGeneratorHost {
             }
         }
         CachedChunk center = cachedChunk(entry, cx, cz);
+        releaseSpawns(entry, cx, cz);
         evictChunks(entry, cx, cz);
         return encode(center.data, cx, cz, entry.flags(cx, cz));
     }
@@ -442,6 +500,26 @@ final class ChunkGeneratorHost {
         }
     }
 
+    /** `chunkwake_bridge::CHUNK_FLAG_TILES` и `PLUGIN_TILES_LIMIT`. */
+    private static final int FLAG_TILES = 1 << 4;
+    private static final int TILES_LIMIT = 256 * 1024;
+
+    /** Блок-сущности популяторов: строки {@code <номер блока> <NBT>}. */
+    static byte[] tiles(ChunkDataImpl data, int cx, int cz) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        for (var e : data.tiles().entrySet()) {
+            byte[] line = (e.getKey() + " " + e.getValue() + "\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            if (out.size() + line.length > TILES_LIMIT) {
+                Bridge.log(1, "Block entities of generated chunk (" + cx + ", " + cz + ") exceed "
+                        + TILES_LIMIT + " bytes, the rest is dropped");
+                break;
+            }
+            out.writeBytes(line);
+        }
+        return out.toByteArray();
+    }
+
     private static String encode(ChunkDataImpl data, int cx, int cz, Flags flags) {
         int height = data.height();
         char[] blocks = data.blocks;
@@ -450,8 +528,10 @@ final class ChunkGeneratorHost {
         boolean hasBiomes = biomes != null;
         int stateCount = blocks.length;
         int biomeCount = hasBiomes ? sections * 64 : 0;
-        byte[] raw = new byte[1 + stateCount * 2 + biomeCount * 2];
-        raw[0] = (byte) ((hasBiomes ? 1 : 0) | flags.bits());
+        byte[] tiles = tiles(data, cx, cz);
+        byte[] raw = new byte[1 + stateCount * 2 + biomeCount * 2 + tiles.length];
+        System.arraycopy(tiles, 0, raw, raw.length - tiles.length, tiles.length);
+        raw[0] = (byte) ((hasBiomes ? 1 : 0) | (tiles.length > 0 ? FLAG_TILES : 0) | flags.bits());
         int pos = 1;
         for (int i = 0; i < stateCount; i++) {
             int state = blocks[i] & 0xffff;

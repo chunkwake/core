@@ -1,23 +1,30 @@
 //! Рецепты плагинов (`Server.addRecipe`/`removeRecipe`) поверх загруженных.
 //!
-//! Порядок как у Paper (`RecipeMap.addRecipe` дописывает в конец): сперва
-//! ванильные, затем добавленные. Набор общий для всех измерений, меняется
+//! Как у Paper (`RecipeManager.getRecipeFor`), подошедший рецепт плагина важнее
+//! ванильного, а из нескольких побеждает последний.
+//! `RecipeChoice.predicateChoice` ядро проверить не может и сравнивает только вид
+//! предмета; такие рецепты идут после ванильных, иначе они перехватывали бы
+//! крафт из обычных предметов. Набор общий для всех измерений, меняется
 //! редко, поэтому читатели берут готовый снимок. Обмен с Java — JSON:
 //! `{"id","type",…,"result":"<строка стопки>"}`, ингредиент —
 //! `{"items":["minecraft:stone"]}` или `{"exact":["<строка стопки>"]}`.
 
+use super::recipe_book::{Display, Placement, RecipeBookData, RecipeEntry, SlotDisp};
 use super::{PlayPlan, recipe_book};
 use crate::furnace::Cook;
 use chunkwake_data::recipes::{Ingredient, Recipe, Smithing, SmithingKind};
 use chunkwake_protocol::inventory::{Slot, Stack};
 use chunkwake_units::own_unit;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// С этого номера в счётчиках печи (`recipesUsed`) идут рецепты плагинов.
 const COOK_BASE: u32 = 1 << 24;
+
+/// С этих номеров идут отображения и группы рецептов плагинов в книге.
+const BOOK_BASE: i32 = 1 << 20;
 
 const COOK_TYPES: [&str; 4] = ["smelting", "blasting", "smoking", "campfire_cooking"];
 
@@ -26,6 +33,8 @@ const COOK_TYPES: [&str; 4] = ["smelting", "blasting", "smoking", "campfire_cook
 struct Choice {
     items: HashSet<i32>,
     exact: Vec<Stack>,
+    /// Образец условия плагина (`predicateChoice`): только для показа.
+    sample: Option<Stack>,
 }
 
 #[chunkwake_units::own_unit]
@@ -36,6 +45,21 @@ impl Choice {
         } else {
             self.exact.iter().any(|e| e.same_kind(s))
         }
+    }
+
+    fn sorted(&self) -> Vec<i32> {
+        let mut items: Vec<i32> = self.items.iter().copied().collect();
+        items.sort_unstable();
+        items
+    }
+
+    /// `Ingredient.display`.
+    fn display(&self) -> SlotDisp {
+        let stacks: Vec<_> = self.exact.iter().chain(&self.sample).collect();
+        if stacks.is_empty() {
+            return SlotDisp::items(&self.sorted());
+        }
+        SlotDisp::Composite(stacks.into_iter().map(|s| SlotDisp::Full(*s)).collect())
     }
 }
 
@@ -66,6 +90,24 @@ enum Kind {
     },
 }
 
+#[chunkwake_units::own_unit]
+impl Kind {
+    /// Ингредиенты по клеткам раскладки.
+    fn choices(&self) -> Vec<Option<&Choice>> {
+        match self {
+            Kind::Shaped { cells, .. } => cells.iter().map(Option::as_ref).collect(),
+            Kind::Shapeless(list) => list.iter().map(Some).collect(),
+            Kind::Cook { input, .. } | Kind::Stonecutting(input) => vec![Some(input)],
+            Kind::Smithing {
+                template,
+                base,
+                addition,
+                ..
+            } => vec![template.as_ref(), Some(base), addition.as_ref()],
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Custom {
     id: String,
@@ -73,6 +115,10 @@ struct Custom {
     /// У отделки результата нет: он зависит от основы.
     result: Slot,
     json: Value,
+    /// Запись книги рецептов.
+    entry: RecipeEntry,
+    /// Есть условие плагина: рецепт пробуется после ванильных.
+    vague: bool,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -82,6 +128,10 @@ struct Set {
     /// Убранные ванильные.
     removed: HashSet<String>,
     all_removed: bool,
+    /// Имя рецепта → место в `list`.
+    index: HashMap<Arc<str>, usize>,
+    /// Группы книги, которых нет у ванили.
+    groups: HashMap<String, i32>,
 }
 
 #[chunkwake_units::own_unit]
@@ -91,7 +141,32 @@ impl Set {
     }
 
     fn by_id(&self, id: &str) -> Option<&Arc<Custom>> {
-        self.customs().find(|c| c.id == id)
+        self.list.get(*self.index.get(id)?)?.as_ref()
+    }
+
+    /// Рецепты, которые проверяются до ванильных (`vague == false`) или после.
+    fn ranked(&self, vague: bool) -> impl Iterator<Item = (usize, &Arc<Custom>)> {
+        let all = self.list.iter().enumerate().rev();
+        all.filter_map(move |(i, c)| Some((i, c.as_ref().filter(|c| c.vague == vague)?)))
+    }
+
+    fn push(&mut self, mut custom: Custom, vanilla: &HashMap<String, i32>) {
+        custom.entry.display_id = BOOK_BASE + self.list.len() as i32;
+        let group = custom.json.get("group").and_then(Value::as_str);
+        custom.entry.group = group.filter(|g| !g.is_empty()).map(|g| {
+            let next = BOOK_BASE + self.groups.len() as i32;
+            let own = vanilla.get(g).copied();
+            own.unwrap_or_else(|| *self.groups.entry(g.to_owned()).or_insert(next))
+        });
+        self.index
+            .insert(custom.id.as_str().into(), self.list.len());
+        self.list.push(Some(Arc::new(custom)));
+    }
+
+    /// Убрать рецепт плагина; `false` — такого нет.
+    fn remove(&mut self, id: &str) -> bool {
+        let slot = self.index.remove(id).and_then(|i| self.list.get_mut(i));
+        slot.and_then(Option::take).is_some()
     }
 
     /// Работает ли ещё ванильный рецепт.
@@ -106,6 +181,57 @@ pub struct Registry {
     set: RwLock<Arc<Set>>,
     /// Пока плагины рецептов не трогали, читатели идут мимо.
     touched: AtomicBool,
+    /// Имена загруженных рецептов: занятость ключа проверяется на каждый `addRecipe`.
+    vanilla: OnceLock<HashSet<String>>,
+}
+
+/// Книга рецептов вместе с рецептами плагинов.
+pub(super) struct BookView<'a> {
+    vanilla: &'a RecipeBookData,
+    plugins: Option<Arc<Set>>,
+}
+
+impl BookView<'_> {
+    /// Все отображения рецепта; без пространства имён — ванильный.
+    pub(super) fn entries_for(&self, id: &str) -> Vec<&RecipeEntry> {
+        let Some(set) = &self.plugins else {
+            return self.vanilla.entries_for(id);
+        };
+        if let Some(custom) = set.by_id(&RecipeBookData::key(id)) {
+            return vec![&custom.entry];
+        }
+        let mut list = self.vanilla.entries_for(id);
+        list.retain(|e| set.keeps(&e.id));
+        list
+    }
+
+    pub(super) fn entry(&self, id: &str) -> Option<&RecipeEntry> {
+        self.entries_for(id).first().copied()
+    }
+
+    pub(super) fn exists(&self, id: &str) -> bool {
+        self.entry(id).is_some()
+    }
+
+    pub(super) fn entry_by_display(&self, display: i32) -> Option<&RecipeEntry> {
+        if let Some(i) = display.checked_sub(BOOK_BASE).filter(|i| *i >= 0) {
+            let set = self.plugins.as_ref()?;
+            return Some(&set.list.get(i as usize)?.as_ref()?.entry);
+        }
+        let entry = self.vanilla.entry_by_display(display)?;
+        let kept = self.plugins.as_ref().is_none_or(|s| s.keeps(&entry.id));
+        kept.then_some(entry)
+    }
+
+    /// `RecipeManager.learnableRecipes`.
+    pub(super) fn learnable(&self) -> Vec<String> {
+        let mut out = self.vanilla.learnable();
+        if let Some(set) = &self.plugins {
+            out.retain(|id| set.keeps(id));
+            out.extend(set.customs().map(|c| c.id.clone()));
+        }
+        out
+    }
 }
 
 #[chunkwake_units::own_unit]
@@ -197,6 +323,28 @@ fn shrink(
     Some((x1 - x0 + 1, y1 - y0 + 1, cells))
 }
 
+/// Рецепт плагина для сетки верстака: `(id, результат)`.
+fn custom_craft(set: &Set, vague: bool, grid: &[Slot], size: usize) -> Option<(String, Stack)> {
+    let stacks: Vec<Stack> = grid.iter().flatten().copied().collect();
+    if stacks.is_empty() {
+        return None;
+    }
+    let fits = |c: &Custom| match &c.kind {
+        Kind::Shaped {
+            width,
+            height,
+            cells,
+        } => shaped_matches(*width, *height, cells, grid, size),
+        Kind::Shapeless(list) => {
+            list.len() == stacks.len()
+                && shapeless_matches(list, &stacks, &mut vec![false; stacks.len()])
+        }
+        _ => false,
+    };
+    let (_, c) = set.ranked(vague).find(|(_, c)| fits(c))?;
+    Some((c.id.clone(), c.result?))
+}
+
 /// Приготовление по рецепту плагина.
 struct Cooked {
     result: Stack,
@@ -227,7 +375,150 @@ impl PlayPlan {
         } else {
             exact.iter().map(|s| s.item).collect()
         };
-        (!items.is_empty()).then_some(Choice { items, exact })
+        let sample = v.get("sample").and_then(Value::as_str);
+        let sample = sample.and_then(|s| crate::stack_nbt::from_line(s, |n| self.item_id(n)));
+        (!items.is_empty()).then_some(Choice {
+            items,
+            exact,
+            sample,
+        })
+    }
+
+    /// Запись книги; номер и группу назначает [`Set::push`].
+    fn plugin_entry(&self, id: &str, kind: &Kind, result: Slot, v: &Value) -> RecipeEntry {
+        let choices = kind.choices();
+        let ids = |c: &Option<&Choice>| c.map_or_else(Vec::new, Choice::sorted);
+        let cells: Vec<Vec<i32>> = choices.iter().map(ids).collect();
+        let shown: Vec<SlotDisp> = choices
+            .iter()
+            .map(|c| c.map_or(SlotDisp::Empty, Choice::display))
+            .collect();
+        let made = result.map_or(SlotDisp::Empty, SlotDisp::Full);
+        let station = |name: &str| self.item_id(name).map_or(SlotDisp::Empty, SlotDisp::Item);
+        let one = |i: usize| shown[i].clone();
+        // Раздел книги, если плагин его не назвал.
+        let mut category = 3;
+        let (display, placement) = match kind {
+            Kind::Shaped { width, height, .. } => (
+                Display::Shaped {
+                    width: *width,
+                    height: *height,
+                    ingredients: shown.clone(),
+                    result: made,
+                    station: station("minecraft:crafting_table"),
+                },
+                Placement::Crafting {
+                    width: *width,
+                    height: *height,
+                    cells: cells.clone(),
+                    shapeless: false,
+                },
+            ),
+            Kind::Shapeless(_) => (
+                Display::Shapeless {
+                    ingredients: shown.clone(),
+                    result: made,
+                    station: station("minecraft:crafting_table"),
+                },
+                Placement::Crafting {
+                    width: 1,
+                    height: cells.len(),
+                    cells: cells.clone(),
+                    shapeless: true,
+                },
+            ),
+            Kind::Cook {
+                kind,
+                time,
+                experience,
+                ..
+            } => {
+                let (name, own) = [
+                    ("minecraft:furnace", 6),
+                    ("minecraft:blast_furnace", 8),
+                    ("minecraft:smoker", 9),
+                    ("minecraft:campfire", 12),
+                ][usize::from(*kind)];
+                category = own;
+                (
+                    Display::Furnace {
+                        ingredient: one(0),
+                        result: made,
+                        station: station(name),
+                        duration: *time,
+                        experience: *experience,
+                    },
+                    Placement::Furnace {
+                        input: cells[0].clone(),
+                    },
+                )
+            }
+            Kind::Stonecutting(_) => {
+                category = 10;
+                (
+                    Display::Stonecutter {
+                        input: one(0),
+                        result: made,
+                        station: station("minecraft:stonecutter"),
+                    },
+                    // Кнопка камнереза зависит от набора рецептов: кладётся только сырьё.
+                    Placement::Furnace {
+                        input: cells[0].clone(),
+                    },
+                )
+            }
+            Kind::Smithing { pattern, .. } => {
+                category = 11;
+                let result = match pattern {
+                    Some(pattern) => SlotDisp::SmithingTrim {
+                        base: Box::new(one(1)),
+                        material: Box::new(one(2)),
+                        pattern: *pattern,
+                    },
+                    None => made,
+                };
+                (
+                    Display::Smithing {
+                        template: one(0),
+                        base: one(1),
+                        addition: one(2),
+                        result,
+                        station: station("minecraft:smithing_table"),
+                    },
+                    Placement::Smithing {
+                        template: cells[0].clone(),
+                        base: cells[1].clone(),
+                        addition: cells[2].clone(),
+                    },
+                )
+            }
+        };
+        let named = v.get("category").and_then(Value::as_i64);
+        RecipeEntry {
+            id: id.to_owned(),
+            display_id: -1,
+            category: named.map_or(category, |c| c as i32),
+            group: None,
+            display,
+            requirements: cells.into_iter().filter(|c| !c.is_empty()).collect(),
+            result: result.map_or((0, 1), |s| (s.item, s.count)),
+            placement,
+            exact: choices
+                .iter()
+                .map(|c| c.map_or_else(Vec::new, |c| c.exact.clone()))
+                .collect(),
+            notification: true,
+            special: None,
+            hidden: false,
+        }
+    }
+
+    /// Книга рецептов со всем, что добавили и убрали плагины.
+    pub(super) fn recipe_view(&self) -> BookView<'_> {
+        BookView {
+            vanilla: &self.survival.recipe_book,
+            plugins: self.survival.plugin_recipes.get(),
+        }
     }
 
     fn read_recipe(&self, v: Value) -> Option<Custom> {
@@ -303,6 +594,8 @@ impl PlayPlan {
             return None;
         }
         Some(Custom {
+            entry: self.plugin_entry(&id, &kind, result, &v),
+            vague: kind.choices().iter().flatten().any(|c| c.sample.is_some()),
             id,
             kind,
             result,
@@ -318,6 +611,12 @@ impl PlayPlan {
     pub(super) fn find_craft(&self, grid: &[Slot], size: usize) -> Option<(String, Stack)> {
         let ids: Vec<Option<i32>> = grid.iter().map(|s| s.map(|s| s.item)).collect();
         let set = self.survival.plugin_recipes.get();
+        if let Some(found) = set
+            .as_ref()
+            .and_then(|s| custom_craft(s, false, grid, size))
+        {
+            return Some(found);
+        }
         let vanilla = self
             .survival
             .recipes
@@ -337,25 +636,7 @@ impl PlayPlan {
             };
             return Some((recipe.id().to_owned(), stack));
         }
-        let set = set?;
-        let stacks: Vec<Stack> = grid.iter().flatten().copied().collect();
-        if stacks.is_empty() {
-            return None;
-        }
-        set.customs()
-            .find(|c| match &c.kind {
-                Kind::Shaped {
-                    width,
-                    height,
-                    cells,
-                } => shaped_matches(*width, *height, cells, grid, size),
-                Kind::Shapeless(list) => {
-                    list.len() == stacks.len()
-                        && shapeless_matches(list, &stacks, &mut vec![false; stacks.len()])
-                }
-                _ => false,
-            })
-            .and_then(|c| Some((c.id.clone(), c.result?)))
+        custom_craft(set.as_deref()?, true, grid, size)
     }
 
     /// Работает ли ванильный особый рецепт (`crafting_special_*`).
@@ -366,9 +647,8 @@ impl PlayPlan {
             .is_none_or(|s| s.keeps(id))
     }
 
-    fn custom_cook(&self, set: &Set, kind: u8, stack: &Stack) -> Option<Cooked> {
-        set.list.iter().enumerate().find_map(|(i, c)| {
-            let c = c.as_ref()?;
+    fn custom_cook(&self, set: &Set, vague: bool, kind: u8, stack: &Stack) -> Option<Cooked> {
+        set.ranked(vague).find_map(|(i, c)| {
             let Kind::Cook {
                 kind: k,
                 input,
@@ -391,6 +671,18 @@ impl PlayPlan {
     pub(super) fn cook_recipe(&self, kind: u8, stack: &Stack) -> Option<Cook> {
         let set = self.survival.plugin_recipes.get();
         let recipes = &self.survival.recipes;
+        let custom = |vague: bool| {
+            let c = self.custom_cook(set.as_deref()?, vague, kind, stack)?;
+            Some(Cook {
+                result: c.result,
+                time: c.time,
+                recipe: c.index,
+                experience: c.experience,
+            })
+        };
+        if let Some(cook) = custom(false) {
+            return Some(cook);
+        }
         if let Some(index) = recipes.cooking_index(kind, stack.item)
             && let Some(c) = recipes.cooking_at(index)
             && set.as_ref().is_none_or(|s| s.keeps(&c.id))
@@ -402,13 +694,7 @@ impl PlayPlan {
                 experience: c.experience,
             });
         }
-        let c = self.custom_cook(set.as_deref()?, kind, stack)?;
-        Some(Cook {
-            result: c.result,
-            time: c.time,
-            recipe: c.index,
-            experience: c.experience,
-        })
+        custom(true)
     }
 
     /// Плавит ли печь `kind` предмет (точную стопку здесь не различить).
@@ -501,19 +787,22 @@ impl PlayPlan {
     /// Рецепт костра: `(id, результат, время, опыт)`.
     pub(super) fn campfire_recipe(&self, stack: &Stack) -> Option<(String, Stack, i32, f32)> {
         let set = self.survival.plugin_recipes.get();
+        let custom = |vague: bool| {
+            let set = set.as_deref()?;
+            let c = self.custom_cook(set, vague, 3, stack)?;
+            let recipe = set.list[(c.index - COOK_BASE) as usize].as_ref()?;
+            Some((recipe.id.clone(), c.result, c.time, c.experience))
+        };
+        if let Some(found) = custom(false) {
+            return Some(found);
+        }
         if let Some(c) = self.survival.recipes.campfire(stack.item)
             && set.as_ref().is_none_or(|s| s.keeps(&c.id))
         {
             let out = Stack::new(c.result.0, c.result.1);
             return Some((c.id.clone(), out, c.time, c.experience));
         }
-        let set = set?;
-        let c = self.custom_cook(&set, 3, stack)?;
-        let id = set.list[(c.index - COOK_BASE) as usize]
-            .as_ref()?
-            .id
-            .clone();
-        Some((id, c.result, c.time, c.experience))
+        custom(true)
     }
 
     /// Варианты камнереза для стопки в порядке кнопок клиента.
@@ -592,16 +881,24 @@ impl PlayPlan {
     pub(super) fn smithing_match(&self, slots: &[Slot]) -> Option<(String, Stack)> {
         let set = self.survival.plugin_recipes.get();
         let keeps = |r: &Smithing| set.as_ref().is_none_or(|s| s.keeps(&r.id));
+        let custom = |vague: bool| self.custom_smithing(set.as_deref()?, vague, slots);
+        if let Some(found) = custom(false) {
+            return Some(found);
+        }
         if let Some(found) = crate::smithing::result_where(slots, &self.survival.smithing, keeps) {
             return Some(found);
         }
+        custom(true)
+    }
+
+    fn custom_smithing(&self, set: &Set, vague: bool, slots: &[Slot]) -> Option<(String, Stack)> {
         let base = slots.get(1).copied().flatten()?;
         let fits = |c: &Option<Choice>, slot: usize| match (c, slots.get(slot).copied().flatten()) {
             (Some(c), Some(s)) => c.test(&s),
             (None, None) => true,
             _ => false,
         };
-        set?.customs().find_map(|c| {
+        set.ranked(vague).find_map(|(_, c)| {
             let Kind::Smithing {
                 template,
                 base: want,
@@ -674,8 +971,7 @@ impl PlayPlan {
     }
 
     /// Все действующие рецепты в порядке `RecipeManager.getRecipes`.
-    fn recipe_jsons(&self) -> Vec<Value> {
-        let set = self.survival.plugin_recipes.get();
+    fn recipe_jsons(&self, set: Option<&Set>) -> Vec<Value> {
         let keeps = |id: &str| set.as_ref().is_none_or(|s| s.keeps(id));
         let (list, cooking, campfire, stone) = self.survival.recipes.parts();
         let mut out = Vec::new();
@@ -788,13 +1084,19 @@ impl PlayPlan {
         let (op, arg) = line.split_once(' ').unwrap_or((line, ""));
         let registry = &self.survival.plugin_recipes;
         let exists = |id: &str| {
-            registry.get().is_some_and(|s| s.by_id(id).is_some())
-                || self.recipe_jsons().iter().any(|v| v["id"] == id)
+            let set = registry.get();
+            let vanilla = registry.vanilla.get_or_init(|| {
+                let all = self.recipe_jsons(None);
+                let ids = all.iter().filter_map(|v| v["id"].as_str());
+                ids.map(str::to_owned).collect()
+            });
+            set.as_ref().is_some_and(|s| s.by_id(id).is_some())
+                || vanilla.contains(id) && set.as_ref().is_none_or(|s| s.keeps(id))
         };
         let yes = |b: bool| u8::from(b).to_string();
         match op {
             "all" => self
-                .recipe_jsons()
+                .recipe_jsons(registry.get().as_deref())
                 .iter()
                 .map(Value::to_string)
                 .collect::<Vec<_>>()
@@ -803,7 +1105,7 @@ impl PlayPlan {
                 if let Some(c) = registry.get().and_then(|s| s.by_id(arg).cloned()) {
                     return c.json.to_string();
                 }
-                self.recipe_jsons()
+                self.recipe_jsons(registry.get().as_deref())
                     .iter()
                     .find(|v| v["id"] == arg)
                     .map_or_else(String::new, Value::to_string)
@@ -819,7 +1121,7 @@ impl PlayPlan {
                 if exists(&custom.id) {
                     return "d".into();
                 }
-                registry.edit(|s| s.list.push(Some(Arc::new(custom))));
+                registry.edit(|s| s.push(custom, &self.survival.recipe_book.groups));
                 "1".into()
             }
             "del" => {
@@ -827,15 +1129,8 @@ impl PlayPlan {
                     return "0".into();
                 }
                 registry.edit(|s| {
-                    let slot = s
-                        .list
-                        .iter_mut()
-                        .find(|c| c.as_ref().is_some_and(|c| c.id == arg));
-                    match slot {
-                        Some(slot) => *slot = None,
-                        None => {
-                            s.removed.insert(arg.to_owned());
-                        }
+                    if !s.remove(arg) {
+                        s.removed.insert(arg.to_owned());
                     }
                 });
                 "1".into()
@@ -843,14 +1138,21 @@ impl PlayPlan {
             "clear" | "reset" => {
                 registry.edit(|s| {
                     s.list.iter_mut().for_each(|c| *c = None);
+                    s.index.clear();
                     s.removed.clear();
                     s.all_removed = op == "clear";
                 });
                 "1".into()
             }
-            // `PlayerList.reloadResources`: клиентам — новый набор камнереза.
+            // `PlayerList.reloadRecipes`: клиентам — новый набор камнереза и книга.
             "sync" => {
                 self.hub.send_global(self.stonecutter_recipes_packet());
+                let online: Vec<_> = self.hub.players.lock().unwrap().keys().copied().collect();
+                for uuid in online {
+                    for packet in self.recipe_book_initial(uuid) {
+                        self.send_to(uuid, packet);
+                    }
+                }
                 "1".into()
             }
             // Девять строк стопок → `id\nрезультат`.
@@ -881,6 +1183,7 @@ mod tests {
         Choice {
             items: items.iter().copied().collect(),
             exact: Vec::new(),
+            sample: None,
         }
     }
 
@@ -931,28 +1234,58 @@ mod tests {
         let choice = Choice {
             items: HashSet::from([5]),
             exact: vec![want],
+            sample: None,
         };
         assert!(choice.test(&Stack { count: 40, ..want }));
         assert!(!choice.test(&Stack::new(5, 1)));
     }
 
+    fn entry(id: &str) -> RecipeEntry {
+        RecipeEntry {
+            id: id.into(),
+            display_id: -1,
+            category: 3,
+            group: None,
+            display: Display::Shapeless {
+                ingredients: Vec::new(),
+                result: SlotDisp::Empty,
+                station: SlotDisp::Empty,
+            },
+            requirements: Vec::new(),
+            result: (2, 1),
+            placement: Placement::None,
+            exact: Vec::new(),
+            notification: true,
+            special: None,
+            hidden: false,
+        }
+    }
+
     #[test]
     fn removed_recipe_keeps_the_numbers_of_others() {
-        let custom = |id: &str| {
-            Some(Arc::new(Custom {
-                id: id.into(),
-                kind: Kind::Shapeless(vec![any(&[1])]),
-                result: st(2),
-                json: Value::Null,
-            }))
+        let custom = |id: &str| Custom {
+            id: id.into(),
+            kind: Kind::Shapeless(vec![any(&[1])]),
+            result: st(2),
+            json: json!({"group": "g"}),
+            entry: entry(id),
+            vague: false,
         };
+        let none = HashMap::new();
         let registry = Registry::default();
         assert!(registry.get().is_none(), "нетронутый набор ничего не стоит");
-        registry.edit(|s| s.list.extend([custom("a:x"), custom("a:y")]));
-        registry.edit(|s| s.list[0] = None);
+        registry.edit(|s| s.push(custom("a:x"), &none));
+        registry.edit(|s| s.push(custom("a:y"), &none));
+        assert!(registry.edit(|s| s.remove("a:x")));
+        assert!(!registry.edit(|s| s.remove("a:x")));
         let set = registry.get().unwrap();
         assert!(set.by_id("a:x").is_none());
         assert_eq!(set.list[1].as_ref().unwrap().id, "a:y");
+        let last = &set.by_id("a:y").unwrap().entry;
+        assert_eq!(
+            (last.display_id, last.group),
+            (BOOK_BASE + 1, Some(BOOK_BASE))
+        );
         assert!(set.keeps("minecraft:stick"));
         registry.edit(|s| s.removed.insert("minecraft:stick".into()));
         assert!(!registry.get().unwrap().keeps("minecraft:stick"));

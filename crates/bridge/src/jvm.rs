@@ -49,6 +49,8 @@ fn memory_options(max_heap: Option<&str>, threads: usize) -> Vec<String> {
         "-Xms16m",
         "-XX:MinHeapFreeRatio=10",
         "-XX:MaxHeapFreeRatio=30",
+        // Нативную память JVM (компилятор, классы, zip) glibc сама не отдаёт.
+        "-XX:TrimNativeHeapInterval=30000",
     ]
     .map(str::to_owned)
     .to_vec();

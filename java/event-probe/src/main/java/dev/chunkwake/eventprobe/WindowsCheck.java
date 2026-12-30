@@ -8,10 +8,12 @@ import java.util.function.Consumer;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.block.Chest;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
@@ -21,12 +23,14 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.Merchant;
 import org.bukkit.inventory.MerchantRecipe;
 import org.bukkit.inventory.MenuType;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 
 /** Окна от плагина; клики делает бот {@code windows_probe} командой {@code eventprobe win …}. */
 final class WindowsCheck implements Listener {
     private final Consumer<String> out;
     private final List<String> events = new ArrayList<>();
+    private static final NamespacedKey MARK = new NamespacedKey("eventprobe", "mark");
     private org.bukkit.Location deathAt;
     private Merchant merchant;
     private Inventory first;
@@ -50,7 +54,40 @@ final class WindowsCheck implements Listener {
         return inv == first || inv.equals(first) ? "A" : inv.equals(second) ? "B" : inv.getType().name();
     }
 
+    /** Лут в сундук кладут при открытии: сундук узнают по своей метке. */
+    private void fill(InventoryOpenEvent e) {
+        if (!(e.getInventory().getHolder() instanceof Chest chest)
+                || !"loot".equals(chest.getPersistentDataContainer().get(MARK, PersistentDataType.STRING))) {
+            return;
+        }
+        events.add("marked " + (chest.getBlock().getY() == 100));
+        chest.getPersistentDataContainer().set(MARK, PersistentDataType.STRING, "opened");
+        chest.update(true, false);
+        e.getInventory().setItem(13, new ItemStack(Material.DIAMOND, 3));
+    }
+
+    /** Постройка из двух блоков пропадает целиком прямо в событии. */
+    @EventHandler public void on(BlockPlaceEvent e) {
+        if (e.getBlockPlaced().getType() == Material.CARVED_PUMPKIN
+                && e.getBlockAgainst().getType() == Material.HAY_BLOCK) {
+            e.getBlockAgainst().setType(Material.AIR);
+            e.getBlockPlaced().setType(Material.AIR);
+            events.add("built");
+        }
+        // К событию блок уже в мире: по нему узнают постройки, в него пишут метки.
+        var here = e.getPlayer().getWorld().getBlockAt(e.getBlockPlaced().getLocation());
+        if (here.getType() == Material.BARREL && here.getState() instanceof org.bukkit.block.Barrel barrel) {
+            barrel.getPersistentDataContainer().set(MARK, PersistentDataType.STRING, "placed");
+            barrel.update();
+        }
+        if (here.getType() == Material.TNT) {
+            events.add("replaced " + e.getBlockReplacedState().getType());
+            e.setCancelled(true);
+        }
+    }
+
     @EventHandler public void on(InventoryOpenEvent e) {
+        fill(e);
         events.add("open " + name(e.getInventory()));
         if (e.getInventory().equals(second)) {
             e.titleOverride(Component.text("Другой заголовок"));
@@ -109,6 +146,35 @@ final class WindowsCheck implements Listener {
                 ((Chest) block.getState()).getInventory().setItem(4, new ItemStack(Material.GOLD_INGOT, 7));
                 same("окно сундука", InventoryType.CHEST,
                         p.openInventory(((Chest) block.getState()).getInventory()).getType());
+            }
+            case "mark" -> {
+                events.clear();
+                var block = p.getWorld().getBlockAt(200, 100, 203);
+                block.setType(Material.CHEST);
+                var chest = (Chest) block.getState();
+                chest.getPersistentDataContainer().set(MARK, PersistentDataType.STRING, "loot");
+                chest.update();
+                p.getWorld().getBlockAt(202, 100, 203).setType(Material.HAY_BLOCK);
+            }
+            case "marked" -> {
+                var chest = (Chest) p.getWorld().getBlockAt(200, 100, 203).getState();
+                same("метка видна у владельца окна", true, events.contains("marked true"));
+                same("новая метка сохранена", "opened",
+                        chest.getPersistentDataContainer().get(MARK, PersistentDataType.STRING));
+                same("остаток лута в блоке", new ItemStack(Material.DIAMOND, 3), chest.getInventory().getItem(13));
+            }
+            case "placed" -> {
+                var world = p.getWorld();
+                same("метка из события постановки", "placed",
+                        world.getBlockAt(202, 100, 203).getState() instanceof org.bukkit.block.Barrel b
+                                ? b.getPersistentDataContainer().get(MARK, PersistentDataType.STRING) : null);
+                same("прежний блок в событии", true, events.contains("replaced SHORT_GRASS"));
+                same("отмена вернула траву", Material.SHORT_GRASS, world.getBlockAt(203, 100, 203).getType());
+            }
+            case "built" -> {
+                same("постройка собрана", true, events.contains("built"));
+                same("сена нет", Material.AIR, p.getWorld().getBlockAt(202, 100, 203).getType());
+                same("тыквы нет", Material.AIR, p.getWorld().getBlockAt(202, 101, 203).getType());
             }
             case "menus" -> {
                 events.clear();

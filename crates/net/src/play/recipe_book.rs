@@ -26,6 +26,8 @@ pub enum SlotDisp {
         item: i32,
         count: i32,
     },
+    /// Стопка с компонентами: рецепты плагинов.
+    Full(Stack),
     AnyPotion(Box<SlotDisp>),
     OnlyWithComponent {
         source: Box<SlotDisp>,
@@ -45,7 +47,7 @@ pub enum SlotDisp {
 
 #[chunkwake_units::own_unit]
 impl SlotDisp {
-    fn items(items: &[i32]) -> Self {
+    pub(super) fn items(items: &[i32]) -> Self {
         if items.is_empty() {
             SlotDisp::Empty
         } else {
@@ -254,6 +256,8 @@ pub struct RecipeEntry {
     pub requirements: Vec<Vec<i32>>,
     pub result: (i32, i32),
     pub placement: Placement,
+    /// Точные стопки по клеткам раскладки (`Ingredient.itemStacks`); пусто — любые.
+    pub exact: Vec<Vec<Stack>>,
     /// `showNotification` (флаг 1 в `recipe_book_add`).
     pub notification: bool,
     pub special: Option<SpecialCraft>,
@@ -266,12 +270,14 @@ pub struct RecipeBookData {
     pub entries: Vec<RecipeEntry>,
     /// id рецепта → все его отображения (у transmute их несколько).
     pub by_id: FastMap<String, Vec<usize>>,
+    /// Номера групп: рецепты плагинов могут войти в ванильную.
+    pub groups: HashMap<String, i32>,
 }
 
 #[chunkwake_units::own_unit]
 impl RecipeBookData {
-    fn key(id: &str) -> String {
-        if id.starts_with("minecraft:") {
+    pub(super) fn key(id: &str) -> String {
+        if id.contains(':') {
             id.to_owned()
         } else {
             format!("minecraft:{id}")
@@ -1899,6 +1905,7 @@ pub fn load(
                 requirements: requirements.clone(),
                 result,
                 placement: placement.clone(),
+                exact: Vec::new(),
                 notification,
                 special: if di == 0 { special.clone() } else { None },
                 hidden,
@@ -1909,7 +1916,11 @@ pub fn load(
     for (i, e) in entries.iter().enumerate() {
         by_id.entry(e.id.clone()).or_default().push(i);
     }
-    RecipeBookData { entries, by_id }
+    RecipeBookData {
+        entries,
+        by_id,
+        groups,
+    }
 }
 
 /// Особый крафт из JSON (transmute/dye/imbue).
@@ -2111,6 +2122,10 @@ fn write_slot(w: &mut Writer, slot: &SlotDisp) {
                 .var_int(0)
                 .var_int(0);
         }
+        SlotDisp::Full(stack) => {
+            w.var_int(5);
+            chunkwake_protocol::inventory::write_stack_template(w, stack);
+        }
         SlotDisp::AnyPotion(inner) => {
             w.var_int(2);
             write_slot(w, inner);
@@ -2298,15 +2313,12 @@ pub fn knowledge_book_grants(ids: &[String], exists: impl Fn(&str) -> bool) -> b
 
 #[own_unit]
 impl PlayPlan {
-    fn recipe_book(&self) -> &RecipeBookData {
-        &self.survival.recipe_book
-    }
-
     /// `ServerRecipeBook.sendInitialRecipeBook`: настройки и все известные
     /// рецепты (с заменой книги).
     pub(crate) fn recipe_book_initial(&self, uuid: Uuid) -> Vec<Vec<u8>> {
         let state = self.recipe_books.lock().unwrap().get(&uuid).cloned();
         let state = state.unwrap_or_default();
+        let book = self.recipe_view();
         let mut out = vec![recipe_book_settings(
             self.ids.recipe_book_settings,
             &state.settings,
@@ -2315,8 +2327,7 @@ impl PlayPlan {
             .known
             .iter()
             .flat_map(|id| {
-                self.recipe_book()
-                    .entries_for(id)
+                book.entries_for(id)
                     .into_iter()
                     // Особые рецепты могли остаться в старых сохранениях.
                     .filter(|e| !e.hidden)
@@ -2335,12 +2346,16 @@ impl PlayPlan {
         highlight: Vec<String>,
         settings: [[bool; 2]; 4],
     ) {
+        // `ServerRecipeBook.loadRecipes`: рецепт, которого больше нет, забывается.
+        let book = self.recipe_view();
+        let known = known.into_iter().filter(|id| book.exists(id));
+        let highlight = highlight.into_iter().filter(|id| book.exists(id));
         let mut all = self.recipe_books.lock().unwrap();
         all.insert(
             uuid,
             BookState {
-                known: known.into_iter().collect(),
-                highlight: highlight.into_iter().collect(),
+                known: known.collect(),
+                highlight: highlight.collect(),
                 settings,
             },
         );
@@ -2368,7 +2383,8 @@ impl PlayPlan {
 
     /// Книга знаний: выдать список, только если каждый id есть в книге рецептов.
     pub(crate) fn grant_knowledge_book(&self, uuid: Uuid, ids: &[String]) -> bool {
-        if !knowledge_book_grants(ids, |id| !self.recipe_book().entries_for(id).is_empty()) {
+        let book = self.recipe_view();
+        if !knowledge_book_grants(ids, |id| book.exists(id)) {
             return false;
         }
         self.recipe_give(uuid, ids);
@@ -2388,12 +2404,12 @@ impl PlayPlan {
     pub(crate) fn recipe_give(&self, uuid: Uuid, ids: &[String]) -> usize {
         let mut rows = Vec::new();
         let mut unlocked: Vec<String> = Vec::new();
-        let mut added = 0;
+        let book = self.recipe_view();
         // `PlayerRecipeDiscoverEvent` — до замка книги.
         let mut vetoed = HashSet::new();
         if self.event_listens(crate::live::Event::PlayerRecipeDiscover) {
             for id in ids {
-                if let Some(entry) = self.recipe_book().entries_for(id).first()
+                if let Some(entry) = book.entry(id)
                     && !self.recipe_known(uuid, &entry.id)
                     && self.discover_vetoed(uuid, &entry.id, entry.notification)
                 {
@@ -2404,7 +2420,7 @@ impl PlayPlan {
         let mut all = self.recipe_books.lock().unwrap();
         let state = all.entry(uuid).or_default();
         for id in ids {
-            let list = self.recipe_book().entries_for(id);
+            let list = book.entries_for(id);
             // `ServerRecipeBook.addRecipes` пропускает особые рецепты.
             if list.is_empty() || list[0].hidden {
                 continue;
@@ -2419,7 +2435,6 @@ impl PlayPlan {
             unlocked.push(canonical.clone());
             state.known.insert(canonical.clone());
             state.highlight.insert(canonical);
-            added += 1;
         }
         drop(all);
         if !rows.is_empty() {
@@ -2429,17 +2444,18 @@ impl PlayPlan {
         if !unlocked.is_empty() {
             self.advancement_recipes_unlocked(uuid, &unlocked);
         }
-        added
+        // `addRecipes` считает отображения, а не рецепты.
+        rows.len()
     }
 
     /// `/recipe take`: убрать рецепты и отправить `recipe_book_remove`.
     pub(crate) fn recipe_take(&self, uuid: Uuid, ids: &[String]) -> usize {
         let mut displays = Vec::new();
-        let mut removed = 0;
+        let book = self.recipe_view();
         let mut all = self.recipe_books.lock().unwrap();
         let state = all.entry(uuid).or_default();
         for id in ids {
-            let list = self.recipe_book().entries_for(id);
+            let list = book.entries_for(id);
             if list.is_empty() {
                 continue;
             }
@@ -2451,14 +2467,13 @@ impl PlayPlan {
             for entry in &list {
                 displays.push(entry.display_id);
             }
-            removed += 1;
         }
         drop(all);
         if !displays.is_empty() {
             let packet = recipe_book_remove(self.ids.recipe_book_remove, &displays);
             self.send_to(uuid, packet);
         }
-        removed
+        displays.len()
     }
 
     pub(crate) fn recipe_book_change_settings(
@@ -2476,7 +2491,8 @@ impl PlayPlan {
     }
 
     pub(crate) fn recipe_book_seen(&self, uuid: Uuid, display_id: i32) {
-        let Some(entry) = self.recipe_book().entry_by_display(display_id) else {
+        let book = self.recipe_view();
+        let Some(entry) = book.entry_by_display(display_id) else {
             return;
         };
         let mut all = self.recipe_books.lock().unwrap();
@@ -2485,12 +2501,12 @@ impl PlayPlan {
 
     /// `*` для `/recipe give|take`.
     pub(crate) fn recipe_book_ids(&self) -> Vec<String> {
-        self.recipe_book().learnable()
+        self.recipe_view().learnable()
     }
 
-    /// Рецепт по id (без namespace).
-    pub(crate) fn recipe_book_entry(&self, id: &str) -> Option<&RecipeEntry> {
-        self.recipe_book().entry(id)
+    /// Рецепт по id; без пространства имён — ванильный.
+    pub(crate) fn recipe_book_entry(&self, id: &str) -> Option<RecipeEntry> {
+        self.recipe_view().entry(id).cloned()
     }
 
     /// Открытые игроку рецепты по алфавиту.
@@ -2521,6 +2537,7 @@ impl PlayPlan {
         entry: &RecipeEntry,
         use_max: bool,
     ) -> Result<bool, ()> {
+        let exact = |cell: usize| entry.exact.get(cell).map_or(&[][..], Vec::as_slice);
         if container == inv::PLAYER_WINDOW {
             let mut grid: Vec<Slot> = inv.slots[1..5].to_vec();
             let ok = self.fill_grid(inv, &mut grid, 2, entry, use_max);
@@ -2545,13 +2562,14 @@ impl PlayPlan {
             }
             Kind::Furnace => {
                 if let Placement::Furnace { input } = &entry.placement {
-                    return Ok(self.put_ingredient(inv, &mut window.slots[0], input, 1));
+                    let target = &mut window.slots[0];
+                    return Ok(self.put_ingredient(inv, target, input, exact(0), 1));
                 }
                 Ok(false)
             }
             Kind::Stonecutter => {
                 if let Placement::Stonecutter { input, index } = &entry.placement {
-                    self.put_ingredient(inv, &mut window.slots[0], input, 1);
+                    self.put_ingredient(inv, &mut window.slots[0], input, exact(0), 1);
                     window.stone_selection = Some(*index);
                     window.slots[1] = self.stone_result(window.slots[0], window.stone_selection);
                     return Ok(true);
@@ -2565,9 +2583,9 @@ impl PlayPlan {
                     addition,
                 } = &entry.placement
                 {
-                    self.put_ingredient(inv, &mut window.slots[0], template, 1);
-                    self.put_ingredient(inv, &mut window.slots[1], base, 1);
-                    self.put_ingredient(inv, &mut window.slots[2], addition, 1);
+                    for (i, input) in [template, base, addition].into_iter().enumerate() {
+                        self.put_ingredient(inv, &mut window.slots[i], input, exact(i), 1);
+                    }
                     window.slots[3] = self.smithing_result(&window.slots);
                     return Ok(window.slots[3].is_some());
                 }
@@ -2578,16 +2596,24 @@ impl PlayPlan {
     }
 
     /// Найти в инвентаре и переложить `count` предмета из `input`.
+    ///
+    /// `exact` — только такие стопки (`ItemOrExact.Exact`).
     fn put_ingredient(
         &self,
         inv: &mut Inventory,
         target: &mut Slot,
         input: &[i32],
+        exact: &[Stack],
         count: i32,
     ) -> bool {
+        let fits = |s: &Stack, item: i32| {
+            s.item == item
+                && s.count > 0
+                && (exact.is_empty() || exact.iter().any(|e| e.same_kind(s)))
+        };
         let Some((slot, item)) = input.iter().find_map(|&item| {
             Inventory::storage_order()
-                .find(|&i| inv.slots[i].is_some_and(|s| s.item == item && s.count > 0))
+                .find(|&i| inv.slots[i].is_some_and(|s| fits(&s, item)))
                 .map(|i| (i, item))
         }) else {
             return false;
@@ -2645,11 +2671,12 @@ impl PlayPlan {
             return false;
         }
         self.clear_grid(inv, grid);
-        let mut targets: Vec<(usize, &Vec<i32>)> = Vec::new();
+        // Место в сетке, номер клетки рецепта, предметы.
+        let mut targets: Vec<(usize, usize, &Vec<i32>)> = Vec::new();
         if *shapeless {
             for (i, cell) in cells.iter().enumerate() {
                 if !cell.is_empty() {
-                    targets.push((i, cell));
+                    targets.push((i, i, cell));
                 }
             }
         } else {
@@ -2658,12 +2685,12 @@ impl PlayPlan {
                     continue;
                 }
                 let (x, y) = (i % width, i / width);
-                targets.push((y * size + x, cell));
+                targets.push((y * size + x, i, cell));
             }
         }
         let mut max_crafts = 1;
         if use_max {
-            for (_, cell) in &targets {
+            for (_, _, cell) in &targets {
                 let have: i32 = cell
                     .iter()
                     .map(|&item| {
@@ -2679,11 +2706,12 @@ impl PlayPlan {
             max_crafts = max_crafts.max(1);
         }
         let mut placed = false;
-        for (index, cell) in targets {
+        for (index, i, cell) in targets {
             let Some(target) = grid.get_mut(index) else {
                 continue;
             };
-            if !self.put_ingredient(inv, target, cell, max_crafts) {
+            let exact = entry.exact.get(i).map_or(&[][..], Vec::as_slice);
+            if !self.put_ingredient(inv, target, cell, exact, max_crafts) {
                 self.clear_grid(inv, grid);
                 return false;
             }
@@ -2737,7 +2765,11 @@ mod tests {
             .enumerate()
             .map(|(i, e)| (e.id.clone(), vec![i]))
             .collect();
-        RecipeBookData { entries, by_id }
+        RecipeBookData {
+            entries,
+            by_id,
+            groups: HashMap::new(),
+        }
     }
 
     fn bare(id: &str, special: SpecialCraft) -> RecipeEntry {
@@ -2754,6 +2786,7 @@ mod tests {
             requirements: Vec::new(),
             result: (0, 1),
             placement: Placement::None,
+            exact: Vec::new(),
             notification: false,
             special: Some(special),
             hidden: true,

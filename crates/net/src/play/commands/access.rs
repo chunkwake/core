@@ -1257,6 +1257,40 @@ impl PlayPlan {
         Some(old != state)
     }
 
+    /// [`Self::place_block`] для многих блоков: соседи узнают о них, когда
+    /// записаны уже все, поэтому опора не важна по порядку.
+    pub(crate) fn place_blocks(&self, list: &[([i32; 3], u32)]) {
+        let olds = self.set_blocks(list);
+        let changed: Vec<_> = list
+            .iter()
+            .zip(olds)
+            .filter_map(|(&(pos, state), old)| old.map(|old| (pos, old, state)))
+            .filter(|(_, old, state)| old != state)
+            .collect();
+        for &(pos, old, state) in &changed {
+            if self.state_name(old) != self.state_name(state) {
+                if let Some(be) = crate::play::block_editors::default_entity_for_state(self, state)
+                {
+                    self.set_block_entity(pos, Some(be));
+                } else if self.block_entity(pos).is_some() {
+                    self.set_block_entity(pos, None);
+                }
+            }
+        }
+        let mut touched = Vec::new();
+        for &(pos, old, state) in &changed {
+            if self.place_lights_portal(pos, state) {
+                self.try_light_portal(pos, 0);
+            }
+            self.wake_into(&mut touched, pos, old);
+            self.block_replaced(pos, old, state);
+            if self.settles(state) {
+                touched.extend(self.settle_block(pos));
+            }
+        }
+        self.redstone_update(&touched);
+    }
+
     /// Огонь ли это состояние (обычный или душ).
     pub(crate) fn place_lights_portal(&self, _pos: [i32; 3], state: u32) -> bool {
         matches!(
@@ -1578,16 +1612,18 @@ impl PlayPlan {
         n
     }
 
-    /// Сложность мира (`/difficulty`).
-    pub(crate) fn set_difficulty(&self, level: u8) {
-        if self.survival.difficulty_locked.load(Ordering::Relaxed) {
+    /// `MinecraftServer.setDifficulty` в Paper: меняется только текущий мир.
+    /// Команда и плагин блокировку не замечают (`force`), клиент — замечает.
+    pub(crate) fn set_difficulty(&self, level: u8, force: bool) {
+        if !force && self.survival.difficulty_locked.load(Ordering::Relaxed) {
             return;
         }
-        self.difficulty_event(level.min(3));
-        self.survival
+        let level = level.min(3);
+        self.difficulty_event(level);
+        self.dim_state()
             .difficulty
-            .store(level.min(3), Ordering::Relaxed);
-        self.broadcast_difficulty();
+            .store(level + 1, Ordering::Relaxed);
+        self.send_difficulty(self.active_dim());
     }
 
     /// `MinecraftServer.setDifficultyLocked`: блокировка и рассылка клиентам.
@@ -1595,15 +1631,19 @@ impl PlayPlan {
         self.survival
             .difficulty_locked
             .store(locked, Ordering::Relaxed);
-        self.broadcast_difficulty();
+        for dim in self.dims.keys() {
+            self.send_difficulty(*dim);
+        }
     }
 
-    fn broadcast_difficulty(&self) {
-        self.hub.send(
-            None,
+    /// `sendDifficultyUpdate`: сложность мира — тем, кто в нём.
+    fn send_difficulty(&self, dim: crate::play::Dimension) {
+        let level = crate::play::with_dim(dim, || self.difficulty().id());
+        self.hub.send_in(
+            dim,
             chunkwake_protocol::play::change_difficulty(
                 self.ids.change_difficulty,
-                self.survival.difficulty.load(Ordering::Relaxed).min(3),
+                level,
                 self.survival.difficulty_locked.load(Ordering::Relaxed),
             ),
         );

@@ -350,7 +350,7 @@ public final class Bridge {
             String data = argument(ARG_DATA_DIR, ARG_DATA_DIR_LEN);
             startServer(world, data);
             String out = server.bootstrapRegistries(new File(argument(ARG_PLUGINS_DIR, ARG_PLUGINS_DIR_LEN)),
-                    java.nio.file.Path.of(data));
+                    java.nio.file.Path.of(data), java.nio.file.Path.of(world));
             if (out == null) {
                 return 0;
             }

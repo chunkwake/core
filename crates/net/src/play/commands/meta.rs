@@ -434,7 +434,7 @@ pub(super) fn difficulty(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if now == level {
         return failed("commands.difficulty.failure", vec![json!(name_of(level))]);
     }
-    ctx.plan.set_difficulty(level);
+    ctx.plan.set_difficulty(level, true);
     success(
         "commands.difficulty.success",
         vec![translate(

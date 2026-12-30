@@ -132,7 +132,8 @@ final class AttributeInstanceImpl implements AttributeInstance {
         if (modifier == null) {
             throw new IllegalArgumentException("modifier");
         }
-        if (!"1".equals(request(action + " " + modifier.getKey() + " " + modifier.getAmount() + " "
+        // Пустой ответ — сущности уже нет: Paper меняет её атрибуты молча.
+        if ("0".equals(request(action + " " + modifier.getKey() + " " + modifier.getAmount() + " "
                 + modifier.getOperation().ordinal()))) {
             throw new IllegalArgumentException("Modifier is already applied on this attribute!");
         }

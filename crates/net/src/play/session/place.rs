@@ -190,54 +190,6 @@ impl PlayPlan {
                 }
             }
             if in_reach && !protected && can {
-                // `BlockPlaceEvent`: отмена — клиенту прежний блок и предмет.
-                // Дверь, кровать, высокое растение: вместо обычного — `BlockMultiPlaceEvent`.
-                let multi = !extra.is_empty() && self.wants(Event::BlockMultiPlace);
-                let refused = if multi {
-                    self.cancelled(Event::BlockMultiPlace, uuid, || {
-                        let side = if u.hand == 0 { "HAND" } else { "OFF_HAND" };
-                        let mut arg = format!(
-                            "{} {side} {}",
-                            world_events::xyz(target),
-                            world_events::xyz(u.pos)
-                        );
-                        for &(p, s) in std::iter::once(&(target, place)).chain(extra.iter()) {
-                            arg.push_str(&format!(
-                                "\n{} {}",
-                                world_events::xyz(p),
-                                self.state_string(s)
-                            ));
-                        }
-                        arg
-                    })
-                    .await
-                } else {
-                    self.cancelled(Event::Place, uuid, || {
-                        format!(
-                            "{} {} {} {name} {} {} {} {hand}",
-                            target[0], target[1], target[2], u.pos[0], u.pos[1], u.pos[2],
-                        )
-                    })
-                    .await
-                };
-                if refused {
-                    conn.send(&play::block_update(ids.block_update, target, here as i32))
-                        .await?;
-                    for (p, _) in &extra {
-                        let was = self.block(*p).unwrap_or(AIR);
-                        conn.send(&play::block_update(ids.block_update, *p, was as i32))
-                            .await?;
-                    }
-                    let held = state.inv.held_slot();
-                    self.send_slots(conn, &mut state.inv, &[held]).await?;
-                    conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
-                        .await?;
-                    return Ok(Flow::Done);
-                }
-                on.placed = true;
-                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
-                // `handleUseItemOn`: успешная постановка блока
-                // взмахивает рукой и сбрасывает заряд удара.
                 // Провод ставится крестом (`getStateForPlacement`), дальше — форма и сила.
                 if crate::redstone::is_wire(&name) {
                     for k in ["north", "south", "west", "east"] {
@@ -284,40 +236,18 @@ impl PlayPlan {
                     let distance = self.scaffolding_distance(target);
                     place = self.scaffolding_state(target, place, distance);
                 }
-                // Одна правка: тик не разошлёт промежуточные состояния.
+                // `ItemStack.useOn` (Paper): к событию блок со своей блок-сущностью
+                // уже в мире — плагины узнают по нему постройки и пишут в него
+                // метки. Соседи узнают о нём после события, отмена вернёт прежнее.
+                let before: Vec<_> = std::iter::once(target)
+                    .chain(extra.iter().map(|e| e.0))
+                    .map(|p| (p, self.block(p).unwrap_or(AIR), self.block_entity(p)))
+                    .collect();
                 let edit = self.world_edit.lock().unwrap();
                 self.set_block(target, place);
-                if name == dried_ghast::NAME {
-                    self.dried_ghast_placed(target, place);
-                } else if name == POWDER_SNOW {
-                    // `SolidBucketItem.getPlaceSound`: у ведра свой звук.
-                    let sound = "minecraft:item.bucket.empty_powder_snow";
-                    self.placed_sound_as(Some(uuid), place, target, Some(sound));
-                } else {
-                    self.placed_sound(Some(uuid), place, target);
-                }
                 for &(p, s) in &extra {
                     self.set_block(p, s);
                 }
-                // Дверь у включённого рычага сразу открыта (`getStateForPlacement`: `powered`).
-                self.refresh_openable(target, false);
-                // Клетка отдельно: `getStateForPlacement` и `setPlacedBy` сами
-                // смотрят на сигнал (лампа, повторитель, раздатчик).
-                self.wake_near(target);
-                self.redstone_update(&[target]);
-                let mut touched = self.update_connections(target);
-                // Рельсы: форма нового и перестройка соседей (`RailState`).
-                let rails = self
-                    .survival
-                    .placement
-                    .rails(target, self.powered_at(target), &|p| {
-                        self.block(p).unwrap_or(AIR)
-                    });
-                for (p, st) in rails {
-                    self.set_block(p, st);
-                    touched.push(p);
-                }
-                self.link_chest(target, place);
                 // `BlockItem.updateBlockEntityComponents`:
                 // `BaseContainerBlockEntity.applyImplicitComponents`
                 // переносит имя, замок, `container` и `container_loot`
@@ -451,14 +381,6 @@ impl PlayPlan {
                         self.adopt_jukebox(target);
                     }
                 }
-                // `MossyCarpetBlock.setPlacedBy`: ковёр сразу лезет на стены.
-                if self.state_name(place) == "minecraft:pale_moss_carpet"
-                    && let Some(topper) =
-                        self.carpet_topper(&bonemeal::Growth::new(self), target, rand::random)
-                {
-                    self.set_block([target[0], target[1] + 1, target[2]], topper);
-                    self.wake_near(target);
-                }
                 if banners::banner_color(self.state_name(place)).is_some() {
                     self.place_banner(target, hand_slot.and_then(|i| state.inv.slots[i]));
                 }
@@ -467,6 +389,122 @@ impl PlayPlan {
                 }
                 if is_skull_block(self.state_name(place)) {
                     self.place_skull(target, hand_slot.and_then(|i| state.inv.slots[i]));
+                }
+                drop(edit);
+                place = self.block(target).unwrap_or(place);
+                // `BlockPlaceEvent`: отмена — клиенту прежний блок и предмет.
+                // Дверь, кровать, высокое растение: вместо обычного — `BlockMultiPlaceEvent`.
+                let multi = !extra.is_empty() && self.wants(Event::BlockMultiPlace);
+                let refused = if multi {
+                    self.cancelled(Event::BlockMultiPlace, uuid, || {
+                        let side = if u.hand == 0 { "HAND" } else { "OFF_HAND" };
+                        let mut arg = format!(
+                            "{} {side} {}",
+                            world_events::xyz(target),
+                            world_events::xyz(u.pos)
+                        );
+                        for (p, was, _) in &before {
+                            arg.push_str(&format!(
+                                "\n{} {}",
+                                world_events::xyz(*p),
+                                self.state_string(*was)
+                            ));
+                        }
+                        arg
+                    })
+                    .await
+                } else {
+                    self.cancelled(Event::Place, uuid, || {
+                        format!(
+                            "{} {} {} {name} {} {} {} {hand} {}",
+                            target[0],
+                            target[1],
+                            target[2],
+                            u.pos[0],
+                            u.pos[1],
+                            u.pos[2],
+                            self.state_string(here),
+                        )
+                    })
+                    .await
+                };
+                if refused {
+                    {
+                        let _edit = self.world_edit.lock().unwrap();
+                        for (p, was, entity) in &before {
+                            self.set_block(*p, *was);
+                            self.set_block_entity(*p, entity.clone());
+                        }
+                    }
+                    for (p, was, _) in &before {
+                        conn.send(&play::block_update(ids.block_update, *p, *was as i32))
+                            .await?;
+                    }
+                    let held = state.inv.held_slot();
+                    self.send_slots(conn, &mut state.inv, &[held]).await?;
+                    conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
+                        .await?;
+                    return Ok(Flow::Done);
+                }
+                on.placed = true;
+                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut sess.swing);
+                // Плагин сам изменил клетку (убрал тыкву, поставил другой блок):
+                // остаётся его блок.
+                if self.block(target) != Some(place) {
+                    self.wake_near(target);
+                    self.placed_sound(Some(uuid), place, target);
+                    if sess.survival
+                        && let Some(i) = hand_slot
+                        && state.inv.consume_at(i)
+                    {
+                        self.send_slots(conn, &mut state.inv, &[i]).await?;
+                    }
+                    for p in [u.pos, target].into_iter().chain(extra.iter().map(|e| e.0)) {
+                        let s = self.block(p).unwrap_or(AIR);
+                        conn.send(&play::block_update(ids.block_update, p, s as i32))
+                            .await?;
+                    }
+                    return Ok(Flow::Pass);
+                }
+                // `handleUseItemOn`: успешная постановка блока
+                // взмахивает рукой и сбрасывает заряд удара.
+                // Одна правка: тик не разошлёт промежуточные состояния.
+                let edit = self.world_edit.lock().unwrap();
+                if name == dried_ghast::NAME {
+                    self.dried_ghast_placed(target, place);
+                } else if name == POWDER_SNOW {
+                    // `SolidBucketItem.getPlaceSound`: у ведра свой звук.
+                    let sound = "minecraft:item.bucket.empty_powder_snow";
+                    self.placed_sound_as(Some(uuid), place, target, Some(sound));
+                } else {
+                    self.placed_sound(Some(uuid), place, target);
+                }
+                // Дверь у включённого рычага сразу открыта (`getStateForPlacement`: `powered`).
+                self.refresh_openable(target, false);
+                // Клетка отдельно: `getStateForPlacement` и `setPlacedBy` сами
+                // смотрят на сигнал (лампа, повторитель, раздатчик).
+                self.wake_near(target);
+                self.redstone_update(&[target]);
+                let mut touched = self.update_connections(target);
+                // Рельсы: форма нового и перестройка соседей (`RailState`).
+                let rails = self
+                    .survival
+                    .placement
+                    .rails(target, self.powered_at(target), &|p| {
+                        self.block(p).unwrap_or(AIR)
+                    });
+                for (p, st) in rails {
+                    self.set_block(p, st);
+                    touched.push(p);
+                }
+                self.link_chest(target, place);
+                // `MossyCarpetBlock.setPlacedBy`: ковёр сразу лезет на стены.
+                if self.state_name(place) == "minecraft:pale_moss_carpet"
+                    && let Some(topper) =
+                        self.carpet_topper(&bonemeal::Growth::new(self), target, rand::random)
+                {
+                    self.set_block([target[0], target[1] + 1, target[2]], topper);
+                    self.wake_near(target);
                 }
                 // Крюк сразу считает свою цепь
                 // (`TripWireHookBlock.setPlacedBy`).

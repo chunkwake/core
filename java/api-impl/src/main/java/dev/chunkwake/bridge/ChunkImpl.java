@@ -120,14 +120,9 @@ final class ChunkImpl {
     public boolean isEntitiesLoaded() { return isLoaded(); }
 
     public Entity[] getEntities() {
-        java.util.List<Entity> out = new java.util.ArrayList<>();
-        for (Entity entity : this.world.getEntities()) {
-            org.bukkit.Location at = entity.getLocation();
-            if ((at.getBlockX() >> 4) == this.x && (at.getBlockZ() >> 4) == this.z) {
-                out.add(entity);
-            }
-        }
-        return out.toArray(new Entity[0]);
+        double minX = this.x * 16.0;
+        double minZ = this.z * 16.0;
+        return this.world.entitiesIn(minX, minZ, minX + 16, minZ + 16).toArray(new Entity[0]);
     }
     public BlockState[] getTileEntities(boolean useSnapshot) {
         java.util.List<BlockState> out = new java.util.ArrayList<>();

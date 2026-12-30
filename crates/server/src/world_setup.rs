@@ -196,6 +196,75 @@ impl DynamicBase {
     }
 }
 
+/// Тип мира, чей пресет изменён датапаком: `WorldCreator.type` берёт из него
+/// измерение (высоту, небо) и генератор.
+struct TypePreset {
+    base: DynamicBase,
+    /// Настройки плоского генератора; `None` — шумовой по `base`.
+    flat: Option<String>,
+}
+
+/// Изменённые пресеты всех типов мира (`WorldPresets`).
+fn type_presets(
+    data_dir: &Path,
+    registries: &RegistryData,
+) -> Vec<(chunkwake_net::play::DynamicWorldType, TypePreset)> {
+    use chunkwake_net::play::DynamicWorldType::{Amplified, Flat, LargeBiomes, Normal};
+    let mut out = Vec::new();
+    for (world_type, name) in [
+        (Normal, "normal"),
+        (Flat, "flat"),
+        (LargeBiomes, "large_biomes"),
+        (Amplified, "amplified"),
+    ] {
+        let (dimension, settings) = match level::changed_type_preset(data_dir, name) {
+            Ok(Some(changed)) => changed,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!("{e}; using the built-in preset");
+                continue;
+            }
+        };
+        let id = match registries.network_id("dimension_type", &dimension.dimension_type) {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::warn!("world preset {name}: {e}; using the built-in preset");
+                continue;
+            }
+        };
+        let base = |settings: &str, source: Option<&str>, biome: Option<&str>| {
+            let (block, fluid, fallback) = level::noise_defaults(data_dir, settings);
+            DynamicBase::new(
+                data_dir,
+                &dimension.dimension_type,
+                id,
+                settings,
+                &block,
+                &fluid,
+                &fallback,
+                source,
+                biome,
+            )
+        };
+        let preset = match &dimension.generator {
+            level::CustomGenerator::Flat(_) => TypePreset {
+                base: base("minecraft:overworld", None, None),
+                flat: Some(settings),
+            },
+            level::CustomGenerator::Noise {
+                settings,
+                biome_source,
+                biome,
+            } => TypePreset {
+                base: base(settings, biome_source.as_deref(), biome.as_deref()),
+                flat: None,
+            },
+        };
+        out.push((world_type, preset));
+    }
+    out
+}
+
 /// Плоский динамический мир: слои из `WorldCreator.generatorSettings`
 /// (`{"layers":…}`), пресета или `classic_flat`.
 #[allow(clippy::too_many_arguments)]
@@ -344,10 +413,12 @@ struct DecodedPluginChunk {
     states: Vec<u32>,
     biomes: Option<Vec<u32>>,
     flags: PluginChunkFlags,
+    /// Блок-сущности популяторов: номер блока в чанке и его NBT.
+    tiles: Vec<(usize, chunkwake_world::nbt::Compound)>,
 }
 
 /// Разобрать ответ Java-`ChunkGenerator`:
-/// `[флаги][состояния u16 BE][биомы u16 BE]`.
+/// `[флаги][состояния u16 BE][биомы u16 BE][строки <номер блока> <NBT>]`.
 fn decode_plugin_chunk_parts(bytes: &[u8], height: usize) -> Option<DecodedPluginChunk> {
     if height == 0 || !height.is_multiple_of(16) {
         return None;
@@ -361,7 +432,8 @@ fn decode_plugin_chunk_parts(bytes: &[u8], height: usize) -> Option<DecodedPlugi
     let biomes_len = (height / 16) * 64;
     let has_biomes = flags & chunkwake_bridge::CHUNK_FLAG_BIOMES != 0;
     let expected = 1 + states_len * 2 + if has_biomes { biomes_len * 2 } else { 0 };
-    if bytes.len() != expected {
+    let has_tiles = flags & chunkwake_bridge::CHUNK_FLAG_TILES != 0;
+    if bytes.len() < expected || (bytes.len() > expected && !has_tiles) {
         tracing::warn!(
             "plugin generator: ответ {} байт, ожидалось {expected}",
             bytes.len()
@@ -383,9 +455,18 @@ fn decode_plugin_chunk_parts(bytes: &[u8], height: usize) -> Option<DecodedPlugi
     } else {
         None
     };
+    let tiles = String::from_utf8_lossy(&bytes[expected..])
+        .lines()
+        .filter_map(|line| {
+            let (at, nbt) = line.split_once(' ')?;
+            let at = at.parse::<usize>().ok().filter(|at| *at < states_len)?;
+            Some((at, chunkwake_net::play::plugin_tile_nbt(nbt)?))
+        })
+        .collect();
     Some(DecodedPluginChunk {
         states,
         biomes,
+        tiles,
         flags: PluginChunkFlags::from_bits(flags),
     })
 }
@@ -541,6 +622,9 @@ fn plugin_generator_chunk(
     };
     if let Some(overlay_chunk) = &overlay_chunk {
         let n = overlay_chunk.states.len().min(decoded.states.len());
+        // Украшения легли поверх блока популятора: его NBT там больше ни к чему.
+        let DecodedPluginChunk { tiles, states, .. } = &mut decoded;
+        tiles.retain(|(at, _)| *at >= n || overlay_chunk.states[*at] == states[*at]);
         decoded.states[..n].copy_from_slice(&overlay_chunk.states[..n]);
     }
     let mut column = column_from_plugin(
@@ -563,8 +647,26 @@ fn plugin_generator_chunk(
         column.block_ticks.append(&mut overlay_chunk.block_ticks);
     }
     attach_plugin_block_entities(&mut column, cx, cz, min_y, state_names);
+    merge_plugin_tiles(&mut column, cx, cz, min_y, decoded.tiles);
     column.skip_initial_mobs = !flags.mobs;
     Some(column)
+}
+
+/// Наложить NBT, записанный популяторами плагина, на блок-сущности чанка.
+fn merge_plugin_tiles(
+    column: &mut ChunkColumn,
+    cx: i32,
+    cz: i32,
+    min_y: i32,
+    tiles: Vec<(usize, chunkwake_world::nbt::Compound)>,
+) {
+    for (at, nbt) in tiles {
+        let (x, y, z) = (at % 16, at / 256, at / 16 % 16);
+        let pos = [cx * 16 + x as i32, min_y + y as i32, cz * 16 + z as i32];
+        if let Some(be) = column.block_entities.get_mut(&pos) {
+            be.nbt.extend(nbt);
+        }
+    }
 }
 
 /// Обернуть террейн динамического мира: при активном Java-`ChunkGenerator`
@@ -632,6 +734,7 @@ fn dynamic_world_factory(
     dim: chunkwake_data::world::DimensionType,
     nether: Option<DynamicBase>,
     end: Option<DynamicBase>,
+    presets: Vec<(chunkwake_net::play::DynamicWorldType, TypePreset)>,
     memory: crate::config::MemoryBudget,
     palette: chunkwake_worldgen::feature::Palette,
 ) -> chunkwake_net::play::DynamicFactoryFn {
@@ -654,8 +757,12 @@ fn dynamic_world_factory(
     std::sync::Arc::new(move |spec: &chunkwake_net::play::DynamicSpec| {
         use chunkwake_net::play::{DynamicEnvironment, DynamicWorldType};
         let state = |name: &str| states.get(name).copied();
+        let preset = presets
+            .iter()
+            .find(|(t, _)| spec.environment == DynamicEnvironment::Normal && *t == spec.world_type)
+            .map(|(_, preset)| preset);
         let base = match spec.environment {
-            DynamicEnvironment::Normal => None,
+            DynamicEnvironment::Normal => preset.map(|preset| &preset.base),
             DynamicEnvironment::Nether => nether.as_ref(),
             DynamicEnvironment::End => end.as_ref(),
         };
@@ -696,14 +803,19 @@ fn dynamic_world_factory(
             )
             .map(|generator| wrap(generator, None));
         }
+        let preset_flat = preset.and_then(|preset| preset.flat.as_deref());
         let flat_like = spec.world_type == DynamicWorldType::Flat
+            || preset_flat.is_some()
             || spec.generator_settings.as_deref().is_some_and(|settings| {
                 settings.trim_start().starts_with('{') && settings.contains("\"layers\"")
             });
         if flat_like {
             return dynamic_flat_generator(
                 &data_dir,
-                spec.generator_settings.as_deref(),
+                spec.generator_settings
+                    .as_deref()
+                    .filter(|settings| !settings.trim().is_empty())
+                    .or(preset_flat),
                 &states,
                 &biome_ids,
                 fallback_biome,
@@ -1304,6 +1416,23 @@ pub fn build_play_plan(
     });
     // Фабрика есть и у плоского базового мира: `WorldCreator.type(NORMAL)`
     // должен получить шумовой генератор, а FLAT — свои слои.
+    let presets = type_presets(data_dir, &registries);
+    let type_dims: Vec<_> = presets
+        .iter()
+        .map(|(world_type, preset)| {
+            let base = &preset.base;
+            let sections = base.height.div_euclid(16).max(1) as usize;
+            let template = ChunkColumn::flat(
+                &[],
+                sections,
+                biome as u32,
+                block_bits,
+                biome_bits,
+                base.sky,
+            );
+            (*world_type, base.dimension_type, template, base.min_y)
+        })
+        .collect();
     let dynamic_factory = Some(dynamic_world_factory(
         data_dir,
         data_version,
@@ -1318,6 +1447,7 @@ pub fn build_play_plan(
         dim,
         nether_base,
         end_base,
+        presets,
         memory,
         palette.clone(),
     ));
@@ -1497,6 +1627,20 @@ pub fn build_play_plan(
                             base.clone(),
                         )
                     }),
+                );
+            }
+            for (world_type, dimension_type, template, min_y) in type_dims {
+                let spec = chunkwake_net::play::DimSpec {
+                    dimension_type,
+                    template,
+                    min_y,
+                    void_platform: None,
+                    ..overworld.clone()
+                };
+                list.extend(
+                    chunkwake_net::play::register_type_slots(world_type)
+                        .into_iter()
+                        .map(|dim| (dim, spec.clone())),
                 );
             }
             list
@@ -1946,6 +2090,14 @@ fn survival_data(
     advancements.warm();
     #[cfg(feature = "alloc-count")]
     chunkwake_server::alloc_count::log_phase("survival_data: достижения");
+    let registry_keys =
+        chunkwake_data::registries::all_keys(data_dir, builtin, registries).map_err(s)?;
+    let mut registry_tags = registries.tags.clone();
+    if let Some(keys) = registry_keys.get("worldgen/structure") {
+        registry_tags.push(chunkwake_data::registries::structure_tags(data_dir, keys).map_err(s)?);
+    }
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("survival_data: registry_keys");
     let item_tags = chunkwake_net::play::load_registry_tags(data_dir, "item");
     #[cfg(feature = "alloc-count")]
     chunkwake_server::alloc_count::log_phase("survival_data: теги предметов");
@@ -2078,14 +2230,8 @@ fn survival_data(
             menu("minecraft:smoker")?,
         ],
         furnace_lit,
-        registry_tags: registries.tags.clone(),
-        registry_keys: {
-            let v =
-                chunkwake_data::registries::all_keys(data_dir, builtin, registries).map_err(s)?;
-            #[cfg(feature = "alloc-count")]
-            chunkwake_server::alloc_count::log_phase("survival_data: registry_keys");
-            v
-        },
+        registry_tags,
+        registry_keys,
         effects: chunkwake_data::registries::builtin_entries_of(builtin, "mob_effect")
             .map_err(s)?,
         attributes: chunkwake_data::registries::builtin_entries_of(builtin, "attribute")
@@ -3326,6 +3472,36 @@ mod tests {
         assert_eq!(hanging.id, "minecraft:hanging_sign");
     }
 
+    /// Популятор плагина записал сундуку таблицу добычи: она ложится на
+    /// блок-сущность по умолчанию.
+    #[test]
+    fn plugin_tiles_reach_the_block_entity() {
+        let height = 16;
+        let index = (5 * 16 + 3) * 16 + 2;
+        let mut raw = vec![0u8; 1 + height * 256 * 2];
+        raw[0] = chunkwake_bridge::CHUNK_FLAG_TILES;
+        raw[1 + index * 2 + 1] = 1;
+        raw.extend(
+            format!("{index} {{\"LootTable\":{{\"str\":\"minecraft:chests/igloo_chest\"}}}}\n")
+                .bytes(),
+        );
+        let decoded = super::decode_plugin_chunk_parts(&raw, height).unwrap();
+        assert_eq!(decoded.tiles.len(), 1);
+        let names: Vec<Arc<str>> = vec![Arc::from("minecraft:air"), Arc::from("minecraft:chest")];
+        let mut column = super::decode_plugin_chunk(&raw, 16, 8, 7, height, true).unwrap();
+        super::attach_plugin_block_entities(&mut column, -2, 3, -64, &names);
+        super::merge_plugin_tiles(&mut column, -2, 3, -64, decoded.tiles);
+        let chest = &column.block_entities[&[-30, -59, 51]];
+        assert_eq!(
+            chest.nbt.get("LootTable"),
+            Some(&Tag::String("minecraft:chests/igloo_chest".into()))
+        );
+        assert!(chest.nbt.contains_key("Items"));
+        // Без флага лишние байты — битый ответ.
+        raw[0] = 0;
+        assert!(super::decode_plugin_chunk_parts(&raw, height).is_none());
+    }
+
     #[test]
     fn plugin_block_entities_preserve_structure_nbt() {
         let height = 16;
@@ -3559,6 +3735,7 @@ mod tests {
             dim,
             Some(nether_base),
             None,
+            Vec::new(),
             crate::config::MemoryBudget::resolve(crate::config::MemoryProfile::Normal, 10),
             palette,
         );

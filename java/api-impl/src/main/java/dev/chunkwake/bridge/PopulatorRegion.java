@@ -13,6 +13,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Biome;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
 import org.bukkit.generator.BiomeProvider;
 import org.bukkit.generator.ChunkGenerator;
 import org.bukkit.generator.LimitedRegion;
@@ -41,7 +42,17 @@ final class PopulatorRegion {
     private final int maxY;
     private final BiomeProvider provider;
     private final Chunks chunks;
+    private final ChunkDataImpl[] area = new ChunkDataImpl[9];
+    private final List<Spawn> spawns = new java.util.ArrayList<>();
     private LimitedRegion regionProxy;
+
+    /** Сущность популятора: в мир она попадёт вместе со своим чанком. */
+    record Spawn(Location at, Class<? extends org.bukkit.entity.Entity> type, SpawnReason reason,
+            Consumer<? super org.bukkit.entity.Entity> init) {
+        boolean in(int cx, int cz) { return at.getBlockX() >> 4 == cx && at.getBlockZ() >> 4 == cz; }
+    }
+
+    List<Spawn> spawns() { return spawns; }
     private Chunk legacyChunk;
 
     PopulatorRegion(ChunkDataImpl center, World world, WorldInfo info, int cx, int cz,
@@ -65,11 +76,22 @@ final class PopulatorRegion {
         return insideXZ(x, z) && y >= minY && y < maxY;
     }
 
+    /** Столбец области 3×3: популятор читает её поблочно, общий кэш искать дорого. */
+    private ChunkDataImpl near(int x, int z) {
+        int i = (z - cz + 1) * 3 + x - cx + 1;
+        ChunkDataImpl chunk = area[i];
+        if (chunk == null) {
+            chunk = chunks.chunk(x, z);
+            area[i] = chunk;
+        }
+        return chunk;
+    }
+
     private int state(int x, int y, int z) {
         if (!inside(x, y, z)) {
             return 0;
         }
-        ChunkDataImpl chunk = chunks.chunk(x >> 4, z >> 4);
+        ChunkDataImpl chunk = near(x >> 4, z >> 4);
         if (chunk == null) {
             return 0;
         }
@@ -82,13 +104,15 @@ final class PopulatorRegion {
         if (!inside(x, y, z)) {
             return;
         }
-        ChunkDataImpl chunk = chunks.chunk(x >> 4, z >> 4);
+        ChunkDataImpl chunk = near(x >> 4, z >> 4);
         if (chunk == null) {
             return;
         }
         int lx = x & 15;
         int lz = z & 15;
-        chunk.blocks[(y - chunk.minY) * 256 + lz * 16 + lx] = (char) state;
+        int at = (y - chunk.minY) * 256 + lz * 16 + lx;
+        chunk.dropTile(at, state);
+        chunk.blocks[at] = (char) state;
     }
 
     LimitedRegion limited() {
@@ -173,8 +197,7 @@ final class PopulatorRegion {
                         for (int x = 0; x < 16; x++) {
                             int state = chunk.blocks[base + z * 16 + x] & 0xffff;
                             if (state != 0 && BlockDataImpl.hasBlockEntity(state)) {
-                                out.add(Stub.of(BlockState.class,
-                                        new StateDelegate(x0 + x, y, z0 + z, state)));
+                                out.add(snapshot(x0 + x, y, z0 + z, state).api());
                             }
                         }
                     }
@@ -264,7 +287,7 @@ final class PopulatorRegion {
                     : BlockDataImpl.stateId(material.createBlockData()));
         }
         public BlockState getBlockState(int x, int y, int z) {
-            return Stub.of(BlockState.class, new StateDelegate(x, y, z, state(x, y, z)));
+            return snapshot(x, y, z, state(x, y, z)).api();
         }
         public void setBlockState(int x, int y, int z, BlockState blockState) {
             if (blockState != null) {
@@ -300,12 +323,46 @@ final class PopulatorRegion {
                     setState(x, y, z, id);
                     continue;
                 }
-                StateDelegate state = new StateDelegate(x, y, z, id);
-                if (keep.test(Stub.of(BlockState.class, state))) {
-                    setState(x, y, z, state.id);
+                BlockSnapshots.State state = snapshot(x, y, z, id);
+                if (keep.test(state.api())) {
+                    setState(x, y, z, BlockDataImpl.stateId(state.data()));
                 }
             }
             return f[0].equals("1");
+        }
+        // `CraftRegionAccessor.spawn`. Мир чанка ещё не видит, поэтому сущность
+        // появится (и `init` сработает), когда чанк в него попадёт; ответ — null.
+        public org.bukkit.entity.Entity spawnEntity(Location at, org.bukkit.entity.EntityType type) {
+            return spawn(at, type.getEntityClass(), null, SpawnReason.CUSTOM);
+        }
+        public org.bukkit.entity.Entity spawnEntity(Location at, org.bukkit.entity.EntityType type,
+                boolean randomize) {
+            return spawnEntity(at, type);
+        }
+        public <T extends org.bukkit.entity.Entity> T spawn(Location at, Class<T> type) {
+            return spawn(at, type, null, SpawnReason.CUSTOM);
+        }
+        public <T extends org.bukkit.entity.Entity> T spawn(Location at, Class<T> type,
+                Consumer<? super T> init) {
+            return spawn(at, type, init, SpawnReason.CUSTOM);
+        }
+        public <T extends org.bukkit.entity.Entity> T spawn(Location at, Class<T> type, boolean randomize,
+                Consumer<? super T> init) {
+            return spawn(at, type, init, SpawnReason.CUSTOM);
+        }
+        public <T extends org.bukkit.entity.Entity> T spawn(Location at, Class<T> type,
+                Consumer<? super T> init, SpawnReason reason) {
+            if (at == null || type == null) {
+                throw new IllegalArgumentException((at == null ? "Location" : "Entity class") + " cannot be null");
+            }
+            if (!isInRegion(at)) {
+                throw new IllegalArgumentException("Coordinates " + at.getBlockX() + ", " + at.getBlockY()
+                        + ", " + at.getBlockZ() + " are not in the region");
+            }
+            Location own = at.clone();
+            own.setWorld(world);
+            spawns.add(new Spawn(own, type, reason, init == null ? null : e -> init.accept(type.cast(e))));
+            return null;
         }
         public void scheduleBlockUpdate(int x, int y, int z) {}
         public void scheduleFluidUpdate(int x, int y, int z) {}
@@ -347,6 +404,8 @@ final class PopulatorRegion {
         public Location getLocation() { return new Location(world, x, y, z); }
         public Material getType() { return BlockDataImpl.material(region.state(x, y, z)); }
         public BlockData getBlockData() { return BlockDataImpl.fromId(region.state(x, y, z)); }
+        public BlockState getState() { return region.snapshot(x, y, z, region.state(x, y, z)).api(); }
+        public BlockState getState(boolean snapshot) { return getState(); }
         public void setType(Material material) {
             region.setState(x, y, z, material == null ? 0
                     : BlockDataImpl.stateId(material.createBlockData()));
@@ -362,40 +421,29 @@ final class PopulatorRegion {
         }
     }
 
-    private final class StateDelegate {
-        private final int x;
-        private final int y;
-        private final int z;
+    /** Блок области для снимков ({@code CraftBlockState} с миром генерации). */
+    private record At(PopulatorRegion region, int x, int y, int z) implements BlockSnapshots.Place {
+        public World world() { return region.world; }
+        public Block block() { return region.blockAt(x, y, z); }
 
-        /** Снимок: правки попадают в область только с {@code update()}. */
-        int id;
-
-        StateDelegate(int x, int y, int z, int id) {
-            this.id = id;
-            this.x = x;
-            this.y = y;
-            this.z = z;
-        }
-
-        public int getX() { return x; }
-        public int getY() { return y; }
-        public int getZ() { return z; }
-        public World getWorld() { return world; }
-        public Location getLocation() { return new Location(world, x, y, z); }
-        public Material getType() { return BlockDataImpl.material(id); }
-        public BlockData getBlockData() { return BlockDataImpl.fromId(id); }
-        public void setType(Material type) { id = BlockDataImpl.stateId(type.createBlockData()); }
-        public void setBlockData(BlockData data) { id = BlockDataImpl.stateId(data); }
-        public Block getBlock() { return blockAt(x, y, z); }
-        public boolean update() { return update(false); }
-        public boolean update(boolean force) { return update(force, true); }
-        /** Без {@code force} блок другого вида не трогается, как в {@code CraftBlockState}. */
-        public boolean update(boolean force, boolean applyPhysics) {
-            if (!force && BlockDataImpl.material(PopulatorRegion.this.state(x, y, z)) != getType()) {
+        public boolean write(BlockSnapshots.State state, boolean force) {
+            if (!force && BlockDataImpl.material(region.state(x, y, z)) != state.getType()) {
                 return false;
             }
-            setState(x, y, z, id);
+            region.setState(x, y, z, BlockDataImpl.stateId(state.data()));
+            ChunkDataImpl chunk = region.inside(x, y, z) ? region.near(x >> 4, z >> 4) : null;
+            if (chunk != null && state instanceof BlockSnapshots.Tile tile) {
+                chunk.tile(x & 15, y, z & 15, PdcImpl.Nbt.encode(tile.collected()).toString());
+            }
             return true;
         }
+    }
+
+    private BlockSnapshots.State snapshot(int x, int y, int z, int id) {
+        ChunkDataImpl chunk = inside(x, y, z) ? near(x >> 4, z >> 4) : null;
+        String nbt = chunk == null ? null : chunk.tile(x & 15, y, z & 15);
+        return BlockSnapshots.inRegion(new At(this, x, y, z), BlockDataImpl.fromId(id), nbt == null
+                ? new java.util.LinkedHashMap<>()
+                : PdcImpl.Nbt.decode(com.google.gson.JsonParser.parseString(nbt).getAsJsonObject()));
     }
 }

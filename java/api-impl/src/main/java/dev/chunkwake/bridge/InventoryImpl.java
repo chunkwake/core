@@ -67,11 +67,20 @@ final class InventoryImpl extends InventoryBase {
     }
 
     public ItemStack[] getStorageContents() {
-        return java.util.Arrays.copyOf(getContents(), STORAGE);
+        return range(0, STORAGE);
     }
 
     public ItemStack[] getArmorContents() {
-        return java.util.Arrays.copyOfRange(getContents(), BOOTS, HELMET + 1);
+        return range(BOOTS, HELMET + 1);
+    }
+
+    private ItemStack[] range(int from, int to) {
+        PlayerImpl.State state = player.state();
+        ItemStack[] out = new ItemStack[to - from];
+        for (int i = from; i < to; i++) {
+            out[i - from] = mirrors.get(i, state.slot(i));
+        }
+        return out;
     }
 
     public ItemStack[] getExtraContents() {

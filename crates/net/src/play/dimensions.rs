@@ -157,8 +157,15 @@ impl PlayPlan {
             .world_dir
             .as_ref()
             .map(|dir| saved_world_options(dir, options));
+        let fresh = self
+            .world_dir
+            .as_ref()
+            .is_some_and(|dir| !dynamic_world_dir(dir, &options.name).is_dir());
         let options = saved.as_ref().unwrap_or(options);
         let key = create_dynamic_world(&self.dims, self.dynamic_factory.as_ref(), options)?;
+        if fresh {
+            self.vars.forget_world_spawn(&key);
+        }
         // Хранилище должно узнать шаблон и высоту нового измерения до того,
         // как генератор попросит регион (у Ада и Края они свои).
         if let Some(dim) = Dimension::from_key(&key)

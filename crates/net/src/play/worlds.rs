@@ -230,7 +230,7 @@ pub(super) fn create_dynamic_world(
 }
 
 /// Каталог динамического мира: `dimensions/minecraft/<имя>`.
-fn dynamic_world_dir(world_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+pub(super) fn dynamic_world_dir(world_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     world_dir
         .join("dimensions")
         .join("minecraft")

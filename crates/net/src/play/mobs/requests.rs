@@ -155,16 +155,19 @@ impl PlayPlan {
                 let look = (num(6).unwrap_or(0.0) as f32, num(7).unwrap_or(0.0) as f32);
                 u8::from(self.travel_entity(id, dim, [x, y, z], look, None)).to_string()
             }
-            // `list после`: мобы с ID больше `после` по возрастанию, кусок до 7 КБ.
+            // `list после [minX minZ maxX maxZ]`: мобы с ID больше `после` по
+            // возрастанию, кусок до 7 КБ; ящик — только стоящие в нём.
             Some("list") => {
                 let after = f
                     .get(1)
                     .and_then(|v| v.parse::<i32>().ok())
                     .unwrap_or(i32::MIN);
+                let area = super::entities::list_area(&f);
                 let mobs = self.sim().mobs.lock().unwrap();
                 let mut ids: Vec<i32> = mobs
                     .iter()
                     .filter(|(id, e)| **id > after && e.mob.alive())
+                    .filter(|(_, e)| super::entities::in_area(area, e.mob.pos))
                     .map(|(id, _)| *id)
                     .collect();
                 ids.sort_unstable();
@@ -463,6 +466,39 @@ impl PlayPlan {
                 match &e.mob.nav.path {
                     Some(p) if !p.is_done() => mob_path_reply(p),
                     _ => String::new(),
+                }
+            }
+            // `goals id` → `список номер флаги идёт ключ` по строке на цель;
+            // `?` — у моба нет именованных целей, у `Brain`-мобов пусто.
+            Some("goals") => {
+                let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
+                    return "?".into();
+                };
+                let mobs = self.sim().mobs.lock().unwrap();
+                mobs.get(&id)
+                    .map_or_else(|| "?".into(), |e| mob_goal_lines(&e.mob))
+            }
+            // `goal id список номер 0|1`: снять или вернуть одну цель.
+            Some("goal") => {
+                let n = |i: usize| f.get(i).and_then(|v| v.parse::<i32>().ok());
+                let (Some(id), Some(list), Some(at), Some(on)) = (n(1), n(2), n(3), n(4)) else {
+                    return "0".into();
+                };
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                let Some(e) = mobs.get_mut(&id) else {
+                    return "0".into();
+                };
+                let selector = if list == 1 {
+                    &mut e.mob.targets
+                } else {
+                    &mut e.mob.goals
+                };
+                match selector.goals.get_mut(at as usize) {
+                    Some(g) => {
+                        g.removed = on == 0;
+                        "1".into()
+                    }
+                    None => "0".into(),
                 }
             }
             // `rest id биты`: ванильные цели моба уступают плагину.

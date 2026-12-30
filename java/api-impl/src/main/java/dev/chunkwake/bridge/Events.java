@@ -148,14 +148,13 @@ final class Events {
         return switch (kind) {
             case Bridge.EVENT_DEATH -> death(plugins, p, arg);
             case Bridge.EVENT_DROP -> {
-                String[] f = arg.split(" ");
-                PlayerDropItemEvent e = new PlayerDropItemEvent(p.api, item(p, f[0], Integer.parseInt(f[1])));
+                PlayerDropItemEvent e = new PlayerDropItemEvent(p.api, item(p, StackImpl.parse(arg)));
                 plugins.callEvent(e);
                 yield e.isCancelled() ? "c" : "";
             }
             case Bridge.EVENT_PICKUP -> {
                 String[] f = arg.split(" ");
-                var item = item(p, f[0], Integer.parseInt(f[1]));
+                var item = lying(p, f[0], f[1]);
                 int rest = Integer.parseInt(f[2]);
                 // `ItemEntity.playerTouch`: сначала устаревшее событие, его отмена переходит дальше.
                 @SuppressWarnings("deprecation")
@@ -188,7 +187,7 @@ final class Events {
             case Bridge.EVENT_PICKUP_ARROW -> {
                 String[] f = arg.split(" ");
                 Location at = new Location(p.getWorld(), Double.parseDouble(f[0]), Double.parseDouble(f[1]), Double.parseDouble(f[2]));
-                var e = new org.bukkit.event.player.PlayerPickupArrowEvent(p.api, item(p, "minecraft:arrow", 1),
+                var e = new org.bukkit.event.player.PlayerPickupArrowEvent(p.api, item(p, StackImpl.of("minecraft:arrow", 1)),
                         Stub.of(org.bukkit.entity.Arrow.class, new ArrowImpl(at)));
                 plugins.callEvent(e);
                 yield e.isCancelled() ? "c" : "";
@@ -689,16 +688,16 @@ final class Events {
         return out.toString();
     }
 
-    /** {@code x y z block ax ay az hand} → {@code c} или пусто. */
+    /** {@code x y z block ax ay az hand прежнее} (блок уже в мире) → {@code c} или пусто. */
     private static String place(PluginManager plugins, PlayerImpl p, String arg) {
         String[] f = arg.split(" ");
         World w = p.getWorld();
         int x = Integer.parseInt(f[0]), y = Integer.parseInt(f[1]), z = Integer.parseInt(f[2]);
-        Block placed = new BlockImpl(w, x, y, z, f[3]).api;
+        Block placed = new BlockImpl(w, x, y, z, null).api;
         Block against = new BlockImpl(w, Integer.parseInt(f[4]), Integer.parseInt(f[5]), Integer.parseInt(f[6]), null).api;
         EquipmentSlot hand = EquipmentSlot.valueOf(f[7]);
         BlockState replaced = BlockSnapshots.of(new BlockImpl(w, x, y, z, null).api,
-                Bridge.server.createBlockData(org.bukkit.Material.AIR));
+                Bridge.server.createBlockData(f[8]));
         BlockPlaceEvent e = new BlockPlaceEvent(placed, replaced, against, p.api.getInventory().getItem(hand),
                 p.api, true, hand);
         plugins.callEvent(e);
@@ -1281,8 +1280,15 @@ final class Events {
         public ItemStack getItemStack() { return new ItemStack(org.bukkit.Material.ARROW); }
     }
 
-    static Item item(PlayerImpl p, String name, int count) {
-        return Stub.of(Item.class, new ItemEntityImpl(p, StackImpl.of(name, count)));
+    /** Предмет на земле: {@code <id> <uuid>}. */
+    static Item lying(PlayerImpl p, String id, String uuid) {
+        return (Item) NonMobImpl.wrap(WorldImpl.of(p.api.getWorld()), Integer.parseInt(id), "minecraft:item",
+                UUID.fromString(uuid), org.bukkit.entity.EntityType.ITEM);
+    }
+
+    /** Предмет, который игрок бросает: в мире его ещё нет. */
+    static Item item(PlayerImpl p, ItemStack stack) {
+        return Stub.of(Item.class, new ItemEntityImpl(p, stack));
     }
 
     static final class ItemEntityImpl {
@@ -1299,6 +1305,19 @@ final class Events {
         public void setItemStack(ItemStack s) { stack = s; }
         public UUID getUniqueId() { return id; }
         public World getWorld() { return owner.getWorld(); }
+        /** {@code LivingEntity.createItemStackToDrop}: на 0.3 ниже глаз. */
+        public org.bukkit.Location getLocation() { return owner.api.getEyeLocation().subtract(0, 0.3, 0); }
+        public org.bukkit.Location getLocation(org.bukkit.Location to) {
+            org.bukkit.Location at = getLocation();
+            if (to != null) {
+                to.set(at.getX(), at.getY(), at.getZ());
+                to.setWorld(at.getWorld());
+                to.setYaw(at.getYaw());
+                to.setPitch(at.getPitch());
+            }
+            return to;
+        }
+        public org.bukkit.entity.EntityType getType() { return org.bukkit.entity.EntityType.ITEM; }
         public UUID getThrower() { return owner.id; }
         public boolean isValid() { return true; }
 

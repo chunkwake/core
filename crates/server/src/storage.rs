@@ -24,9 +24,8 @@ const UNLOAD_EVERY: Duration = Duration::from_secs(5);
 
 /// Добавляет `key`, если его нет. Замок записи — только для нового ключа:
 /// каждая загрузка региона приходит в `WorldStorage::dim`, держа замок шарда
-/// `region_load`, а выгрузчик держит замок чтения карты и ждёт тот же шард.
-/// Запись на каждой загрузке замыкала круг, и пул генерации вставал до
-/// перезапуска.
+/// `region_load`, а запись и выгрузка читают ту же карту. Запись на каждой
+/// загрузке замыкала круг, и пул генерации вставал до перезапуска.
 fn ensure_key<V>(
     map: &std::sync::RwLock<std::collections::BTreeMap<String, V>>,
     key: &str,
@@ -407,18 +406,21 @@ impl WorldStorage {
     }
 
     /// Выгружает столбцы вдали от игроков, дописывая на диск те, которых
-    /// там ещё нет. Под замком сейва: запись не перемешается с автосейвом.
+    /// там ещё нет. Снимок и запись региона — под замком сейва: они не
+    /// перемешаются с автосейвом; пока плагины отвечают, замок свободен.
     pub fn unload(&self, plan: &PlayPlan) -> (usize, bool, String) {
-        let _guard = self.save_lock.lock().unwrap();
         let mut total = 0;
         let mut breakdown = Vec::new();
+        let pause_saves = || self.save_lock.lock().unwrap();
         for (dim, _, _) in plan.dimension_layouts() {
-            let dims = self.dim(dim.key());
-            let Some(store) = dims.get(dim.key()) else {
-                continue;
-            };
-            let (_, format) = self.layout(store);
+            // Карта измерений закрыта только на время записи: между регионами
+            // выгрузчик ждёт плагинов, а плагин в это время может создавать мир.
             let write = |cols: &[chunkwake_net::play::UnloadWrite]| {
+                let dims = self.dim(dim.key());
+                let store = dims
+                    .get(dim.key())
+                    .ok_or_else(|| format!("no dimension {}", dim.key()))?;
+                let (_, format) = self.layout(store);
                 for batch in cols.chunks(SAVE_BATCH) {
                     let nbt = batch
                         .iter()
@@ -430,7 +432,7 @@ impl WorldStorage {
                 }
                 Ok(())
             };
-            let n = plan.unload_far(dim, &write);
+            let n = plan.unload_far(dim, &pause_saves, &write);
             total += n;
             if n != 0 {
                 breakdown.push(format!("{}={n}", dim.key()));

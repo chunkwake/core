@@ -467,6 +467,33 @@ pub(super) fn zombie_villager_conversion_time(roll: i32) -> i32 {
     3600 + roll.rem_euclid(2401)
 }
 
+/// Ванильные цели моба для `MobGoals`: `список номер флаги идёт ключ`
+/// (0 — `goalSelector`, 1 — `targetSelector`), снятые пропущены. `?` — цели
+/// вида живут не в селекторах, показать нечего.
+pub(super) fn mob_goal_lines(m: &mb::Mob) -> String {
+    if mb::goals::brained(m.species) {
+        return String::new();
+    }
+    let lists = [&m.goals, &m.targets];
+    if lists.iter().all(|l| l.goals.is_empty()) {
+        return "?".into();
+    }
+    let mut out = String::new();
+    for (list, selector) in lists.into_iter().enumerate() {
+        for (at, g) in selector.goals.iter().enumerate() {
+            if !g.removed {
+                out.push_str(&format!(
+                    "{list} {at} {} {} {}\n",
+                    g.goal.flags(),
+                    u8::from(g.running),
+                    mb::goals::key(&g.goal, m.species),
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// `PathResult`: `next reached count`, затем узлы `x y z` по строке.
 pub(super) fn mob_path_reply(path: &crate::mobs::path::Path) -> String {
     let mut out = format!(

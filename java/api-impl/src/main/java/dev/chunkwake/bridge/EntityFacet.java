@@ -194,7 +194,7 @@ final class EntityFacet extends Facet implements EntityExtras {
     public CompletableFuture<Boolean> teleportAsync(Location to,
             org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause,
             io.papermc.paper.entity.TeleportFlag... flags) {
-        return CompletableFuture.completedFuture(self().teleport(to));
+        return WorldImpl.whenLoaded(to, () -> self().teleport(to));
     }
 
     public void setRotation(float yaw, float pitch) {
@@ -616,6 +616,13 @@ final class EntityFacet extends Facet implements EntityExtras {
 
     private static final com.google.common.cache.Cache<UUID, PdcImpl> PDC =
             com.google.common.cache.CacheBuilder.newBuilder().weakValues().build();
+    /**
+     * Недавно записанные метки держатся и без обёртки: стрела исчезает из мира
+     * раньше, чем плагин получит её попадание, и спросить ядро уже не о чём.
+     */
+    private static final com.google.common.cache.Cache<UUID, PdcImpl> WRITTEN =
+            com.google.common.cache.CacheBuilder.newBuilder().maximumSize(4096)
+                    .expireAfterAccess(java.time.Duration.ofMinutes(1)).build();
     /** Держит запись кэша, пока жива обёртка. */
     private volatile PdcImpl pdc;
 
@@ -632,8 +639,13 @@ final class EntityFacet extends Facet implements EntityExtras {
                                 com.google.gson.JsonParser.parseString(json).getAsJsonObject()));
                     }
                     var world = c.world();
-                    return new PdcImpl(tags,
-                            t -> world.request("ent " + id + " pdc " + PdcImpl.Nbt.encode(t)));
+                    return new PdcImpl(tags, t -> {
+                        PdcImpl live = PDC.getIfPresent(id);
+                        if (live != null) {
+                            WRITTEN.put(id, live);
+                        }
+                        world.request("ent " + id + " pdc " + PdcImpl.Nbt.encode(t));
+                    });
                 });
             } catch (java.util.concurrent.ExecutionException e) {
                 throw new IllegalStateException(e.getCause());

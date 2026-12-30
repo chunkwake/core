@@ -220,12 +220,7 @@ impl PlayPlan {
                     Some("give") => self.recipe_give(player, &ids).to_string(),
                     Some("take") => self.recipe_take(player, &ids).to_string(),
                     Some("has") => yes(ids.first().is_some_and(|id| self.recipe_known(player, id))),
-                    Some("list") => self
-                        .recipe_book_ids()
-                        .into_iter()
-                        .filter(|id| self.recipe_known(player, id))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
+                    Some("list") => self.known_recipes(player).join("\n"),
                     _ => String::new(),
                 }
             }
@@ -265,6 +260,14 @@ impl PlayPlan {
                             })
                     }
                 }
+            }
+            // `loottable <имя>`: есть ли таблица. Чанков не трогает: спрашивают
+            // и популяторы, пока чанк ещё создаётся.
+            "loottable" => {
+                let known = f
+                    .get(1)
+                    .is_some_and(|t| self.survival.loot.table(t).is_some());
+                u8::from(known).to_string()
             }
             // `map`: пустая карта с центром у точки появления (`createMap`).
             "map" => {

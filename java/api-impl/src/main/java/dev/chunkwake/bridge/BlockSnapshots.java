@@ -33,13 +33,20 @@ final class BlockSnapshots {
                 return sign;
             }
         }
-        State state = create(type);
+        return state(block, data, snapshot).api();
+    }
+
+    /** Снимок блока без обёртки API. */
+    static State stateOf(Block block) { return state(block, block.getBlockData(), true); }
+
+    private static State state(Block block, BlockData data, boolean snapshot) {
+        State state = create(data.getMaterial());
         state.init(block, data);
         if (state instanceof Tile tile) {
             tile.live = !snapshot;
             tile.load();
         }
-        return state.api();
+        return state;
     }
 
     /** Непоставленное состояние ({@code BlockData.createBlockState}). */
@@ -134,12 +141,40 @@ final class BlockSnapshots {
         };
     }
 
+    /**
+     * Место снимка вне живого мира: область популятора. Блока мира за ним ещё
+     * нет, {@code update()} пишет в будущий чанк.
+     */
+    interface Place {
+        World world();
+        Block block();
+        int x();
+        int y();
+        int z();
+        /** Записать снимок; другой вид блока без {@code force} — {@code false}. */
+        boolean write(State state, boolean force);
+    }
+
+    /** Снимок блока области популятора с уже записанным NBT. */
+    static State inRegion(Place place, BlockData data, Map<String, Object> nbt) {
+        State state = isSign(data.getMaterial()) ? SignImpl.unplaced(data.getMaterial(), nbt)
+                : create(data.getMaterial());
+        state.init(null, data);
+        state.place = place;
+        if (state instanceof Tile tile) {
+            tile.nbt = nbt;
+        }
+        return state;
+    }
+
     /** {@code CraftBlockState}: данные блока. */
     static class State {
         final Class<? extends BlockState> iface;
         private BlockState api;
         Block block;
         BlockData data;
+        /** Не {@code null} у снимков популятора; {@code block} у них {@code null}. */
+        Place place;
 
         State(Class<? extends BlockState> iface) {
             this.iface = iface;
@@ -162,13 +197,13 @@ final class BlockSnapshots {
             return new State(iface);
         }
 
-        public boolean isPlaced() { return block != null; }
+        public boolean isPlaced() { return block != null || place != null; }
 
         /** `CraftBlockState.equals`: тот же вид снимка, место и данные блока. */
         @Override
         public boolean equals(Object o) {
             return o == this || o instanceof State s && s.getClass() == getClass() && s.iface == iface
-                    && java.util.Objects.equals(s.block, block) && s.data().equals(data());
+                    && java.util.Objects.equals(s.block, block) && java.util.Objects.equals(s.place, place) && s.data().equals(data());
         }
 
         @Override
@@ -183,6 +218,9 @@ final class BlockSnapshots {
         }
 
         final Block placed() {
+            if (place != null) {
+                return place.block();
+            }
             if (block == null) {
                 throw new IllegalStateException("The blockState must be placed to call this method");
             }
@@ -190,16 +228,20 @@ final class BlockSnapshots {
         }
 
         public Block getBlock() { return placed(); }
-        public World getWorld() { return placed().getWorld(); }
-        public int getX() { return block == null ? 0 : block.getX(); }
-        public int getY() { return block == null ? 0 : block.getY(); }
-        public int getZ() { return block == null ? 0 : block.getZ(); }
+        public World getWorld() { return place != null ? place.world() : placed().getWorld(); }
+        public int getX() { return place != null ? place.x() : block == null ? 0 : block.getX(); }
+        public int getY() { return place != null ? place.y() : block == null ? 0 : block.getY(); }
+        public int getZ() { return place != null ? place.z() : block == null ? 0 : block.getZ(); }
+        /** Мир снимка; у непоставленного — {@code null}. */
+        final World worldOrNull() {
+            return place != null ? place.world() : block == null ? null : block.getWorld();
+        }
         public Location getLocation() {
-            return new Location(block == null ? null : block.getWorld(), getX(), getY(), getZ());
+            return new Location(worldOrNull(), getX(), getY(), getZ());
         }
         public Location getLocation(Location l) {
             if (l != null) {
-                l.setWorld(block == null ? null : block.getWorld());
+                l.setWorld(worldOrNull());
                 l.set(getX(), getY(), getZ());
                 l.setYaw(0);
                 l.setPitch(0);
@@ -253,6 +295,9 @@ final class BlockSnapshots {
         public boolean update(boolean force) { return update(force, true); }
 
         public boolean update(boolean force, boolean physics) {
+            if (place != null) {
+                return place.write(this, force);
+            }
             if (!isPlaced()) {
                 return true;
             }
@@ -371,6 +416,9 @@ final class BlockSnapshots {
 
         @Override
         public boolean update(boolean force, boolean physics) {
+            if (place != null) {
+                return place.write(this, force);
+            }
             if (!isPlaced()) {
                 return true;
             }

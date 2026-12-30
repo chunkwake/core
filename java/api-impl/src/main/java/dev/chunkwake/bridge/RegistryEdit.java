@@ -156,8 +156,11 @@ public final class RegistryEdit {
         /** Путь файла тега → что дописать. */
         final Map<String, Set<String>> tags = new LinkedHashMap<>();
 
+        /** Каталоги распакованных паков плагинов по порядку. */
+        List<String> packs = List.of();
+
         boolean isEmpty() {
-            return files.isEmpty() && tags.isEmpty();
+            return files.isEmpty() && tags.isEmpty() && packs.isEmpty();
         }
 
         String json() {
@@ -172,6 +175,9 @@ public final class RegistryEdit {
             });
             out.add("files", f);
             out.add("tags", t);
+            JsonArray p = new JsonArray();
+            packs.forEach(p::add);
+            out.add("packs", p);
             return out.toString();
         }
     }

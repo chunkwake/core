@@ -27,6 +27,15 @@ final class EntityBoxes {
             }
         }
 
+        /** Половина ширины самой широкой сущности; у немобов она не больше восьми. */
+        double reach() {
+            double widest = 16;
+            for (double[] size : this.mobs.values()) {
+                widest = Math.max(widest, size[0]);
+            }
+            return widest / 2 + 1;
+        }
+
         BoundingBox of(Entity entity) {
             if (entity instanceof org.bukkit.entity.Player p) {
                 return p.getBoundingBox();

@@ -243,7 +243,7 @@ final class ItemNbtCodec {
         return map;
     }
 
-    private static Tag valueToTag(Object value) {
+    static Tag valueToTag(Object value) {
         if (value instanceof Boolean b) {
             return ByteTag.valueOf(b);
         }
@@ -294,7 +294,7 @@ final class ItemNbtCodec {
         return StringTag.valueOf(String.valueOf(value));
     }
 
-    private static Object tagToValue(Tag tag) {
+    static Object tagToValue(Tag tag) {
         if (tag instanceof ByteTag value) {
             return value.getAsByte();
         }

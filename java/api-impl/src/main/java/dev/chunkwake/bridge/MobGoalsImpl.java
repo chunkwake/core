@@ -20,9 +20,10 @@ import org.bukkit.entity.Mob;
 
 /**
  * {@code PaperMobGoals}: цели плагинов работают здесь по правилам
- * {@code GoalSelector}, ванильные живут в Rust. Наружу ванильный набор виден
- * двумя целями — движения и выбора жертвы: их можно снять, а пока цель плагина
- * занимает те же признаки, они уступают ей.
+ * {@code GoalSelector}, ванильные живут в Rust. Наружу они видны по одной, с
+ * ключами {@code VanillaGoal}; снимаются и возвращаются тоже по одной. Пока
+ * цель плагина занимает те же признаки, ванильные уступают ей.
+ * Мобы, чьё поведение в Rust не разложено на цели, отдают его двумя наборами.
  */
 final class MobGoalsImpl implements MobGoals {
     static final MobGoalsImpl INSTANCE = new MobGoalsImpl();
@@ -45,6 +46,49 @@ final class MobGoalsImpl implements MobGoals {
         @Override public boolean shouldActivate() { return false; }
         @Override public GoalKey<Mob> getKey() { return key; }
         @Override public EnumSet<GoalType> getTypes() { return EnumSet.copyOf(types); }
+    }
+
+    /** Одна ванильная цель: {@code list} и {@code at} — её место в селекторах Rust. */
+    private record Vanilla(GoalKey<Mob> key, EnumSet<GoalType> types, int list, int at) implements Goal<Mob> {
+        @Override public boolean shouldActivate() { return false; }
+        @Override public GoalKey<Mob> getKey() { return key; }
+        @Override public EnumSet<GoalType> getTypes() { return EnumSet.copyOf(types); }
+
+        void set(Mob mob, boolean on) {
+            WorldImpl.request(mob.getWorld(), "mob goal " + mob.getEntityId() + " " + list + " " + at
+                    + (on ? " 1" : " 0"));
+        }
+    }
+
+    /** Ключи {@code VanillaGoal}: у каждого свой класс моба, а он входит в равенство. */
+    private static final Map<String, GoalKey<?>> KEYS = new java.util.HashMap<>();
+
+    static {
+        for (var field : com.destroystokyo.paper.entity.ai.VanillaGoal.class.getFields()) {
+            try {
+                if (field.get(null) instanceof GoalKey<?> key) {
+                    KEYS.put(key.getNamespacedKey().getKey(), key);
+                }
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    /** Строка {@code список номер флаги идёт ключ}. */
+    @SuppressWarnings("unchecked")
+    static Goal<Mob> vanilla(String line) {
+        String[] f = line.split(" ");
+        int flags = Integer.parseInt(f[2]);
+        EnumSet<GoalType> types = EnumSet.noneOf(GoalType.class);
+        if ((flags & 1) != 0) types.add(GoalType.MOVE);
+        if ((flags & 2) != 0) types.add(GoalType.LOOK);
+        if ((flags & 4) != 0) types.add(GoalType.JUMP);
+        if ((flags & 8) != 0) types.add(GoalType.TARGET);
+        if (types.isEmpty()) types.add(GoalType.UNKNOWN_BEHAVIOR);
+        GoalKey<?> key = KEYS.get(f[4]);
+        return new Vanilla(key != null ? (GoalKey<Mob>) key : GoalKey.of(Mob.class, NamespacedKey.minecraft(f[4])),
+                types, Integer.parseInt(f[0]), Integer.parseInt(f[1]));
     }
 
     private static final Goal<Mob> BEHAVIOUR = new Native(
@@ -190,6 +234,10 @@ final class MobGoalsImpl implements MobGoals {
     @Override
     @SuppressWarnings("unchecked")
     public <T extends Mob> void addGoal(T mob, int priority, Goal<T> goal) {
+        if (goal instanceof Vanilla v) {
+            v.set(mob, true);
+            return;
+        }
         Brain b = brain(mob);
         if (goal instanceof Native) {
             b.cleared &= goal == TARGETING ? ~REST_TARGETS : ~REST_GOALS;
@@ -202,6 +250,10 @@ final class MobGoalsImpl implements MobGoals {
 
     @Override
     public <T extends Mob> void removeGoal(T mob, Goal<T> goal) {
+        if ((Goal<?>) goal instanceof Vanilla v) {
+            v.set(mob, false);
+            return;
+        }
         if (goal instanceof Native) {
             Brain b = brain(mob);
             b.cleared |= goal == TARGETING ? REST_TARGETS : REST_GOALS;
@@ -282,12 +334,18 @@ final class MobGoalsImpl implements MobGoals {
     private <T extends Mob> Collection<Goal<T>> list(T mob, boolean running, Predicate<Goal<Mob>> keep) {
         List<Goal<Mob>> out = new ArrayList<>();
         Brain b = brains.get(mob.getUniqueId());
-        int off = b == null ? 0 : running ? b.sent : b.cleared;
-        if ((off & REST_GOALS) == 0) {
-            out.add(BEHAVIOUR);
-        }
-        if ((off & REST_TARGETS) == 0) {
-            out.add(TARGETING);
+        String own = WorldImpl.request(mob.getWorld(), "mob goals " + mob.getEntityId());
+        if (own.equals("?")) {
+            int off = b == null ? 0 : running ? b.sent : b.cleared;
+            if ((off & REST_GOALS) == 0) {
+                out.add(BEHAVIOUR);
+            }
+            if ((off & REST_TARGETS) == 0) {
+                out.add(TARGETING);
+            }
+        } else {
+            own.lines().filter(line -> !running || line.split(" ")[3].equals("1"))
+                    .forEach(line -> out.add(vanilla(line)));
         }
         if (b != null) {
             b.goals.stream().filter(e -> !running || e.running).forEach(e -> out.add(e.goal));

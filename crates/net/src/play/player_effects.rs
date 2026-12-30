@@ -216,24 +216,18 @@ impl PlayPlan {
             let Ok(entity) = entity.parse::<i32>() else {
                 return Some("0".into());
             };
-            let Some(&sound) = self.survival.sounds.get(normalize_sound(name)) else {
-                return Some("0".into());
-            };
             let Some(source) = sound_source(source) else {
                 return Some("0".into());
             };
-            self.send_to(
-                uuid,
-                play::sound_entity(
-                    self.ids.sound_entity,
-                    sound,
-                    source,
-                    entity,
-                    volume,
-                    pitch,
-                    seed,
-                ),
-            );
+            let id = self.ids.sound_entity;
+            let packet = match self.survival.sounds.get(normalize_sound(name)) {
+                Some(&sound) => play::sound_entity(id, sound, source, entity, volume, pitch, seed),
+                None => {
+                    let name = crate::tags::resource_name(name);
+                    play::sound_entity_named(id, &name, source, entity, volume, pitch, seed)
+                }
+            };
+            self.send_to(uuid, packet);
             return Some("1".into());
         }
         if let Some(rest) = command.strip_prefix("sound ") {
@@ -250,24 +244,19 @@ impl PlayPlan {
             ) else {
                 return Some("0".into());
             };
-            let Some(&sound) = self.survival.sounds.get(normalize_sound(name)) else {
-                return Some("0".into());
-            };
             let Some(source) = sound_source(source) else {
                 return Some("0".into());
             };
-            self.send_to(
-                uuid,
-                play::sound(
-                    self.ids.sound,
-                    sound,
-                    source,
-                    [x, y, z],
-                    volume,
-                    pitch,
-                    rand::random(),
-                ),
-            );
+            // `CraftPlayer.playSound(String)`: звук ресурс-пака уходит именем.
+            let (id, at, seed) = (self.ids.sound, [x, y, z], rand::random());
+            let packet = match self.survival.sounds.get(normalize_sound(name)) {
+                Some(&sound) => play::sound(id, sound, source, at, volume, pitch, seed),
+                None => {
+                    let name = crate::tags::resource_name(name);
+                    play::sound_named(id, &name, source, at, volume, pitch, seed)
+                }
+            };
+            self.send_to(uuid, packet);
             return Some("1".into());
         }
         if let Some(rest) = command.strip_prefix("stopsound ") {

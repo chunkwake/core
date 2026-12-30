@@ -9,6 +9,16 @@ pub(super) fn unknown_request(part: &str, line: &str) {
     tracing::warn!("bridge: неизвестный запрос {part}: {word}");
 }
 
+/// `x y z yaw pitch` точки появления.
+fn spawn_args(text: &str) -> Option<([f64; 3], (f32, f32))> {
+    let number = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite());
+    let all: Vec<f64> = text.split_whitespace().filter_map(number).collect();
+    let [x, y, z, yaw, pitch] = all[..] else {
+        return None;
+    };
+    Some(([x, y, z], (yaw as f32, pitch as f32)))
+}
+
 #[own_unit]
 impl PlayPlan {
     /// Запрос плагина к миру: `get x y z` → имя блока, `set x y z имя` → `1`/`0`,
@@ -402,7 +412,7 @@ impl PlayPlan {
         }
         if let Some(value) = line.strip_prefix("difficulty ") {
             if let Ok(level) = value.trim().parse::<u8>() {
-                self.set_difficulty(level);
+                self.set_difficulty(level, true);
             }
             return String::new();
         }
@@ -416,21 +426,30 @@ impl PlayPlan {
             }
             .to_owned();
         }
-        // `spawnpos` / `spawnpos x y z`: точка появления мира.
+        // `spawnpos` / `spawnpos x y z yaw pitch`: точка появления мира.
         if line == "spawnpos" {
-            let spawn = self
-                .vars
-                .world_spawn(self.active_dim().key())
-                .unwrap_or(self.spawn);
-            return format!("{} {} {}", spawn[0], spawn[1], spawn[2]);
+            let dim = self.active_dim();
+            let [x, y, z] = self.vars.world_spawn(dim.key()).unwrap_or(self.spawn);
+            let (yaw, pitch) = self.vars.world_spawn_look(dim.key());
+            return format!("{x} {y} {z} {yaw} {pitch}");
+        }
+        // `spawninit`: `ServerLevelData.isInitialized` — точка уже выбрана;
+        // с аргументами — `setInitialSpawn`, без события смены точки.
+        if let Some(rest) = line.strip_prefix("spawninit") {
+            let key = self.active_dim().key();
+            if self.vars.world_spawn(key).is_some() {
+                return "1".to_owned();
+            }
+            if let Some((pos, look)) = spawn_args(rest) {
+                self.vars.set_world_spawn(key, pos, look);
+            }
+            return "0".to_owned();
         }
         if let Some(rest) = line.strip_prefix("spawnpos ") {
-            let n = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite());
-            let pos: Vec<f64> = rest.split(' ').filter_map(n).collect();
-            if let [x, y, z] = pos[..] {
+            if let Some((pos, look)) = spawn_args(rest) {
                 self.spawn_change_event();
                 self.vars
-                    .set_world_spawn(self.active_dim().key(), [x, y, z], (0.0, 0.0));
+                    .set_world_spawn(self.active_dim().key(), pos, look);
                 self.broadcast_world_spawn();
             }
             return String::new();

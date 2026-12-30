@@ -202,6 +202,21 @@ public class BlockDataImpl {
 
     /** Материал состояния по сетевому ID (для `ChunkData.getType`). */
     static Material material(int id) {
+        if (id < 0 || id >= MATERIALS.length) {
+            return findMaterial(id);
+        }
+        Material known = MATERIALS[id];
+        if (known == null) {
+            known = findMaterial(id);
+            MATERIALS[id] = known;
+        }
+        return known;
+    }
+
+    /** Материалы по номеру состояния: популяторы перебирают ими весь чанк. */
+    private static final Material[] MATERIALS = new Material[1 << 16];
+
+    private static Material findMaterial(int id) {
         net.minecraft.world.level.block.state.BlockState state =
                 net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY.byId(id);
         if (state == null) {
@@ -239,7 +254,7 @@ public class BlockDataImpl {
         if (def.rows == null) {
             return lookup();
         }
-        return def.states.computeIfAbsent(def.index(vals), i -> lookup());
+        return def.state(def.index(vals), this::lookup);
     }
 
     private net.minecraft.world.level.block.state.BlockState lookup() {

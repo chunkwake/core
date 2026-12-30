@@ -271,83 +271,114 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         return getChunkAt(location.getBlockX() >> 4, location.getBlockZ() >> 4);
     }
 
-    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(int x, int z) {
-        return java.util.concurrent.CompletableFuture.completedFuture(getChunkAt(x, z));
+    /**
+     * Загрузить чанк вне главного потока; ответ — в тике сервера, загруженный — сразу.
+     * {@code null} — чанка нет, а создавать его не просили.
+     */
+    void loadAsync(int x, int z, boolean generate, boolean urgent,
+            java.util.function.Consumer<? super org.bukkit.Chunk> done) {
+        if (org.bukkit.Bukkit.isPrimaryThread() && isChunkLoaded(x, z)) {
+            done.accept(getChunkAt(x, z));
+            return;
+        }
+        AsyncChunks.submit(urgent, () -> loadChunk(x, z, generate), server.scheduler()::post,
+                present -> done.accept(present ? ChunkImpl.api(this, x, z) : null));
+    }
+
+    /** {@code Entity.teleportAsync}: сначала чанк места назначения, затем сам перенос. */
+    static java.util.concurrent.CompletableFuture<Boolean> whenLoaded(org.bukkit.Location to,
+            java.util.function.BooleanSupplier teleport) {
+        WorldImpl world = to == null ? null : of(to.getWorld());
+        if (world == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(teleport.getAsBoolean());
+        }
+        var out = new java.util.concurrent.CompletableFuture<Boolean>();
+        world.loadAsync(to.getBlockX() >> 4, to.getBlockZ() >> 4, true, true, chunk -> {
+            try {
+                out.complete(teleport.getAsBoolean());
+            } catch (Throwable t) {
+                out.completeExceptionally(t);
+            }
+        });
+        return out;
+    }
+
+    private java.util.concurrent.CompletableFuture<org.bukkit.Chunk> futureChunk(int x, int z, boolean generate, boolean urgent) {
+        var out = new java.util.concurrent.CompletableFuture<org.bukkit.Chunk>();
+        loadAsync(x, z, generate, urgent, out::complete);
+        return out;
+    }
+
+    public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(
+            int x, int z) {
+        return futureChunk(x, z, true, false);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(
             int x, int z, boolean generate) {
-        return getChunkAtAsync(x, z);
+        return futureChunk(x, z, generate, false);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(
-            org.bukkit.Location location) {
-        return getChunkAtAsync(location.getBlockX() >> 4, location.getBlockZ() >> 4);
+            org.bukkit.Location at) {
+        return futureChunk(at.getBlockX() >> 4, at.getBlockZ() >> 4, true, false);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(
-            org.bukkit.Location location, boolean generate) {
-        return getChunkAtAsync(location);
+            org.bukkit.Location at, boolean generate) {
+        return futureChunk(at.getBlockX() >> 4, at.getBlockZ() >> 4, generate, false);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(
-            org.bukkit.block.Block block) {
-        return getChunkAtAsync(block.getX() >> 4, block.getZ() >> 4);
+            org.bukkit.block.Block at) {
+        return futureChunk(at.getX() >> 4, at.getZ() >> 4, true, false);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsync(
-            org.bukkit.block.Block block, boolean generate) {
-        return getChunkAtAsync(block);
+            org.bukkit.block.Block at, boolean generate) {
+        return futureChunk(at.getX() >> 4, at.getZ() >> 4, generate, false);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(
             int x, int z) {
-        return getChunkAtAsync(x, z);
+        return futureChunk(x, z, true, true);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(
             int x, int z, boolean generate) {
-        return getChunkAtAsync(x, z);
+        return futureChunk(x, z, generate, true);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(
-            org.bukkit.Location location) {
-        return getChunkAtAsync(location);
+            org.bukkit.Location at) {
+        return futureChunk(at.getBlockX() >> 4, at.getBlockZ() >> 4, true, true);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(
-            org.bukkit.Location location, boolean generate) {
-        return getChunkAtAsync(location);
+            org.bukkit.Location at, boolean generate) {
+        return futureChunk(at.getBlockX() >> 4, at.getBlockZ() >> 4, generate, true);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(
-            org.bukkit.block.Block block) {
-        return getChunkAtAsync(block);
+            org.bukkit.block.Block at) {
+        return futureChunk(at.getX() >> 4, at.getZ() >> 4, true, true);
     }
 
     public java.util.concurrent.CompletableFuture<org.bukkit.Chunk> getChunkAtAsyncUrgently(
-            org.bukkit.block.Block block, boolean generate) {
-        return getChunkAtAsync(block);
+            org.bukkit.block.Block at, boolean generate) {
+        return futureChunk(at.getX() >> 4, at.getZ() >> 4, generate, true);
     }
 
     public void getChunkAtAsync(int x, int z, org.bukkit.World.ChunkLoadCallback callback) {
-        if (callback != null) {
-            callback.onLoad(getChunkAt(x, z));
-        }
+        loadAsync(x, z, true, false, callback::onLoad);
     }
 
-    public void getChunkAtAsync(org.bukkit.Location location,
-            org.bukkit.World.ChunkLoadCallback callback) {
-        if (callback != null) {
-            callback.onLoad(getChunkAt(location));
-        }
+    public void getChunkAtAsync(org.bukkit.Location at, org.bukkit.World.ChunkLoadCallback callback) {
+        loadAsync(at.getBlockX() >> 4, at.getBlockZ() >> 4, true, false, callback::onLoad);
     }
 
-    public void getChunkAtAsync(org.bukkit.block.Block block,
-            org.bukkit.World.ChunkLoadCallback callback) {
-        if (callback != null) {
-            callback.onLoad(getChunkAt(block.getX() >> 4, block.getZ() >> 4));
-        }
+    public void getChunkAtAsync(org.bukkit.block.Block at, org.bukkit.World.ChunkLoadCallback callback) {
+        loadAsync(at.getX() >> 4, at.getZ() >> 4, true, false, callback::onLoad);
     }
 
     public org.bukkit.WorldBorder getWorldBorder() {
@@ -458,14 +489,31 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     public java.io.File getWorldFolder() { return getWorldPath().toFile(); }
 
-    /** Высоты из {@code dimension_type}: обычный мир −64..320, Ад и Край 0..256. */
-    public int getMinHeight() {
-        return getEnvironment() == World.Environment.NORMAL ? -64 : 0;
+    /** Низ и верх мира: тип измерения не меняется, спрашивается один раз. */
+    private volatile int[] heights;
+
+    /**
+     * Высоты из {@code dimension_type}: датапак может задать свои. Пока мир не
+     * отвечает, — ванильные: обычный мир −64..320, Ад и Край 0..256.
+     */
+    private int[] heights() {
+        int[] known = heights;
+        if (known != null) {
+            return known;
+        }
+        String[] f = request("wq height").trim().split(" ");
+        if (f.length == 2) {
+            int min = Integer.parseInt(f[0]);
+            known = new int[] {min, min + Integer.parseInt(f[1])};
+            heights = known;
+            return known;
+        }
+        return getEnvironment() == World.Environment.NORMAL ? new int[] {-64, 320} : new int[] {0, 256};
     }
 
-    public int getMaxHeight() {
-        return getEnvironment() == World.Environment.NORMAL ? 320 : 256;
-    }
+    public int getMinHeight() { return heights()[0]; }
+
+    public int getMaxHeight() { return heights()[1]; }
 
     public int getLogicalHeight() {
         return getEnvironment() == World.Environment.NETHER
@@ -658,10 +706,11 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     public Location getSpawnLocation() {
         String[] p = request("spawnpos").trim().split(" ");
-        if (p.length == 3) {
+        if (p.length == 5) {
             try {
-                return new Location(api, Double.parseDouble(p[0]), Double.parseDouble(p[1]),
-                        Double.parseDouble(p[2]));
+                // `RespawnData.pos` — целый блок.
+                return new Location(api, Math.floor(Double.parseDouble(p[0])), Math.floor(Double.parseDouble(p[1])),
+                        Math.floor(Double.parseDouble(p[2])), Float.parseFloat(p[3]), Float.parseFloat(p[4]));
             } catch (NumberFormatException ignored) {
                 // ниже — запасная точка, как в старом поведении
             }
@@ -669,13 +718,42 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         return new Location(api, 0, 64, 0);
     }
 
-    public boolean setSpawnLocation(int x, int y, int z) {
-        request("spawnpos " + x + " " + y + " " + z);
+    public boolean setSpawnLocation(int x, int y, int z) { return setSpawnLocation(x, y, z, 0); }
+
+    public boolean setSpawnLocation(int x, int y, int z, float yaw) {
+        request("spawnpos " + x + " " + y + " " + z + " " + yaw + " 0");
         return true;
     }
 
     public boolean setSpawnLocation(Location location) {
-        return setSpawnLocation(location.getBlockX(), location.getBlockY(), location.getBlockZ());
+        if (location.getWorld() != api) {
+            return false;
+        }
+        request("spawnpos " + spawnPoint(location));
+        return true;
+    }
+
+    private static String spawnPoint(Location at) {
+        return at.getBlockX() + " " + at.getBlockY() + " " + at.getBlockZ() + " " + at.getYaw() + " " + at.getPitch();
+    }
+
+    /**
+     * {@code MinecraftServer.setInitialSpawn}: точку нового мира выбирает его
+     * генератор. {@code null} и точка без мира оставляют выбор ядру.
+     */
+    void initialSpawn(org.bukkit.generator.ChunkGenerator generator) {
+        if (generator == null || !"0".equals(request("spawninit").trim())) {
+            return;
+        }
+        Location at = generator.getFixedSpawnLocation(api, new java.util.Random(api.getSeed()));
+        if (at == null || at.getWorld() == null) {
+            return;
+        }
+        if (at.getWorld() != api) {
+            throw new IllegalStateException("Cannot set spawn point for " + getName()
+                    + " to be in another world (" + at.getWorld().getKey() + ")");
+        }
+        request("spawninit " + spawnPoint(at));
     }
 
     /** {@code World#getPVP}: серверный флаг из {@code server.properties}. */
@@ -687,7 +765,7 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         request("pvp " + (pvp ? "1" : "0"));
     }
 
-    /** {@code World#getDifficulty}: сложность сервера (общая для всех миров). */
+    /** {@code World#getDifficulty}: своя у каждого мира. */
     public org.bukkit.Difficulty getDifficulty() {
         try {
             return org.bukkit.Difficulty.getByValue(Integer.parseInt(request("difficulty").trim()));
@@ -1399,6 +1477,21 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         return out;
     }
 
+    /** Сущности, стоящие в столбце {@code [minX, maxX) × [minZ, maxZ)}: отбирает ядро. */
+    List<Entity> entitiesIn(double minX, double minZ, double maxX, double maxZ) {
+        List<Entity> out = new ArrayList<>();
+        for (Player p : getPlayers()) {
+            Location at = p.getLocation();
+            if (at.getX() >= minX && at.getX() < maxX && at.getZ() >= minZ && at.getZ() < maxZ) {
+                out.add(p);
+            }
+        }
+        String area = " " + minX + " " + minZ + " " + maxX + " " + maxZ;
+        out.addAll(MobImpl.all(this, area));
+        out.addAll(NonMobImpl.all(this, area));
+        return out;
+    }
+
     public List<LivingEntity> getLivingEntities() {
         List<LivingEntity> out = new ArrayList<>(getPlayers());
         out.addAll(MobImpl.all(this));
@@ -1503,7 +1596,10 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
             java.util.function.Predicate<? super Entity> filter) {
         EntityBoxes.Snapshot boxes = new EntityBoxes.Snapshot(api);
         List<Entity> out = new ArrayList<>();
-        for (var e : getEntities()) {
+        // Точка сущности может лежать вне ящика: запас на половину самой широкой.
+        double near = boxes.reach();
+        for (var e : entitiesIn(box.getMinX() - near, box.getMinZ() - near,
+                box.getMaxX() + near, box.getMaxZ() + near)) {
             if (boxes.of(e).overlaps(box) && (filter == null || filter.test(e))) {
                 out.add(e);
             }
@@ -1756,16 +1852,25 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     public void getChunkAtAsync(int x, int z, boolean generate, boolean urgent,
             java.util.function.Consumer<? super org.bukkit.Chunk> consumer) {
-        consumer.accept(getChunkAt(x, z, generate));
+        loadAsync(x, z, generate, urgent, consumer);
     }
 
     public void getChunksAtAsync(int minX, int minZ, int maxX, int maxZ, boolean urgent, Runnable done) {
+        int count = Math.max(maxX - minX + 1, 0) * Math.max(maxZ - minZ + 1, 0);
+        if (count == 0) {
+            done.run();
+            return;
+        }
+        var left = new java.util.concurrent.atomic.AtomicInteger(count);
         for (int x = minX; x <= maxX; x++) {
             for (int z = minZ; z <= maxZ; z++) {
-                getChunkAt(x, z);
+                loadAsync(x, z, true, urgent, chunk -> {
+                    if (left.decrementAndGet() == 0) {
+                        done.run();
+                    }
+                });
             }
         }
-        done.run();
     }
 
     public int getChunkCount() { return getLoadedChunks().length; }

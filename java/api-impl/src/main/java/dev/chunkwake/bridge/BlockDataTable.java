@@ -59,8 +59,28 @@ final class BlockDataTable {
         short[][] transforms;
         /** Интерфейсы прокси: считаются один раз на блок. */
         Class<?>[] proxy;
-        final Map<Integer, net.minecraft.world.level.block.state.BlockState> states = new ConcurrentHashMap<>();
+        private net.minecraft.world.level.block.state.BlockState[] states;
         private Material material;
+
+        /** Состояние по номеру: генератор плагина спрашивает его на каждый блок чанка. */
+        net.minecraft.world.level.block.state.BlockState state(int index,
+                java.util.function.Supplier<net.minecraft.world.level.block.state.BlockState> make) {
+            var known = states;
+            if (known == null) {
+                // Гонка безвредна: второй поток лишь повторит поиск.
+                known = new net.minecraft.world.level.block.state.BlockState[stateRow.length];
+                states = known;
+            }
+            if (index < 0 || index >= known.length) {
+                return make.get();
+            }
+            var state = known[index];
+            if (state == null) {
+                state = make.get();
+                known[index] = state;
+            }
+            return state;
+        }
 
         int prop(String prop) {
             for (int i = 0; i < props.length; i++) {

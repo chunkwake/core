@@ -1487,6 +1487,7 @@ impl LazyStructures {
             &read,
             self.min_y,
             self.height,
+            false,
         )
         .map(Arc::new)
     }

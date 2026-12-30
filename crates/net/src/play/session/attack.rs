@@ -268,9 +268,10 @@ impl PlayPlan {
                     (state.inv.slots[held], self.player_at(uuid))
                 {
                     let n = if all { s.count } else { 1 };
-                    let name = self.item_name(s.item);
                     if !self
-                        .cancelled(Event::Drop, uuid, || format!("{name} {n}"))
+                        .cancelled(Event::Drop, uuid, || {
+                            self.slot_line(Some(Stack { count: n, ..s }))
+                        })
                         .await
                     {
                         state.inv.slots[held] = (s.count > n).then_some(Stack {

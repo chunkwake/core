@@ -171,7 +171,11 @@ impl PlayPlan {
     /// Встроенная команда с правами консоли; `None` — такой у ядра нет.
     fn console_builtin(&self, line: &str) -> Option<String> {
         use crate::play::commands::dispatch::{Outcome, Source};
-        let last = crate::play::commands::execute(self, &Source::console(), line)?;
+        // Консоль стоит в верхнем мире, где бы ни работал поток RCON.
+        let source = Source::console();
+        let last = self.with_source_dim(&source, || {
+            crate::play::commands::execute(self, &source, line)
+        })?;
         let mut replies = crate::play::commands::replies::take();
         replies.push(last);
         let lines: Vec<String> = replies

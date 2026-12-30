@@ -29,7 +29,10 @@ fn recipe(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     } else {
         let name = args::resource_name(what);
         let name = name.trim_start_matches("minecraft:").to_owned();
-        let full = format!("minecraft:{name}");
+        let full = match name.contains(':') {
+            true => name.clone(),
+            false => format!("minecraft:{name}"),
+        };
         let with = vec![json!(full), json!("minecraft:recipe")];
         match ctx.plan.recipe_book_entry(&name) {
             Some(entry) if !entry.hidden => {}

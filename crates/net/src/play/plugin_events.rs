@@ -31,9 +31,15 @@ impl PlayPlan {
         }
         let rt = tokio::runtime::Handle::try_current().ok()?;
         let rx = h.event(kind, uuid, arg())?;
-        tokio::task::block_in_place(|| {
-            rt.block_on(async { tokio::time::timeout(PLUGIN_TIMEOUT, rx).await.ok()?.ok() })
-        })
+        let reply = tokio::task::block_in_place(|| {
+            rt.block_on(async { tokio::time::timeout(PLUGIN_TIMEOUT, rx).await })
+        });
+        // Выгрузка идёт фоном и ответа только ждёт: занятый поток плагинов
+        // (долгий `onEnable`) для неё не сбой.
+        if reply.is_err() && kind != Event::EntitiesUnload {
+            tracing::warn!("plugins did not answer {kind:?} in {PLUGIN_TIMEOUT:?}");
+        }
+        reply.ok()?.ok()
     }
 
     /// Сообщение канала плагинам без ожидания ответа.

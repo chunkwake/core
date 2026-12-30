@@ -53,6 +53,8 @@ final class Tags {
     /** Записи тегов из датапаков: {@code "block"|"item"} → имя → записи как в файле. */
     private static final Map<String, Map<String, PackTag>> PACKS = new ConcurrentHashMap<>();
     private static final Map<String, DiscoveredDatapack> DISCOVERED = new ConcurrentHashMap<>();
+    /** Корни включённых паков в порядке обнаружения. */
+    private static final Map<String, Path> ROOTS = Collections.synchronizedMap(new LinkedHashMap<>());
     private static final Map<String, Set<String>> RESOLVED = new ConcurrentHashMap<>();
 
     private record PackTag(boolean replace, List<String> values) {}
@@ -334,7 +336,55 @@ final class Tags {
         @Override public DatapackSource getSource() { return DatapackSource.PLUGIN; }
     }
 
-    /** Регистратор {@code DATAPACK_DISCOVERY}: из найденного пака берутся только теги. */
+    /** Настройки пака: сам он включается, только если плагин об этом попросил. */
+    private static final class Options implements DatapackRegistrar.Configurer {
+        boolean enabled;
+
+        @Override public DatapackRegistrar.Configurer title(Component title) { return this; }
+        @Override public DatapackRegistrar.Configurer autoEnableOnServerStart(boolean value) {
+            enabled = value;
+            return this;
+        }
+        @Override public DatapackRegistrar.Configurer position(boolean fixed, Datapack.Position position) {
+            return this;
+        }
+    }
+
+    /**
+     * Паки плагинов — в каталог мира: генерацию, биомы и измерения из них
+     * читает ядро, а внутрь jar ему ходить незачем.
+     */
+    static List<String> unpack(Path target) throws IOException {
+        if (Files.isDirectory(target)) {
+            try (Stream<Path> old = Files.walk(target)) {
+                for (Path p : old.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    Files.delete(p);
+                }
+            }
+        }
+        List<String> out = new ArrayList<>();
+        for (Path root : List.copyOf(ROOTS.values())) {
+            Path dir = target.resolve(String.valueOf(out.size()));
+            Files.createDirectories(dir);
+            try (Stream<Path> files = Files.walk(root)) {
+                for (Path from : (Iterable<Path>) files::iterator) {
+                    Path to = dir.resolve(root.relativize(from).toString()).normalize();
+                    if (!to.startsWith(dir)) {
+                        continue;
+                    }
+                    if (Files.isDirectory(from)) {
+                        Files.createDirectories(to);
+                    } else {
+                        Files.copy(from, to);
+                    }
+                }
+            }
+            out.add(dir.toAbsolutePath().toString());
+        }
+        return out;
+    }
+
+    /** Регистратор {@code DATAPACK_DISCOVERY}: теги пака идут в API, остальное — ядру. */
     static final class Registrar implements DatapackRegistrar {
         private final String owner;
 
@@ -344,7 +394,10 @@ final class Tags {
 
         @Override public boolean hasPackDiscovered(String name) { return DISCOVERED.containsKey(name); }
         @Override public DiscoveredDatapack getDiscoveredPack(String name) { return DISCOVERED.get(name); }
-        @Override public boolean removeDiscoveredPack(String name) { return DISCOVERED.remove(name) != null; }
+        @Override public boolean removeDiscoveredPack(String name) {
+            ROOTS.remove(name);
+            return DISCOVERED.remove(name) != null;
+        }
         @Override public Map<String, DiscoveredDatapack> getDiscoveredPacks() {
             return Collections.unmodifiableMap(new LinkedHashMap<>(DISCOVERED));
         }
@@ -359,8 +412,18 @@ final class Tags {
                 throws IOException {
             // Имя пака в Paper — `плагин/id`.
             String name = owner.toLowerCase(java.util.Locale.ROOT) + "/" + id;
-            int tags = load(path);
-            Bridge.log(3, "datapack " + name + ": " + tags + " tag file(s)");
+            Options options = new Options();
+            if (configurer != null) {
+                configurer.accept(options);
+            }
+            Path root = Files.isRegularFile(path) ? FileSystems.newFileSystem(path).getPath("/") : path;
+            if (options.enabled) {
+                int tags = load(root);
+                ROOTS.put(name, root);
+                Bridge.log(3, "datapack " + name + ": " + tags + " tag file(s)");
+            } else {
+                Bridge.log(3, "datapack " + name + ": discovered, not enabled");
+            }
             Pack pack = new Pack(name);
             DISCOVERED.put(name, pack);
             return pack;

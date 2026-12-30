@@ -1307,6 +1307,96 @@ fn horse_eating_grass_sets_the_horse_flag() {
     assert!(!m.horse_eating, "horse stayed in the eating pose");
 }
 
+/// `MobGoals.removeGoal`: снятая цель не идёт, соседняя живёт дальше, возвращённая работает.
+#[test]
+fn removed_goal_never_runs() {
+    let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
+    let water = |_: [i32; 3]| false;
+    let cell = |_: [i32; 3]| path::Cell {
+        kind: path::PathType::Open,
+        flags: path::Cell::AIR | path::Cell::LAND,
+    };
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: Some(&cell),
+        info: None,
+        surface: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Horse, [0.5, 64.0, 0.5], 1);
+    m.tamed = true;
+    let mut rnd = || 0.0;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        level: &crate::PLAIN_LEVEL,
+        team: None,
+        players: &[],
+        untouchable: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        items: &[],
+        trusted_hurts: &[],
+        sight: &|_, _| true,
+        difficulty: 1,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+    };
+    let mut c = Ctx { w: &w, s: &mut s };
+    let mut list = Selector::new(vec![
+        (1, Goal::RandomStand { time: 0 }),
+        (2, Goal::RandomStand { time: 0 }),
+    ]);
+    list.goals[0].removed = true;
+    list.tick(&mut m, &mut c);
+    let running = |l: &Selector| l.goals.iter().map(|g| g.running).collect::<Vec<_>>();
+    assert!(!running(&list)[0]);
+    assert!(running(&list)[1]);
+    list.goals[1].removed = true;
+    list.tick(&mut m, &mut c);
+    assert_eq!(running(&list), [false, false]);
+    list.goals[0].removed = false;
+    list.tick(&mut m, &mut c);
+    assert!(running(&list)[0]);
+}
+
+/// Ключи `VanillaGoal` в порядке `Vindicator.registerGoals`.
+#[test]
+fn goal_keys_match_paper() {
+    let keys = |s| {
+        let (goals, targets) = for_species(s);
+        let of = |l: &Selector| {
+            l.goals
+                .iter()
+                .map(|g| names::key(&g.goal, s))
+                .collect::<Vec<_>>()
+        };
+        (of(&goals), of(&targets))
+    };
+    let (cow, none) = keys(Species::Cow);
+    assert_eq!(
+        cow,
+        [
+            "float",
+            "panic",
+            "breed",
+            "tempt",
+            "follow_parent",
+            "water_avoiding_random_stroll",
+            "look_at_player",
+            "random_look_around",
+        ]
+    );
+    assert!(none.is_empty());
+    let (goals, targets) = keys(Species::Vindicator);
+    assert!(goals.iter().any(|k| k.contains("stroll")), "{goals:?}");
+    assert!(targets.contains(&"nearest_attackable"), "{targets:?}");
+}
+
 #[test]
 fn horse_random_stand_sets_and_clears_the_flag() {
     let shape = |_: [i32; 3]| &[] as &[[f64; 6]];

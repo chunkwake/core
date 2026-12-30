@@ -258,7 +258,8 @@ impl PlayPlan {
         let container = r.var_int()?;
         let display = r.var_int()?;
         let mut use_max = r.bool()?;
-        let mut entry = self.survival.recipe_book.entry_by_display(display).cloned();
+        let book = self.recipe_view();
+        let mut entry = book.entry_by_display(display).cloned();
         if self.event_listens(Event::PlayerRecipeBookClick)
             && let Some(found) = &entry
         {
@@ -270,14 +271,12 @@ impl PlayPlan {
                     if let Some((id, max)) = r.split_once(' ') {
                         use_max = max == "1";
                         let id = id.strip_prefix("minecraft:").unwrap_or(id);
-                        entry = self
-                            .survival
-                            .recipe_book
+                        entry = book
                             .entry(&found.id)
                             .filter(|_| {
                                 id == found.id.strip_prefix("minecraft:").unwrap_or(&found.id)
                             })
-                            .or_else(|| self.survival.recipe_book.entry(id))
+                            .or_else(|| book.entry(id))
                             .cloned();
                     }
                 }
@@ -511,9 +510,8 @@ impl PlayPlan {
             let mut kept = false;
             if let Some((feet, yaw, pitch)) = self.player_at(uuid) {
                 for s in thrown {
-                    let name = self.item_name(s.item);
                     if self
-                        .cancelled(Event::Drop, uuid, || format!("{name} {}", s.count))
+                        .cancelled(Event::Drop, uuid, || self.slot_line(Some(s)))
                         .await
                     {
                         if let Some(left) = state.inv.add_stack(s, self.max_stack(s.item)) {

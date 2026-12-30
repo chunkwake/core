@@ -1457,6 +1457,36 @@ fn pack_dimensions_get_stable_custom_slots() {
     assert!(super::custom_is_pack(slot));
 }
 
+/// Тип мира с изменённым `dimension_type` берёт свои слоты, а не общие.
+#[test]
+fn changed_world_types_have_their_own_slots() {
+    let _guard = CUSTOM_SLOTS_TEST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let kind = super::DynamicWorldType::Amplified;
+    let own = super::register_type_slots(kind);
+    assert_eq!(own.len(), 8);
+    assert_eq!(super::register_type_slots(kind), own);
+    let slot = super::reserve_custom_slot(
+        "minecraft:type_slot_test",
+        DynamicEnvironment::Normal,
+        kind,
+        None,
+    )
+    .unwrap();
+    assert!(own.contains(&Dimension::Custom(slot)));
+    super::clear_custom_name(slot);
+    let common = super::reserve_custom_slot(
+        "minecraft:type_slot_common",
+        DynamicEnvironment::Normal,
+        super::DynamicWorldType::Normal,
+        None,
+    )
+    .unwrap();
+    assert!(!own.contains(&Dimension::Custom(common)));
+    super::clear_custom_name(common);
+}
+
 /// Динамические миры получают свой генератор: разные сиды — разный рельеф,
 /// выгрузка снимает генератор, слот можно занять снова.
 #[test]

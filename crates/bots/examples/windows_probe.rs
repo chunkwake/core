@@ -14,6 +14,9 @@ struct Probe {
     cb_chat: i32,
     cb_open: i32,
     cb_close: i32,
+    cb_block: i32,
+    /// Состояние клетки над сеном из последнего `block_update`.
+    block: Option<i32>,
     chat: String,
     /// Последнее окно: номер, меню, заголовок.
     window: Option<(i32, i32, String)>,
@@ -48,6 +51,10 @@ impl Probe {
                 let title = text::read_component(&mut r).unwrap().to_string();
                 self.window = Some((window, menu, title));
                 self.opened += 1;
+            } else if id == self.cb_block {
+                if r.i64().unwrap() == (202 << 38 | 203 << 12 | 101) {
+                    self.block = r.var_int().ok();
+                }
             } else if id == self.cb_close {
                 self.window = None;
             }
@@ -74,6 +81,28 @@ impl Probe {
         w.var_int(mode).var_int(0).bool(false);
         self.c.send_raw(&w.buf).await.unwrap();
         self.pump(200).await;
+    }
+
+    /// Правый щелчок по верхней грани блока.
+    async fn use_on(&mut self, [x, y, z]: [i64; 3], sequence: i32) {
+        let mut w = self.packet("use_item_on");
+        w.var_int(0)
+            .i64((x & 0x3FF_FFFF) << 38 | (z & 0x3FF_FFFF) << 12 | (y & 0xFFF))
+            .var_int(1)
+            .f32(0.5)
+            .f32(1.0)
+            .f32(0.5)
+            .u8(0)
+            .u8(0)
+            .var_int(sequence);
+        self.c.send_raw(&w.buf).await.unwrap();
+        self.pump(400).await;
+    }
+
+    /// Последнее состояние клетки 202 101 203 у клиента — воздух.
+    fn check_air(&mut self, what: &str) {
+        let ok = self.block == Some(0);
+        self.check(what, ok);
     }
 
     async fn close(&mut self) {
@@ -108,7 +137,7 @@ impl Probe {
         let word = format!("yes{}", self.total);
         self.chat.clear();
         self.cmd(&format!(
-            "execute if items entity @s {slots} minecraft:{item} run say {word}"
+            "execute if items entity @s {slots} minecraft:{item} run tellraw @s \"{word}\""
         ))
         .await;
         let ok = self.chat.contains(&word) == want;
@@ -132,6 +161,7 @@ async fn main() {
     let id = |name| table.id(State::Play, Direction::Clientbound, name).unwrap();
     let (cb_chat, cb_open, cb_close) =
         (id("system_chat"), id("open_screen"), id("container_close"));
+    let cb_block = id("block_update");
     let mut other = Client::connect(
         &a[1],
         "probe2",
@@ -153,13 +183,15 @@ async fn main() {
     .await
     .unwrap();
     while !matches!(c.next_event().await.unwrap(), Event::Position(_)) {}
-    c.capture_also = vec![cb_chat, cb_open, cb_close];
+    c.capture_also = vec![cb_chat, cb_open, cb_close, cb_block];
     let mut p = Probe {
         c,
         table,
         cb_chat,
         cb_open,
         cb_close,
+        cb_block,
+        block: None,
         chat: String::new(),
         window: None,
         opened: 0,
@@ -230,6 +262,50 @@ async fn main() {
     p.has("золото из сундука", "container.*", "gold_ingot", true)
         .await;
     p.close().await;
+
+    // Сундук с меткой плагина открывает сам игрок, лут кладёт событие.
+    p.cmd("clear @s").await;
+    p.cmd("fill 197 99 197 205 99 205 stone").await;
+    p.cmd("tp @s 201.5 100 201.5 0 30").await;
+    p.pump(1200).await;
+    p.cmd("fill 197 99 197 205 99 205 stone").await;
+    p.plugin("mark").await;
+    p.use_on([200, 100, 203], 1).await;
+    p.shown("помеченный сундук", GENERIC_9X3, "chest");
+    p.plugin("marked").await;
+    p.click(13, 0, 1).await;
+    p.has("лут из события", "container.*", "diamond", true)
+        .await;
+    p.close().await;
+
+    // Постановка, которую плагин в событии заменил воздухом.
+    p.cmd("clear @s").await;
+    p.cmd("item replace entity @s hotbar.0 with minecraft:carved_pumpkin 2")
+        .await;
+    p.block = None;
+    p.use_on([202, 100, 203], 2).await;
+    p.check_air("клиенту сразу воздух");
+    p.plugin("built").await;
+    p.has(
+        "тыква потрачена одна",
+        "hotbar.0",
+        "carved_pumpkin[count=1]",
+        true,
+    )
+    .await;
+
+    // Блок уже в мире во время события: метка в нём остаётся, отмена всё возвращает.
+    p.cmd("item replace entity @s hotbar.0 with minecraft:barrel 1")
+        .await;
+    p.use_on([202, 99, 203], 3).await;
+    p.cmd("setblock 203 99 203 grass_block").await;
+    p.cmd("setblock 203 100 203 short_grass").await;
+    p.cmd("item replace entity @s hotbar.0 with minecraft:tnt 1")
+        .await;
+    p.use_on([203, 100, 203], 4).await;
+    p.plugin("placed").await;
+    p.has("отменённый блок не потрачен", "hotbar.0", "tnt", true)
+        .await;
 
     p.opened = 0;
     p.plugin("menus").await;

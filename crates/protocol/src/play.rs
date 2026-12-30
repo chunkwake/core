@@ -2139,6 +2139,26 @@ pub fn sound_entity(
     w.buf
 }
 
+/// То же по имени: звук ресурс-пака, которого нет в реестре.
+pub fn sound_entity_named(
+    id: i32,
+    name: &str,
+    source: i32,
+    entity: i32,
+    volume: f32,
+    pitch: f32,
+    seed: i64,
+) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(0).string(name).bool(false);
+    w.var_int(source)
+        .var_int(entity)
+        .f32(volume)
+        .f32(pitch)
+        .i64(seed);
+    w.buf
+}
+
 /// `ClientboundLevelEventPacket`: событие мира (2001 — ломка блока с частицами и звуком).
 pub fn level_event(id: i32, event: i32, pos: [i32; 3], data: i32, global: bool) -> Vec<u8> {
     let mut w = Writer::new();

@@ -1009,6 +1009,47 @@ fn parse_custom_dimension(key: &str, v: &Value) -> Result<CustomDimension, Strin
     })
 }
 
+/// Оверворлд пресета типа мира (`WorldCreator.type`), если датапак его
+/// поменял: своё измерение, свой генератор или другие настройки. Второе поле —
+/// `generator.settings` плоского мира как есть.
+pub fn changed_type_preset(
+    data_dir: &Path,
+    preset: &str,
+) -> Result<Option<(CustomDimension, String)>, String> {
+    let file = data_dir
+        .join("data/minecraft/worldgen/world_preset")
+        .join(format!("{preset}.json"));
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Ok(None);
+    };
+    let v: Value =
+        serde_json::from_str(&text).map_err(|e| format!("world preset {preset}: {e}"))?;
+    let key = "minecraft:overworld";
+    let overworld = &v["dimensions"][key];
+    let dimension = parse_custom_dimension(key, overworld)
+        .map_err(|e| format!("world preset {preset}: {e}"))?;
+    let expected = if preset == "normal" {
+        "minecraft:overworld".to_owned()
+    } else {
+        format!("minecraft:{preset}")
+    };
+    let vanilla = match &dimension.generator {
+        CustomGenerator::Noise {
+            settings,
+            biome_source,
+            biome,
+        } => *settings == expected && biome_source.is_none() && biome.is_none(),
+        CustomGenerator::Flat(_) => preset == "flat",
+    };
+    if vanilla && dimension.dimension_type == key {
+        return Ok(None);
+    }
+    Ok(Some((
+        dimension,
+        overworld["generator"]["settings"].to_string(),
+    )))
+}
+
 fn collect_dimension_files(dir: &Path, prefix: &str, out: &mut Vec<(String, std::path::PathBuf)>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1145,6 +1186,32 @@ mod tests {
                 .chars()
                 .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32))
         );
+    }
+
+    /// Пресет типа мира из датапака: ванильный не выделяется, правленый отдаёт
+    /// своё измерение и настройки плоского генератора.
+    #[test]
+    fn a_pack_may_change_a_world_type() {
+        let root = std::env::temp_dir().join(format!("chunkwake-preset-{}", std::process::id()));
+        let dir = root.join("data/minecraft/worldgen/world_preset");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |dimension: &str, generator: &str| {
+            let text = format!(
+                r#"{{"dimensions":{{"minecraft:overworld":{{"type":"{dimension}","generator":{generator}}}}}}}"#
+            );
+            std::fs::write(dir.join("large_biomes.json"), text).unwrap();
+            changed_type_preset(&root, "large_biomes").unwrap()
+        };
+        let noise = r#"{"type":"minecraft:noise","settings":"minecraft:large_biomes","biome_source":{"type":"minecraft:multi_noise","preset":"minecraft:overworld"}}"#;
+        assert!(write("minecraft:overworld", noise).is_none());
+        let (deep, _) = write("test:deep", noise).unwrap();
+        assert_eq!(deep.dimension_type, "test:deep");
+        let flat = r#"{"type":"minecraft:flat","settings":{"biome":"minecraft:plains","layers":[{"block":"minecraft:air","height":1}]}}"#;
+        let (deep, settings) = write("test:deep", flat).unwrap();
+        assert!(matches!(deep.generator, CustomGenerator::Flat(_)));
+        assert!(settings.contains("minecraft:air"), "{settings}");
+        assert!(changed_type_preset(&root, "amplified").unwrap().is_none());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

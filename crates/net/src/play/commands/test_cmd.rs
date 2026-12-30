@@ -1122,23 +1122,9 @@ impl Level for Live<'_> {
     fn can_write(&self, x: i32, z: i32) -> bool {
         x.abs() < 30_000_000 && z.abs() < 30_000_000
     }
-    fn surface(&self, _kind: Heightmap, x: i32, z: i32) -> i32 {
-        let min = self.min_y();
-        let mut y = min + self.height() - 1;
-        while y >= min {
-            let name = self
-                .plan
-                .block_name_at([x, y, z])
-                .unwrap_or_else(|| "minecraft:air".into());
-            if name != "minecraft:air"
-                && name != "minecraft:cave_air"
-                && name != "minecraft:void_air"
-            {
-                return y + 1;
-            }
-            y -= 1;
-        }
-        min
+    fn surface(&self, kind: Heightmap, x: i32, z: i32) -> i32 {
+        let span = (self.min_y(), self.height());
+        self.plan.height_by(kind, span, |y| self.get(x, y, z))
     }
     fn sea_level(&self) -> i32 {
         self.plan.login.spawn.sea_level

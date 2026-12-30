@@ -93,6 +93,23 @@ final class ServerCheck {
         same.check("рецепт открыт", "true false true", player.discoverRecipe(key) + " " + player.discoverRecipe(key)
                 + " " + player.hasDiscoveredRecipe(key));
         same.check("список рецептов", true, player.getDiscoveredRecipes().contains(key));
+        NamespacedKey own = new NamespacedKey("probe", "own_recipe");
+        var shapeless = new org.bukkit.inventory.ShapelessRecipe(own, new ItemStack(Material.DIAMOND));
+        shapeless.addIngredient(Material.OAK_LOG);
+        shapeless.setGroup("planks");
+        Bukkit.addRecipe(shapeless, true);
+        same.check("рецепт плагина открыт", "false 1 true 0", player.hasDiscoveredRecipe(own) + " "
+                + player.discoverRecipes(List.of(own)) + " " + player.hasDiscoveredRecipe(own) + " "
+                + player.discoverRecipes(List.of(own)));
+        same.check("рецепт плагина в списке", true, player.getDiscoveredRecipes().contains(own));
+        ItemStack[] grid = new ItemStack[9];
+        grid[0] = new ItemStack(Material.OAK_LOG);
+        same.check("рецепт плагина важнее ванильного", Material.DIAMOND,
+                Bukkit.craftItem(grid, player.getWorld()).getType());
+        same.check("рецепт плагина закрыт", "1 false", player.undiscoverRecipes(List.of(own)) + " "
+                + player.hasDiscoveredRecipe(own));
+        Bukkit.removeRecipe(own);
+        same.check("удалённый не открыть", 0, player.discoverRecipes(List.of(own)));
     }
 
     private void trades() {

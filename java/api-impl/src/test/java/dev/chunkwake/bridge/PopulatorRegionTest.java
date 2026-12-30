@@ -123,6 +123,34 @@ final class PopulatorRegionTest {
         assertEquals(9, limited.getHighestBlockYAt(18, 3));
     }
 
+    /** Сундук популятора: таблица добычи и вещи уходят ядру, другой блок их стирает. */
+    @Test
+    void chestKeepsWhatThePopulatorWrote() {
+        Map<Long, ChunkDataImpl> chunks = new HashMap<>();
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                chunks.put(key(dx, dz), new ChunkDataImpl(0, 16));
+            }
+        }
+        PopulatorRegion region = new PopulatorRegion(chunks.get(key(0, 0)), null, null, 0, 0, null,
+                (cx, cz) -> chunks.get(key(cx, cz)));
+        LimitedRegion limited = region.limited();
+        limited.setBlockData(17, 5, 2, BlockDataImpl.fromId((int) CHUNK_CHEST));
+        var chest = (org.bukkit.block.Chest) limited.getBlockState(17, 5, 2);
+        assertEquals(17, chest.getX());
+        chest.setSeed(42);
+        assertTrue(chest.update(true, false));
+        assertEquals(42, ((org.bukkit.block.Chest) limited.getBlockState(17, 5, 2)).getSeed());
+        ChunkDataImpl east = chunks.get(key(1, 0));
+        String wire = new String(ChunkGeneratorHost.tiles(east, 1, 0), java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals((5 * 256 + 2 * 16 + 1) + " {\"LootTableSeed\":{\"l\":\"42\"}}\n", wire);
+
+        limited.setBlockData(17, 5, 2, BlockDataImpl.fromId((int) CHUNK_STONE));
+        assertEquals(0, ChunkGeneratorHost.tiles(east, 1, 0).length);
+        // Без force чужой блок не трогается.
+        assertFalse(chest.update());
+    }
+
     /** Дерево: область уходит в ядро сериями, а ответ проходит через отбор плагина. */
     @Test
     void treeGoesThroughThePredicate() {

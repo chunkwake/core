@@ -243,7 +243,7 @@ final class WorldEventTable {
             c.call(e);
             return e.isBuildable() ? "1" : "0";
         }, BlockCanBuildEvent.getHandlerList());
-        // 254: `x y z HAND|OFF_HAND ax ay az` и поставленные блоки `x y z состояние`.
+        // 254: `x y z HAND|OFF_HAND ax ay az` и прежние блоки `x y z состояние`.
         EventTable.on(254, c -> {
             Player p = c.player();
             if (p == null) {

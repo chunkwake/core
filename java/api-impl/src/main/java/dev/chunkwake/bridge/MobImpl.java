@@ -126,7 +126,7 @@ final class MobImpl implements Stub.Chained {
         "zombie_villager", "mooshroom", "rabbit", "polar_bear", "armadillo", "ocelot", "fox", "goat",
         "panda", "frog", "sniffer", "strider", "turtle", "allay", "tadpole", "camel", "camel_husk",
         "horse", "mule", "skeleton_horse", "llama", "trader_llama", "nautilus", "zombie_nautilus",
-        "sulfur_cube",
+        "sulfur_cube", "mannequin",
     };
 
     /** Вид для {@link EntityType}; {@code null} — такого моба сервер не умеет. */
@@ -213,11 +213,14 @@ final class MobImpl implements Stub.Chained {
     }
 
     /** Все живые мобы мира. */
-    static List<LivingEntity> all(WorldImpl world) {
+    static List<LivingEntity> all(WorldImpl world) { return all(world, ""); }
+
+    /** {@code area} — пусто или {@code " minX minZ maxX maxZ"}: только стоящие в ящике. */
+    static List<LivingEntity> all(WorldImpl world, String area) {
         List<LivingEntity> out = new ArrayList<>();
         String after = String.valueOf(Integer.MIN_VALUE);
         while (true) {
-            String page = world.request("mob list " + after);
+            String page = world.request("mob list " + after + area);
             if (page.isEmpty()) {
                 return out;
             }
@@ -369,7 +372,8 @@ final class MobImpl implements Stub.Chained {
         if (s == null) {
             return new Location(getWorld(), 0, 0, 0);
         }
-        return new Location(getWorld(), num(2), num(3), num(4), (float) num(5), (float) num(6));
+        return new Location(getWorld(), Double.parseDouble(s[2]), Double.parseDouble(s[3]), Double.parseDouble(s[4]),
+                (float) Double.parseDouble(s[5]), (float) Double.parseDouble(s[6]));
     }
     public Location getLocation(Location into) {
         Location l = getLocation();

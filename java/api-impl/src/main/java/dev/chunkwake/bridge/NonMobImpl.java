@@ -240,11 +240,13 @@ final class NonMobImpl implements Stub.Chained {
     }
 
     /** Все поддерживаемые немобовые сущности мира, страницами до 7 КБ. */
-    static List<Entity> all(WorldImpl world) {
+    static List<Entity> all(WorldImpl world) { return all(world, ""); }
+
+    static List<Entity> all(WorldImpl world, String area) {
         List<Entity> out = new ArrayList<>();
         String after = String.valueOf(Integer.MIN_VALUE);
         while (true) {
-            String page = world.request("entity list " + after);
+            String page = world.request("entity list " + after + area);
             if (page.isEmpty()) {
                 return out;
             }

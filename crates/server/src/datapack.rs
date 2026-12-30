@@ -7,8 +7,8 @@
 //! (`data/<ns>/function/**` и `data/<ns>/tags/function/**`) для `/function`.
 //! Теги без `"replace": true` дополняются, как в ванили.
 //!
-//! Пользовательские пространства имён (`data/<ns>/worldgen`) и новые
-//! измерения пока не подключаются: генератор знает три встроенных мира.
+//! Паки плагинов (`LifecycleEvents.DATAPACK_DISCOVERY`) накладываются так же:
+//! Java распаковывает включённые в каталог мира и передаёт их пути.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -58,9 +58,14 @@ pub fn plugin_entries(data: &Path, world: &Path, entries: &str) -> Result<(PathB
     let value: Value =
         serde_json::from_str(entries).map_err(|e| format!("plugin registry entries: {e}"))?;
     let empty = Map::new();
+    // Паки из `DATAPACK_DISCOVERY`: Java распаковала их в каталог мира.
+    let packs: Vec<&str> = value["packs"]
+        .as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
     let files = value["files"].as_object().unwrap_or(&empty);
     let tags = value["tags"].as_object().unwrap_or(&empty);
-    if files.is_empty() && tags.is_empty() {
+    if files.is_empty() && tags.is_empty() && packs.is_empty() {
         return Ok((data.to_path_buf(), false));
     }
     let target = world.join(MERGED_DIR);
@@ -85,6 +90,20 @@ pub fn plugin_entries(data: &Path, world: &Path, entries: &str) -> Result<(PathB
         Ok(to)
     };
     let mut changed = false;
+    for pack in packs {
+        let pack = Path::new(pack);
+        let filters = pack_filter(pack)?;
+        if !filters.is_empty() {
+            remove_filtered(&target, &filters)?;
+        }
+        // Клиент знает свои биомы и измерения сам: правленые шлём целиком.
+        changed |= !filters.is_empty()
+            || ["worldgen/biome", "dimension_type"].iter().any(|kind| {
+                let dir = Path::new("data/minecraft").join(kind);
+                pack.join(&dir).is_dir()
+            });
+        overlay_dir(pack, &target)?;
+    }
     for (name, json) in files {
         let to = place(name)?;
         changed |= to.exists() && name.starts_with("data/minecraft/");
@@ -288,8 +307,8 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 /// Файл пака, который влияет на генерацию: `minecraft/worldgen`, его теги,
-/// `dimension_type` и описания измерений `dimension`. Остальные данные пака
-/// сюда не попадают.
+/// `dimension_type`, описания измерений `dimension` и шаблоны
+/// `structure/*.nbt`. Остальные данные пака сюда не попадают.
 fn worldgen_path(rel: &Path) -> bool {
     let parts: Vec<String> = rel
         .components()
@@ -304,6 +323,8 @@ fn worldgen_path(rel: &Path) -> bool {
             if data == "data" && !ns.is_empty() && tags == "tags" && worldgen == "worldgen")
         || matches!(parts.as_slice(), [data, ns, kind, ..]
             if data == "data" && !ns.is_empty() && (kind == "dimension_type" || kind == "dimension"))
+        || matches!(parts.as_slice(), [data, ns, kind, .., file]
+            if data == "data" && !ns.is_empty() && kind == "structure" && file.ends_with(".nbt"))
 }
 
 /// Функции и их теги: их читает `/function`, на генерацию они не влияют.
@@ -497,6 +518,43 @@ mod tests {
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    /// Пак плагина накладывается целиком; правка биомов `minecraft` — повод
+    /// отдать клиенту сами данные.
+    #[test]
+    fn plugin_packs_are_overlaid() {
+        let (root, world, pack) = (temp("base"), temp("world"), temp("pack"));
+        write(
+            &root.join("data/minecraft/dimension_type/overworld.json"),
+            "{}",
+        );
+        write(
+            &pack.join("data/test/dimension_type/deep.json"),
+            "{\"height\":1024}",
+        );
+        write(&pack.join("data/test/structure/ship.nbt"), "nbt");
+        let entries = serde_json::json!({ "packs": [pack] }).to_string();
+        let (merged, changed) = plugin_entries(&root, &world, &entries).unwrap();
+        assert!(!changed);
+        // Шаблон пака виден `/place template` и пулам.
+        assert!(merged.join("data/test/structure/ship.nbt").is_file());
+        let deep = fs::read_to_string(merged.join("data/test/dimension_type/deep.json")).unwrap();
+        assert_eq!(deep, "{\"height\":1024}");
+        assert!(
+            merged
+                .join("data/minecraft/dimension_type/overworld.json")
+                .is_file()
+        );
+
+        write(
+            &pack.join("data/minecraft/worldgen/biome/plains.json"),
+            "{}",
+        );
+        assert!(plugin_entries(&root, &world, &entries).unwrap().1);
+        for dir in [root, world, pack] {
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     fn generated(root: &Path) {

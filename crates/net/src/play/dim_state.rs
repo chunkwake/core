@@ -295,6 +295,9 @@ pub(crate) struct DimState {
     pub(super) phantom_next_tick: std::sync::atomic::AtomicI32,
     /// `World.setViewDistance` и `setSimulationDistance`; 0 — из настроек.
     pub(super) distances: [std::sync::atomic::AtomicI32; 2],
+    /// Сложность мира плюс один (`PaperLevelOverrides`): у каждого мира своя;
+    /// 0 — не меняли, действует `server.properties`.
+    pub(super) difficulty: std::sync::atomic::AtomicU8,
     /// Правила, выставленные плагином (`World`).
     pub(super) api_rules: api_blocks::ApiRules,
 }
@@ -336,6 +339,7 @@ impl DimState {
             generated: std::sync::Condvar::new(),
             phantom_next_tick: std::sync::atomic::AtomicI32::new(0),
             distances: Default::default(),
+            difficulty: Default::default(),
             api_rules: Default::default(),
             simulated: Mutex::new(Arc::new(FastSet::default())),
             block_ticking: Mutex::new(Arc::new(FastSet::default())),
@@ -348,6 +352,8 @@ impl DimState {
     pub(super) fn reset_custom(&self) {
         self.clear_generator();
         self.clear_custom_state();
+        self.difficulty
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         self.enabled
             .store(true, std::sync::atomic::Ordering::Release);
     }

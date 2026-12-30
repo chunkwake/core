@@ -1205,6 +1205,17 @@ fn clear_removes_one_stack_item() {
     assert!(!state.contains("minecraft:stone 2"), "{state}");
 }
 
+/// Paper: сложность у каждого мира своя, `/difficulty` меняет мир источника.
+#[test]
+fn difficulty_belongs_to_a_world() {
+    let plan = world!();
+    run(&plan, "difficulty normal");
+    let nether = "execute in minecraft:the_nether run difficulty";
+    assert!(run(&plan, &format!("{nether} peaceful")).contains("peaceful"));
+    assert!(run(&plan, "difficulty").contains("normal"));
+    assert!(run(&plan, nether).contains("peaceful"));
+}
+
 #[test]
 fn list_uuids_prints_the_player_uuid() {
     let plan = world!();
@@ -5208,6 +5219,119 @@ fn place_feature_jigsaw_and_structure() {
     assert!(unknown.contains("argument.resource.not_found"), "{unknown}");
 }
 
+/// Структура пишется целиком, соседи узнают о ней потом: ковры, факелы и двери
+/// не выпадают из-за того, что их опора ещё не поставлена.
+#[test]
+fn a_placed_structure_does_not_drop_its_own_blocks() {
+    let plan = world!();
+    // Особняк ставится не ниже 60: в плоском мире ему нужна площадка.
+    run(&plan, "fill 530 80 530 700 80 700 minecraft:stone");
+    for (structure, x) in [
+        ("mansion", 600),
+        ("village_plains", 1000),
+        ("pillager_outpost", 1400),
+    ] {
+        let said = run(
+            &plan,
+            &format!("place structure minecraft:{structure} {x} 80 600"),
+        );
+        assert!(said.contains("success"), "{structure}: {said}");
+        let items = run(&plan, "execute if entity @e[type=item]");
+        assert!(items.contains("fail"), "{structure}: {items}");
+    }
+}
+
+/// `ShipwreckPieces`: корабль ложится на дно (`OCEAN_FLOOR_WG`), а не на воду.
+#[test]
+fn a_shipwreck_rests_on_the_sea_floor() {
+    let plan = world!();
+    let y = ground_y(&plan, 600, 600);
+    for (from, to) in [(560, 599), (600, 639), (640, 679)] {
+        let water = format!("fill {from} {y} 560 {to} {} 679 minecraft:water", y + 5);
+        assert!(run(&plan, &water).contains("success"));
+    }
+    let said = run(&plan, "place structure minecraft:shipwreck 616 80 616");
+    assert!(said.contains("success"), "{said}");
+    let wood = |y: i32| {
+        any_block(&plan, 560, 680, y, y + 1, 560, 680, |n| {
+            n.contains("planks")
+        })
+    };
+    assert!((y - 1..y + 3).any(wood), "корабль не на дне");
+}
+
+/// `Bukkit.getLootTable` из популятора: чанк ещё создаётся, трогать мир нельзя.
+#[test]
+fn a_loot_table_is_looked_up_without_chunks() {
+    let plan = world!();
+    assert_eq!(
+        plan.world_request("srv loottable minecraft:chests/igloo_chest"),
+        "1"
+    );
+    assert_eq!(
+        plan.world_request("srv loottable minecraft:chests/no_such"),
+        "0"
+    );
+}
+
+/// Точка появления мира плагина: `spawninit` ставит её один раз.
+#[test]
+fn initial_spawn_is_chosen_once() {
+    let plan = world!();
+    let _nether = {
+        plan.set_active_dimension(chunkwake_net::play::Dimension::Nether);
+        plan.dimension_override()
+    };
+    assert_eq!(plan.world_request("spawninit"), "0");
+    assert_eq!(plan.world_request("spawninit 8 41 5 90 0"), "0");
+    assert_eq!(plan.world_request("spawnpos"), "8 41 5 90 0");
+    assert_eq!(plan.world_request("spawninit 1 2 3 0 0"), "1");
+    assert_eq!(plan.world_request("spawnpos"), "8 41 5 90 0");
+    plan.world_request("spawnpos 1 2 3 0 10");
+    assert_eq!(plan.world_request("spawnpos"), "1 2 3 0 10");
+    plan.restore_dimension_override(None);
+}
+
+/// `/place structure` берёт структуру из реестра, даже если она ни в одном наборе.
+#[test]
+fn a_structure_without_a_set_can_be_placed() {
+    let Some(data) = data_dir() else { return };
+    let world = std::env::temp_dir().join(format!("chunkwake-loose-{}", std::process::id()));
+    let at = world.join("datapacks/pack/data/test/worldgen/structure");
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(
+        world.join("datapacks/pack/pack.mcmeta"),
+        r#"{"pack":{"pack_format":81,"description":""}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        at.join("bastion.json"),
+        r##"{"type":"minecraft:jigsaw","biomes":"#minecraft:has_structure/bastion_remnant",
+            "max_distance_from_center":80,"size":6,"spawn_overrides":{},
+            "start_height":{"absolute":80},"start_pool":"minecraft:bastion/starts",
+            "step":"surface_structures","use_expansion_hack":false}"##,
+    )
+    .unwrap();
+    let merged = chunkwake_server::datapack::merged_data_dir(&data, &world).unwrap();
+    let boot = chunkwake_data::boot::load_or_build(&merged).unwrap();
+    let props = Properties::parse("level-type=minecraft:flat").unwrap();
+    let (plan, _storage) = build_play_plan(&merged, boot, &props, &world).unwrap();
+    let plan = Arc::new(plan);
+    let said = run(&plan, "place structure test:bastion 600 80 600");
+    assert!(said.contains("success"), "{said}");
+    assert!(any_block(&plan, 560, 640, 80, 100, 560, 640, |n| n
+        .contains("blackstone")));
+    let _ = std::fs::remove_dir_all(world);
+}
+
+/// Теги структур (`#minecraft:village`) видны плагинам, хотя реестр клиенту не шлётся.
+#[test]
+fn structure_tags_reach_plugins() {
+    let plan = world!();
+    let village = plan.world_request("tag worldgen/structure minecraft:village");
+    assert!(village.contains("minecraft:village_plains"), "{village}");
+}
+
 #[test]
 fn fetchprofile_resolves_a_player_and_rejects_a_mob() {
     let plan = world!();
@@ -6701,6 +6825,44 @@ fn special_recipes_cannot_be_given() {
 }
 
 #[test]
+fn a_plugin_recipe_lives_in_the_recipe_book() {
+    use chunkwake_net::play::bench::crafted;
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(2114);
+    plan.present_player(ada, "Ada");
+    let add = |json: &str| plan.world_request(&format!("recipe add {json}"));
+    let ask = |what: &str| plan.world_request(&format!("srv recipe {ada} {what}"));
+    let own = r#"{"id":"probe:own","type":"shapeless","group":"planks","category":3,
+        "ingredients":[{"items":["minecraft:oak_log"]}],"result":"minecraft:diamond 1"}"#;
+    assert_eq!(add(own), "1");
+    assert_eq!(add(own), "d", "имя занято");
+    let vanilla = own.replace("probe:own", "minecraft:oak_planks");
+    assert_eq!(add(&vanilla), "d", "имя занято ванильным");
+    // `discoverRecipes` → `hasDiscoveredRecipe`: плагины ждут этого в цикле.
+    assert_eq!(ask("has probe:own"), "");
+    assert_eq!(ask("give probe:own"), "1");
+    assert_eq!(ask("has probe:own"), "1");
+    assert_eq!(ask("give probe:own"), "0", "второй раз не открывается");
+    assert_eq!(plan.known_recipes(ada), ["probe:own"]);
+    // `RecipeManager.getRecipeFor`: рецепт плагина важнее ванильного.
+    let log = ["minecraft:oak_log"];
+    assert_eq!(crafted(&plan, &log), Some(("probe:own".into(), 1)));
+    // Условие плагина ядру неизвестно: обычные предметы крафтятся как раньше.
+    let vague = r#"{"id":"probe:vague","type":"shapeless","ingredients":[{"items":
+        ["minecraft:birch_log"],"sample":"minecraft:birch_log 1"}],"result":"minecraft:diamond 1"}"#;
+    assert_eq!(add(vague), "1");
+    let birch = crafted(&plan, &["minecraft:birch_log"]);
+    assert_eq!(birch, Some(("minecraft:birch_planks".into(), 4)));
+    let taken = run(&plan, "recipe take Ada probe:own");
+    assert!(taken.contains("take.success.single 1"), "{taken}");
+    assert_eq!(ask("has probe:own"), "");
+    assert_eq!(plan.world_request("recipe del probe:own"), "1");
+    assert_eq!(ask("give probe:own"), "0", "удалённый рецепт не открыть");
+    let planks = crafted(&plan, &log);
+    assert_eq!(planks, Some(("minecraft:oak_planks".into(), 4)));
+}
+
+#[test]
 fn advancement_chat_follows_the_gamerule() {
     let plan = world!();
     let ada = chunkwake_net::Uuid::from_u128(21);
@@ -7494,6 +7656,93 @@ fn plain_entities_survive_a_restart() {
     // `EntityType.LEASH_KNOT` помечен `noSave`.
     let knot = run(&plan, "execute if entity @e[type=leash_knot]");
     assert!(knot.contains("commands.execute.conditional.fail"), "{knot}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Плагины одним слушателем `EntitiesUnloadEvent`: их поток сохраняет мир и
+/// включает новое измерение, прежде чем ответить.
+struct BusyPlugins {
+    plan: std::sync::Weak<PlayPlan>,
+    storage: Arc<chunkwake_server::storage::WorldStorage>,
+    /// Ответов отправлено и ответов дождались.
+    replies: Arc<[std::sync::atomic::AtomicUsize; 2]>,
+}
+
+impl chunkwake_net::play::PluginHooks for BusyPlugins {
+    fn join(&self, _: chunkwake_net::Uuid, _: &str) {}
+    fn quit(&self, _: chunkwake_net::Uuid) {}
+    fn block_break(
+        &self,
+        _: chunkwake_net::Uuid,
+        _: [i32; 3],
+        _: &str,
+    ) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        None
+    }
+    fn command(&self, _: chunkwake_net::Uuid, _: &str) -> tokio::sync::oneshot::Receiver<bool> {
+        tokio::sync::oneshot::channel().1
+    }
+    fn tick(&self, _: f64) {}
+    fn listens(&self, kind: chunkwake_net::live::Event) -> bool {
+        kind == chunkwake_net::live::Event::EntitiesUnload
+    }
+    fn event(
+        &self,
+        _: chunkwake_net::live::Event,
+        _: chunkwake_net::Uuid,
+        _: String,
+    ) -> Option<tokio::sync::oneshot::Receiver<String>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (plan, storage) = (self.plan.upgrade()?, self.storage.clone());
+        let replies = self.replies.clone();
+        std::thread::spawn(move || {
+            let (dim, template, min_y) = plan.dimension_layouts().remove(0);
+            storage.enable_dimension_with(dim.key(), template.clone(), min_y);
+            storage.enable_dimension_with("minecraft:fresh", template, min_y);
+            storage.save(&plan).unwrap();
+            replies[0].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if tx.send(String::new()).is_ok() {
+                replies[1].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        Some(rx)
+    }
+}
+
+/// Выгрузчик ждёт ответа плагинов без замков: плагин в это время создаёт мир
+/// или сохраняет его, и раньше оба стояли до тайм-аута — секунду на регион.
+#[tokio::test(flavor = "multi_thread")]
+async fn unloading_does_not_block_a_busy_plugin() {
+    let Some(data) = data_dir() else { return };
+    let dir = std::env::temp_dir().join(format!("chunkwake-unload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let boot = chunkwake_data::boot::load_or_build(&data).unwrap();
+    let props = Properties::parse("level-type=minecraft:flat").unwrap();
+    let (plan, storage) = build_play_plan(&data, boot, &props, &dir).unwrap();
+    let (plan, storage) = (Arc::new(plan), Arc::new(storage));
+    for (dim, template, min_y) in plan.dimension_layouts() {
+        storage.enable_dimension_with(dim.key(), template, min_y);
+    }
+    plan.set_source(storage.clone());
+    let replies = Arc::new([const { std::sync::atomic::AtomicUsize::new(0) }; 2]);
+    plan.set_hooks(Arc::new(BusyPlugins {
+        plan: Arc::downgrade(&plan),
+        storage: storage.clone(),
+        replies: replies.clone(),
+    }));
+    let gone = tokio::task::spawn_blocking(move || {
+        run(&plan, "forceload add 0 0 31 31");
+        run(&plan, "setblock 5 100 5 minecraft:stone");
+        run(&plan, "forceload remove all");
+        plan.tick_once();
+        storage.unload(&plan).0
+    })
+    .await
+    .unwrap();
+    assert!(gone > 0, "столбцы не выгрузились");
+    let count = |i: usize| replies[i].load(std::sync::atomic::Ordering::SeqCst);
+    assert!(count(0) > 0, "плагин не дождался замков");
+    assert_eq!(count(1), count(0), "выгрузчик не дождался плагина");
     std::fs::remove_dir_all(&dir).ok();
 }
 

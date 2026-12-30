@@ -40,7 +40,7 @@ final class Recipes {
 
     /** Рецепт, у которого наружу видны только ключ и результат ({@code CraftComplexRecipe}). */
     private record Complex(NamespacedKey getKey, ItemStack result) implements ComplexRecipe {
-        @Override public ItemStack getResult() { return result.clone(); }
+        @Override public ItemStack getResult() { return result == null ? ItemStack.empty() : result.clone(); }
     }
 
     private static String ask(String line) {
@@ -68,8 +68,9 @@ final class Recipes {
                 types.itemTypes().values().forEach(k -> list.add(k.key().asString()));
                 out.add("items", list);
             }
-            // Условие плагина ядру не передать: берётся вид образца.
+            // Условие плагина ядру не передать: берётся вид образца, сам он идёт в книгу рецептов.
             default -> {
+                out.addProperty("sample", StackImpl.line(choice.getItemStack()));
                 list.add(choice.getItemStack().getType().getKey().toString());
                 out.add("items", list);
             }
@@ -116,6 +117,7 @@ final class Recipes {
                 out.addProperty("time", cooking.getCookingTime());
                 out.addProperty("xp", cooking.getExperience());
                 out.addProperty("group", cooking.getGroup());
+                out.addProperty("category", category(cooking));
             }
             case StonecuttingRecipe stone -> {
                 out.addProperty("type", "stonecutting");
@@ -214,6 +216,17 @@ final class Recipes {
         };
     }
 
+    /** {@code AbstractCookingRecipe.recipeBookCategory}: обратное к {@link #cooking}. */
+    private static int category(CookingRecipe<?> recipe) {
+        CookingBookCategory own = recipe.getCategory();
+        return switch (recipe) {
+            case BlastingRecipe b -> own == CookingBookCategory.BLOCKS ? 7 : 8;
+            case SmokingRecipe s -> 9;
+            case CampfireRecipe c -> 12;
+            default -> own == CookingBookCategory.FOOD ? 4 : own == CookingBookCategory.BLOCKS ? 5 : 6;
+        };
+    }
+
     private static Recipe parse(String line) {
         JsonObject o = JsonParser.parseString(line).getAsJsonObject();
         NamespacedKey key = NamespacedKey.fromString(o.get("id").getAsString());
@@ -224,6 +237,11 @@ final class Recipes {
         int category = o.has("category") && !o.get("category").isJsonNull() ? o.get("category").getAsInt() : 3;
         float xp = o.has("xp") ? o.get("xp").getAsFloat() : 0;
         int time = o.has("time") ? o.get("time").getAsInt() : 200;
+        // Предмета из новой версии игры в API ещё нет: рецепт с пустым
+        // результатом Bukkit не создаёт, а обход рецептов прерывать нельзя.
+        if (!type.equals("smithing_trim") && (result == null || result.isEmpty())) {
+            type = "";
+        }
         Recipe out = switch (type) {
             case "shaped" -> {
                 var r = new ShapedRecipe(key, result);

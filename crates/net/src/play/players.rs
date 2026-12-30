@@ -126,8 +126,15 @@ impl PlayPlan {
         let _ = self.hooks.set(hooks);
     }
 
+    /// Плагины не запустились: сервер работает, как будто их нет.
+    pub fn drop_hooks(&self) {
+        self.hooks_dead.store(true, Ordering::Release);
+    }
+
     pub(super) fn hooks(&self) -> Option<&Arc<dyn PluginHooks>> {
-        self.hooks.get()
+        self.hooks
+            .get()
+            .filter(|_| !self.hooks_dead.load(Ordering::Relaxed))
     }
 
     /// Системное сообщение (JSON-компонент) одному игроку.
@@ -271,8 +278,13 @@ impl PlayPlan {
         }
     }
 
+    /// `Level.getDifficulty`: у каждого мира своя, как в Paper.
     pub(super) fn difficulty(&self) -> Difficulty {
-        Difficulty::from_id(self.survival.difficulty.load(Ordering::Relaxed))
+        let own = self.dim_state().difficulty.load(Ordering::Relaxed);
+        Difficulty::from_id(match own {
+            0 => self.survival.difficulty.load(Ordering::Relaxed),
+            level => level - 1,
+        })
     }
 
     /// Команда в канал сессии игрока; `false` — игрока нет или канал закрыт.

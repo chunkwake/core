@@ -469,7 +469,7 @@ final class ComponentCodec {
         });
     }
 
-    private static Tag profile(ResolvableProfile p) {
+    static Tag profile(ResolvableProfile p) {
         CompoundTag t = new CompoundTag();
         if (p.name() != null) {
             t.putString("name", p.name());
@@ -511,7 +511,7 @@ final class ComponentCodec {
         return tag instanceof StringTag s ? UUID.fromString(s.getAsString()) : null;
     }
 
-    private static ResolvableProfile profile(Tag tag) {
+    static ResolvableProfile profile(Tag tag) {
         var builder = Components.resolvableProfile();
         if (tag instanceof StringTag s) {
             return builder.name(s.getAsString()).build();

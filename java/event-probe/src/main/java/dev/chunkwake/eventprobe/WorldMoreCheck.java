@@ -356,7 +356,12 @@ final class WorldMoreCheck implements Listener {
     private void goals() {
         var goals = Bukkit.getMobGoals();
         walker = world.spawn(new Location(world, -20.5, world.getHighestBlockYAt(-21, 3) + 1, 3.5), Cow.class);
-        same.check("ванильные цели видны", 2, goals.getAllGoals(walker).size());
+        // `Cow.registerGoals`: у каждой цели ключ `VanillaGoal`.
+        same.check("ванильные цели видны", 8, goals.getAllGoals(walker).size());
+        same.check("цель по ключу", true,
+                goals.hasGoal(walker, com.destroystokyo.paper.entity.ai.VanillaGoal.WATER_AVOIDING_RANDOM_STROLL));
+        goals.removeGoal(walker, com.destroystokyo.paper.entity.ai.VanillaGoal.PANIC);
+        same.check("снята одна", 7, goals.getAllGoals(walker).size());
         goals.removeAllGoals(walker);
         same.check("целей нет", 0, goals.getAllGoals(walker).size());
         var key = com.destroystokyo.paper.entity.ai.GoalKey.of(Cow.class, new NamespacedKey(plugin, "walk"));

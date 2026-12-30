@@ -22,7 +22,7 @@ final class TagsEventTest {
         Files.writeString(tags.resolve("ores.json"),
                 "{\"replace\":true,\"values\":[\"minecraft:stone\",\"minecraft:dirt\"]}");
         try {
-            new Tags.Registrar("test").discoverPack(pack, "pack", configurer -> { });
+            new Tags.Registrar("test").discoverPack(pack, "pack", configurer -> configurer.autoEnableOnServerStart(true));
             Tags.PostRegistrar<BlockType> registrar =
                     new Tags.PostRegistrar<>(RegistryKey.BLOCK);
             TagKey<BlockType> key = TagKey.create(RegistryKey.BLOCK, "test:ores");
@@ -44,5 +44,26 @@ final class TagsEventTest {
                 });
             }
         }
+    }
+
+    /** Включённый пак ложится в каталог мира, найденный без {@code autoEnable} — нет. */
+    @Test
+    void onlyEnabledPacksReachTheCore(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Path pack = dir.resolve("pack");
+        Files.createDirectories(pack.resolve("data/test/dimension_type"));
+        Files.writeString(pack.resolve("data/test/dimension_type/deep.json"), "{}");
+        Path world = dir.resolve("world");
+        var registrar = new Tags.Registrar("test");
+        registrar.discoverPack(pack, "off", null);
+        int before = Tags.unpack(world).size();
+        registrar.discoverPack(pack, "on", configurer -> configurer.autoEnableOnServerStart(true));
+        try {
+            List<String> packs = Tags.unpack(world);
+            assertEquals(before + 1, packs.size());
+            assertEquals("{}", Files.readString(Path.of(packs.getLast()).resolve("data/test/dimension_type/deep.json")));
+        } finally {
+            registrar.removeDiscoveredPack("test/on");
+        }
+        assertEquals(before, Tags.unpack(world).size());
     }
 }

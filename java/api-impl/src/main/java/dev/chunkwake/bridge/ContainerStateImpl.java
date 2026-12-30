@@ -115,7 +115,10 @@ final class ContainerStateImpl extends BlockSnapshots.Tile implements LootAndSpa
         return inventory;
     }
 
-    public Inventory getInventory() { return block == null ? loose().api : inventory().api; }
+    /** Верх открытого окна, если состояние — его владелец. */
+    Inventory top;
+
+    public Inventory getInventory() { return top != null ? top : block == null ? loose().api : inventory().api; }
     public Inventory getSnapshotInventory() { return getInventory(); }
     public Inventory getBlockInventory() { return getInventory(); }
     public java.util.List<org.bukkit.entity.HumanEntity> getViewers() { return getInventory().getViewers(); }

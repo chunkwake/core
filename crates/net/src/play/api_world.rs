@@ -629,6 +629,8 @@ impl PlayPlan {
         let int = |i: usize| f.get(i).and_then(|v| v.parse::<i32>().ok());
         let long = |i: usize| f.get(i).and_then(|v| v.parse::<i64>().ok());
         match f.first().copied().unwrap_or("") {
+            // `height`: низ и высота мира (`dimension_type` может быть из датапака).
+            "height" => format!("{} {}", self.min_y(), self.template().height()),
             // `top <x> <z> <HeightMap>`: Y верхнего подходящего блока
             // (`CraftWorld.getHighestBlockYAt`); пустой столбец — `min_y - 1`.
             "top" => {
@@ -742,6 +744,27 @@ impl PlayPlan {
             }
             _ => self.api_world_more(line),
         }
+    }
+
+    /// `LevelReader.getHeight` для кода генерации в живом мире: Y над верхним
+    /// блоком столбца, который считает карта `kind`. Пусто — низ мира.
+    pub(super) fn height_by(
+        &self,
+        kind: chunkwake_worldgen::feature::Heightmap,
+        (min_y, height): (i32, i32),
+        state: impl Fn(i32) -> u32,
+    ) -> i32 {
+        use chunkwake_worldgen::feature::Heightmap;
+        let kind = match kind {
+            Heightmap::WorldSurface | Heightmap::WorldSurfaceWg => "WORLD_SURFACE",
+            Heightmap::OceanFloor | Heightmap::OceanFloorWg => "OCEAN_FLOOR",
+            Heightmap::MotionBlocking => "MOTION_BLOCKING",
+            Heightmap::MotionBlockingNoLeaves => "MOTION_BLOCKING_NO_LEAVES",
+        };
+        (min_y..min_y + height)
+            .rev()
+            .find(|&y| self.heightmap_counts(kind, state(y)))
+            .map_or(min_y, |y| y + 1)
     }
 
     /// Условия ванильных `Heightmap.Types`.

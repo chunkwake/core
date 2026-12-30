@@ -846,9 +846,12 @@ async fn enable_plugins(
     let booted = booted?;
     let waiting = std::time::Instant::now();
     let plan = play.clone();
-    match tokio::task::spawn_blocking(move || booted.enable(&plan)).await {
+    let started = tokio::task::spawn_blocking(move || booted.enable(&plan)).await;
+    if !matches!(started, Ok(Ok(_))) {
+        play.drop_hooks();
+    }
+    match started {
         Ok(Ok((bridge, n))) => {
-            play.set_hooks(bridge.clone());
             tracing::info!(
                 "plugins: enabled {n} plugin(s) in {} ms",
                 waiting.elapsed().as_millis()

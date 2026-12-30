@@ -105,7 +105,8 @@ final class EnchantCheck {
     private void strike() {
         then(5, "цели", () -> {
             zombie = dummy(Zombie.class, 2.5, 0.5);
-            spider = dummy(Spider.class, 0.5, 2.5);
+            // Дальше взмаха по зомби: хитбоксы иначе касаются ровно по границе.
+            spider = dummy(Spider.class, 0.5, 3.0);
             hold(Material.DIAMOND_SWORD, Enchantment.SMITE, 5);
         });
         then(25, "Небесная кара", () -> player.attack(zombie));

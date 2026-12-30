@@ -1119,7 +1119,8 @@ impl PlayPlan {
     /// - `get` → `база значение умолчание`, затем `id величина операция` по
     ///   строке (видимые модификаторы: эффекты, чары, команды и плагины);
     ///   пусто — у сущности нет такого атрибута;
-    /// - `base V` / `reset` / `add ID V OP` / `remove ID` → `1` или пусто.
+    /// - `base V` / `reset` / `add ID V OP` / `remove ID` → `1` или пусто;
+    ///   повторный `add` → `0`.
     pub(crate) fn plugin_attribute(&self, line: &str) -> String {
         let mut it = line.split_whitespace();
         let (Some(uuid), Some(name), Some(action)) = (it.next(), it.next(), it.next()) else {
@@ -1189,7 +1190,8 @@ impl PlayPlan {
                 if added {
                     publish(self, &target, name, &bounds);
                 }
-                ok(added)
+                // `0` — такой уже есть; пустой ответ — сущности больше нет.
+                u8::from(added).to_string()
             }
             "remove" => {
                 let Some(id) = it.next().and_then(location) else {

@@ -10,6 +10,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         goals.goals.push(Wrapped {
             priority: 1,
             running: false,
+            removed: false,
             goal: Goal::RunCrazy { speed: 1.2, to },
         });
     }

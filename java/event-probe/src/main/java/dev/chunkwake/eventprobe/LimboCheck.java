@@ -55,6 +55,23 @@ final class LimboCheck implements Listener {
             out.accept("limbo floor " + at[0] + " " + at[1] + (got == want ? " ok" : " failed: " + got));
         }
         trees();
+        loot();
+        asyncChunks();
+    }
+
+    /** Чанк в 40 от площадки: без права создания его нет, с ним он приходит в главном потоке. */
+    private void asyncChunks() {
+        limbo.getChunkAtAsync(40, 40, false).thenAccept(none -> {
+            out.accept("limbo async absent " + (none == null ? "ok" : "failed"));
+            var next = limbo.getChunkAtAsync(40, 40);
+            out.accept("limbo async deferred " + (next.isDone() ? "failed" : "ok"));
+            next.thenAccept(chunk -> {
+                boolean here = plugin.getServer().isPrimaryThread() && limbo.isChunkLoaded(40, 40);
+                out.accept("limbo async main " + (here && chunk.getX() == 40 ? "ok" : "failed"));
+                boolean now = limbo.getChunkAtAsync(40, 40).isDone();
+                out.accept("limbo async loaded at once " + (now ? "ok" : "failed"));
+            });
+        });
     }
 
     /** Каждый {@code TreeType} через {@code LimitedRegion}: по дереву на чанк, корень в его центре. */
@@ -90,6 +107,87 @@ final class LimboCheck implements Listener {
                     return false;
                 });
         out.accept("forest dry run " + (grown && seen[0] > 20 && at.getBlock().isEmpty() ? "ok " : "failed ") + seen[0]);
+    }
+
+    /** Добыча: сундук популятора и сундук, поставленный в живом мире. */
+    private void loot() {
+        World world = new WorldCreator("probe_loot").generator(new Loot()).generateStructures(false).createWorld();
+        out.accept("loot populated " + table(world.getBlockAt(3, FLOOR + 1, 3)));
+        var barrel = (org.bukkit.block.Barrel) world.getBlockAt(5, FLOOR + 1, 3).getState();
+        var item = barrel.getInventory().getItem(4);
+        out.accept("loot barrel " + (item != null && item.getAmount() == 7 ? "ok" : "failed " + item));
+        var block = world.getBlockAt(7, FLOOR + 1, 3);
+        block.setType(Material.CHEST);
+        var chest = (org.bukkit.block.Chest) block.getState();
+        chest.setLootTable(org.bukkit.loot.LootTables.IGLOO_CHEST.getLootTable());
+        out.accept("loot placed " + chest.update(true, false) + " " + table(block));
+        Location spawn = world.getSpawnLocation();
+        out.accept("loot fixed spawn " + (spawn.toVector().equals(new org.bukkit.util.Vector(8, FLOOR + 1, 5))
+                && spawn.getYaw() == 90 ? "ok" : "failed " + spawn));
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+            var stands = world.getEntitiesByClass(org.bukkit.entity.ArmorStand.class);
+            var stand = stands.isEmpty() ? null : stands.iterator().next();
+            out.accept("loot region entity " + (stands.size() == 1 && stand.hasArms()
+                    && stand.getEquipment().getHelmet().getType() == Material.IRON_HELMET ? "ok" : "failed " + stands));
+        }, 20);
+        var figure = world.spawn(new Location(world, 10.5, FLOOR + 1, 10.5), org.bukkit.entity.Mannequin.class, m -> {
+            m.setImmovable(true);
+            m.setDescription(null);
+            m.setMainHand(org.bukkit.inventory.MainHand.LEFT);
+            var parts = m.getSkinParts();
+            parts.setHatsEnabled(false);
+            m.setSkinParts(parts);
+            m.getEquipment().setHelmet(new org.bukkit.inventory.ItemStack(Material.LEATHER_HELMET));
+        });
+        boolean set = figure.isImmovable() && figure.getDescription() == null
+                && figure.getMainHand() == org.bukkit.inventory.MainHand.LEFT
+                && figure.getSkinParts().getRaw() == 0x3F
+                && figure.getEquipment().getHelmet().getType() == Material.LEATHER_HELMET;
+        String state = figure.isImmovable() + " " + figure.getDescription() + " " + figure.getMainHand() + " "
+                + figure.getSkinParts().getRaw() + " " + figure.getEquipment().getHelmet().getType();
+        figure.setDescription(net.kyori.adventure.text.Component.text("Guide"));
+        out.accept("loot mannequin " + (set && net.kyori.adventure.text.Component.text("Guide")
+                .equals(figure.getDescription()) ? "ok" : "failed " + state));
+        var before = world.getDifficulty();
+        world.setDifficulty(org.bukkit.Difficulty.PEACEFUL);
+        out.accept("loot difficulty " + (world.getDifficulty() == org.bukkit.Difficulty.PEACEFUL
+                && limbo.getDifficulty() == before ? "ok" : "failed"));
+    }
+
+    private static String table(org.bukkit.block.Block block) {
+        var table = block.getState() instanceof org.bukkit.block.Chest c ? c.getLootTable() : null;
+        return table != null && table.getKey().getKey().equals("chests/igloo_chest") ? "ok" : "failed " + table;
+    }
+
+    private static final class Loot extends ChunkGenerator {
+        @Override
+        public Location getFixedSpawnLocation(World world, Random random) {
+            return new Location(world, 8.5, FLOOR + 1, 5.5, 90, 0);
+        }
+
+        @Override
+        public List<BlockPopulator> getDefaultPopulators(World world) {
+            return List.of(new BlockPopulator() {
+                @Override
+                public void populate(WorldInfo info, Random random, int cx, int cz, LimitedRegion region) {
+                    if (cx != 0 || cz != 0) {
+                        return;
+                    }
+                    region.setType(3, FLOOR + 1, 3, Material.CHEST);
+                    var chest = (org.bukkit.block.Chest) region.getBlockState(3, FLOOR + 1, 3);
+                    chest.setLootTable(org.bukkit.loot.LootTables.IGLOO_CHEST.getLootTable());
+                    chest.update(true, false);
+                    region.setType(5, FLOOR + 1, 3, Material.BARREL);
+                    var barrel = (org.bukkit.block.Barrel) region.getBlockState(5, FLOOR + 1, 3);
+                    barrel.getInventory().setItem(4, new org.bukkit.inventory.ItemStack(Material.DIAMOND, 7));
+                    barrel.update(true, false);
+                    region.spawn(new Location(null, 12.5, FLOOR + 1, 3.5), org.bukkit.entity.ArmorStand.class, stand -> {
+                        stand.setArms(true);
+                        stand.getEquipment().setHelmet(new org.bukkit.inventory.ItemStack(Material.IRON_HELMET));
+                    });
+                }
+            });
+        }
     }
 
     @EventHandler

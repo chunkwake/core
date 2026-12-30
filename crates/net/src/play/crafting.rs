@@ -43,8 +43,7 @@ impl PlayPlan {
         !self.vars.flag("limited_crafting")
             || self.recipe_known(uuid, id)
             || self
-                .survival
-                .recipe_book
+                .recipe_view()
                 .entry(id)
                 .is_none_or(|entry| entry.hidden)
     }

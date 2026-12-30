@@ -225,7 +225,7 @@ public final class ApiBridge implements InternalAPIBridge {
      * `SkinParts.Mutable`: сырые биты как у ванильного
      * `player.getModelPartCustomisation()` (установлен = слой скрыт).
      */
-    private static final class SkinPartsImpl implements SkinParts.Mutable {
+    static final class SkinPartsImpl implements SkinParts.Mutable {
         private static final int CAPE = 1;
         private static final int JACKET = 2;
         private static final int LEFT_SLEEVE = 4;
@@ -235,6 +235,11 @@ public final class ApiBridge implements InternalAPIBridge {
         private static final int HAT = 64;
 
         private int hidden;
+
+        SkinPartsImpl() {}
+
+        /** Видимые части, как в {@link #getRaw}. */
+        SkinPartsImpl(int raw) { this.hidden = ~raw & 0x7F; }
 
         @Override public boolean hasCapeEnabled() { return (this.hidden & CAPE) == 0; }
         @Override public boolean hasJacketEnabled() { return (this.hidden & JACKET) == 0; }

@@ -827,20 +827,20 @@ impl PlayPlan {
             // Отменённые плагинами подборы (`EntityPickupItemEvent`).
             let mut vetoed = HashSet::new();
             if self.event_listens(Event::PlayerAttemptPickupItem) {
-                for (id, s) in self.pickup_candidates(uuid, feet) {
-                    let name = self.item_name(s.item);
+                for (id, _) in self.pickup_candidates(uuid, feet) {
                     if self.veto(Event::PlayerAttemptPickupItem, uuid, || {
-                        format!("{name} {} 0", s.count)
+                        format!("{id} {} 0", self.native_uuid(id))
                     }) {
                         vetoed.insert(id);
                     }
                 }
             }
             if self.hooks().is_some_and(|h| h.listens(Event::Pickup)) {
-                for (id, s) in self.pickup_candidates(uuid, feet) {
-                    let name = self.item_name(s.item);
+                for (id, _) in self.pickup_candidates(uuid, feet) {
                     if self
-                        .cancelled(Event::Pickup, uuid, || format!("{name} {} 0", s.count))
+                        .cancelled(Event::Pickup, uuid, || {
+                            format!("{id} {} 0", self.native_uuid(id))
+                        })
                         .await
                     {
                         vetoed.insert(id);
@@ -1209,7 +1209,7 @@ impl PlayPlan {
         let health_before = state.vitals.health;
         let food_before = state.vitals.food;
         let mut t = state.vitals.tick(
-            Difficulty::from_id(self.survival.difficulty.load(Ordering::Relaxed)),
+            self.difficulty(),
             self.vars.flag("natural_health_regeneration"),
         );
         // `FoodData.tick` в Paper: голод от истощения — `FoodLevelChangeEvent`.

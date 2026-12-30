@@ -321,6 +321,18 @@ class ViewImpl {
                 return null;
             }
             String key = material.getKey().getKey();
+            // Настоящее состояние блока: метки плагина (PDC), таблица лута,
+            // имя и `update()`. Инвентарь — сам верх окна, чтобы правки в
+            // событии не расходились с окном.
+            BlockSnapshots.State real = BlockSnapshots.stateOf(location.getBlock());
+            if (real instanceof ContainerStateImpl state && !key.equals("ender_chest")) {
+                state.top = self;
+                Class<?> face = ContainerStateImpl.interfaceFor(state.getType().getKey().getKey());
+                // ChestSort проверяет instanceof Chest, а не только Barrel.
+                return (org.bukkit.inventory.InventoryHolder) (face == org.bukkit.block.Barrel.class
+                        || face == org.bukkit.block.ShulkerBox.class
+                        ? Stub.ofAll(new Class<?>[] {face, org.bukkit.block.Chest.class}, state) : state.api());
+            }
             HolderImpl impl = new HolderImpl(material, self, location);
             if (key.equals("barrel")) {
                 // ChestSort проверяет instanceof Chest, а не только Barrel.

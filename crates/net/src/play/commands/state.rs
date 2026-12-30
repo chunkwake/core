@@ -638,6 +638,14 @@ impl ServerVars {
         true
     }
 
+    /// Мир создаётся заново: точка от прежнего мира с тем же именем не нужна.
+    pub fn forget_world_spawn(&self, key: &str) {
+        self.spawn_looks.lock().unwrap().remove(key);
+        if self.world_spawns.lock().unwrap().remove(key).is_some() {
+            self.save();
+        }
+    }
+
     pub fn idle_timeout(&self) -> i64 {
         *self.idle_timeout.lock().unwrap()
     }

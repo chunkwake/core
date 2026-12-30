@@ -48,6 +48,53 @@ pub struct CustomWorld {
 /// только при сборке плана.
 pub static CUSTOM_WORLDS: Mutex<Vec<Option<CustomWorld>>> = Mutex::new(Vec::new());
 
+/// Слоты обычного окружения для типа мира, чей пресет датапак перевёл на
+/// другой `dimension_type`: высота и небо у них свои, общие слоты не годятся.
+static TYPE_SLOTS: Mutex<Vec<(DynamicWorldType, std::ops::Range<usize>)>> = Mutex::new(Vec::new());
+
+/// Миров на один такой тип.
+const PER_TYPE: usize = 8;
+
+/// Выделить слоты типу мира (идемпотентно). Пусто — слоты кончились.
+pub fn register_type_slots(world_type: DynamicWorldType) -> Vec<Dimension> {
+    init_custom_slots();
+    let mut worlds = CUSTOM_WORLDS.lock().unwrap();
+    let mut types = TYPE_SLOTS.lock().unwrap();
+    let known = types.iter().find(|(t, _)| *t == world_type);
+    let range = match known.map(|(_, range)| range.clone()) {
+        Some(range) => range,
+        None => {
+            let range = worlds.len()..worlds.len() + PER_TYPE;
+            if range.end + CUSTOM_FIRST as usize > u8::MAX as usize {
+                return Vec::new();
+            }
+            worlds.resize(range.end, None);
+            types.push((world_type, range.clone()));
+            range
+        }
+    };
+    range
+        .map(|index| Dimension::Custom(index as u8 + CUSTOM_FIRST))
+        .collect()
+}
+
+/// Слоты, из которых берётся мир с таким окружением и типом.
+fn slots_for(
+    environment: DynamicEnvironment,
+    world_type: DynamicWorldType,
+) -> std::ops::Range<usize> {
+    if environment == DynamicEnvironment::Normal
+        && let Some((_, range)) = TYPE_SLOTS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(t, _)| *t == world_type)
+    {
+        return range.clone();
+    }
+    custom_slots_of(environment)
+}
+
 /// Выделить слоты под динамические миры (идемпотентно).
 pub fn init_custom_slots() {
     let mut worlds = CUSTOM_WORLDS.lock().unwrap();
@@ -98,7 +145,7 @@ pub fn reserve_custom_slot(
 ) -> Option<u8> {
     init_custom_slots();
     let mut worlds = CUSTOM_WORLDS.lock().unwrap();
-    let index = custom_slots_of(environment).find(|&index| worlds[index].is_none())?;
+    let index = slots_for(environment, world_type).find(|&index| worlds[index].is_none())?;
     // `'static` — только у занятого слота: неудачный вызов не течёт.
     worlds[index] = Some(CustomWorld {
         key: Box::leak(key.to_owned().into_boxed_str()),
@@ -128,8 +175,9 @@ pub fn register_pack_dimension(key: &str, environment: DynamicEnvironment) -> Op
         let slot = u8::try_from(index.checked_add(CUSTOM_FIRST as usize)?).ok()?;
         return Some(Dimension::Custom(slot));
     }
+    let types = TYPE_SLOTS.lock().unwrap();
     let index = (CUSTOM_SLOTS..worlds.len())
-        .find(|&index| worlds[index].is_none())
+        .find(|index| worlds[*index].is_none() && !types.iter().any(|(_, r)| r.contains(index)))
         .unwrap_or(worlds.len());
     let slot = u8::try_from(index.checked_add(CUSTOM_FIRST as usize)?).ok()?;
     if index >= worlds.len() {

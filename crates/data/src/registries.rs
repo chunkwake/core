@@ -269,6 +269,22 @@ pub fn all_keys(
     Ok(out)
 }
 
+/// Теги `worldgen/structure`: реестр не синхронизируется, но `TagKey` структур
+/// есть у плагинов. Номера — места в списке `keys` из [`all_keys`].
+pub fn structure_tags(root: &Path, keys: &[String]) -> Result<RegistryTags, DataError> {
+    let registry = "worldgen/structure";
+    let ids: HashMap<String, i32> = keys.iter().cloned().zip(0..).collect();
+    let mut tags = Vec::new();
+    for ns in namespaces(&root.join("data"))? {
+        let dir = root.join("data").join(&ns).join("tags").join(registry);
+        tags.extend(resolve_tags(&dir, &ids, &ns)?);
+    }
+    Ok(RegistryTags {
+        registry: registry.to_owned(),
+        tags,
+    })
+}
+
 /// `registries.json`: `{"minecraft:block": {"entries": {"minecraft:stone": {"protocol_id": 1}}}}`.
 pub fn load_builtin(root: &Path) -> Result<Builtin, DataError> {
     let path = root.join("reports/registries.json");

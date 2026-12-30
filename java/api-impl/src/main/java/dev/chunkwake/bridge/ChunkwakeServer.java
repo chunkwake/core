@@ -1573,7 +1573,7 @@ final class ChunkwakeServer implements ServerExtras {
 
     /** {@code null} — такой таблицы в датапаках нет. */
     public org.bukkit.loot.LootTable getLootTable(org.bukkit.NamespacedKey key) {
-        return Bridge.world("blk loot 0 0 0 " + key).startsWith("?") ? null : TileNbt.lootTable(key.toString());
+        return "0".equals(Bridge.world("srv loottable " + key).trim()) ? null : TileNbt.lootTable(key.toString());
     }
 
     public com.destroystokyo.paper.entity.ai.MobGoals getMobGoals() { return MobGoalsImpl.INSTANCE; }
@@ -1874,13 +1874,16 @@ final class ChunkwakeServer implements ServerExtras {
         }
         // Paper: `WorldInitEvent` и `WorldLoadEvent` после того, как мир и его
         // каталог готовы. События идут в потоке плагина, вызвавшего createWorld.
-        fireWorldLoad(created);
+        fireWorldLoad(created, generator);
         return created.api;
     }
 
     /** Paper-события создания мира: `WorldInitEvent`, затем `WorldLoadEvent`. */
-    void fireWorldLoad(WorldImpl created) {
+    void fireWorldLoad(WorldImpl created) { fireWorldLoad(created, null); }
+
+    private void fireWorldLoad(WorldImpl created, org.bukkit.generator.ChunkGenerator generator) {
         callWorldEvent(new org.bukkit.event.world.WorldInitEvent(created.api));
+        created.initialSpawn(generator);
         callWorldEvent(new org.bukkit.event.world.WorldLoadEvent(created.api));
     }
 
@@ -2453,7 +2456,7 @@ final class ChunkwakeServer implements ServerExtras {
      * заморозки реестров. Плагины здесь не создаются — только загрузчики.
      * Результат — JSON записей и тегов либо {@code null}, если менять нечего.
      */
-    String bootstrapRegistries(File dir, java.nio.file.Path dataRoot) {
+    String bootstrapRegistries(File dir, java.nio.file.Path dataRoot, java.nio.file.Path world) {
         bootstrapping = true;
         try {
             prepared = prepare(dir);
@@ -2474,6 +2477,11 @@ final class ChunkwakeServer implements ServerExtras {
             earlyTags.clear();
             RegistryEdit.Result result = RegistryEdit.run(dataRoot, Tags.packValues(RegistryEdit.EDITABLE));
             RegistryEdit.clear();
+            try {
+                result.packs = Tags.unpack(world.resolve(".chunkwake-plugin-packs"));
+            } catch (java.io.IOException e) {
+                logger.log(Level.SEVERE, "plugin datapacks", e);
+            }
             return result.isEmpty() ? null : result.json();
         } finally {
             bootstrapping = false;

@@ -22,7 +22,7 @@ async fn main() {
         &a[1],
         &std::env::var("CHUNKWAKE_BOT_NAME").unwrap_or("ranger".into()),
         Ids::load(&table).unwrap(),
-        779,
+        chunkwake_protocol::PROTOCOL_VERSION,
         chunkwake_protocol::MC_VERSION,
     )
     .await

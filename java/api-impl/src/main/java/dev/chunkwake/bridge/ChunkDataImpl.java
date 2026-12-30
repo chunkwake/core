@@ -26,6 +26,35 @@ final class ChunkDataImpl implements ChunkGenerator.ChunkData {
      */
     short[] biomes;
 
+    /**
+     * NBT блок-сущностей, записанный популятором ({@code BlockState.update()}),
+     * по номеру блока в чанке. Ядро накладывает его на сущность по умолчанию.
+     */
+    private java.util.TreeMap<Integer, String> tiles;
+
+    java.util.Map<Integer, String> tiles() {
+        return tiles == null ? java.util.Map.of() : tiles;
+    }
+
+    String tile(int x, int y, int z) {
+        return tiles == null ? null : tiles.get((y - minY) * 256 + z * 16 + x);
+    }
+
+    void tile(int x, int y, int z, String nbt) {
+        if (tiles == null) {
+            tiles = new java.util.TreeMap<>();
+        }
+        tiles.put((y - minY) * 256 + z * 16 + x, nbt);
+    }
+
+    /** Блок {@code at} меняется на {@code next}: у другого вида прежнего NBT нет. */
+    void dropTile(int at, int next) {
+        if (tiles != null && tiles.containsKey(at)
+                && BlockDataImpl.material(blocks[at]) != BlockDataImpl.material(next)) {
+            tiles.remove(at);
+        }
+    }
+
     ChunkDataImpl(World world) {
         this(world.getMinHeight(), world.getMaxHeight());
     }

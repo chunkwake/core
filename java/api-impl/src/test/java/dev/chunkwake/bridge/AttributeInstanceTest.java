@@ -59,7 +59,7 @@ class AttributeInstanceTest {
                     base[0] = Double.parseDouble(f[4]);
                     yield "1";
                 }
-                case "add" -> mods.putIfAbsent(f[4], f[5] + " " + f[6]) == null ? "1" : "";
+                case "add" -> mods.putIfAbsent(f[4], f[5] + " " + f[6]) == null ? "1" : "0";
                 case "remove" -> mods.remove(f[4]) != null ? "1" : "";
                 default -> "";
             };

@@ -6,7 +6,8 @@
 //! `entity `; формат общий для всех видов:
 //!
 //! - `entity spawn <kind> <x> <y> <z> <yaw>` → `<id> <uuid>`;
-//! - `entity list <after-id>` → строки `<id> <kind> <uuid> <x> <y> <z> <yaw> <pitch>`;
+//! - `entity list <after-id> [<minX> <minZ> <maxX> <maxZ>]` → строки
+//!   `<id> <kind> <uuid> <x> <y> <z> <yaw> <pitch>`; ящик — только стоящие в нём;
 //! - `entity get <id>` → `<kind> <uuid> <x> <y> <z> <yaw> <pitch>` или пусто;
 //! - `entity remove <id>` → `1`/`0` (через [`PlayPlan::remove_entity`]).
 //!
@@ -43,6 +44,16 @@ impl PluginEntity {
             self.id, self.kind, uuid, self.yaw, self.pitch
         )
     }
+}
+
+/// Необязательный ящик `list <after> <minX> <minZ> <maxX> <maxZ>` (верхняя грань не входит).
+pub(super) fn list_area(f: &[&str]) -> Option<[f64; 4]> {
+    let at = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
+    Some([at(2)?, at(3)?, at(4)?, at(5)?])
+}
+
+pub(super) fn in_area(area: Option<[f64; 4]>, [x, _, z]: [f64; 3]) -> bool {
+    area.is_none_or(|[x0, z0, x1, z1]| x >= x0 && x < x1 && z >= z0 && z < z1)
 }
 
 /// `ResourceLocation.parse`: `id` без пространства имён — ванильный. Рукописный
@@ -287,6 +298,8 @@ impl PlayPlan {
                     .and_then(|v| v.parse::<i32>().ok())
                     .unwrap_or(i32::MIN);
                 let mut entities = self.plugin_entities();
+                let area = list_area(&f);
+                entities.retain(|e| in_area(area, e.pos));
                 entities.sort_unstable_by_key(|e| e.id);
                 let mut out = String::new();
                 for e in entities.into_iter().filter(|e| e.id > after) {

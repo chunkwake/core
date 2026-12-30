@@ -349,6 +349,7 @@ impl Booted {
                 if !ok || enable_rx.recv().is_err() {
                     return;
                 }
+                PLUGIN_THREAD.set(true);
                 let n = unsafe { up::<extern "C" fn() -> i32>(table, Slot::UpEnable)() };
                 let _ = ready_tx.send(if n < 0 {
                     Err("plugin startup failed".into())
@@ -380,6 +381,15 @@ impl Booted {
         let items: &'static str = Box::leak(plan.item_list().into_boxed_str());
         set(self.table, Slot::ArgItems, items.as_ptr() as u64);
         set(self.table, Slot::ArgItemsLen, items.len() as u64);
+        let bridge = Arc::new(Bridge {
+            tx: self.tx,
+            table: self.table,
+            tick_queued: self.tick_queued,
+            busy: self.busy,
+        });
+        // До `onEnable`: как в Paper, события и настройка сущностей
+        // (`World.spawn(…, Consumer)`) работают уже во время включения.
+        plan.set_hooks(bridge.clone());
         self.enable
             .send(())
             .map_err(|_| "plugin thread died".to_owned())?;
@@ -387,15 +397,7 @@ impl Booted {
             .enabled
             .recv()
             .map_err(|_| "plugin thread died".to_owned())??;
-        Ok((
-            Arc::new(Bridge {
-                tx: self.tx,
-                table: self.table,
-                tick_queued: self.tick_queued,
-                busy: self.busy,
-            }),
-            n,
-        ))
+        Ok((bridge, n))
     }
 }
 
@@ -459,17 +461,24 @@ pub const CHUNK_FLAG_BIOMES: u8 = 1;
 pub const CHUNK_FLAG_DECORATIONS: u8 = 1 << 1;
 pub const CHUNK_FLAG_MOBS: u8 = 1 << 2;
 pub const CHUNK_FLAG_STRUCTURES: u8 = 1 << 3;
-pub const CHUNK_FLAG_KNOWN: u8 =
-    CHUNK_FLAG_BIOMES | CHUNK_FLAG_DECORATIONS | CHUNK_FLAG_MOBS | CHUNK_FLAG_STRUCTURES;
+/// После биомов идут блок-сущности популяторов: строки `<номер блока> <NBT>`.
+pub const CHUNK_FLAG_TILES: u8 = 1 << 4;
+pub const CHUNK_FLAG_KNOWN: u8 = CHUNK_FLAG_BIOMES
+    | CHUNK_FLAG_DECORATIONS
+    | CHUNK_FLAG_MOBS
+    | CHUNK_FLAG_STRUCTURES
+    | CHUNK_FLAG_TILES;
+/// Наибольший размер блок-сущностей в ответе (`ChunkGeneratorHost.TILES_LIMIT`).
+const PLUGIN_TILES_LIMIT: usize = 256 * 1024;
 
 /// Вызвать Java-`ChunkGenerator` мира в текущем потоке генерации чанка.
-/// Ответ — сырые байты (`[флаги][состояния u16 BE][биомы u16 BE]`).
+/// Ответ — сырые байты (`[флаги][состояния u16 BE][биомы u16 BE][блок-сущности]`).
 /// `None` — JVM/плагин недоступны или генератор не ответил.
 pub fn plugin_chunk(key: &str, cx: i32, cz: i32, height: usize) -> Option<Vec<u8>> {
     let table = *ACTIVE_TABLE.get()?;
     let event = unsafe { up::<EventFn>(table, Slot::UpEvent) };
     let arg = format!("{key} {cx} {cz}");
-    let raw = 1 + height * 256 * 2 + (height / 16) * 64 * 2;
+    let raw = 1 + height * 256 * 2 + (height / 16) * 64 * 2 + PLUGIN_TILES_LIMIT;
     let cap = raw.div_ceil(3) * 4 + 16;
     let mut out = vec![0u8; cap];
     let reply = call_event_raw(event, EVENT_CHUNK_GENERATOR, 0, 0, &arg, &mut out);
@@ -604,7 +613,6 @@ fn run(table: &'static Table, rx: mpsc::Receiver<Call>, tick_queued: &AtomicBool
         )
     };
     let mut reply_buf = vec![0u8; EVENT_REPLY_CAP];
-    PLUGIN_THREAD.set(true);
     let id = |u: Uuid| {
         let (hi, lo) = u.as_u64_pair();
         (hi as i64, lo as i64)

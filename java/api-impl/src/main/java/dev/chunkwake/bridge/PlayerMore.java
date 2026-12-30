@@ -377,7 +377,7 @@ public abstract class PlayerMore extends PlayerSettings implements EntityExtras,
 
     public CompletableFuture<Boolean> teleportAsync(Location to, TeleportCause cause,
             io.papermc.paper.entity.TeleportFlag... flags) {
-        return CompletableFuture.completedFuture(teleport(to, cause, flags));
+        return WorldImpl.whenLoaded(to, () -> teleport(to, cause, flags));
     }
 
     public void setRotation(io.papermc.paper.math.Angle yaw, io.papermc.paper.math.Angle pitch) {
