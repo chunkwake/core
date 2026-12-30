@@ -70,6 +70,103 @@ fn tick_debug() -> bool {
     *ON.get_or_init(|| std::env::var("CHUNKWAKE_TICK_DEBUG").as_deref() == Ok("1"))
 }
 
+/// Вход в общую работу. Старший бит — работа кончилась, остальное — сколько
+/// помощников сейчас внутри.
+#[derive(Default)]
+struct Gate {
+    state: AtomicUsize,
+    panicked: std::sync::atomic::AtomicBool,
+    lock: Mutex<()>,
+    idle: std::sync::Condvar,
+}
+
+const CLOSED: usize = 1 << (usize::BITS - 1);
+
+impl Gate {
+    /// `false` — помощник проснулся, когда всё уже посчитано.
+    fn enter(&self) -> bool {
+        self.state
+            .try_update(Ordering::Acquire, Ordering::Relaxed, |s| {
+                (s & CLOSED == 0).then_some(s + 1)
+            })
+            .is_ok()
+    }
+
+    fn leave(&self) {
+        if self.state.fetch_sub(1, Ordering::Release) == CLOSED + 1 {
+            // Под замком: иначе сигнал проскочит между проверкой и сном.
+            drop(self.lock.lock().unwrap());
+            self.idle.notify_all();
+        }
+    }
+
+    /// Больше никого не впускает и ждёт вошедших.
+    fn close(&self) {
+        self.state.fetch_or(CLOSED, Ordering::Relaxed);
+        let empty = || self.state.load(Ordering::Acquire) == CLOSED;
+        // Последний кусок досчитывают микросекунды: сон и пробуждение дороже.
+        for _ in 0..2000 {
+            if empty() {
+                return;
+            }
+            std::hint::spin_loop();
+        }
+        let mut guard = self.lock.lock().unwrap();
+        while !empty() {
+            guard = self.idle.wait(guard).unwrap();
+        }
+    }
+}
+
+/// Зовёт `work` здесь и на `helpers` потоках пула. Возвращается, когда
+/// вышли все, кто успел начать. Спящий поток пула просыпается десятки
+/// микросекунд; `rayon::scope` ждал бы и его, даже если работы уже нет.
+fn share(helpers: usize, work: &(dyn Fn() + Sync)) {
+    struct Job(*const (dyn Fn() + Sync));
+    // SAFETY: за указателем `Sync`-замыкание, звать его можно с любого потока.
+    unsafe impl Send for Job {}
+    impl Job {
+        /// # Safety
+        /// Замыкание ещё живо.
+        unsafe fn call(&self) {
+            unsafe { (*self.0)() }
+        }
+    }
+    struct Close<'a>(&'a Gate);
+    impl Drop for Close<'_> {
+        fn drop(&mut self) {
+            self.0.close();
+        }
+    }
+    let gate = std::sync::Arc::new(Gate::default());
+    // SAFETY: меняется только срок жизни в типе указателя. По указателю ходят
+    // лишь между `enter` и `leave`, а `Close` не выпускает отсюда — и при
+    // панике — пока вошедшие не вышли.
+    let work_ptr: *const (dyn Fn() + Sync + 'static) = unsafe { std::mem::transmute(work) };
+    {
+        let _close = Close(&gate);
+        for _ in 0..helpers {
+            let (gate, job) = (gate.clone(), Job(work_ptr));
+            pool().spawn(move || {
+                if !gate.enter() {
+                    return;
+                }
+                // SAFETY: `enter` впустил, значит `share` ещё не вернулась.
+                let call = std::panic::AssertUnwindSafe(|| unsafe { job.call() });
+                if std::panic::catch_unwind(call).is_err() {
+                    gate.panicked.store(true, Ordering::Relaxed);
+                }
+                gate.leave();
+            });
+        }
+        work();
+    }
+    assert!(
+        !gate.panicked.load(Ordering::Relaxed),
+        "поток пула тика упал"
+    );
+}
+
 /// Делит `items` на подряд идущие куски не короче `min_chunk`, считает `f`
 /// по кускам параллельно и возвращает результаты в порядке кусков. Мало
 /// элементов или один поток — один вызов `f` на текущем потоке, без пула.
@@ -104,12 +201,7 @@ pub fn chunks<T: Send, R: Send>(
             done.lock().unwrap().push((i, out));
         }
     };
-    pool().in_place_scope(|scope| {
-        for _ in 0..n.min(pieces - 1) {
-            scope.spawn(|_| drain());
-        }
-        drain();
-    });
+    share(n.min(pieces - 1), &drain);
     let mut done = done.into_inner().unwrap();
     done.sort_unstable_by_key(|&(i, _)| i);
     done.into_iter().map(|(_, out)| out).collect()
@@ -275,6 +367,32 @@ mod tests {
         });
         let flat: Vec<u32> = parts.into_iter().flatten().collect();
         assert_eq!(flat, (0..10_000).map(|x| x * 2).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn late_helpers_never_touch_finished_work() {
+        // Помощников больше, чем работы: большинство приходит к закрытой двери.
+        for round in 0..500u64 {
+            let mut v: Vec<u64> = (0..5).map(|i| i + round).collect();
+            let sum: u64 = super::chunks(&mut v, 1, |c| c.iter().sum::<u64>())
+                .into_iter()
+                .sum();
+            assert_eq!(sum, 10 + 5 * round);
+        }
+    }
+
+    #[test]
+    fn panic_waits_for_the_others() {
+        let mut v: Vec<u64> = (0..64).collect();
+        let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::chunks(&mut v, 1, |c| assert!(!c.contains(&40)))
+        }));
+        assert!(hit.is_err());
+        // Пул после этого работает.
+        assert_eq!(
+            super::chunks(&mut v, 1, |c| c.len()).iter().sum::<usize>(),
+            64
+        );
     }
 
     #[test]

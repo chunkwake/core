@@ -313,18 +313,24 @@ impl PlayPlan {
         gain: Option<f32>,
     ) -> Option<Tread> {
         let table = self.step_table();
-        let on = |down: f32| self.on_cell(w, f.pos, f.width, f64::from(down));
+        // `getOnPosLegacy` (0.2) и `getOnPos` (1e-5).
+        let under = std::cell::OnceCell::new();
+        let under = || {
+            *under.get_or_init(|| {
+                let down = [f64::from(1.0e-5f32), f64::from(0.2f32)];
+                self.on_cells(w, f.pos, f.width, down)
+            })
+        };
         let state = |cell| w.block(cell).unwrap_or(AIR);
-        let climbing = f.moved[1] != 0.0 && table.flags(state(on(1.0e-5))) & CLIMB != 0;
+        let climbing = f.moved[1] != 0.0 && table.flags(state(under()[0])) & CLIMB != 0;
         if !stride.walk(f.moved, climbing) {
             return None;
         }
-        let below = on(1.0e-5);
+        let [below, at] = under();
         let floor = state(below);
         if table.flags(floor) & NOTHING != 0 {
             return None;
         }
-        let at = on(0.2);
         let treads = |s: u32| {
             let flags = table.flags(s);
             flags & NOTHING == 0

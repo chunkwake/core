@@ -240,9 +240,36 @@ pub struct WorldView<'a> {
     pub(super) columns: &'a Columns,
     pub(super) template: &'a ChunkColumn,
     pub(super) min_y: i32,
+    pub(super) flat: bool,
+    pub(super) void_platform: Option<(u32, u32)>,
+    /// Последняя прочитанная секция и её координаты: сущность спрашивает
+    /// десятки соседних клеток подряд. Мир под замком, поэтому она не устареет.
+    last: std::cell::Cell<Option<([i32; 3], &'a chunkwake_world::Section)>>,
+}
+
+/// То же без памяти о последней секции: из этого каждый поток тика делает
+/// свой [`WorldView`].
+#[derive(Clone, Copy)]
+pub(super) struct ViewSeed<'a> {
+    pub(super) columns: &'a Columns,
+    pub(super) template: &'a ChunkColumn,
+    pub(super) min_y: i32,
     /// Плоский мир: отсутствующий столбец — это шаблон, а не «не загружено».
     pub(super) flat: bool,
     pub(super) void_platform: Option<(u32, u32)>,
+}
+
+impl<'a> ViewSeed<'a> {
+    pub(super) fn view(self) -> WorldView<'a> {
+        WorldView {
+            columns: self.columns,
+            template: self.template,
+            min_y: self.min_y,
+            flat: self.flat,
+            void_platform: self.void_platform,
+            last: std::cell::Cell::new(None),
+        }
+    }
 }
 
 /// Чанков в куске случайных тиков. Раздача по потокам стоит десятки
@@ -252,7 +279,18 @@ pub(super) fn random_tick_part(speed: usize) -> usize {
     (3 * 1024 / speed.max(1)).clamp(48, 1024)
 }
 
-impl WorldView<'_> {
+impl<'a> WorldView<'a> {
+    /// Тот же мир для другого потока.
+    pub(super) fn seed(&self) -> ViewSeed<'a> {
+        ViewSeed {
+            columns: self.columns,
+            template: self.template,
+            min_y: self.min_y,
+            flat: self.flat,
+            void_platform: self.void_platform,
+        }
+    }
+
     /// Столбец, из которого читается свет: загруженный, а в плоском мире
     /// отсутствующий — это шаблон (с уже посчитанным светом), как и в [`Self::block`].
     /// Платформа `the_void` свет шаблона почти не меняет: над ней — то же небо.
@@ -377,8 +415,17 @@ impl WorldView<'_> {
             return None;
         }
         let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        let key = [x >> 4, ry >> 4, z >> 4];
+        let cell = ((ry as usize & 15) * 16 + lz) * 16 + lx;
+        if let Some((at, section)) = self.last.get()
+            && at == key
+        {
+            return Some(section.get(cell));
+        }
         if let Some((column, _)) = self.columns.get(&(x >> 4, z >> 4)) {
-            return Some(column.block(lx, ry as usize, lz));
+            let section = &column.sections[ry as usize / 16];
+            self.last.set(Some((key, section)));
+            return Some(section.get(cell));
         }
         if !self.flat {
             return None;
@@ -1164,13 +1211,14 @@ impl PlayPlan {
             // SAFETY: указатель взят из живого `RwLockReadGuard` выше по стеку;
             // пока он не отпущен, карту не может изменить ни один писатель.
             let columns: &Columns = unsafe { &*ptr };
-            let view = WorldView {
+            let view = ViewSeed {
                 columns,
                 template: self.template(),
                 min_y: self.min_y(),
                 flat: !self.has_terrain(),
                 void_platform: self.void_platform(),
-            };
+            }
+            .view();
             return f(&view);
         }
         let columns = self.dim_state().edited.read().unwrap();
@@ -1178,13 +1226,14 @@ impl PlayPlan {
         let held = HeldColumns(self as *const PlayPlan, dim, ptr);
         let previous = HELD_WORLD.with(|c| c.replace(Some(held)));
         let _held = HeldWorld(previous);
-        let view = WorldView {
+        let view = ViewSeed {
             columns: &columns,
             template: self.template(),
             min_y: self.min_y(),
             flat: !self.has_terrain(),
             void_platform: self.void_platform(),
-        };
+        }
+        .view();
         f(&view)
     }
 

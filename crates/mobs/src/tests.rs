@@ -6518,6 +6518,7 @@ fn hurt_squid_inks_and_glow_squid_goes_dark() {
         let mut m = Mob::new(species, [0.0; 3], 1);
         hurt(&mut m, 1.0, Source::of("minecraft:dry_out"), 0.0);
         assert!(!inks(&m), "{species:?}");
+        assert_eq!(m.glow_dark, 0, "{species:?}: обидчика нет");
         let mut m = Mob::new(species, [0.0; 3], 1);
         hurt(&mut m, 1.0, Source::at([1.0, 0.0, 0.0], Some(7)), KNOCKBACK);
         assert!(inks(&m), "{species:?}");

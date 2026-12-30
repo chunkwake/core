@@ -485,12 +485,14 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     if m.species.is_camel() && dealt > 0.0 {
         m.camel_last_pose_tick = m.camel_last_pose_tick.max(0);
     }
-    if m.species == Species::GlowSquid {
-        m.glow_dark = 100;
-    }
+    // `Squid.hurtServer` отвечает «ударили», только если есть обидчик:
+    // от падения и лавы `GlowSquid` не гаснет.
     if matches!(m.species, Species::Squid | Species::GlowSquid)
         && (src.attacker.is_some() || m.last_hurt_by.is_some())
     {
+        if m.species == Species::GlowSquid {
+            m.glow_dark = 100;
+        }
         m.out.push(Out::Ink);
     }
     m.no_action = 0;

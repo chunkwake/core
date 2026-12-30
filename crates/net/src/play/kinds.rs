@@ -46,6 +46,20 @@ pub(crate) struct MobCell {
     /// Под этим блоком трава не живёт (`SpreadingSnowyBlock.canStayAlive`):
     /// полная жидкость или форма, закрывающая свет всей нижней гранью.
     pub smothers: bool,
+    /// Чем блок интересен целям мобов: биты [`cell_tags`].
+    pub tags: u8,
+}
+
+/// Биты [`MobCell::tags`].
+pub(crate) mod cell_tags {
+    pub const WARM: u8 = 1;
+    pub const SNIFFABLE: u8 = 1 << 1;
+    pub const SAND: u8 = 1 << 2;
+    pub const SILVERFISH: u8 = 1 << 3;
+    pub const SWEET_BERRY: u8 = 1 << 4;
+    pub const GLOW_BERRY: u8 = 1 << 5;
+    pub const CARROT: u8 = 1 << 6;
+    pub const AIR: u8 = 1 << 7;
 }
 
 /// `useShapeForLightOcclusion`: свет закрывает форма блока, а не он целиком.
@@ -79,6 +93,41 @@ impl PlayPlan {
         self.mob_cells.get_or_init(|| {
             let pl = &self.survival.placement;
             let edible = self.survival.block_tags.get("minecraft:edible_for_sheep");
+            let tag = |name: &str| self.survival.block_tags.get(name);
+            let (warm, sniffable, sand) = (
+                tag("minecraft:strider_warm_blocks"),
+                tag("minecraft:sniffer_diggable_block"),
+                tag("minecraft:sand"),
+            );
+            let tags = |state: u32| {
+                use cell_tags::*;
+                let name = self.state_name(state);
+                let on = |yes: bool, bit: u8| if yes { bit } else { 0 };
+                on(warm.is_some_and(|t| t.contains(name)), WARM)
+                    | on(sniffable.is_some_and(|t| t.contains(name)), SNIFFABLE)
+                    | on(sand.is_some_and(|t| t.contains(name)), SAND)
+                    | on(
+                        matches!(
+                            name,
+                            "minecraft:stone"
+                                | "minecraft:cobblestone"
+                                | "minecraft:stone_bricks"
+                                | "minecraft:mossy_stone_bricks"
+                                | "minecraft:cracked_stone_bricks"
+                                | "minecraft:chiseled_stone_bricks"
+                                | "minecraft:deepslate"
+                        ),
+                        SILVERFISH,
+                    )
+                    | on(name == "minecraft:sweet_berry_bush", SWEET_BERRY)
+                    | on(
+                        matches!(name, "minecraft:cave_vines" | "minecraft:cave_vines_plant")
+                            && pl.prop(state, "berries") == Some("true"),
+                        GLOW_BERRY,
+                    )
+                    | on(name == "minecraft:carrots", CARROT)
+                    | on(name.ends_with(":air"), AIR)
+            };
             (0..self.survival.block_names.len() as u32)
                 .map(|state| {
                     let fluid = crate::fluids::state_fluid(pl, state);
@@ -90,6 +139,7 @@ impl PlayPlan {
                             || shapes_light(self.state_name(state))
                                 && pl.sturdy(state, 0)
                                 && pl.prop(state, "layers") != Some("1"),
+                        tags: tags(state),
                     }
                 })
                 .collect()

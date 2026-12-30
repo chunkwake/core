@@ -55,6 +55,17 @@ impl PlayPlan {
         width: f64,
         down: f64,
     ) -> [i32; 3] {
+        self.on_cells(w, pos, width, [down])[0]
+    }
+
+    /// То же для нескольких `down` с одним поиском опоры.
+    pub(in crate::play) fn on_cells<const N: usize>(
+        &self,
+        w: &WorldView<'_>,
+        pos: [f64; 3],
+        width: f64,
+        down: [f64; N],
+    ) -> [[i32; 3]; N] {
         let shape = |c: [i32; 3]| self.shape_at(w.block(c), c);
         let world = mb::World {
             shape: &shape,
@@ -64,7 +75,8 @@ impl PlayPlan {
             surface: None,
             min_y: self.min_y(),
         };
-        mb::on_cell(pos, width, down, &world)
+        let hold = mb::support(pos, width, &world);
+        down.map(|down| mb::on_cell_of(hold, pos, down, &world))
     }
 
     /// Клетка поиска пути: из таблицы состояний, без неё — по форме и воде.

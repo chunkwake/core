@@ -460,6 +460,14 @@ struct Target {
     reached: bool,
 }
 
+/// Что поиск узнал о клетках. Годится соседним расчётам того же моба с того же
+/// места, пока мир не менялся: тип клетки и столкновения от цели не зависят.
+#[derive(Default)]
+pub(crate) struct Known {
+    types: HashMap<[i32; 3], PathType>,
+    collisions: HashMap<[u64; 6], bool>,
+}
+
 /// Один расчёт пути: узлы, куча и кэши `WalkNodeEvaluator`.
 struct Search<'q, 'a, 's, 'r> {
     w: &'q World<'a, 's, 'r>,
@@ -1909,6 +1917,19 @@ impl Navigation {
         reach: i32,
         follow_range: f64,
     ) -> Option<Path> {
+        self.create_path_known(w, m, target, reach, follow_range, &mut Known::default())
+    }
+
+    /// То же с памятью о клетках от прошлых расчётов.
+    pub(crate) fn create_path_known(
+        &mut self,
+        w: &World,
+        m: &Walker,
+        target: [i32; 3],
+        reach: i32,
+        follow_range: f64,
+        known: &mut Known,
+    ) -> Option<Path> {
         if m.pos[1] < m.min_y as f64 || !self.can_update(m) {
             return None;
         }
@@ -1927,16 +1948,13 @@ impl Navigation {
         }
         let max_len = (follow_range as f32).max(16.0);
         let max_visited = (follow_range * 16.0).floor() as i32;
-        let path = find_path(
-            w,
-            m,
-            &[target],
-            max_len,
-            reach,
-            max_visited,
-            NODES_MULTIPLIER,
-            self.kind,
-        )?;
+        let mut search = Search::new(w, m, self.kind);
+        search.types = std::mem::take(&mut known.types);
+        search.collisions = std::mem::take(&mut known.collisions);
+        let path = search.run(&[target], max_len, reach, max_visited, NODES_MULTIPLIER);
+        known.types = search.types;
+        known.collisions = search.collisions;
+        let path = path?;
         self.target = Some(path.target);
         self.reach = reach;
         self.reset_stuck_timeout();

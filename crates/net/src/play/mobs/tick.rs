@@ -2,6 +2,7 @@
 
 use super::super::steps::Footing;
 use super::*;
+use crate::play::kinds::cell_tags;
 
 /// `PowderSnowBlock.FALLING_COLLISION_SHAPE`.
 pub(in crate::play) const SNOW_CATCH: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 0.9f32 as f64, 1.0]];
@@ -516,7 +517,10 @@ impl PlayPlan {
             // рейда (`Raider.canJoinPatrol`).
             let mut patrollers: Vec<mb::goals::Kin> = Vec::new();
             let mut any_vehicle = false;
-            let mut has_nautilus = false;
+            // Кому нужны цели наутилуса: место и с какого расстояния он их видит.
+            let mut nautilus_spots: Vec<([f64; 3], f64)> = Vec::new();
+            let mut nautilus_prey: Vec<u128> = Vec::new();
+            let mut has_parrot = false;
             let mut dismounts = Vec::new();
             // `EvokerSummonSpellGoal`: vexes в 16 блоках.
             let mut vex_positions: Vec<[f64; 3]> = Vec::new();
@@ -586,7 +590,12 @@ impl PlayPlan {
                     happy.push(id);
                 }
                 if species.is_nautilus() && e.mob.alive() {
-                    has_nautilus = true;
+                    if awake(e.mob.pos) {
+                        // Рамка `inflate(follow_range)`: до угла в √3 раз дальше.
+                        let reach = e.mob.follow_range().max(2.0) * 2.0 + 16.0;
+                        nautilus_spots.push((e.mob.pos, reach * reach));
+                        nautilus_prey.extend(e.mob.target);
+                    }
                     if let Some((uuid, _)) = e.rider {
                         nautilus_riders.push(uuid);
                     }
@@ -617,6 +626,7 @@ impl PlayPlan {
                     Species::IronGolem => has_iron_golem = true,
                     Species::Wolf => has_wolf = true,
                     Species::Shulker => has_shulker = true,
+                    Species::Parrot => has_parrot = true,
                     Species::Sheep if e.mob.alive() && e.mob.color == 11 => {
                         blue_sheep.push((e.mob.uuid, e.mob.pos));
                     }
@@ -667,7 +677,7 @@ impl PlayPlan {
             // Один замок мира на все проверки воды, и только когда наутилус
             // реально тикает. `block()` на каждого моба ждал пролив света и
             // держал тик по 250–400 мс, пока клиент не получал чанки.
-            if has_nautilus {
+            if !nautilus_spots.is_empty() {
                 let hostiles = nautilus_hostiles;
                 self.with_world(|w| {
                     let wet = |p: [f64; 3]| {
@@ -717,6 +727,14 @@ impl PlayPlan {
                     }
                     for e in mobs.values() {
                         if !e.mob.alive() {
+                            continue;
+                        }
+                        let near = nautilus_spots
+                            .iter()
+                            .any(|&(at, reach)| mb::dist2(at, e.mob.pos) < reach);
+                        // Убежавшую цель наутилус ещё должен увидеть, чтобы
+                        // бросить рывок; прочих дальше обзора он не замечает.
+                        if !near && !nautilus_prey.contains(&e.mob.uuid) {
                             continue;
                         }
                         let (tw, th) = e.mob.size();
@@ -1298,7 +1316,7 @@ impl PlayPlan {
             // `Parrot.imitateNearby`: цели из `MOB_SOUND_MAP` в этом мире.
             let parrot_targets: Vec<([f64; 3], (f64, f64), &'static str)> = mobs
                 .values()
-                .filter(|e| e.mob.alive())
+                .filter(|e| has_parrot && e.mob.alive())
                 .filter_map(|e| {
                     mb::parrot_imitation_sound(e.mob.species)
                         .map(|sound| (e.mob.pos, e.mob.size(), sound))
@@ -1382,8 +1400,10 @@ impl PlayPlan {
                     let feet = e.mob.pos.map(|v| v.floor() as i32);
                     [feet, [feet[0], feet[1] - 1, feet[2]]]
                 }));
+                let seed = w.seed();
                 let run = |chunk: &mut [(i32, &mut MobEntry)]| {
                     super::with_dim(dim, || {
+                        let w = &seed.view();
                         let mut strikes = Vec::new();
                         let mut outs = Vec::new();
                         let mut blasts = Vec::new();
@@ -1658,6 +1678,16 @@ impl PlayPlan {
                                     w.block_light_at(c).unwrap_or(0),
                                     darken,
                                 );
+                                let tags_of = |s: Option<u32>| {
+                                    s.and_then(|s| cells.get(s as usize)).map_or(0, |c| c.tags)
+                                };
+                                let tags = tags_of(state);
+                                let has = |bit: u8| tags & bit != 0;
+                                let age = |bit: u8| {
+                                    let state = state.filter(|_| has(bit))?;
+                                    let age = self.survival.placement.prop(state, "age")?;
+                                    age.parse::<u8>().ok()
+                                };
                                 mb::goals::CellInfo {
                                     grass_block: state.is_some_and(|s| {
                                         chunkwake_world::has_flag(s, chunkwake_world::flags::GRASS)
@@ -1679,66 +1709,17 @@ impl PlayPlan {
                                     air: matches!(
                                         species,
                                         Species::Phantom | Species::Bat | Species::Drowned
-                                    ) && state
-                                        .is_some_and(|s| self.state_name(s).ends_with(":air")),
-                                    sweet_berry_age: state.and_then(|s| {
-                                        (self.state_name(s) == "minecraft:sweet_berry_bush")
-                                            .then(|| {
-                                                self.survival
-                                                    .placement
-                                                    .prop(s, "age")
-                                                    .and_then(|v| v.parse::<u8>().ok())
-                                            })
-                                            .flatten()
-                                    }),
-                                    glow_berries: state.is_some_and(|s| {
-                                        matches!(
-                                            self.state_name(s),
-                                            "minecraft:cave_vines" | "minecraft:cave_vines_plant"
-                                        ) && self.survival.placement.prop(s, "berries")
-                                            == Some("true")
-                                    }),
-                                    carrot_age: state.and_then(|s| {
-                                        (self.state_name(s) == "minecraft:carrots")
-                                            .then(|| {
-                                                self.survival
-                                                    .placement
-                                                    .prop(s, "age")
-                                                    .and_then(|v| v.parse::<u8>().ok())
-                                            })
-                                            .flatten()
-                                    }),
-                                    warm: state.is_some_and(|s| {
-                                        self.survival
-                                            .block_tags
-                                            .get("minecraft:strider_warm_blocks")
-                                            .is_some_and(|t| t.contains(self.state_name(s)))
-                                    }),
-                                    sniffable: state.is_some_and(|s| {
-                                        self.survival
-                                            .block_tags
-                                            .get("minecraft:sniffer_diggable_block")
-                                            .is_some_and(|t| t.contains(self.state_name(s)))
-                                    }),
+                                    ) && has(cell_tags::AIR),
+                                    sweet_berry_age: age(cell_tags::SWEET_BERRY),
+                                    glow_berries: has(cell_tags::GLOW_BERRY),
+                                    carrot_age: age(cell_tags::CARROT),
+                                    warm: has(cell_tags::WARM),
+                                    sniffable: has(cell_tags::SNIFFABLE),
                                     water: self.water_at(state),
-                                    sand_below: w.block([c[0], c[1] - 1, c[2]]).is_some_and(|s| {
-                                        self.survival
-                                            .block_tags
-                                            .get("minecraft:sand")
-                                            .is_some_and(|t| t.contains(self.state_name(s)))
-                                    }),
-                                    silverfish_host: state.is_some_and(|s| {
-                                        matches!(
-                                            self.state_name(s),
-                                            "minecraft:stone"
-                                                | "minecraft:cobblestone"
-                                                | "minecraft:stone_bricks"
-                                                | "minecraft:mossy_stone_bricks"
-                                                | "minecraft:cracked_stone_bricks"
-                                                | "minecraft:chiseled_stone_bricks"
-                                                | "minecraft:deepslate"
-                                        )
-                                    }),
+                                    sand_below: tags_of(w.block([c[0], c[1] - 1, c[2]]))
+                                        & cell_tags::SAND
+                                        != 0,
+                                    silverfish_host: has(cell_tags::SILVERFISH),
                                 }
                             };
                             let surface = |c: [i32; 3]| self.surface(w.block(c));
@@ -4138,13 +4119,13 @@ impl PlayPlan {
                     ((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4)
                 };
                 // A/B: `CHUNKWAKE_TICK_REGIONS=1` — 8x8-регионы, по умолчанию
-                // куски по 64 сущности: синтетический A/B (200 NoAI-свиней,
+                // куски по 16 сущностей: синтетический A/B (200 NoAI-свиней,
                 // без плагинов) стабильно дал куски не медленнее регионов,
                 // поэтому регионный тик остаётся opt-in.
                 let parts = if crate::par::regions_enabled() {
                     crate::par::regions(&mut entries, chunk, run)
                 } else {
-                    crate::par::chunks(&mut entries, 64, run)
+                    crate::par::chunks(&mut entries, 16, run)
                 };
                 for part in parts {
                     strikes.extend(part.0);

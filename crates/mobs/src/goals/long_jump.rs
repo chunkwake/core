@@ -179,6 +179,9 @@ impl LongJump {
     /// `pickCandidate`: прыгают только туда, куда не дойти пешком.
     fn pick(&mut self, m: &mut Mob, c: &mut Ctx) {
         let feet = m.pos.map(|v| v.floor() as i32);
+        // Все пути — с одного места в одном мире: клетки разбираются один раз.
+        let walk = crate::walker(m, c.w, c.s.difficulty, false);
+        let mut known = path::Known::default();
         for _ in 0..SPOTS_PER_TICK {
             // Разборчивая лягушка без кувшинок рядом смотрит лишь одну точку.
             if self.spots.is_empty() {
@@ -194,8 +197,7 @@ impl LongJump {
             let Some(leap) = best_leap(m, c, at) else {
                 continue;
             };
-            let walk = crate::walker(m, c.w, c.s.difficulty, false);
-            let path = m.nav.path_to(c.w, &walk, at, 0, 8.0);
+            let path = m.nav.create_path_known(c.w, &walk, p, 0, 8.0, &mut known);
             if path.is_none_or(|p| !p.reached) {
                 self.leap = Some((leap, at));
                 self.prepared = 0;

@@ -142,8 +142,9 @@ impl PlayPlan {
             out
         };
         let samples = self.with_world(|w| {
+            let seed = w.seed();
             crate::par::chunks(&mut chunks, random_tick_part(speed), |part| {
-                sample_part(w, part)
+                sample_part(&seed.view(), part)
             })
         });
         for sample in samples.into_iter().flatten() {

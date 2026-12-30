@@ -69,7 +69,9 @@ impl PlayPlan {
         let mut chunks: Vec<(i32, i32)> = simulated.iter().copied().collect();
         let darken = self.sky_dimming();
         let parts = self.with_world(|w| {
+            let seed = w.seed();
             crate::par::chunks(&mut chunks, random_tick_part(speed), |part| {
+                let w = &seed.view();
                 let mut out: Vec<([i32; 3], u32, Option<Soil>)> = Vec::new();
                 let mut rng = rand::thread_rng();
                 // Номер клетки — 12 равномерных бит; из одного `u64` их пять.

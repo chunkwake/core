@@ -203,12 +203,15 @@ fn flat_world_light_falls_back_to_template() {
     no_sky.block_light[0] = chunkwake_world::light::LightLayer::Uniform(11);
     let mut columns = FastMap::default();
     columns.insert((1, -1), (no_sky, 0));
-    let view = |flat| super::WorldView {
-        columns: &columns,
-        template: &template,
-        min_y: -64,
-        flat,
-        void_platform: None,
+    let view = |flat| {
+        super::ViewSeed {
+            columns: &columns,
+            template: &template,
+            min_y: -64,
+            flat,
+            void_platform: None,
+        }
+        .view()
     };
     assert_eq!(view(true).sky_light_at([5, -60, 5]), Some(15));
     assert_eq!(view(true).block_light_at([5, -60, 5]), Some(0));
@@ -239,13 +242,14 @@ fn revision_follows_only_the_columns_under_the_body() {
         for &(at, rev) in edits {
             columns.insert(at, (template.clone(), rev));
         }
-        let view = super::WorldView {
+        let view = super::ViewSeed {
             columns: &columns,
             template: &template,
             min_y: 0,
             flat: false,
             void_platform: None,
-        };
+        }
+        .view();
         view.revision([x, 5.0, 8.0], width)
     };
     let calm = revision(&[], 8.0, 0.6);
@@ -342,13 +346,14 @@ fn precipitation_surface_matches_block_scan() {
     let mut columns = FastMap::default();
     columns.insert((-1, -1), (loaded, 0));
     for (flat, void_platform) in [(false, None), (true, None), (true, Some((4, 5)))] {
-        let view = super::WorldView {
+        let view = super::ViewSeed {
             columns: &columns,
             template: &template,
             min_y: -64,
             flat,
             void_platform,
-        };
+        }
+        .view();
         for (x, z) in [(-1, -1), (-2, -1), (8, 8), (9, 8)] {
             for state in [0, 1, 4, 5, 7, 9, 99] {
                 let upper = view.min_y + template.height() as i32;

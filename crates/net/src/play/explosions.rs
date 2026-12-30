@@ -1243,7 +1243,7 @@ impl PlayPlan {
 /// лучам — какие клетки не смотреть.
 struct Shade<'a> {
     plan: &'a PlayPlan,
-    world: &'a WorldView<'a>,
+    world: ViewSeed<'a>,
     center: [f64; 3],
     low: [i32; 3],
     side: i32,
@@ -1260,7 +1260,7 @@ const SHADE_FROM: usize = 6;
 const SHADE_PARALLEL: usize = 32;
 
 impl<'a> Shade<'a> {
-    fn new(plan: &'a PlayPlan, world: &'a WorldView<'a>, center: [f64; 3], power: f32) -> Self {
+    fn new(plan: &'a PlayPlan, world: ViewSeed<'a>, center: [f64; 3], power: f32) -> Self {
         // Дальняя точка рамки цели — на её рост дальше радиуса.
         let reach = (f64::from(power) * 2.0).ceil().min(64.0) as i32 + 2;
         let low = center.map(|v| v.floor() as i32 - reach);
@@ -1284,7 +1284,7 @@ impl<'a> Shade<'a> {
                             (cy - bottom) as usize,
                             (cz & 15) as usize,
                         ),
-                        _ => world.block([cx, cy, cz]).unwrap_or(AIR),
+                        _ => world.view().block([cx, cy, cz]).unwrap_or(AIR),
                     };
                     let [x, y, z] = [x, y, z].map(|v| v as usize);
                     if state != AIR && !plan.shape_at(Some(state), low).is_empty() {
@@ -1313,7 +1313,7 @@ impl<'a> Shade<'a> {
     fn shape(&self, cell: [i32; 3]) -> &'a [[f64; 6]] {
         let at: [i32; 3] = std::array::from_fn(|i| cell[i] - self.low[i]);
         if at.iter().any(|v| !(0..self.side).contains(v)) {
-            return self.plan.shape_at(self.world.block(cell), cell);
+            return self.plan.shape_at(self.world.view().block(cell), cell);
         }
         match self.states[((at[0] * self.side + at[2]) * self.side + at[1]) as usize] {
             AIR => &[],
@@ -1372,7 +1372,7 @@ impl PlayPlan {
             return feet.iter().map(hit).collect();
         }
         self.with_world(|w| {
-            let shade = Shade::new(self, w, center, power);
+            let shade = Shade::new(self, w.seed(), center, power);
             let hit = |&p: &[f64; 3]| {
                 Self::blast_hit_by(center, power, p, aim, || shade.exposure(p, size))
             };
