@@ -25,7 +25,9 @@ fn triangle(mean: f32, spread: f32) -> f32 {
 
 #[own_unit]
 impl PlayPlan {
-    /// Рука с питьевым зельем: слот, предмет, компоненты, секунды. Наблюдатель не пьёт.
+    /// Рука с тем, что расходуют, но не едой: питьё или любой предмет с
+    /// компонентом `minecraft:consumable` (`Item.use`). Слот, предмет,
+    /// компоненты, секунды. Наблюдатель не пьёт.
     pub(super) fn drink_use(
         &self,
         inv: &Inventory,
@@ -42,12 +44,12 @@ impl PlayPlan {
             _ => return None,
         };
         let stack = inv.slots.get(slot)?.as_ref()?;
-        let drink = self.survival.items.get(stack.item as usize)?.drink?;
-        let seconds = chunkwake_protocol::components::get(stack.extra)
-            .consumable
-            .as_ref()
-            .map(chunkwake_protocol::components::Consumable::seconds)
-            .unwrap_or(drink.seconds);
+        let info = self.survival.items.get(stack.item as usize)?;
+        // У еды свои правила: сытый игрок её не начнёт.
+        if effective_food(info.food, stack.extra).is_some() {
+            return None;
+        }
+        let seconds = consume_seconds(info.drink.map(|d| d.seconds), stack.extra)?;
         Some((slot, stack.item, stack.extra, seconds))
     }
 
@@ -140,7 +142,13 @@ impl PlayPlan {
             return Ok(());
         }
         if let Some((feet, _, _)) = self.player_at(me.entry.uuid) {
-            self.emit_vibration_from(feet, "minecraft:drink", me.entry.uuid);
+            let drinks = self.consuming(stack.item, stack.extra).1;
+            let event = if drinks {
+                "minecraft:drink"
+            } else {
+                "minecraft:eat"
+            };
+            self.emit_vibration_from(feet, event, me.entry.uuid);
         }
         self.consume_sound(me.entry.uuid, stack.item, stack.extra);
         if takes_damage {
@@ -221,6 +229,8 @@ impl PlayPlan {
             chunkwake_protocol::inventory::ENTITY_EVENT_USE_ITEM_COMPLETE,
         ))
         .await?;
+        let name = self.item_name(stack.item).to_owned();
+        self.advancement_trigger(me.entry.uuid, "minecraft:consume_item", Some(&name));
         Ok(())
     }
 
@@ -486,6 +496,15 @@ impl PlayPlan {
     }
 }
 
+/// Сколько секунд расходуют стопку: компонент важнее описания предмета, снятый
+/// компонент (`!minecraft:consumable`) его отменяет. `None` — не расходуют.
+fn consume_seconds(base: Option<f32>, extra: u32) -> Option<f32> {
+    let stored = chunkwake_protocol::components::get(extra);
+    let own = stored.consumable.as_ref().map(|c| c.seconds());
+    let taken = || stored.removed.iter().any(|n| n == "minecraft:consumable");
+    own.or(base.filter(|_| !taken()))
+}
+
 /// Сытость стопки вместо описания. Нет ни того, ни другого — предмет не еда.
 /// Время и остаток без описания: 1.6 с и ничего (`Consumable.DEFAULT_CONSUME_SECONDS`).
 pub(super) fn effective_food(
@@ -516,6 +535,29 @@ pub(super) fn effective_food(
         food.seconds = item.seconds();
     }
     food
+}
+
+/// `Item.use`: расходуется всё, на чём висит `minecraft:consumable`.
+#[cfg(test)]
+#[test]
+fn a_component_makes_any_item_consumable() {
+    use chunkwake_protocol::components::{Consumable, Extra, intern};
+    let own = intern(Extra {
+        consumable: Some(Consumable {
+            seconds_bits: 3600f32.to_bits(),
+            ..Consumable::vanilla_default()
+        }),
+        ..Extra::default()
+    });
+    let taken = intern(Extra {
+        removed: vec!["minecraft:consumable".into()],
+        ..Extra::default()
+    });
+    assert_eq!(consume_seconds(None, 0), None);
+    assert_eq!(consume_seconds(None, own), Some(3600.0));
+    assert_eq!(consume_seconds(Some(1.6), own), Some(3600.0));
+    assert_eq!(consume_seconds(Some(1.6), 0), Some(1.6));
+    assert_eq!(consume_seconds(Some(1.6), taken), None);
 }
 
 /// `Consumable.shouldEmitParticlesAndSounds`: каждый четвёртый тик после
