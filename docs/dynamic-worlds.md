@@ -7,8 +7,8 @@
 
 ## Как работает
 
-- В `PlayPlan` предвыделены `CUSTOM_SLOTS` (8) измерений
-  `Dimension::Custom(3..)`. Они не тикают и не попадают в `Bukkit.getWorlds`,
+- В `PlayPlan` предвыделены `CUSTOM_SLOTS` (48: 32 обычных, 8 Незера,
+  8 Края) измерений `Dimension::Custom(3..)`. Они не тикают и не попадают в `Bukkit.getWorlds`,
   пока плагин не создаст мир.
 - `createworld <name> [seed]` в Rust занимает свободный слот, очищает
   `DimState`, регистрирует ключ `minecraft:<name>` и возвращает его.
@@ -20,7 +20,7 @@
   `chunkwake_worldgen::pipeline::Overworld` с тем же `noise_settings` и
   биомным источником, что у оверворлда, но со своим сидом. Генератор ставится
   в `DimState` и отвечает за чанки, `/locate biome` и `/locate structure`.
-  Восемь предвыделенных слотов не держат восемь копий генератора: он
+  Предвыделенные слоты не держат копий генератора: он
   строится только при создании мира.
 - Java `ChunkwakeServer.createWorld` создаёт каталог
   `world/dimensions/minecraft/<name>`, сбрасывает кэш `worlds` и отдаёт
@@ -136,14 +136,17 @@ legacy-генератора/популятора до и после переза
 - Кастомный `ChunkGenerator` (`WorldCreator.generator()`) применяется:
   Rust синхронно зовёт Java-генератор из потока генерации чанка
   (`Bridge.EVENT_CHUNK_GENERATOR`, ответ Base64 `[флаги][состояния u16 BE]
-  [биомы u16 BE]`). Поддерживаются `shouldGenerateNoise/Surface/Bedrock/Caves`
-  и соответствующие `generate*`, legacy `generateChunkData` с `BiomeGrid`,
+  [биомы u16 BE]`). `generateNoise/Surface/Bedrock/Caves` зовутся всегда и с
+  теми же сидами, что в `CustomChunkGenerator`; `shouldGenerateNoise/Surface/
+  Caves` в Paper включают под ними ванильную стадию — её ядро пока не
+  подкладывает. Есть legacy `generateChunkData` с `BiomeGrid`,
   `getDefaultBiomeProvider` и `WorldCreator.biomeProvider()`. Флаги
   `shouldGenerateDecorations/Mobs/Structures` спрашиваются у генератора один
   раз на чанк с тем же сидом/`Random`, что в Paper, кэшируются и едут в
   младших битах ответа; `flags <ключ> <cx> <cz>` отдаёт их без генерации
   чанка. При `shouldGenerateDecorations = true` базовые украшения и куски
-  структур (по базовым биомам и сиду мира) накладываются на рельеф плагина:
+  структур накладываются (украшения — по биомам плагина, структуры — по
+  базовым биомам и сиду мира) на рельеф плагина:
   `Overworld::plugin_chunk` держит отдельную область декорации 5×5/3×3,
   `shouldGenerateStructures = false` запрещает старты структур в чанке, а
   структуры/их сущности и блок-сущности с `LootTable`/`LootTableSeed`,
@@ -199,10 +202,14 @@ legacy-генератора/популятора до и после переза
 - `World.getSeed()` возвращает сид динамического мира, но скопированный в
   каталог мира `level.dat` по-прежнему содержит сид базового мира (нужен для
   Multiverse/BlueMap). Плагины, читающие `level.dat` напрямую, увидят чужой сид.
-- Динамические миры восстанавливаются после старта по
-  `data/chunkwake_worlds.json` (имя, сид, окружение, тип,
-  `generatorSettings`) до `onEnable` плагинов. Если файла нет, мир нужно
-  создать заново.
+- `LimitedRegion.generateTree` и `spawnEntity` популяторам пока недоступны:
+  дерево не вырастает, сущность не появляется.
+- После перезапуска миры плагинов сами не поднимаются, как и в Paper: плагин
+  снова зовёт `createWorld` и передаёт свой `ChunkGenerator`. Сид, тип и
+  `generatorSettings` существующего мира берутся из
+  `dimensions/minecraft/<имя>/data/chunkwake_world.json`, а не из
+  `WorldCreator`; вместе с каталогом мира забывается и сид. `createWorld` для
+  загруженного мира возвращает его же без изменений.
 - Persistence работает для загруженных чанков: регионы пишутся под
   `minecraft:<name>`, читаются при `getChunkAt`/`loadchunk` и при первом
   `getBlockAt`. Полного `level.dat`/spawn/entity-состояния пока нет.
@@ -213,6 +220,6 @@ legacy-генератора/популятора до и после переза
 - События `WorldInitEvent`/`WorldLoadEvent` шлются только для миров,
   созданных через `Bukkit.createWorld`/`WorldCreator`. Стартовые оверворлд,
   Ад и Край этих событий не получают (как и раньше, при запуске сервера).
-- Слотов 8; после исчерпания `WorldCreator.createWorld` вернёт `null`, пока
+- Слотов 32 обычных и по 8 для Незера и Края; после исчерпания `WorldCreator.createWorld` вернёт `null`, пока
   слот не освободят. Построение генератора идёт в момент создания мира и
   может занять заметное время (как загрузка мира в Paper).

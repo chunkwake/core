@@ -130,6 +130,10 @@ final class ChunkDataImpl implements ChunkGenerator.ChunkData {
         biomes[qy * 16 + qz * 4 + qx] = (short) biomeId(biome);
     }
 
+    private boolean contains(int x, int y, int z) {
+        return x >= 0 && x < 16 && z >= 0 && z < 16 && y >= minY && y < maxY;
+    }
+
     int index(int x, int y, int z) {
         if (x < 0 || x >= 16) {
             throw new IllegalArgumentException("x must be between 0 and 15");
@@ -156,10 +160,11 @@ final class ChunkDataImpl implements ChunkGenerator.ChunkData {
     @Override public int getMaxHeight() { return maxY; }
 
     @Override public Biome getBiome(int x, int y, int z) {
-        if (biomeGrid != null) {
-            return biomeGrid.getBiome(x, z);
+        Biome own = biomeCell(x >> 2, (y - minY) >> 2, z >> 2);
+        if (own != null) {
+            return own;
         }
-        return Biome.PLAINS;
+        return biomeGrid != null ? biomeGrid.getBiome(x, z) : Biome.PLAINS;
     }
 
     @Override public void setBlock(int x, int y, int z, Material material) {
@@ -178,7 +183,10 @@ final class ChunkDataImpl implements ChunkGenerator.ChunkData {
     }
 
     @Override public void setBlock(int x, int y, int z, BlockData data) {
-        setState(x, y, z, data == null ? 0 : BlockDataImpl.stateId(data));
+        // Мимо чанка — молча ничего, как в `CraftChunkData.setBlock`.
+        if (contains(x, y, z)) {
+            setState(x, y, z, data == null ? 0 : BlockDataImpl.stateId(data));
+        }
     }
 
     @Override public void setRegion(int x1, int y1, int z1, int x2, int y2, int z2, Material material) {
@@ -198,24 +206,25 @@ final class ChunkDataImpl implements ChunkGenerator.ChunkData {
     }
 
     @Override public void setRegion(int x1, int y1, int z1, int x2, int y2, int z2, BlockData data) {
-        int loX = Math.min(x1, x2);
-        int hiX = Math.max(x1, x2);
-        int loY = Math.min(y1, y2);
-        int hiY = Math.max(y1, y2);
-        int loZ = Math.min(z1, z2);
-        int hiZ = Math.max(z1, z2);
-        int state = data == null ? 0 : BlockDataImpl.stateId(data);
-        for (int y = loY; y <= hiY; y++) {
-            for (int z = loZ; z <= hiZ; z++) {
-                for (int x = loX; x <= hiX; x++) {
-                    setState(x, y, z, state);
-                }
+        // Верхняя граница не входит, выход за чанк обрезается (`CraftChunkData.setRegion`).
+        int loX = Math.max(x1, 0);
+        int hiX = Math.min(x2, 16);
+        int loZ = Math.max(z1, 0);
+        int hiZ = Math.min(z2, 16);
+        if (loX >= hiX) {
+            return;
+        }
+        char state = (char) (data == null ? 0 : BlockDataImpl.stateId(data));
+        for (int y = Math.max(y1, minY); y < Math.min(y2, maxY); y++) {
+            for (int z = loZ; z < hiZ; z++) {
+                int row = index(0, y, z);
+                java.util.Arrays.fill(blocks, row + loX, row + hiX, state);
             }
         }
     }
 
     @Override public Material getType(int x, int y, int z) {
-        return BlockDataImpl.material(blocks[index(x, y, z)]);
+        return contains(x, y, z) ? BlockDataImpl.material(blocks[index(x, y, z)]) : Material.AIR;
     }
 
     @Override public MaterialData getTypeAndData(int x, int y, int z) {
@@ -223,7 +232,8 @@ final class ChunkDataImpl implements ChunkGenerator.ChunkData {
     }
 
     @Override public BlockData getBlockData(int x, int y, int z) {
-        return BlockDataImpl.fromId(blocks[index(x, y, z)]);
+        return contains(x, y, z) ? BlockDataImpl.fromId(blocks[index(x, y, z)])
+                : Material.AIR.createBlockData();
     }
 
     @Override public byte getData(int x, int y, int z) {

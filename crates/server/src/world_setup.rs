@@ -509,13 +509,14 @@ fn plugin_generator_chunk(
             >::new());
 
             {
-                let center_states = &decoded.states;
-                let terrain = |fcx: i32, fcz: i32| -> Option<Vec<u32>> {
-                    if fcx == cx && fcz == cz {
-                        return Some(center_states.clone());
-                    }
-                    plugin_raw_chunk(key, fcx, fcz, height).map(|d| d.states)
-                };
+                let center = &decoded;
+                let terrain =
+                    |fcx: i32, fcz: i32| -> Option<chunkwake_worldgen::pipeline::PluginTerrain> {
+                        if fcx == cx && fcz == cz {
+                            return Some((center.states.clone(), center.biomes.clone()));
+                        }
+                        plugin_raw_chunk(key, fcx, fcz, height).map(|d| (d.states, d.biomes))
+                    };
                 let flags_fn =
                     |fcx: i32, fcz: i32| -> chunkwake_worldgen::pipeline::PluginOverlayFlags {
                         if fcx == cx && fcz == cz {
@@ -1481,21 +1482,22 @@ pub fn build_play_plan(
             // Ада, крайний — Края. Настоящий генератор со своим сидом ставится
             // лениво при создании мира; пока плагин его не создал, слот выключен.
             let custom_first = chunkwake_net::play::CUSTOM_FIRST;
-            let per_env = chunkwake_net::play::CUSTOM_PER_ENV;
             let nether_spec = nether_dim.unwrap_or_else(|| overworld.clone());
             let end_spec = end_dim.unwrap_or_else(|| overworld.clone());
-            for slot in 0..per_env {
-                let mut add = |base: &chunkwake_net::play::DimSpec, offset: usize| {
-                    list.push((
-                        chunkwake_net::play::Dimension::Custom(
-                            custom_first + (offset + slot) as u8,
-                        ),
-                        base.clone(),
-                    ));
-                };
-                add(&overworld, 0);
-                add(&nether_spec, per_env);
-                add(&end_spec, per_env * 2);
+            use chunkwake_net::play::DynamicEnvironment::{End, Nether, Normal};
+            for (environment, base) in [
+                (Normal, &overworld),
+                (Nether, &nether_spec),
+                (End, &end_spec),
+            ] {
+                list.extend(
+                    chunkwake_net::play::custom_slots_of(environment).map(|slot| {
+                        (
+                            chunkwake_net::play::Dimension::Custom(custom_first + slot as u8),
+                            base.clone(),
+                        )
+                    }),
+                );
             }
             list
         },

@@ -1455,13 +1455,6 @@ fn pack_dimensions_get_stable_custom_slots() {
         unreachable!()
     };
     assert!(super::custom_is_pack(slot));
-    assert_eq!(
-        super::dynamic_worlds_json(&FastMap::default())["worlds"]
-            .as_array()
-            .unwrap()
-            .len(),
-        0
-    );
 }
 
 /// Динамические миры получают свой генератор: разные сиды — разный рельеф,
@@ -1499,7 +1492,7 @@ fn dynamic_worlds_get_their_own_generator() {
     };
     let first = Dimension::Custom(CUSTOM_FIRST);
     let second = Dimension::Custom(CUSTOM_FIRST + 1);
-    let nether = Dimension::Custom(CUSTOM_FIRST + CUSTOM_PER_ENV as u8);
+    let nether = Dimension::Custom(CUSTOM_FIRST + CUSTOM_PER_ENV[0] as u8);
     let mut dims: FastMap<Dimension, super::DimState> = FastMap::default();
     dims.insert(first, super::DimState::from_spec(make_spec(), false));
     dims.insert(second, super::DimState::from_spec(make_spec(), false));
@@ -1592,16 +1585,16 @@ fn dynamic_worlds_get_their_own_generator() {
     for slot in [
         CUSTOM_FIRST,
         CUSTOM_FIRST + 1,
-        CUSTOM_FIRST + CUSTOM_PER_ENV as u8,
+        CUSTOM_FIRST + CUSTOM_PER_ENV[0] as u8,
     ] {
         super::clear_custom_name(slot);
     }
 }
 
-/// Динамические миры переживают рестарт: имя и сид пишутся в
-/// `data/chunkwake_worlds.json` и поднимаются до `onEnable`.
+/// `CraftServer.createWorld` после перезапуска: сам мир не поднимается, а
+/// созданный заново берёт сид и тип из своего каталога, не из `WorldCreator`.
 #[test]
-fn dynamic_worlds_survive_restart() {
+fn dynamic_worlds_keep_their_seed_on_disk() {
     let _guard = CUSTOM_SLOTS_TEST
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1681,42 +1674,47 @@ fn dynamic_worlds_survive_restart() {
             .unwrap_or(0)
     ));
     let _ = std::fs::remove_dir_all(&dir);
-    super::save_dynamic_worlds_file(&dims, &dir);
-    let text = std::fs::read_to_string(super::dynamic_worlds_path(&dir)).expect("файл миров");
-    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(value["worlds"][0]["name"], "restore-test-a");
-    assert_eq!(value["worlds"][0]["seed"], 11);
-    assert_eq!(value["worlds"][0]["environment"], "NORMAL");
-    assert_eq!(value["worlds"][0]["type"], "FLAT");
-    assert_eq!(
-        value["worlds"][0]["generatorSettings"],
-        "minecraft:classic_flat"
-    );
+    // Каталога ещё нет: слово за `WorldCreator`.
+    let reload = DynamicWorldOptions {
+        name: "Restore-Test-A".into(),
+        seed: Some(99),
+        environment: DynamicEnvironment::Nether,
+        ..DynamicWorldOptions::default()
+    };
+    assert_eq!(super::saved_world_options(&dir, &reload).seed, Some(99));
 
-    // Рестарт: реестр имён пуст, слоты выключены, пока мир не восстановлен
-    // из файла.
-    dims.get(&Dimension::Custom(CUSTOM_FIRST))
-        .unwrap()
-        .disable_custom();
-    for slot in CUSTOM_FIRST..CUSTOM_FIRST + 2 {
-        super::clear_custom_name(slot);
-    }
-    let mut fresh: FastMap<Dimension, super::DimState> = FastMap::default();
-    fresh.insert(
-        Dimension::Custom(CUSTOM_FIRST),
-        super::DimState::from_spec(make_spec(), false),
+    let state = dims.get(&Dimension::Custom(CUSTOM_FIRST)).unwrap();
+    super::save_dynamic_world(&dir, &key, state);
+    let saved = super::saved_world_options(&dir, &reload);
+    assert_eq!(saved.seed, Some(11));
+    assert_eq!(saved.world_type, DynamicWorldType::Flat);
+    assert_eq!(
+        saved.generator_settings.as_deref(),
+        Some("minecraft:classic_flat")
     );
-    fresh.insert(
-        Dimension::Custom(CUSTOM_FIRST + 1),
-        super::DimState::from_spec(make_spec(), false),
-    );
-    super::restore_dynamic_worlds(&fresh, Some(&factory), &dir);
-    let restored = Dimension::from_key("minecraft:restore-test-a").expect("имя вернулось");
-    let state = fresh.get(&restored).expect("слот восстановлен");
-    assert!(state.enabled.load(std::sync::atomic::Ordering::Acquire));
-    assert_eq!(state.seed.load(std::sync::atomic::Ordering::Relaxed), 11);
-    assert_eq!(restored.world_type(), DynamicWorldType::Flat);
-    assert_eq!(restored.environment(), DynamicEnvironment::Normal);
+    assert_eq!(saved.environment, DynamicEnvironment::Nether);
+
+    // Список прежних версий ядра читается, пока каталог мира на месте.
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(
+        dir.join("data").join("chunkwake_worlds.json"),
+        r#"{"worlds":[{"name":"old","seed":5,"type":"AMPLIFIED"},{"name":"gone","seed":6}]}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("dimensions/minecraft/old")).unwrap();
+    let named = |name: &str| {
+        super::saved_world_options(
+            &dir,
+            &DynamicWorldOptions {
+                name: name.into(),
+                seed: Some(99),
+                ..DynamicWorldOptions::default()
+            },
+        )
+    };
+    assert_eq!(named("old").seed, Some(5));
+    assert_eq!(named("old").world_type, DynamicWorldType::Amplified);
+    assert_eq!(named("gone").seed, Some(99), "каталог удалён");
 
     let _ = std::fs::remove_dir_all(&dir);
     dims.get(&Dimension::Custom(CUSTOM_FIRST))
@@ -1725,10 +1723,6 @@ fn dynamic_worlds_survive_restart() {
     for slot in CUSTOM_FIRST..CUSTOM_FIRST + 2 {
         super::clear_custom_name(slot);
     }
-    fresh
-        .get(&Dimension::Custom(CUSTOM_FIRST))
-        .unwrap()
-        .disable_custom();
 }
 
 /// JSON `WorldCreator` из Java-моста: имя с пробелами, окружение, тип и

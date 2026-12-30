@@ -149,9 +149,15 @@ impl PlayPlan {
     /// окружения, очистить его, собрать генератор и вернуть ключ измерения
     /// (`minecraft:<name>`). `None` — слоты кончились или генератор не собрался.
     ///
-    /// `seed == None` — стабильный производный сид из имени: мир после
-    /// перезапуска и повторного создания получает тот же рельеф.
+    /// `seed == None` — стабильный производный сид из имени. Мир, который уже
+    /// есть на диске, сохраняет свой сид. Сами миры после перезапуска не
+    /// поднимаются: их, как в Paper, создаёт плагин — вместе с генератором.
     pub fn create_world(&self, options: &DynamicWorldOptions) -> Option<String> {
+        let saved = self
+            .world_dir
+            .as_ref()
+            .map(|dir| saved_world_options(dir, options));
+        let options = saved.as_ref().unwrap_or(options);
         let key = create_dynamic_world(&self.dims, self.dynamic_factory.as_ref(), options)?;
         // Хранилище должно узнать шаблон и высоту нового измерения до того,
         // как генератор попросит регион (у Ада и Края они свои).
@@ -161,21 +167,12 @@ impl PlayPlan {
         {
             source.register_dimension(dim.key(), state.template.clone(), state.min_y);
         }
-        self.save_dynamic_worlds();
-        Some(key)
-    }
-
-    /// Запомнить загруженные динамические миры (`data/chunkwake_worlds.json`).
-    pub fn save_dynamic_worlds(&self) {
-        if let Some(dir) = self.world_dir.as_ref() {
-            save_dynamic_worlds_file(&self.dims, dir);
+        if let Some(dir) = self.world_dir.as_ref()
+            && let Some(state) = Dimension::from_key(&key).and_then(|dim| self.dims.get(&dim))
+        {
+            save_dynamic_world(dir, &key, state);
         }
-    }
-
-    /// Вернуть динамические миры после рестарта, до `onEnable` плагинов:
-    /// Bukkit-миры из каталогов должны появляться в `getWorlds()` сами.
-    pub fn restore_dynamic_worlds(&self, world_dir: &std::path::Path) {
-        restore_dynamic_worlds(&self.dims, self.dynamic_factory.as_ref(), world_dir);
+        Some(key)
     }
 
     /// `Bukkit.unloadWorld`: погасить динамический мир и освободить слот.
@@ -195,7 +192,6 @@ impl PlayPlan {
         state.disable_custom();
         clear_custom_name(slot);
         clear_plugin_generator(key);
-        self.save_dynamic_worlds();
         true
     }
 

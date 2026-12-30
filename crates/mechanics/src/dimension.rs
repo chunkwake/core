@@ -13,11 +13,19 @@ pub enum Dimension {
     Custom(u8),
 }
 
-/// Сколько слотов предвыделено на каждое окружение динамических миров.
-pub const CUSTOM_PER_ENV: usize = 8;
+/// Слоты динамических миров по окружению: Normal, Nether, End. Обычных больше:
+/// один плагин с мини-играми легко держит десяток.
+pub const CUSTOM_PER_ENV: [usize; 3] = [32, 8, 8];
 
 /// Всего динамических миров: Normal, Nether и End группами.
-pub const CUSTOM_SLOTS: usize = CUSTOM_PER_ENV * 3;
+pub const CUSTOM_SLOTS: usize = CUSTOM_PER_ENV[0] + CUSTOM_PER_ENV[1] + CUSTOM_PER_ENV[2];
+
+/// Индексы слотов окружения без [`CUSTOM_FIRST`].
+pub fn custom_slots_of(environment: DynamicEnvironment) -> std::ops::Range<usize> {
+    let index = environment.index();
+    let start = CUSTOM_PER_ENV[..index].iter().sum();
+    start..start + CUSTOM_PER_ENV[index]
+}
 
 /// Первый слот динамического мира (0..2 заняты ванильными).
 pub const CUSTOM_FIRST: u8 = 3;
@@ -28,10 +36,10 @@ pub struct CustomWorld {
     pub key: &'static str,
     pub environment: DynamicEnvironment,
     pub world_type: DynamicWorldType,
-    /// `generatorSettings` для записи в `chunkwake_worlds.json`.
+    /// `generatorSettings` для записи в `data/chunkwake_world.json` мира.
     pub generator_settings: Option<&'static str>,
     /// Измерение объявлено датапаком (`dimension/<name>.json`): не
-    /// записывается в `chunkwake_worlds.json` и не выгружается плагинами.
+    /// записывается на диск и не выгружается плагинами.
     pub pack: bool,
 }
 
@@ -90,9 +98,7 @@ pub fn reserve_custom_slot(
 ) -> Option<u8> {
     init_custom_slots();
     let mut worlds = CUSTOM_WORLDS.lock().unwrap();
-    let start = environment.index() * CUSTOM_PER_ENV;
-    let end = start + CUSTOM_PER_ENV;
-    let index = start + worlds.get(start..end)?.iter().position(Option::is_none)?;
+    let index = custom_slots_of(environment).find(|&index| worlds[index].is_none())?;
     // `'static` — только у занятого слота: неудачный вызов не течёт.
     worlds[index] = Some(CustomWorld {
         key: Box::leak(key.to_owned().into_boxed_str()),

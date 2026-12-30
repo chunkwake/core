@@ -49,6 +49,10 @@ public final class EventProbe extends JavaPlugin implements Listener {
             throw new IllegalStateException(e);
         }
         getLogger().info("EVENTPROBE listening " + listening);
+        if (System.getenv("CHUNKWAKE_LIMBO_PROBE") != null) {
+            getServer().getPluginManager().registerEvents(
+                    new LimboCheck(this, line -> getLogger().info("EVENTPROBE check " + line)), this);
+        }
         if (System.getenv("CHUNKWAKE_PACK_PROBE") != null) {
             getServer().getPluginManager().registerEvents(
                     new PackCheck(line -> getLogger().info("EVENTPROBE check " + line)), this);

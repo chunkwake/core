@@ -28,6 +28,11 @@ final class PopulatorRegionTest {
         return ((long) cx << 32) ^ (cz & 0xffffffffL);
     }
 
+    @org.junit.jupiter.api.BeforeAll
+    static void vanillaSource() {
+        RegistriesTest.vanillaSourceIfPresent();
+    }
+
     @BeforeEach
     void bootstrapStates() {
         Block.BLOCK_STATE_REGISTRY.clear();
@@ -43,6 +48,36 @@ final class PopulatorRegionTest {
     @AfterEach
     void clearStates() {
         Block.BLOCK_STATE_REGISTRY.clear();
+    }
+
+    /** `CraftChunkData`: верх области не входит, выход за чанк обрезается, а не бросает. */
+    @Test
+    void chunkDataRegionIsHalfOpenAndClamped() {
+        ChunkDataImpl data = new ChunkDataImpl(0, 16);
+        // Камень всюду, область вырезает воздух.
+        java.util.Arrays.fill(data.blocks, (char) CHUNK_STONE);
+        org.bukkit.block.data.BlockData air = null;
+        data.setRegion(15, 2, 3, 16, 4, 4, air);
+        assertEquals(0, data.blocks[data.index(15, 2, 3)]);
+        assertEquals(0, data.blocks[data.index(15, 3, 3)]);
+        assertEquals(CHUNK_STONE, data.blocks[data.index(15, 4, 3)]);
+        assertEquals(CHUNK_STONE, data.blocks[data.index(15, 2, 4)]);
+        assertEquals(CHUNK_STONE, data.blocks[data.index(14, 2, 3)]);
+
+        data.setRegion(-4, 14, -4, 40, 99, 1, air);
+        assertEquals(0, data.blocks[data.index(0, 15, 0)]);
+        assertEquals(0, data.blocks[data.index(15, 14, 0)]);
+        assertEquals(CHUNK_STONE, data.blocks[data.index(0, 15, 1)]);
+
+        // Пустая и перевёрнутая области ничего не ставят.
+        data.setRegion(5, 5, 5, 5, 6, 6, air);
+        data.setRegion(9, 9, 9, 7, 7, 7, air);
+        assertEquals(CHUNK_STONE, data.blocks[data.index(5, 5, 5)]);
+        assertEquals(CHUNK_STONE, data.blocks[data.index(8, 8, 8)]);
+
+        // Мимо чанка запись молчит.
+        data.setBlock(16, 0, 0, air);
+        data.setBlock(0, 16, 0, air);
     }
 
     @Test

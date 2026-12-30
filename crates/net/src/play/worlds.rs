@@ -154,15 +154,9 @@ pub(super) fn derived_seed(name: &str) -> i64 {
     hash as i64
 }
 
-/// Тело [`PlayPlan::create_world`]: вынести из плана, чтобы слоты и фабрику
-/// можно было проверить без сборки пакетов.
-pub(super) fn create_dynamic_world(
-    dims: &FastMap<Dimension, DimState>,
-    factory: Option<&DynamicFactoryFn>,
-    options: &DynamicWorldOptions,
-) -> Option<String> {
-    let clean: String = options
-        .name
+/// Имя мира в ключе измерения и в пути: строчные буквы, цифры и `_-.`.
+fn clean_world_name(name: &str) -> String {
+    let clean: String = name
         .to_ascii_lowercase()
         .chars()
         .map(|c| {
@@ -173,11 +167,21 @@ pub(super) fn create_dynamic_world(
             }
         })
         .collect();
-    let clean = if clean.is_empty() {
-        "world"
+    if clean.is_empty() {
+        "world".to_owned()
     } else {
-        clean.as_str()
-    };
+        clean
+    }
+}
+
+/// Тело [`PlayPlan::create_world`]: вынести из плана, чтобы слоты и фабрику
+/// можно было проверить без сборки пакетов.
+pub(super) fn create_dynamic_world(
+    dims: &FastMap<Dimension, DimState>,
+    factory: Option<&DynamicFactoryFn>,
+    options: &DynamicWorldOptions,
+) -> Option<String> {
+    let clean = clean_world_name(&options.name);
     let key = format!("minecraft:{clean}");
     // Повторный `WorldCreator` для уже загруженного мира возвращает его же,
     // как `CraftServer.createWorld`: сид и тип существующего мира не меняются.
@@ -188,7 +192,7 @@ pub(super) fn create_dynamic_world(
     {
         return Some(key);
     }
-    let seed = options.seed.unwrap_or_else(|| derived_seed(clean));
+    let seed = options.seed.unwrap_or_else(|| derived_seed(&clean));
     let slot = reserve_custom_slot(
         &key,
         options.environment,
@@ -225,89 +229,79 @@ pub(super) fn create_dynamic_world(
     Some(key)
 }
 
-/// Файл динамических миров: имя и сид, чтобы после рестарта `Server.getWorlds()`
-/// снова их показывал. Ванильный `level.dat` перечисляет измерения пресета,
-/// а миры `WorldCreator` живут только в своих каталогах и списке Bukkit.
-pub(super) fn dynamic_worlds_path(world_dir: &std::path::Path) -> std::path::PathBuf {
-    world_dir.join("data").join("chunkwake_worlds.json")
+/// Каталог динамического мира: `dimensions/minecraft/<имя>`.
+fn dynamic_world_dir(world_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    world_dir
+        .join("dimensions")
+        .join("minecraft")
+        .join(clean_world_name(name))
 }
 
-/// Список загруженных динамических миров: имя, сид и параметры генератора.
-pub(super) fn dynamic_worlds_json(dims: &FastMap<Dimension, DimState>) -> serde_json::Value {
-    let mut worlds: Vec<serde_json::Value> = dims
-        .iter()
-        .filter_map(|(dim, state)| {
-            let Dimension::Custom(slot) = *dim else {
-                return None;
-            };
-            if !state.enabled.load(std::sync::atomic::Ordering::Acquire) {
-                return None;
-            }
-            let world = custom_world(slot)?;
-            if world.pack {
-                return None;
-            }
-            let name = world.key.strip_prefix("minecraft:").unwrap_or(world.key);
-            Some(serde_json::json!({
-                "name": name,
-                "seed": state.seed.load(std::sync::atomic::Ordering::Relaxed),
-                "environment": world.environment.bukkit_name(),
-                "type": world.world_type.bukkit_name(),
-                "generatorSettings": world.generator_settings,
-            }))
-        })
-        .collect();
-    worlds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    serde_json::json!({ "worlds": worlds })
+/// Описание мира в его каталоге: удалили каталог — забыли и сид.
+fn dynamic_world_file(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("data").join("chunkwake_world.json")
 }
 
-/// Записать [`dynamic_worlds_json`] в каталог мира.
-pub(super) fn save_dynamic_worlds_file(
-    dims: &FastMap<Dimension, DimState>,
+/// `CraftServer.createWorld`: у мира, который уже есть на диске, сид, тип и
+/// настройки генератора свои, а не из `WorldCreator`. Окружение и
+/// `ChunkGenerator` каждый раз задаёт плагин.
+pub(super) fn saved_world_options(
     world_dir: &std::path::Path,
-) {
-    let path = dynamic_worlds_path(world_dir);
-    if let Some(parent) = path.parent()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        tracing::warn!("dynamic worlds dir: {e}");
-        return;
+    options: &DynamicWorldOptions,
+) -> DynamicWorldOptions {
+    let mut options = options.clone();
+    let dir = dynamic_world_dir(world_dir, &options.name);
+    if !dir.is_dir() {
+        return options;
     }
-    match serde_json::to_vec(&dynamic_worlds_json(dims)) {
-        Ok(bytes) => {
-            if let Err(e) = std::fs::write(&path, bytes) {
-                tracing::warn!("write dynamic worlds: {e}");
-            }
-        }
-        Err(e) => tracing::warn!("encode dynamic worlds: {e}"),
+    let read = |path: &std::path::Path| {
+        let text = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str::<serde_json::Value>(&text).ok()
+    };
+    let saved = read(&dynamic_world_file(&dir))
+        .as_ref()
+        .and_then(dynamic_options_from_json)
+        .or_else(|| {
+            // Общий список прежних версий ядра.
+            let list = read(&world_dir.join("data").join("chunkwake_worlds.json"))?;
+            let name = clean_world_name(&options.name);
+            list.get("worlds")?
+                .as_array()?
+                .iter()
+                .filter_map(dynamic_options_from_json)
+                .find(|world| clean_world_name(&world.name) == name)
+        });
+    if let Some(saved) = saved {
+        options.seed = saved.seed.or(options.seed);
+        options.world_type = saved.world_type;
+        options.generator_settings = saved.generator_settings;
     }
+    options
 }
 
-/// Поднять миры из файла: тот же имя и сид, что до перезапуска. Сбой одного
-/// мира не мешает остальным, как и в `CraftServer.loadWorlds`.
-pub(super) fn restore_dynamic_worlds(
-    dims: &FastMap<Dimension, DimState>,
-    factory: Option<&DynamicFactoryFn>,
-    world_dir: &std::path::Path,
-) {
-    let path = dynamic_worlds_path(world_dir);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+/// Записать описание загруженного мира в его каталог.
+pub(super) fn save_dynamic_world(world_dir: &std::path::Path, key: &str, state: &DimState) {
+    let Some(world) = Dimension::from_key(key).and_then(|dim| match dim {
+        Dimension::Custom(slot) => custom_world(slot),
+        _ => None,
+    }) else {
         return;
     };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        tracing::warn!("dynamic worlds: битый {}", path.display());
-        return;
-    };
-    let Some(list) = value.get("worlds").and_then(|v| v.as_array()) else {
-        return;
-    };
-    for entry in list {
-        let Some(options) = dynamic_options_from_json(entry) else {
-            continue;
-        };
-        if create_dynamic_world(dims, factory, &options).is_none() {
-            tracing::warn!("dynamic world {}: не восстановлен", options.name);
-        }
+    let name = key.strip_prefix("minecraft:").unwrap_or(key);
+    let value = serde_json::json!({
+        "name": name,
+        "seed": state.seed.load(std::sync::atomic::Ordering::Relaxed),
+        "environment": world.environment.bukkit_name(),
+        "type": world.world_type.bukkit_name(),
+        "generatorSettings": world.generator_settings,
+    });
+    let path = dynamic_world_file(&dynamic_world_dir(world_dir, name));
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&path, value.to_string()));
+    if let Err(e) = written {
+        tracing::warn!("dynamic world {key}: {e}");
     }
 }
 

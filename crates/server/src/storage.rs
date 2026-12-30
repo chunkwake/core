@@ -399,7 +399,6 @@ impl WorldStorage {
             }
         }
         plan.save_scoreboard();
-        plan.save_dynamic_worlds();
         if errors.is_empty() {
             Ok(saved)
         } else {

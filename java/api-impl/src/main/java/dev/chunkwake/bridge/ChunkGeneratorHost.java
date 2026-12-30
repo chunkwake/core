@@ -320,47 +320,51 @@ final class ChunkGeneratorHost {
     private static ChunkDataImpl generateBase(Entry entry, int cx, int cz) {
         World world = entry.world;
         ChunkDataImpl data = new ChunkDataImpl(world);
-        long seed = world.getSeed()
-                + (long) cx * 341873128712L
-                + (long) cz * 132897987541L;
-        Random random = new Random(seed);
+        // Сид стадий у Paper — `setLargeFeatureWithSalt(0, x, z, 0)`, без сида мира.
+        long stage = (long) cx * 341873128712L + (long) cz * 132897987541L;
         ChunkGenerator generator = entry.generator;
         WorldInfo info = world;
 
-        boolean modern = false;
-        if (generator.shouldGenerateNoise(info, random, cx, cz)) {
-            modern = true;
-            generator.generateNoise(info, random, cx, cz, data);
+        // Биомы у ванили готовы раньше рельефа: `ChunkData.getBiome` их видит.
+        if (entry.provider() != null) {
+            initBiomes(entry, data, cx, cz);
         }
-        if (generator.shouldGenerateSurface(info, random, cx, cz)) {
-            modern = true;
-            generator.generateSurface(info, random, cx, cz, data);
-        }
-        if (generator.shouldGenerateBedrock()) {
-            modern = true;
-            generator.generateBedrock(info, random, cx, cz, data);
-        }
-        if (generator.shouldGenerateCaves(info, random, cx, cz)) {
-            modern = true;
-            generator.generateCaves(info, random, cx, cz, data);
-        }
-        ChunkGeneratorHost.BiomeGridImpl grid = null;
-        if (!modern && entry.legacyOverrides()) {
-            grid = new BiomeGridImpl();
+        // `CustomChunkGenerator`: методы плагина зовутся всегда, а
+        // `shouldGenerateNoise/Surface/Caves` решают только про ванильную
+        // стадию под ними.
+        generator.generateNoise(info, new Random(stage), cx, cz, data);
+        generator.generateSurface(info, new Random(stage), cx, cz, data);
+        generator.generateBedrock(info, new Random(stage), cx, cz, data);
+        if (entry.legacyOverrides()) {
+            BiomeGridImpl grid = new BiomeGridImpl();
             data.biomeGrid = grid;
             ChunkGenerator.ChunkData result =
-                    generator.generateChunkData(world, random, cx, cz, grid);
+                    generator.generateChunkData(world, new Random(stage), cx, cz, grid);
             if (result != null && result != data) {
                 copyLegacy(result, data);
             }
         }
+        generator.generateCaves(info, new Random(world.getSeed()), cx, cz, data);
+        initBiomes(entry, data, cx, cz);
+        return data;
+    }
+
+    private static void initBiomes(Entry entry, ChunkDataImpl data, int cx, int cz) {
         try {
-            data.initBiomes(entry.provider(), world, cx, cz);
+            data.initBiomes(entry.provider(), entry.world, cx, cz);
         } catch (Throwable t) {
             Bridge.log(1, "ChunkGenerator " + entry.generator.getClass().getName()
                     + ": BiomeProvider: " + t);
         }
-        return data;
+    }
+
+    /** {@code WorldgenRandom.setDecorationSeed}: у каждого популятора свой, с одним сидом. */
+    static Random decorationRandom(long seed, int cx, int cz) {
+        Random random = new Random(seed);
+        long x = random.nextLong() | 1L;
+        long z = random.nextLong() | 1L;
+        random.setSeed(cx * x + cz * z ^ seed);
+        return random;
     }
 
     private static void populateChunk(Entry entry, CachedChunk center, int cx, int cz) {
@@ -374,13 +378,9 @@ final class ChunkGeneratorHost {
             };
             PopulatorRegion region = new PopulatorRegion(
                     center.data, world, info, cx, cz, entry.provider(), chunks);
-            long seed = world.getSeed()
-                    + (long) cx * 341873128712L
-                    + (long) cz * 132897987541L;
             for (int i = 0; i < populators.size(); i++) {
                 org.bukkit.generator.BlockPopulator populator = populators.get(i);
-                Random randomPopulator = new Random(
-                        seed ^ (0x9E3779B97F4A7C15L * (i + 1L)));
+                Random randomPopulator = decorationRandom(world.getSeed(), cx, cz);
                 try {
                     if (overrides(populator.getClass(), "populate",
                             WorldInfo.class, Random.class, int.class, int.class,

@@ -439,17 +439,20 @@ impl ChunkSource for BaseSource<'_> {
     }
 }
 
+/// Состояния чанка плагина и его биомы по клеткам 4×4×4, если есть провайдер.
+pub type PluginTerrain = (Vec<u32>, Option<Vec<u32>>);
+
 struct PluginSource<'a> {
     world: &'a Overworld,
     features: &'a Features,
-    terrain: &'a dyn Fn(i32, i32) -> Option<Vec<u32>>,
+    terrain: &'a dyn Fn(i32, i32) -> Option<PluginTerrain>,
     flags: &'a dyn Fn(i32, i32) -> PluginOverlayFlags,
 }
 
 impl ChunkSource for PluginSource<'_> {
     fn build_proto(&self, cx: i32, cz: i32) -> Proto {
         match (self.terrain)(cx, cz) {
-            Some(states) => self.world.plugin_blocks(cx, cz, states).pack(),
+            Some(terrain) => self.world.plugin_blocks(cx, cz, terrain).pack(),
             // Сосед не ответил/упал: оставляем базовый рельеф, чтобы не
             // терять весь чанк из-за одного края области.
             None => self.world.proto_at(cx, cz, Some(self.features)).pack(),
@@ -862,7 +865,7 @@ impl Overworld {
         &self,
         cx: i32,
         cz: i32,
-        terrain: &dyn Fn(i32, i32) -> Option<Vec<u32>>,
+        terrain: &dyn Fn(i32, i32) -> Option<PluginTerrain>,
         flags: &dyn Fn(i32, i32) -> PluginOverlayFlags,
     ) -> Option<Blocks> {
         let Some(features) = &self.features else {
@@ -891,9 +894,10 @@ impl Overworld {
     }
 
     /// `Blocks` рельефа плагина, обрезанный/дополненный до высоты шумового
-    /// генератора (декорация работает в его координатах). Биомы для условий
-    /// фич — базовые, как `delegate.getBiomeSource()` в Paper.
-    fn plugin_blocks(&self, cx: i32, cz: i32, mut states: Vec<u32>) -> Blocks {
+    /// генератора (декорация работает в его координатах). Фичи выбирает биом
+    /// чанка, то есть `BiomeProvider` плагина; без провайдера — базовый.
+    fn plugin_blocks(&self, cx: i32, cz: i32, terrain: PluginTerrain) -> Blocks {
+        let (mut states, biomes) = terrain;
         let need = (self.noise.height.max(0) as usize) * 256;
         if states.len() < need {
             states.resize(need, self.carve.air);
@@ -902,7 +906,14 @@ impl Overworld {
         }
         Blocks {
             states,
-            biomes: self.noise.biomes(cx, cz),
+            biomes: match (biomes, self.noise.biomes(cx, cz)) {
+                (Some(own), Some(mut base)) => {
+                    let n = own.len().min(base.len());
+                    base[..n].copy_from_slice(&own[..n]);
+                    Some(base)
+                }
+                (own, base) => own.or(base),
+            },
             worldgen_heights: None,
             live_heights: None,
             shape_posts: Vec::new(),
@@ -1947,7 +1958,7 @@ mod tests {
         let height = world.generator().height as usize;
         let air = state("minecraft:air").unwrap();
         let plugin = vec![air; height * 256];
-        let terrain = |_: i32, _: i32| Some(plugin.clone());
+        let terrain = |_: i32, _: i32| Some((plugin.clone(), None));
         let start = world
             .locate_structure("minecraft:swamp_hut", [0, 64, 0], &HashSet::new())
             .expect("хижина ведьмы на сиде 12345");
@@ -2058,7 +2069,7 @@ mod tests {
                 plugin[ry * 256..(ry + 1) * 256].fill(stone);
             }
         }
-        let terrain = |_: i32, _: i32| Some(plugin.clone());
+        let terrain = |_: i32, _: i32| Some((plugin.clone(), None));
         let flags = |_: i32, _: i32| PluginOverlayFlags {
             decorations: true,
             structures: true,

@@ -79,6 +79,8 @@ final class ChunkwakeServer implements ServerExtras {
             new java.util.EnumMap<>(org.bukkit.BanList.Type.class);
     /** Миры по ключу измерения, порядок как у Paper: оверворлд, Ад, Край. */
     private volatile Map<String, WorldImpl> worlds;
+    /** Прежний набор: плагин хранит {@code World} и сравнивает его с {@code player.getWorld()}. */
+    private Map<String, WorldImpl> knownWorlds = Map.of();
     private final Metadata metadata = new Metadata();
     private final Thread mainThread = Thread.currentThread();
     /** Каталог мира: его читают плагины (BlueMap разбирает регионы сам). */
@@ -122,11 +124,14 @@ final class ChunkwakeServer implements ServerExtras {
                 if (Bridge.table != null) {
                     for (String key : Bridge.world("worlds").split("\n")) {
                         if (!key.isBlank() && !out.containsKey(key.trim())) {
-                            out.put(key.trim(), new WorldImpl(this, key.trim()));
+                            WorldImpl known = knownWorlds.get(key.trim());
+                            out.put(key.trim(), known != null && !known.isUnloaded()
+                                    ? known : new WorldImpl(this, key.trim()));
                         }
                     }
                 }
                 worlds = java.util.Collections.unmodifiableMap(out);
+                knownWorlds = worlds;
             }
             return worlds;
         }
@@ -1815,6 +1820,14 @@ final class ChunkwakeServer implements ServerExtras {
     public World createWorld(org.bukkit.WorldCreator creator) {
         if (creator == null || creator.name() == null || creator.name().isBlank()) {
             return null;
+        }
+        // `CraftServer.createWorld`: загруженный мир возвращается как есть.
+        World loaded = getWorld(creator.name());
+        if (loaded == null) {
+            loaded = getWorld(creator.key());
+        }
+        if (loaded != null) {
+            return loaded;
         }
         // Параметры `WorldCreator` уходят в Rust одним JSON: имя может
         // содержать пробелы, а generatorSettings — произвольный JSON.

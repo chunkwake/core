@@ -545,6 +545,15 @@ fn is_usage(value: &serde_json::Value) -> bool {
     })
 }
 
+/// Команда плагина в дереве, как у `BukkitCommandNode`: литерал и строка
+/// аргументов, подсказки к которой знает только `TabCompleter` на сервере.
+fn plugin_root(name: &str) -> chunkwake_protocol::text::Node {
+    use chunkwake_protocol::text::{Node, Parser, StringMode, Suggestion};
+    let args = Node::argument("args", true, Parser::String(StringMode::Greedy), vec![])
+        .suggests(Some(Suggestion::AskServer));
+    Node::literal(name, true, vec![args])
+}
+
 /// Пакет `commands` для уровня прав: встроенные и команды плагинов.
 pub fn commands_packet(
     plan: &PlayPlan,
@@ -553,20 +562,12 @@ pub fn commands_packet(
 ) -> Vec<u8> {
     let plugins = plan.plugin_commands();
     let mut roots = vanilla_roots(level, &plugins);
-    roots.extend(plugins.iter().filter(|c| c.visible(level)).map(|c| {
-        chunkwake_protocol::text::Node::literal(
-            &c.name,
-            true,
-            vec![chunkwake_protocol::text::Node::argument(
-                "args",
-                true,
-                chunkwake_protocol::text::Parser::String(
-                    chunkwake_protocol::text::StringMode::Greedy,
-                ),
-                vec![],
-            )],
-        )
-    }));
+    roots.extend(
+        plugins
+            .iter()
+            .filter(|c| c.visible(level))
+            .map(|c| plugin_root(&c.name)),
+    );
     // `PlayerCommandSendEvent`: плагины убирают корни из дерева игрока.
     let names = roots
         .iter()
@@ -670,5 +671,21 @@ mod plugin_tests {
             "{left:?}"
         );
         assert!(left.iter().any(|n| n == "give"));
+    }
+
+    /// Без `ask_server` клиент не спрашивает сервер, и `TabCompleter` молчит.
+    #[test]
+    fn plugin_arguments_ask_the_server() {
+        use chunkwake_protocol::text::{Node, Suggestion};
+        let Node::Literal { children, .. } = super::plugin_root("warp") else {
+            panic!("корень — литерал");
+        };
+        assert!(matches!(
+            children[..],
+            [Node::Argument {
+                suggestion: Some(Suggestion::AskServer),
+                ..
+            }]
+        ));
     }
 }

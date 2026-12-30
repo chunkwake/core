@@ -417,7 +417,13 @@ class ViewImpl {
     public int countSlots() { return playerMenu() ? 46 : topSize() + 36; }
 
     /** Предмет из события клика, вне события — то, что игрок держит на курсоре. */
-    public ItemStack getCursor() { return clicked == Integer.MIN_VALUE ? player.getItemOnCursor() : cursor; }
+    public ItemStack getCursor() {
+        if (clicked == Integer.MIN_VALUE) {
+            return player.getItemOnCursor();
+        }
+        // Пустой курсор у CraftBukkit — воздух, не null.
+        return cursor == null ? new StackImpl(org.bukkit.Material.AIR, 0) : cursor;
+    }
 
     public void setCursor(ItemStack s) {
         cursor = s;
