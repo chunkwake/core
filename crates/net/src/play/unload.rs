@@ -106,7 +106,7 @@ impl PlayPlan {
         }
         let mut total = 0;
         for (region, list) in regions {
-            let _guard = self.region_load[region_shard(region)].lock().unwrap();
+            let guard = self.region_load[region_shard(region)].lock().unwrap();
             // Игрок мог подойти, пока шли предыдущие регионы.
             let keep = self.keep_test(dim);
             with_dim(dim, || self.flush_light());
@@ -153,7 +153,11 @@ impl PlayPlan {
                 continue;
             }
             drop(writes);
+            // Обработчик может читать мир и поднять чанк этого же региона: ему
+            // нужен тот же шард. Правки за время события заметит сверка ревизий.
+            drop(guard);
             with_dim(dim, || self.entities_unload_event(&revs));
+            let _guard = self.region_load[region_shard(region)].lock().unwrap();
             total += self.unload_commit(state, region, &revs);
             with_dim(dim, || {
                 self.notify_event(Event::ChunkUnload, uuid::Uuid::nil(), || {

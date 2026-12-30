@@ -95,6 +95,144 @@ final class ItemData {
         stack.replaceData(data);
     }
 
+    private static StackImpl impl(ItemStack stack) {
+        return stack instanceof StackImpl s ? s
+                : new StackImpl(stack.getType(), stack.getAmount(), StackImpl.data(stack));
+    }
+
+    /**
+     * {@code CraftItemStack.copyDataFrom}: действующие компоненты источника,
+     * прошедшие фильтр; удалённые у источника удаляются и здесь.
+     */
+    static void copyFrom(StackImpl to, ItemStack source, java.util.function.Predicate<DataComponentType> filter) {
+        com.google.common.base.Preconditions.checkArgument(source != null, "source cannot be null");
+        com.google.common.base.Preconditions.checkArgument(filter != null, "filter cannot be null");
+        if (to.isEmpty() || source.isEmpty()) {
+            return;
+        }
+        CompoundTag own = defaults(to.getType());
+        CompoundTag patch = ItemWire.write(StackImpl.data(to));
+        CompoundTag from = effective(impl(source));
+        for (DataComponentType type : types(from)) {
+            if (filter.test(type)) {
+                String key = key(type);
+                patch.remove("!" + key);
+                patch.remove(key);
+                if (!from.get(key).equals(own.get(key))) {
+                    patch.put(key, from.get(key));
+                }
+            }
+        }
+        for (DataComponentType type : types(defaults(source.getType()))) {
+            String key = key(type);
+            if (from.get(key) == null && filter.test(type)) {
+                patch.remove(key);
+                if (own.get(key) != null) {
+                    patch.put("!" + key, new CompoundTag());
+                }
+            }
+        }
+        StackImpl.Data data = new StackImpl.Data();
+        ItemWire.read(patch, data);
+        to.replaceData(data);
+    }
+
+    /** {@code CraftItemStack.matchesWithoutData}: патчи равны без названных типов. */
+    static boolean matchesWithout(StackImpl a, ItemStack b, Set<DataComponentType> exclude, boolean ignoreCount) {
+        if (a.isEmpty() || b.isEmpty()) {
+            return a.isEmpty() && b.isEmpty();
+        }
+        if (!ignoreCount && a.getAmount() != b.getAmount() || a.getType() != b.getType()) {
+            return false;
+        }
+        CompoundTag left = ItemWire.write(StackImpl.data(a));
+        CompoundTag right = ItemWire.write(StackImpl.data(b));
+        for (DataComponentType type : exclude) {
+            for (String key : List.of(key(type), "!" + key(type))) {
+                left.remove(key);
+                right.remove(key);
+            }
+        }
+        return left.equals(right);
+    }
+
+    /** {@code Item.getDescriptionId}: у блоков — {@code block.*}. */
+    static String descriptionId(org.bukkit.Material type) {
+        com.google.gson.JsonElement name = ItemDefaults.of(type).get("minecraft:item_name");
+        return name != null && name.isJsonObject() && name.getAsJsonObject().has("translate")
+                ? name.getAsJsonObject().get("translate").getAsString()
+                : "item." + type.getKey().getNamespace() + "." + type.getKey().getKey();
+    }
+
+    /** {@code ItemStack.getStyledHoverName}: имя в цвете редкости, своё — курсивом. */
+    static Component styledName(StackImpl stack) {
+        if (stack.isEmpty()) {
+            return Component.empty();
+        }
+        StackImpl.Data data = StackImpl.data(stack);
+        CompoundTag all = effective(stack);
+        Component name = data.name;
+        if (name == null && data.book != null && data.book.title != null && !data.book.title.isBlank()) {
+            name = Component.text(data.book.title);
+        }
+        if (name == null) {
+            Tag item = all.get("minecraft:item_name");
+            name = item == null ? Component.translatable(descriptionId(stack.getType()))
+                    : ItemNbtCodec.tagToComponent(item);
+        }
+        Component out = Component.empty().append(name).color(rarity(all, !data.enchants.isEmpty()).color());
+        return data.name == null ? out : out.decorate(net.kyori.adventure.text.format.TextDecoration.ITALIC);
+    }
+
+    /** {@code ItemStack.getRarity}: чары поднимают редкость. */
+    private static ItemRarity rarity(CompoundTag all, boolean enchanted) {
+        String own = all.get("minecraft:rarity") instanceof StringTag s ? s.getAsString() : "common";
+        ItemRarity base = ItemRarity.valueOf(own.toUpperCase(java.util.Locale.ROOT));
+        if (!enchanted) {
+            return base;
+        }
+        return switch (base) {
+            case COMMON, UNCOMMON -> ItemRarity.RARE;
+            case RARE -> ItemRarity.EPIC;
+            default -> base;
+        };
+    }
+
+    /** {@code ItemStack.isValidRepairItem}: компонент {@code repairable}. */
+    static boolean repairableBy(StackImpl stack, ItemStack material) {
+        var repairable = get(stack, DataComponentTypes.REPAIRABLE);
+        return repairable != null && material != null && !material.isEmpty()
+                && repairable.types().contains(io.papermc.paper.registry.TypedKey.create(
+                        io.papermc.paper.registry.RegistryKey.ITEM, material.getType().getKey()));
+    }
+
+    /** {@code Item.getUseDuration} и его переопределения. */
+    static int useDuration(StackImpl stack) {
+        if (stack.isEmpty()) {
+            return 0;
+        }
+        String id = stack.getType().getKey().getKey();
+        switch (id) {
+            case "bow", "crossbow", "trident": return 72000;
+            case "spyglass": return 1200;
+            case "brush": return 200;
+            case "ender_eye": return 0;
+            default: break;
+        }
+        if (id.equals("bundle") || id.endsWith("_bundle")) {
+            return 200;
+        }
+        CompoundTag all = effective(stack);
+        if (id.equals("goat_horn")) {
+            return all.get("minecraft:instrument") == null ? 0 : 140;
+        }
+        if (all.get("minecraft:consumable") instanceof CompoundTag c) {
+            Tag seconds = c.get("consume_seconds");
+            return (int) ((seconds == null ? 1.6F : (float) ItemWire.number(seconds)) * 20.0F);
+        }
+        return all.get("minecraft:blocks_attacks") != null || all.get("minecraft:kinetic_weapon") != null ? 72000 : 0;
+    }
+
     static void unset(StackImpl stack, DataComponentType type) {
         patch(stack, key(type), null, false);
     }

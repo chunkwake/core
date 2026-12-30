@@ -61,7 +61,7 @@ public final class Bridge {
     static final int UP_VIA_CLOSE = 29;
     /** «Версия» соединения, которое просит канал {@link NettyTap}, а не перевод. */
     static final int TAP_PROTOCOL = -1;
-    /** Вопрос «загружена ли Via». */
+    /** Вопрос «загружена ли Via и знает ли она наш протокол». */
     static final int VIA_PRESENT = -2;
     static final int UP_PACKET = 31;
     static final int FLAG_PACKETS = 32;
@@ -252,7 +252,7 @@ public final class Bridge {
                 return NettyTap.open(string(address, len));
             }
             if (via == null || protocol == VIA_PRESENT) {
-                return via == null ? -1 : 1;
+                return via != null && via.ready() ? 1 : -1;
             }
             return via.open(protocol, string(address, len));
         } catch (Throwable t) {
@@ -330,6 +330,7 @@ public final class Bridge {
         }
         // NMS-реестр блоков из данных генератора (Orebfuscator/теги).
         BlockBootstrap.load(data.isEmpty() ? null : java.nio.file.Path.of(data));
+        Registries.loadDefaultItems();
         server = new ChunkwakeServer(java.nio.file.Path.of(world));
     }
 

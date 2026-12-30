@@ -233,6 +233,11 @@ public final class Registries implements RegistryAccess {
         String reply = world("isblock " + k);
         if (!reply.isEmpty()) {
             IS_BLOCK.put(k, "1".equals(reply));
+        } else {
+            // `bootstrap` плагинов: Rust ещё не готов отвечать, а блоки из
+            // данных уже загружены ({@link BlockBootstrap}).
+            return net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(
+                    net.minecraft.resources.Identifier.parse(k.toString()));
         }
         return "1".equals(reply);
     }
@@ -298,6 +303,18 @@ public final class Registries implements RegistryAccess {
                 ITEM_STACKS.put(key, Integer.parseInt(f[1]));
             }
         }
+    }
+
+    /**
+     * Предметы из поставки ядра — до того, как Rust пришлёт свой список.
+     * {@code Material} запоминает ответ реестра навсегда, а плагины с
+     * {@code bootstrapper} спрашивают его раньше загрузки данных.
+     */
+    static void loadDefaultItems() {
+        ItemDefaults.keys().forEach(k -> {
+            NamespacedKey key = NamespacedKey.fromString(k);
+            ITEM_STACKS.putIfAbsent(key, ItemDefaults.number(k, "max_stack_size", 64));
+        });
     }
 
     static int maxStack(Material m) {

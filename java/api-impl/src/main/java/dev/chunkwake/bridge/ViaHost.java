@@ -16,6 +16,9 @@ public interface ViaHost {
     /** Направления пакетов (совпадают с {@code crates/bridge/src/via.rs}). */
     int SERVERBOUND = 0, CLIENTBOUND = 1, CLOSED = 2;
 
+    /** Знает ли эта Via протокол нашего сервера; без него не перевести никого. */
+    boolean ready();
+
     /** Сессия перевода для клиента версии {@code protocol}; {@code -1} — версию не перевести. */
     long open(int protocol, String address);
 

@@ -72,6 +72,16 @@ public final class ChunkwakeVia implements ViaHost {
         }
         ViaManagerImpl.initAndLoad(platform, new Injector(), commands, ViaPlatformLoader.NOOP,
                 addons.toArray(Runnable[]::new));
+        if (!ready()) {
+            LOG.warning("ViaVersion " + version + " does not know protocol " + Injector.SERVER_PROTOCOL
+                    + " of this server: clients of other versions can not join until ViaVersion"
+                    + " (and ViaBackwards) in plugins/ are updated");
+        }
+    }
+
+    @Override
+    public boolean ready() {
+        return ProtocolVersion.isRegistered(Injector.SERVER_PROTOCOL);
     }
 
     /** Соединение клиента другой версии. */

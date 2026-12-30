@@ -41,6 +41,16 @@ final class ItemDefaults {
         return of(type).has("minecraft:" + component);
     }
 
+    /** Ключи всех предметов поставки. */
+    static java.util.Set<String> keys() {
+        return ALL.keySet();
+    }
+
+    static int number(String key, String component, int fallback) {
+        var v = ALL.getAsJsonObject(key).get("minecraft:" + component);
+        return v == null || !v.isJsonPrimitive() ? fallback : v.getAsInt();
+    }
+
     static int number(Material type, String component, int fallback) {
         var v = of(type).get("minecraft:" + component);
         return v == null || !v.isJsonPrimitive() ? fallback : v.getAsInt();

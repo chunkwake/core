@@ -435,6 +435,10 @@ impl PlayPlan {
         };
         let pos = [x, y, z];
         let arg = it.next().unwrap_or("");
+        // У `refresh` координаты чанка, а не блока.
+        if op != "refresh" {
+            self.load_for_plugin(x >> 4, z >> 4);
+        }
         match op {
             // `Block.tick`/`randomTick`/`fluidTick`: разовый тик по просьбе плагина.
             "tick" => {
@@ -520,13 +524,16 @@ impl PlayPlan {
                 )
             }
             "redstone" => self.api_redstone(pos),
-            // `Block.setBiome`: клетка 4×4×4, как `/fillbiome`.
+            // `Block.setBiome`: клетка 4×4×4 (`LevelChunk.setBiome`), клиентам
+            // Paper её не шлёт: они увидят биом со следующей отправкой чанка.
             "setbiome" => {
                 let id = self.survival.biome_names.iter().position(|n| {
                     let n: &str = n.as_ref();
                     n == arg
                 });
-                u8::from(id.is_some_and(|id| self.fill_biomes(pos, pos, id as u32, None).is_ok()))
+                let from = pos.map(|v| v & !3);
+                let to = from.map(|v| v + 3);
+                u8::from(id.is_some_and(|id| self.write_biomes(from, to, id as u32, None).is_ok()))
                     .to_string()
             }
             "bonemeal" => u8::from(self.bonemeal_at(pos)).to_string(),
@@ -629,6 +636,7 @@ impl PlayPlan {
                     return String::new();
                 };
                 let kind = f.get(3).copied().unwrap_or("MOTION_BLOCKING");
+                self.load_for_plugin(x >> 4, z >> 4);
                 let top =
                     self.with_world(|w| w.top_matching(x, z, |s| self.heightmap_counts(kind, s)));
                 (top - 1).to_string()

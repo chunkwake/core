@@ -23,13 +23,6 @@ final class BlockImpl {
         this.key = key;
     }
 
-    private void ensureChunk() {
-        WorldImpl impl = WorldImpl.of(world);
-        if (impl != null) {
-            impl.ensureChunk(x, z);
-        }
-    }
-
     public int getX() { return x; }
     public int getY() { return y; }
     public int getZ() { return z; }
@@ -42,7 +35,6 @@ final class BlockImpl {
     }
 
     public Material getType() {
-        ensureChunk();
         Object custom = customState();
         if (custom != null) {
             org.bukkit.block.data.BlockData data = engineBlockData(custom);
@@ -179,12 +171,10 @@ final class BlockImpl {
         if (!type.isBlock()) {
             throw new IllegalArgumentException("Material " + type + " is not a block");
         }
-        ensureChunk();
         BlockStates.set(world, x, y, z, type.getKey().toString(), physics);
     }
 
     public org.bukkit.block.data.BlockData getBlockData() {
-        ensureChunk();
         Object custom = customState();
         if (custom != null) {
             org.bukkit.block.data.BlockData data = engineBlockData(custom);
@@ -196,7 +186,6 @@ final class BlockImpl {
     }
 
     private String stateString() {
-        ensureChunk();
         String s = BlockStates.spec(BlockStates.at(world, x, y, z));
         return s.isEmpty() ? "minecraft:air" : s;
     }
@@ -417,7 +406,6 @@ final class BlockImpl {
 
     public boolean applyBoneMeal(BlockFace face) {
         cartesian(face);
-        ensureChunk();
         return "1".equals(blk("bonemeal", ""));
     }
 
@@ -631,18 +619,15 @@ final class BlockImpl {
     public void setBlockData(org.bukkit.block.data.BlockData data) { setBlockData(data, true); }
 
     public void setBlockData(org.bukkit.block.data.BlockData data, boolean physics) {
-        ensureChunk();
         BlockStates.set(world, x, y, z, data.getAsString(), physics);
     }
 
     /** Снимок блока с интерфейсом по виду блок-сущности. */
     public org.bukkit.block.BlockState getState() {
-        ensureChunk();
         return BlockSnapshots.of(api, true);
     }
 
     public org.bukkit.block.BlockState getState(boolean useSnapshot) {
-        ensureChunk();
         return BlockSnapshots.of(api, useSnapshot);
     }
 

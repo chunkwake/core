@@ -90,6 +90,39 @@ final class ObjectFacets {
             }
         }
 
+        // --- снаряжение ({@code CraftEntityEquipment}) ---
+
+        public org.bukkit.inventory.EntityEquipment getEquipment() {
+            return Stub.of(org.bukkit.inventory.EntityEquipment.class, new StandGear(this));
+        }
+        ItemStack gear(EquipmentSlot slot) {
+            String line = request("mob equip " + c.id + " " + name(slot));
+            return line.isEmpty() ? ItemStack.empty() : ItemBridge.parse(line);
+        }
+        void gear(EquipmentSlot slot, ItemStack item) {
+            request("mob setequip " + c.id + " " + name(slot)
+                    + (item == null || item.isEmpty() ? "" : " " + ItemBridge.line(item)));
+        }
+        private static String name(EquipmentSlot slot) {
+            return switch (SpeciesFacets.need(slot)) {
+                case HAND -> "mainhand";
+                case OFF_HAND -> "offhand";
+                default -> slot.name().toLowerCase(java.util.Locale.ROOT);
+            };
+        }
+        public ItemStack getItem(EquipmentSlot slot) { return gear(slot); }
+        public void setItem(EquipmentSlot slot, ItemStack item) { gear(slot, item); }
+        public ItemStack getItemInHand() { return gear(EquipmentSlot.HAND); }
+        public void setItemInHand(ItemStack item) { gear(EquipmentSlot.HAND, item); }
+        public ItemStack getHelmet() { return gear(EquipmentSlot.HEAD); }
+        public void setHelmet(ItemStack item) { gear(EquipmentSlot.HEAD, item); }
+        public ItemStack getChestplate() { return gear(EquipmentSlot.CHEST); }
+        public void setChestplate(ItemStack item) { gear(EquipmentSlot.CHEST, item); }
+        public ItemStack getLeggings() { return gear(EquipmentSlot.LEGS); }
+        public void setLeggings(ItemStack item) { gear(EquipmentSlot.LEGS, item); }
+        public ItemStack getBoots() { return gear(EquipmentSlot.FEET); }
+        public void setBoots(ItemStack item) { gear(EquipmentSlot.FEET, item); }
+
         private Rotations rot(int i) {
             List<?> l = nbt.list("cw.pose" + i);
             return l.size() == 3
@@ -198,12 +231,104 @@ final class ObjectFacets {
         }
     }
 
-    static final class FrameFacet extends Facet {
-        /** {@code Direction.get3DDataValue}. */
-        private static final BlockFace[] FACES = {
-            BlockFace.DOWN, BlockFace.UP, BlockFace.NORTH, BlockFace.SOUTH, BlockFace.WEST, BlockFace.EAST};
+    /** {@code EntityEquipment} стойки: шансов выпадения у неё нет, вещи роняются всегда. */
+    static final class StandGear {
+        private static final EquipmentSlot[] ARMOR = {
+            EquipmentSlot.FEET, EquipmentSlot.LEGS, EquipmentSlot.CHEST, EquipmentSlot.HEAD};
+        private final StandFacet stand;
 
-        FrameFacet(Ctx c) { super(c); }
+        StandGear(StandFacet stand) { this.stand = stand; }
+
+        public org.bukkit.entity.Entity getHolder() { return stand.c.api.get(); }
+        public ItemStack getItem(EquipmentSlot slot) { return stand.gear(slot); }
+        public void setItem(EquipmentSlot slot, ItemStack item) { stand.gear(slot, item); }
+        public void setItem(EquipmentSlot slot, ItemStack item, boolean silent) { stand.gear(slot, item); }
+        public ItemStack getItemInMainHand() { return stand.gear(EquipmentSlot.HAND); }
+        public void setItemInMainHand(ItemStack i) { stand.gear(EquipmentSlot.HAND, i); }
+        public void setItemInMainHand(ItemStack i, boolean silent) { setItemInMainHand(i); }
+        public ItemStack getItemInOffHand() { return stand.gear(EquipmentSlot.OFF_HAND); }
+        public void setItemInOffHand(ItemStack i) { stand.gear(EquipmentSlot.OFF_HAND, i); }
+        public void setItemInOffHand(ItemStack i, boolean silent) { setItemInOffHand(i); }
+        public ItemStack getItemInHand() { return getItemInMainHand(); }
+        public void setItemInHand(ItemStack i) { setItemInMainHand(i); }
+        public ItemStack getHelmet() { return stand.getHelmet(); }
+        public void setHelmet(ItemStack i) { stand.setHelmet(i); }
+        public void setHelmet(ItemStack i, boolean silent) { stand.setHelmet(i); }
+        public ItemStack getChestplate() { return stand.getChestplate(); }
+        public void setChestplate(ItemStack i) { stand.setChestplate(i); }
+        public void setChestplate(ItemStack i, boolean silent) { stand.setChestplate(i); }
+        public ItemStack getLeggings() { return stand.getLeggings(); }
+        public void setLeggings(ItemStack i) { stand.setLeggings(i); }
+        public void setLeggings(ItemStack i, boolean silent) { stand.setLeggings(i); }
+        public ItemStack getBoots() { return stand.getBoots(); }
+        public void setBoots(ItemStack i) { stand.setBoots(i); }
+        public void setBoots(ItemStack i, boolean silent) { stand.setBoots(i); }
+        public ItemStack[] getArmorContents() {
+            ItemStack[] out = new ItemStack[ARMOR.length];
+            for (int i = 0; i < out.length; i++) out[i] = stand.gear(ARMOR[i]);
+            return out;
+        }
+        public void setArmorContents(ItemStack[] items) {
+            for (int i = 0; i < ARMOR.length; i++) {
+                stand.gear(ARMOR[i], items != null && i < items.length ? items[i] : null);
+            }
+        }
+        public void clear() {
+            setArmorContents(null);
+            setItemInMainHand(null);
+            setItemInOffHand(null);
+        }
+
+        private static IllegalArgumentException noChance() {
+            return new IllegalArgumentException("Cannot set drop chance for non-Mob entity");
+        }
+        public float getDropChance(EquipmentSlot slot) { return 1; }
+        public void setDropChance(EquipmentSlot slot, float chance) { throw noChance(); }
+        public float getItemInHandDropChance() { return 1; }
+        public void setItemInHandDropChance(float chance) { throw noChance(); }
+        public float getItemInMainHandDropChance() { return 1; }
+        public void setItemInMainHandDropChance(float chance) { throw noChance(); }
+        public float getItemInOffHandDropChance() { return 1; }
+        public void setItemInOffHandDropChance(float chance) { throw noChance(); }
+        public float getHelmetDropChance() { return 1; }
+        public void setHelmetDropChance(float chance) { throw noChance(); }
+        public float getChestplateDropChance() { return 1; }
+        public void setChestplateDropChance(float chance) { throw noChance(); }
+        public float getLeggingsDropChance() { return 1; }
+        public void setLeggingsDropChance(float chance) { throw noChance(); }
+        public float getBootsDropChance() { return 1; }
+        public void setBootsDropChance(float chance) { throw noChance(); }
+    }
+
+    /** {@code CraftHanging}: направление рамки или картины. */
+    abstract static class HangingFacet extends Facet {
+        /** {@code Direction.get3DDataValue}. */
+        static final BlockFace[] FACES = {
+            BlockFace.DOWN, BlockFace.UP, BlockFace.NORTH, BlockFace.SOUTH, BlockFace.WEST, BlockFace.EAST};
+        private final String key;
+        private final int first;
+
+        /** {@code first} — первая допустимая сторона: картины не висят на полу и потолке. */
+        HangingFacet(Ctx c, String key, int first) {
+            super(c);
+            this.key = key;
+            this.first = first;
+        }
+        public BlockFace getFacing() { return FACES[Math.clamp(nbt.i(key), 0, 5)]; }
+        public BlockFace getAttachedFace() { return getFacing().getOppositeFace(); }
+        public void setFacingDirection(BlockFace face) { setFacingDirection(face, false); }
+        public boolean setFacingDirection(BlockFace face, boolean force) {
+            int at = java.util.Arrays.asList(FACES).indexOf(SpeciesFacets.need(face));
+            if (at < first) throw new IllegalArgumentException(face + " is not a valid facing direction");
+            return hang("face " + at, force);
+        }
+        final boolean hang(String what, boolean force) {
+            return request("entity hang " + c.id + " " + what + (force ? " 1" : " 0")).equals("1");
+        }
+    }
+
+    static final class FrameFacet extends HangingFacet {
+        FrameFacet(Ctx c) { super(c, "Facing", 0); }
         public ItemStack getItem() {
             ItemStack out = item(nbt.read().get("cw.item"));
             return out == null ? new ItemStack(org.bukkit.Material.AIR) : out;
@@ -221,12 +346,14 @@ final class ObjectFacets {
         public void setVisible(boolean v) { nbt.write("Invisible", !v); }
         public boolean isFixed() { return nbt.bool("Fixed"); }
         public void setFixed(boolean v) { nbt.write("Fixed", v); }
-        public BlockFace getFacing() { return FACES[Math.clamp(nbt.i("Facing"), 0, 5)]; }
-        public BlockFace getAttachedFace() { return getFacing().getOppositeFace(); }
     }
 
-    static final class PaintingFacet extends Facet {
-        PaintingFacet(Ctx c) { super(c); }
+    static final class PaintingFacet extends HangingFacet {
+        PaintingFacet(Ctx c) { super(c, "facing", 2); }
+        public boolean setArt(org.bukkit.Art art) { return setArt(art, false); }
+        public boolean setArt(org.bukkit.Art art, boolean force) {
+            return hang("art " + org.bukkit.Registry.ART.getKeyOrThrow(SpeciesFacets.need(art)), force);
+        }
         public org.bukkit.Art getArt() { return SpeciesFacets.registry(org.bukkit.Registry.ART, nbt.s("variant")); }
     }
 

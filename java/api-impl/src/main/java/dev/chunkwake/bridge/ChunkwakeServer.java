@@ -734,10 +734,13 @@ final class ChunkwakeServer implements ServerExtras {
      * ({@code Bukkit.dispatchCommand}, {@code Player.performCommand}), поэтому
      * в {@link #publishCommands()} она не должна перекрывать встроенную.
      */
-    private static final class VanillaCommand extends org.bukkit.command.Command {
+    static final class VanillaCommand extends org.bukkit.command.Command {
         VanillaCommand(String name) {
             super(name);
         }
+
+        /** Как {@code VanillaCommandWrapper}: имя достаётся команде плагина. */
+        @Override public boolean canBeOverriden() { return true; }
 
         @Override
         public boolean execute(org.bukkit.command.CommandSender sender, String label,

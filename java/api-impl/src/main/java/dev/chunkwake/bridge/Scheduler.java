@@ -1,7 +1,6 @@
 package dev.chunkwake.bridge;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -21,15 +20,25 @@ import org.bukkit.scheduler.BukkitTask;
  * {@link BukkitScheduler}: синхронные задачи выполняются в потоке плагинов по
  * тикам от Rust (20/с), асинхронные — в виртуальных потоках. Пока задач нет,
  * флаг в общей памяти сброшен и Rust не вызывает тик вовсе.
+ *
+ * <p>Порядок — как у {@code CraftScheduler}: срок считается от последнего
+ * тика, асинхронные задачи тоже запускает тик. Поэтому всё, что плагин
+ * поставил в {@code onEnable}, начнётся, только когда он включится целиком.
  */
 final class Scheduler {
     final BukkitScheduler api = Stub.of(BukkitScheduler.class, this);
     private final AtomicInteger ids = new AtomicInteger();
     /** Добавления из любых потоков; разбираются в тике. */
     private final ConcurrentLinkedQueue<Task> incoming = new ConcurrentLinkedQueue<>();
-    private final List<Task> sync = new ArrayList<>();
+    /** Только поток тика: ближайший срок первым, при равном — раньше созданная. */
+    private final java.util.PriorityQueue<Task> queue = new java.util.PriorityQueue<>(
+            java.util.Comparator.<Task>comparingLong(t -> t.due).thenComparingInt(t -> t.id));
+    /** Живые задачи: ждут срока или выполняются. */
+    private final java.util.Map<Integer, Task> live = new java.util.concurrent.ConcurrentSkipListMap<>();
     private final ExecutorService async = Executors.newVirtualThreadPerTaskExecutor();
-    private long now;
+    private volatile long now;
+    /** Синхронная задача, которая выполняется прямо сейчас. */
+    private volatile Task current;
 
     final class Task implements BukkitTask {
         final int id = ids.incrementAndGet();
@@ -41,22 +50,23 @@ final class Scheduler {
         volatile boolean cancelled;
         /** Задача Folia-планировщика: не видна через {@code BukkitScheduler}. */
         boolean hidden;
-        /** Поток, в котором асинхронная задача сейчас работает. */
-        volatile Thread worker;
 
         Task(Plugin owner, Runnable body, boolean isSync, long delay, long period) {
             this.owner = owner;
             this.body = body;
             this.isSync = isSync;
             this.period = period;
-            this.due = Math.max(delay, 0);
+            this.due = now + Math.max(delay, 0);
         }
 
         @Override public int getTaskId() { return id; }
         @Override public Plugin getOwner() { return owner; }
         @Override public boolean isSync() { return isSync; }
         @Override public boolean isCancelled() { return cancelled; }
-        @Override public void cancel() { cancelled = true; }
+        @Override public void cancel() {
+            cancelled = true;
+            live.remove(id);
+        }
 
         void run() {
             try {
@@ -69,68 +79,62 @@ final class Scheduler {
     }
 
     private Task schedule(Plugin plugin, Runnable body, boolean isSync, long delay, long period) {
-        if (plugin == null || !plugin.isEnabled()) {
-            throw new IllegalArgumentException("Plugin attempted to register task while disabled");
-        }
-        Task t = new Task(plugin, body, isSync, delay, period);
-        if (isSync) {
-            incoming.add(t);
-            Bridge.setFlag(Bridge.FLAG_HAS_TASKS, 1);
-        } else {
-            async.submit(() -> runAsync(t));
-        }
-        return t;
+        return submit(new Task(checked(plugin), body, isSync, delay, period));
     }
 
-    /** Синхронная задача Folia-планировщика: тот же тик, но вне {@code BukkitScheduler}. */
-    Task scheduleHidden(Plugin plugin, Runnable body, long delay, long period) {
-        Task t = new Task(plugin, body, true, delay, period);
-        t.hidden = true;
+    private static Plugin checked(Plugin plugin) {
+        if (plugin == null) {
+            throw new IllegalArgumentException("Plugin cannot be null");
+        }
+        if (!plugin.isEnabled()) {
+            throw new org.bukkit.plugin.IllegalPluginAccessException(
+                    "Plugin attempted to register task while disabled");
+        }
+        return plugin;
+    }
+
+    private Task submit(Task t) {
+        live.put(t.id, t);
         incoming.add(t);
         Bridge.setFlag(Bridge.FLAG_HAS_TASKS, 1);
         return t;
     }
 
-    /** Асинхронные задачи, которые выполняются сейчас. */
-    private final java.util.Set<Task> workers = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Синхронная задача Folia-планировщика: тот же тик, но вне {@code BukkitScheduler}. */
+    Task scheduleHidden(Plugin plugin, Runnable body, long delay, long period) {
+        // Срок Folia-задач отсчитывается от следующего тика.
+        Task t = new Task(plugin, body, true, Math.max(delay, 0) + 1, period);
+        t.hidden = true;
+        return submit(t);
+    }
+
+    /** Идущий запуск асинхронной задачи; у частой повторяющейся их бывает несколько. */
+    private record Worker(Task task, Thread thread) implements org.bukkit.scheduler.BukkitWorker {
+        @Override public int getTaskId() { return task.id; }
+        @Override public Plugin getOwner() { return task.owner; }
+        @Override public Thread getThread() { return thread; }
+    }
+
+    private final java.util.Set<Worker> workers = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** {@code getActiveWorkers}: только идущие сейчас, как у {@code CraftAsyncScheduler}. */
     public List<org.bukkit.scheduler.BukkitWorker> getActiveWorkers() {
-        List<org.bukkit.scheduler.BukkitWorker> out = new ArrayList<>();
-        for (Task t : workers) {
-            Thread thread = t.worker;
-            if (thread != null) {
-                out.add(new org.bukkit.scheduler.BukkitWorker() {
-                    @Override public int getTaskId() { return t.id; }
-                    @Override public Plugin getOwner() { return t.owner; }
-                    @Override public Thread getThread() { return thread; }
-                });
-            }
-        }
-        return out;
+        return new ArrayList<>(workers);
     }
 
     private void runAsync(Task t) {
+        if (t.cancelled) {
+            return;
+        }
+        Worker worker = new Worker(t, Thread.currentThread());
+        workers.add(worker);
         try {
-            Thread.sleep(t.due * 50);
-            do {
-                if (t.cancelled) {
-                    return;
-                }
-                t.worker = Thread.currentThread();
-                workers.add(t);
-                try {
-                    t.run();
-                } finally {
-                    workers.remove(t);
-                    t.worker = null;
-                }
-                if (t.period > 0) {
-                    Thread.sleep(t.period * 50);
-                }
-            } while (t.period > 0);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            t.run();
+        } finally {
+            workers.remove(worker);
+            if (t.period <= 0) {
+                live.remove(t.id);
+            }
         }
     }
 
@@ -152,37 +156,50 @@ final class Scheduler {
                 org.bukkit.Bukkit.getLogger().log(java.util.logging.Level.SEVERE, "Main-thread job failed", e);
             }
         }
-        for (Task t; (t = incoming.poll()) != null; ) {
-            t.due += now;
-            sync.add(t);
-        }
-        List<Task> ready = new ArrayList<>();
-        for (Iterator<Task> it = sync.iterator(); it.hasNext(); ) {
-            Task t = it.next();
-            if (t.cancelled) {
-                it.remove();
-            } else if (t.due <= now) {
-                ready.add(t);
-            }
-        }
-        for (Task t : ready) {
+        List<Task> again = new ArrayList<>();
+        // Задача без задержки, поставленная из другой, идёт в этом же тике.
+        for (Task t; (t = nextReady()) != null; ) {
             if (t.cancelled) {
                 continue;
             }
-            t.run();
+            if (t.isSync) {
+                current = t;
+                try {
+                    t.run();
+                } finally {
+                    current = null;
+                }
+            } else {
+                Task job = t;
+                async.execute(() -> runAsync(job));
+            }
             if (t.period > 0) {
                 t.due = now + t.period;
-            } else {
-                t.cancelled = true;
+                again.add(t);
+            } else if (t.isSync) {
+                live.remove(t.id);
             }
         }
-        sync.removeIf(t -> t.cancelled);
+        for (Task t : again) {
+            if (!t.cancelled) {
+                queue.add(t);
+            }
+        }
+        queue.removeIf(t -> t.cancelled);
         MobGoalsImpl goals = MobGoalsImpl.INSTANCE;
         if (goals.active()) {
             goals.tick();
         }
         Bridge.setFlag(Bridge.FLAG_HAS_TASKS,
-                sync.isEmpty() && incoming.isEmpty() && posted.isEmpty() && !goals.active() ? 0 : 1);
+                queue.isEmpty() && incoming.isEmpty() && posted.isEmpty() && !goals.active() ? 0 : 1);
+    }
+
+    private Task nextReady() {
+        for (Task t; (t = incoming.poll()) != null; ) {
+            queue.add(t);
+        }
+        Task first = queue.peek();
+        return first != null && first.due <= now ? queue.poll() : null;
     }
 
     // --- BukkitScheduler ---
@@ -208,19 +225,11 @@ final class Scheduler {
     public void runTaskTimerAsynchronously(Plugin p, Consumer<? super BukkitTask> c, long d, long per) { withSelf(p, c, false, d, Math.max(per, 1)); }
 
     private void withSelf(Plugin p, Consumer<? super BukkitTask> c, boolean isSync, long d, long per) {
+        // Тело может начаться до возврата submit(): сначала задача, потом очередь.
         BukkitTask[] self = new BukkitTask[1];
-        if (isSync) {
-            self[0] = schedule(p, () -> c.accept(self[0]), true, d, per);
-            return;
-        }
-        // Асинхронное тело может начаться до возврата schedule(). Создаём
-        // задачу, публикуем её потребителю и только потом запускаем async-runner.
-        if (p == null || !p.isEnabled()) {
-            throw new IllegalArgumentException("Plugin attempted to register task while disabled");
-        }
-        Task t = new Task(p, () -> c.accept(self[0]), false, d, per);
+        Task t = new Task(checked(p), () -> c.accept(self[0]), isSync, d, per);
         self[0] = t;
-        async.submit(() -> runAsync(t));
+        submit(t);
     }
 
     public int scheduleSyncDelayedTask(Plugin p, Runnable r, long d) { return runTaskLater(p, r, d).getTaskId(); }
@@ -243,28 +252,33 @@ final class Scheduler {
     }
 
     public void cancelTask(int id) {
-        incoming.forEach(t -> { if (t.id == id && !t.hidden) t.cancelled = true; });
-        sync.forEach(t -> { if (t.id == id && !t.hidden) t.cancelled = true; });
+        Task t = live.get(id);
+        if (t != null && !t.hidden) {
+            t.cancel();
+        }
     }
 
     public void cancelTasks(Plugin p) {
-        incoming.forEach(t -> { if (t.owner == p && !t.hidden) t.cancelled = true; });
-        sync.forEach(t -> { if (t.owner == p && !t.hidden) t.cancelled = true; });
+        for (Task t : live.values()) {
+            if (t.owner == p && !t.hidden) {
+                t.cancel();
+            }
+        }
     }
 
     public boolean isQueued(int id) {
-        return sync.stream().anyMatch(t -> t.id == id && !t.cancelled && !t.hidden)
-                || incoming.stream().anyMatch(t -> t.id == id && !t.cancelled && !t.hidden);
+        Task t = live.get(id);
+        return t != null && !t.hidden;
     }
 
     public boolean isCurrentlyRunning(int id) {
-        return false;
+        Task t = current;
+        return t != null && t.id == id || workers.stream().anyMatch(w -> w.task.id == id);
     }
 
     public List<BukkitTask> getPendingTasks() {
         List<BukkitTask> out = new ArrayList<>();
-        sync.forEach(t -> { if (!t.hidden) out.add(t); });
-        incoming.forEach(t -> { if (!t.hidden) out.add(t); });
+        live.values().forEach(t -> { if (!t.hidden) out.add(t); });
         return out;
     }
 

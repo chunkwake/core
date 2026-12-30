@@ -588,12 +588,14 @@ impl PlayPlan {
                 else {
                     return String::new();
                 };
-                let mobs = self.sim().mobs.lock().unwrap();
-                mobs.get(&id)
-                    .and_then(|e| e.mob.item(index))
-                    .map_or_else(String::new, |stack| {
-                        crate::stack_nbt::to_line(stack, self.item_name(stack.item))
-                    })
+                let network = mb::EQUIPMENT_SLOTS[index].1 as usize;
+                let worn = match self.sim().mobs.lock().unwrap().get(&id) {
+                    Some(e) => e.mob.item(index),
+                    None => self.stand_item(id, network),
+                };
+                worn.map_or_else(String::new, |stack| {
+                    crate::stack_nbt::to_line(stack, self.item_name(stack.item))
+                })
             }
             Some("dropchance") => {
                 let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
@@ -631,7 +633,9 @@ impl PlayPlan {
                 } else {
                     crate::stack_nbt::from_line(&line, |name| self.item_id(name))
                 };
-                u8::from(self.dress_mob(id, index, stack)).to_string()
+                let network = mb::EQUIPMENT_SLOTS[index].1 as usize;
+                u8::from(self.dress_mob(id, index, stack) || self.dress_stand(id, network, stack))
+                    .to_string()
             }
             Some("setdropchance") => {
                 let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {

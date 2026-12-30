@@ -513,6 +513,28 @@ impl PlayPlan {
         true
     }
 
+    /// Вещь стойки в слоте с сетевым номером `slot`.
+    pub(super) fn stand_item(&self, id: i32, slot: usize) -> Slot {
+        let stands = self.sim().armor_stands.lock().unwrap();
+        *stands.get(&id)?.items.get(slot)?
+    }
+
+    /// `EntityEquipment.setItem` стойки: замки слотов плагину не мешают.
+    pub(super) fn dress_stand(&self, id: i32, slot: usize, item: Slot) -> bool {
+        {
+            let mut stands = self.sim().armor_stands.lock().unwrap();
+            let Some(place) = stands.get_mut(&id).and_then(|s| s.items.get_mut(slot)) else {
+                return false;
+            };
+            *place = item;
+        }
+        self.hub.send_about(
+            id,
+            play::set_equipment(self.ids.set_equipment, id, &[(slot as u8, item)]),
+        );
+        true
+    }
+
     /// `ArmorStand.interactAt`: надеть, снять или обменять предмет.
     /// Возвращает слоты инвентаря игрока, которые нужно переслать.
     pub(super) fn use_armor_stand(

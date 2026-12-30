@@ -107,7 +107,9 @@ final class PluginManagerImpl {
             if (!Internals.report(server.logger, p.getName(), "enabling", t)) {
                 server.logger.log(Level.SEVERE, "Error occurred while enabling " + p.getName(), t);
             }
-            setEnabledQuietly(p, false);
+            // Paper: упавший в `onEnable` отключается целиком — с задачами,
+            // слушателями и `PluginDisableEvent`.
+            disablePlugin(p);
         }
         updateListenerMask();
     }

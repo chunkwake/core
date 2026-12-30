@@ -479,7 +479,10 @@ impl PlayPlan {
             let f: Vec<&str> = rest.split(' ').collect();
             let n = |i: usize| f.get(i).and_then(|v| v.parse::<i32>().ok());
             return match (n(0), n(1), n(2)) {
-                (Some(x), Some(y), Some(z)) => self.biome_name_at([x, y, z]).unwrap_or_default(),
+                (Some(x), Some(y), Some(z)) => {
+                    self.load_for_plugin(x >> 4, z >> 4);
+                    self.biome_name_at([x, y, z]).unwrap_or_default()
+                }
                 _ => String::new(),
             };
         }
@@ -1144,7 +1147,30 @@ impl PlayPlan {
     /// `Block.getType`/`getBlockData`: id состояния в мире с номером `dim`
     /// ([`Dimension::plugin_id`]). Самый частый вызов плагинов — без строк.
     pub fn plugin_block(&self, dim: i32, p: [i32; 3]) -> Option<u32> {
-        self.block_in(Dimension::from_plugin_id(dim)?, p)
+        let dim = Dimension::from_plugin_id(dim)?;
+        if self.dims.contains_key(&dim) {
+            with_dim(dim, || self.load_for_plugin(p[0] >> 4, p[2] >> 4));
+        }
+        self.block_in(dim, p)
+    }
+
+    /// Чтение мира плагином поднимает чанк, как `ServerLevel.getChunk`:
+    /// выгрузчик мог убрать столбец между двумя вызовами плагина, и вместо
+    /// сохранённых блоков читался бы шаблон мира.
+    pub(super) fn load_for_plugin(&self, x: i32, z: i32) {
+        let held = HELD_WORLD.with(std::cell::Cell::get).is_some();
+        if held || LoadedOnly::active() {
+            return;
+        }
+        let present = self
+            .dim_state()
+            .edited
+            .read()
+            .unwrap()
+            .contains_key(&(x, z));
+        if !present {
+            self.load_chunk(x, z, true);
+        }
     }
 
     /// `Block.setBlockData` по id состояния; `false` — мира нет или Y вне границ.

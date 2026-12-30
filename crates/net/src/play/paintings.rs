@@ -101,7 +101,7 @@ impl Painting {
         }
     }
 
-    fn boxed(&self) -> [[f64; 3]; 2] {
+    pub(super) fn boxed(&self) -> [[f64; 3]; 2] {
         painting_box(
             self.pos,
             self.facing,
@@ -243,7 +243,12 @@ impl PlayPlan {
             pitch,
             p.facing as i32,
         )];
-        // `Painting.DATA_PAINTING_VARIANT_ID`: индекс 9, сериализатор 34.
+        out.push(self.painting_variant_data(id, p));
+        out
+    }
+
+    /// `Painting.DATA_PAINTING_VARIANT_ID`: индекс 9, сериализатор 34.
+    fn painting_variant_data(&self, id: i32, p: &Painting) -> Vec<u8> {
         let mut w = Writer::new();
         w.var_int(self.ids.set_entity_data)
             .var_int(id)
@@ -257,8 +262,55 @@ impl PlayPlan {
             .bool(false)
             .bool(false)
             .u8(0xff);
-        out.push(w.buf);
-        out
+        w.buf
+    }
+
+    /// `CraftPainting.setArt` и `CraftHanging.setFacingDirection`: без `force`
+    /// правка остаётся, только если картина удержится на новом месте.
+    pub(super) fn edit_painting(
+        &self,
+        id: i32,
+        facing: Option<usize>,
+        art: Option<&str>,
+        force: bool,
+    ) -> bool {
+        let Some(mut p) = self.sim().paintings.lock().unwrap().get(&id).cloned() else {
+            return false;
+        };
+        if let Some(facing) = facing {
+            if !(2..=5).contains(&facing) {
+                return false;
+            }
+            p.facing = facing;
+        }
+        if let Some(art) = art {
+            let Some(variant) = self.painting_variants.iter().find(|v| v.name == art) else {
+                return false;
+            };
+            p.variant = variant.clone();
+        }
+        if !force && !self.painting_survives(Some(id), &p) {
+            return false;
+        }
+        let packet = if art.is_some() {
+            self.painting_variant_data(id, &p)
+        } else {
+            // `HangingEntity.DATA_DIRECTION` у рамок и картин одна.
+            chunkwake_protocol::inventory::item_frame_data(
+                self.ids.set_entity_data,
+                id,
+                Some(p.facing as i32),
+                None,
+                None,
+                None,
+            )
+        };
+        match self.sim().paintings.lock().unwrap().get_mut(&id) {
+            Some(now) => *now = p,
+            None => return false,
+        }
+        self.hub.send_about(id, packet);
+        true
     }
 
     pub(super) fn is_painting(&self, id: i32) -> bool {
@@ -339,18 +391,20 @@ impl PlayPlan {
         })
     }
 
-    /// `World.spawnEntity(PAINTING)`: самая большая картина, которая влезает.
+    /// `World.spawnEntity(PAINTING)`: самая большая картина, которая влезает на
+    /// ближайшую стену; без стены — обычная в воздухе лицом на север.
     pub(super) fn summon_painting(&self, pos: [f64; 3]) -> Option<i32> {
         let at = [
             pos[0].floor() as i32,
             pos[1].floor() as i32,
             pos[2].floor() as i32,
         ];
-        let facing = 2;
         self.block(at)?;
+        let wall = self.hanging_wall(at, &[5, 2, 4, 3], |facing| painting_box(at, facing, 1, 1));
+        let facing = wall.unwrap_or(2);
         let mut best: Vec<&PaintingVariant> = Vec::new();
         let mut area = 0;
-        for variant in &self.painting_variants {
+        for variant in self.painting_variants.iter().filter(|_| wall.is_some()) {
             let p = Painting::new(Uuid::nil(), at, facing, variant.clone());
             if !self.painting_survives(None, &p) {
                 continue;
@@ -364,20 +418,21 @@ impl PlayPlan {
                 best.push(variant);
             }
         }
-        if best.is_empty() {
-            return None;
-        }
-        let variant = best[rand::random::<usize>() % best.len()].clone();
-        let p = Painting::new(Uuid::from_u128(rand::random()), at, facing, variant);
-        self.play_sound(
-            None,
-            "minecraft:entity.painting.place",
-            crate::sounds::NEUTRAL,
-            p.center(),
-            1.0,
-            1.0,
-        );
-        Some(self.add_painting(p))
+        let variant = if best.is_empty() {
+            self.default_painting()?
+        } else {
+            best[rand::random::<usize>() % best.len()]
+        };
+        let id = Uuid::from_u128(rand::random());
+        Some(self.add_painting(Painting::new(id, at, facing, variant.clone())))
+    }
+
+    /// `VariantUtils.getDefaultOrAny(PaintingVariants.KEBAB)`.
+    fn default_painting(&self) -> Option<&PaintingVariant> {
+        self.painting_variants
+            .iter()
+            .find(|v| v.name == "minecraft:kebab")
+            .or_else(|| self.painting_variants.first())
     }
 
     pub(super) fn plugin_paintings(&self) -> Vec<(i32, [f64; 3])> {
@@ -629,7 +684,7 @@ impl PlayPlan {
             .painting_variants
             .iter()
             .find(|v| Some(v.name.as_str()) == name)
-            .or_else(|| self.painting_variants.first())
+            .or_else(|| self.default_painting())
             .cloned()?;
         let mut uuid = Uuid::from_u128(rand::random());
         if let Some(Tag::IntArray(u)) = c.get("UUID")

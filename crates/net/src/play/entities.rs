@@ -1953,6 +1953,21 @@ impl PlayPlan {
                 }
                 self.shared_of(id).posture.to_string()
             }
+            // `hang <id> face|art <значение> <0|1>`: направление рамки или
+            // картины (3D-номер) и вариант картины, `1` — без проверки места.
+            "hang" => {
+                let force = f.get(4) == Some(&"1");
+                let done = match (*f.get(2)?, *f.get(3)?) {
+                    ("face", v) => {
+                        let facing = v.parse::<usize>().ok()?;
+                        self.turn_item_frame(id, facing, force)
+                            || self.edit_painting(id, Some(facing), None, force)
+                    }
+                    ("art", v) => self.edit_painting(id, None, Some(v), force),
+                    _ => false,
+                };
+                u8::from(done).to_string()
+            }
             // `food <id> <предмет>`: `Animal.isFood`.
             "food" => {
                 let item = f.get(2)?;

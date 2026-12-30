@@ -470,6 +470,10 @@ pub(super) fn create(
     nbt: Option<&chunkwake_world::nbt::Compound>,
 ) -> Result<i32, Outcome> {
     let refused = || failed("commands.summon.failed", Vec::new());
+    // Рамку и картину команда читает из пустого NBT и опору не ищет.
+    let empty = chunkwake_world::nbt::Compound::new();
+    let hanging = name.ends_with("item_frame") || name == "minecraft:painting";
+    let nbt = nbt.or(hanging.then_some(&empty));
     // `/summon` в ванили принимает и не-живых: стрелу, лодку, вагонетку.
     let spawned = match name {
         "minecraft:wandering_trader" => ctx.plan.summon_wandering_trader(coords, nbt),

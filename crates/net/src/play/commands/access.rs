@@ -3258,6 +3258,30 @@ impl PlayPlan {
         biome: u32,
         filter: Option<&std::collections::HashSet<u32>>,
     ) -> Result<i32, &'static str> {
+        let (count, packets) = self.write_biomes(from, to, biome, filter)?;
+        if count == 0 {
+            return Ok(0);
+        }
+        let view: Vec<(i32, i32, &[u8])> = packets
+            .iter()
+            .map(|(x, z, data)| (*x, *z, data.as_slice()))
+            .collect();
+        self.broadcast_packet(chunkwake_protocol::play::chunks_biomes(
+            self.ids.chunks_biomes,
+            &view,
+        ));
+        Ok(count)
+    }
+
+    /// Записывает биомы: сколько клеток сменилось и биомы задетых чанков.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn write_biomes(
+        &self,
+        from: [i32; 3],
+        to: [i32; 3],
+        biome: u32,
+        filter: Option<&std::collections::HashSet<u32>>,
+    ) -> Result<(i32, Vec<(i32, i32, Vec<u8>)>), &'static str> {
         let min = [from[0].min(to[0]), from[1].min(to[1]), from[2].min(to[2])];
         let max = [from[0].max(to[0]), from[1].max(to[1]), from[2].max(to[2])];
         if !self.box_resident(min, max) {
@@ -3308,7 +3332,7 @@ impl PlayPlan {
             }
         }
         if count == 0 {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         }
         let packets = {
             let world = self.dim_state().edited.read().unwrap();
@@ -3324,15 +3348,7 @@ impl PlayPlan {
             }
             parts
         };
-        let view: Vec<(i32, i32, &[u8])> = packets
-            .iter()
-            .map(|(x, z, data)| (*x, *z, data.as_slice()))
-            .collect();
-        self.broadcast_packet(chunkwake_protocol::play::chunks_biomes(
-            self.ids.chunks_biomes,
-            &view,
-        ));
-        Ok(count)
+        Ok((count, packets))
     }
 
     fn box_resident(&self, min: [i32; 3], max: [i32; 3]) -> bool {

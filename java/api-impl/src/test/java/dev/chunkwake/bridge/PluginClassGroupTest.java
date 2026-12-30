@@ -40,6 +40,10 @@ class PluginClassGroupTest {
 
     /** Компилирует исходники (имя класса → код) в jar, classpath — jar зависимостей. */
     private File jar(String name, List<String[]> sources, File... classpath) throws Exception {
+        return jar(name, null, sources, classpath);
+    }
+
+    private File jar(String name, String paperYaml, List<String[]> sources, File... classpath) throws Exception {
         Path src = Files.createDirectories(dir.resolve(name + "-src"));
         Path out = Files.createDirectories(dir.resolve(name + "-classes"));
         List<String> args = new java.util.ArrayList<>(List.of("-d", out.toString()));
@@ -66,6 +70,11 @@ class PluginClassGroupTest {
             j.putNextEntry(new JarEntry("plugin.yml"));
             j.write(("name: " + name + "\nversion: 1\nmain: x.Main\n").getBytes(StandardCharsets.UTF_8));
             j.closeEntry();
+            if (paperYaml != null) {
+                j.putNextEntry(new JarEntry("paper-plugin.yml"));
+                j.write(paperYaml.getBytes(StandardCharsets.UTF_8));
+                j.closeEntry();
+            }
         }
         return jar;
     }
@@ -102,6 +111,33 @@ class PluginClassGroupTest {
         // Один и тот же класс, а не копия: иначе `instanceof` и статика расходятся.
         assertSame(libLoader.loadClass("lib.Api"), appLoader.loadClass("lib.Api"));
         assertSame(group, appLoader.getGroup());
+    }
+
+    /** Зависимость из {@code dependencies.server} объявлена: предупреждать не о чем. */
+    @Test
+    void paperDependencyIsNotReportedAsUndeclared() throws Exception {
+        File lib = lib();
+        String base = "name: App\nversion: 1\nmain: x.Main\napi-version: '1.21'\n";
+        for (boolean declared : new boolean[] {true, false}) {
+            String yaml = declared
+                    ? base + "dependencies:\n  server:\n    Lib:\n      required: false\n" : base;
+            File app = jar("App" + declared, yaml, List.<String[]>of(new String[] {"app.Use",
+                    "package app; public class Use { public static String call() { return lib.Api.hello(); } }"}), lib);
+            var warnings = new java.util.ArrayList<String>();
+            Logger log = Logger.getAnonymousLogger();
+            log.setUseParentHandlers(false);
+            log.addHandler(new java.util.logging.Handler() {
+                @Override public void publish(java.util.logging.LogRecord r) { warnings.add(r.getMessage()); }
+                @Override public void flush() {}
+                @Override public void close() {}
+            });
+            var group = new PluginClassGroup(log);
+            var appLoader = loader(app, base, group);
+            group.add(loader(lib, "name: Lib\nversion: 1\nmain: x.Main\n", group));
+            group.add(appLoader);
+            assertEquals("hi", Class.forName("app.Use", true, appLoader).getMethod("call").invoke(null));
+            assertEquals(declared ? 0 : 1, warnings.size(), warnings.toString());
+        }
     }
 
     @Test

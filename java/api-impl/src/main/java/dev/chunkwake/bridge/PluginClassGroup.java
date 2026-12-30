@@ -43,6 +43,10 @@ final class PluginClassGroup implements PluginClassLoaderGroup {
         for (String dependency : meta.getPluginSoftDependencies()) {
             addMatching(dependency, ordered, requester);
         }
+        List<String> paper = requester instanceof PluginLoader own ? own.paperDependencies : List.of();
+        for (String dependency : paper) {
+            addMatching(dependency, ordered, requester);
+        }
         for (ConfiguredPluginClassLoader loader : loaders) {
             if (loader != requester && !ordered.contains(loader)) {
                 ordered.add(loader);
@@ -51,7 +55,7 @@ final class PluginClassGroup implements PluginClassLoaderGroup {
         for (ConfiguredPluginClassLoader loader : ordered) {
             Class<?> c = tryLoad(loader, name, resolve);
             if (c != null) {
-                if (!dependsOn(meta, loader.getConfiguration())) {
+                if (!dependsOn(meta, paper, loader.getConfiguration())) {
                     String key = meta.getName() + "->" + loader.getConfiguration().getName();
                     if (warned.add(key)) {
                         logger.warning("Loaded class " + name + " from " + loader.getConfiguration().getDisplayName()
@@ -97,12 +101,12 @@ final class PluginClassGroup implements PluginClassLoaderGroup {
         }
     }
 
-    /** `requester` объявил `target` в `depend`/`softdepend` (по имени или `provides`). */
-    static boolean dependsOn(PluginMeta requester, PluginMeta target) {
+    /** `requester` объявил `target` в `depend`/`softdepend` или в `paper-plugin.yml` (по имени или `provides`). */
+    static boolean dependsOn(PluginMeta requester, List<String> paper, PluginMeta target) {
         List<String> names = new ArrayList<>(target.getProvidedPlugins());
         names.add(target.getName());
         for (String n : names) {
-            if (requester.getPluginDependencies().contains(n)
+            if (paper.contains(n) || requester.getPluginDependencies().contains(n)
                     || requester.getPluginSoftDependencies().contains(n)) {
                 return true;
             }

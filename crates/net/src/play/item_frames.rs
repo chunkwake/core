@@ -309,6 +309,38 @@ impl PlayPlan {
         id
     }
 
+    /// `CraftItemFrame.setFacingDirection`: без `force` — только если рамка удержится.
+    pub(super) fn turn_item_frame(&self, id: i32, facing: usize, force: bool) -> bool {
+        let Some((pos, fixed)) = self
+            .sim()
+            .item_frames
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|f| (f.pos, f.fixed))
+        else {
+            return false;
+        };
+        if facing > 5 || !force && !self.frame_survives(Some(id), pos, facing, fixed) {
+            return false;
+        }
+        if let Some(f) = self.sim().item_frames.lock().unwrap().get_mut(&id) {
+            f.facing = facing;
+        }
+        self.hub.send_about(
+            id,
+            inv::item_frame_data(
+                self.ids.set_entity_data,
+                id,
+                Some(facing as i32),
+                None,
+                None,
+                None,
+            ),
+        );
+        true
+    }
+
     /// `HangingEntity.survives` для рамки (`ItemFrame.survives`).
     fn frame_survives(&self, id: Option<i32>, pos: [i32; 3], facing: usize, fixed: bool) -> bool {
         if fixed {
@@ -316,22 +348,8 @@ impl PlayPlan {
         }
         let pop = frame_box(pos, facing, false);
         // `hasLevelCollision(getPopBox())`: коллизия блока рамки.
-        if let Some(s) = self.block(pos)
-            && let Some(phys) = self.survival.physics.as_deref()
-        {
-            let base = pos.map(|v| v as f64);
-            let hit = phys.boxes_of(s).iter().any(|b| {
-                intersects(
-                    pop,
-                    [
-                        [base[0] + b[0], base[1] + b[1], base[2] + b[2]],
-                        [base[0] + b[3], base[1] + b[4], base[2] + b[5]],
-                    ],
-                )
-            });
-            if hit {
-                return false;
-            }
+        if self.block_in_box(pos, pop) {
+            return false;
         }
         let d = crate::placement::step(facing);
         let support = [pos[0] - d[0], pos[1] - d[1], pos[2] - d[2]];
@@ -412,27 +430,76 @@ impl PlayPlan {
         true
     }
 
-    /// `World.spawnEntity(ITEM_FRAME)`: рамка лицом на север в клетке спавна.
+    /// `World.spawnEntity(ITEM_FRAME)`: на ближайшей опоре, а без неё — в воздухе
+    /// лицом на север, до проверки `survives`.
     pub(super) fn summon_item_frame(&self, pos: [f64; 3], glow: bool) -> Option<i32> {
         let at = [
             pos[0].floor() as i32,
             pos[1].floor() as i32,
             pos[2].floor() as i32,
         ];
-        let facing = 2;
-        if self.block(at).is_none() || !self.frame_survives(None, at, facing, false) {
-            return None;
-        }
-        let f = ItemFrame::new(glow, at, facing);
-        self.play_sound(
-            None,
-            &f.sound("place"),
-            crate::sounds::NEUTRAL,
-            f.center(),
-            1.0,
-            1.0,
-        );
-        Some(self.add_item_frame(f))
+        self.block(at)?;
+        let facing = self
+            .hanging_wall(at, &[5, 2, 4, 3, 1, 0], |facing| {
+                frame_box(at, facing, false)
+            })
+            .unwrap_or(2);
+        Some(self.add_item_frame(ItemFrame::new(glow, at, facing)))
+    }
+
+    /// Опора из `CraftEntityTypes.createHanging`: первая из сторон `sides`, где
+    /// стоит блок, а место `space` не занято. Возвращает, куда смотрит лицо.
+    pub(super) fn hanging_wall(
+        &self,
+        at: [i32; 3],
+        sides: &[usize],
+        space: impl Fn(usize) -> [[f64; 3]; 2],
+    ) -> Option<usize> {
+        sides.iter().map(|side| side ^ 1).find(|&facing| {
+            let d = crate::placement::step(facing);
+            let wall = self.block([at[0] - d[0], at[1] - d[1], at[2] - d[2]]);
+            let holds = wall.is_some_and(|s| {
+                self.survival.placement.solid(s)
+                    || matches!(
+                        self.state_name(s),
+                        "minecraft:repeater" | "minecraft:comparator"
+                    )
+            });
+            let space = space(facing);
+            holds
+                && !self.block_in_box(at, space)
+                && !self
+                    .sim()
+                    .item_frames
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|f| intersects(space, frame_box(f.pos, f.facing, false)))
+                && !self
+                    .sim()
+                    .paintings
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|p| intersects(space, p.boxed()))
+        })
+    }
+
+    /// Задевает ли коробка `space` столкновение блока `at`.
+    fn block_in_box(&self, at: [i32; 3], space: [[f64; 3]; 2]) -> bool {
+        let (Some(state), Some(phys)) = (self.block(at), self.survival.physics.as_deref()) else {
+            return false;
+        };
+        let base = at.map(f64::from);
+        phys.boxes_of(state).iter().any(|b| {
+            intersects(
+                space,
+                [
+                    [base[0] + b[0], base[1] + b[1], base[2] + b[2]],
+                    [base[0] + b[3], base[1] + b[4], base[2] + b[5]],
+                ],
+            )
+        })
     }
 
     pub(super) fn plugin_item_frames(&self) -> Vec<(i32, &'static str, [f64; 3])> {

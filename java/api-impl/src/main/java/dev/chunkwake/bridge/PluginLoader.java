@@ -40,6 +40,8 @@ final class PluginLoader extends io.papermc.paper.plugin.entrypoint.classloader.
     /** `loader:` и `bootstrapper:` из `paper-plugin.yml`; `null` — их нет. */
     private final String paperLoader;
     private final String bootstrapper;
+    /** `dependencies.server` из `paper-plugin.yml`: в {@link PluginDescriptionFile} их нет. */
+    final List<String> paperDependencies;
     private io.papermc.paper.plugin.bootstrap.PluginBootstrap bootstrap;
 
     PluginLoader(ChunkwakeServer server, File file, PluginDescriptionFile description, ClassLoader parent,
@@ -54,6 +56,9 @@ final class PluginLoader extends io.papermc.paper.plugin.entrypoint.classloader.
         this.paperLoader = paper.get("loader") instanceof String s ? s : null;
         this.bootstrapper = paper.get("bootstrapper") instanceof String s ? s : null;
         this.paperPlugin = !paper.isEmpty();
+        this.paperDependencies = paper.get("dependencies") instanceof Map<?, ?> scopes
+                && scopes.get("server") instanceof Map<?, ?> named
+                        ? named.keySet().stream().map(String::valueOf).toList() : List.of();
         this.legacy = new LegacyCode(description.getAPIVersion());
         this.jar = new JarFile(file, true, java.util.zip.ZipFile.OPEN_READ, Runtime.version());
         this.manifest = jar.getManifest();

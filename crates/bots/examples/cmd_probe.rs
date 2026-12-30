@@ -2,7 +2,8 @@
 //! точке (координаты относительно точки появления).
 //!
 //! `cmd_probe <addr> <packets.json> <dx,dy,dz> <cmd>...`; в командах `~x ~y ~z`
-//! заменяются на точку появления.
+//! заменяются на точку появления. `PROBE_PROTOCOL=777 PROBE_VERSION=26.3` —
+//! вход клиентом другой версии (нужен её `packets.json`).
 use chunkwake_bots::{Client, Event, Ids};
 use chunkwake_data::packets::{Direction, PacketTable, State};
 use chunkwake_protocol::Writer;
@@ -18,15 +19,15 @@ async fn main() {
         .unwrap();
     let d: Vec<i32> = a[3].split(',').map(|v| v.parse().unwrap()).collect();
     let name = std::env::var("PROBE_NAME").unwrap_or_else(|_| "carter".into());
-    let mut c = Client::connect(
-        &a[1],
-        &name,
-        ids,
-        chunkwake_protocol::PROTOCOL_VERSION,
-        chunkwake_protocol::MC_VERSION,
-    )
-    .await
-    .unwrap();
+    let protocol = std::env::var("PROBE_PROTOCOL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(chunkwake_protocol::PROTOCOL_VERSION);
+    let version = std::env::var("PROBE_VERSION")
+        .unwrap_or_else(|_| chunkwake_protocol::MC_VERSION.to_owned());
+    let mut c = Client::connect(&a[1], &name, ids, protocol, &version)
+        .await
+        .unwrap();
     let spawn = loop {
         if let Event::Position(p) = c.next_event().await.unwrap() {
             break p;

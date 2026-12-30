@@ -246,9 +246,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
 
     @Override public void copyDataFrom(ItemStack other,
             java.util.function.Predicate<io.papermc.paper.datacomponent.DataComponentType> filter) {
-        if (other != null) {
-            this.data = data(other).copy();
-        }
+        ItemData.copyFrom(this, other, filter);
     }
 
     @Override public boolean isDataOverridden(io.papermc.paper.datacomponent.DataComponentType component) {
@@ -257,23 +255,24 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
 
     @Override public boolean matchesWithoutData(ItemStack other,
             java.util.Set<io.papermc.paper.datacomponent.DataComponentType> types, boolean ignoreCount) {
-        return other != null && isSimilar(other);
+        return ItemData.matchesWithout(this, other, types, ignoreCount);
     }
 
     @Override public net.kyori.adventure.text.Component effectiveName() {
-        return this.data.name == null ? net.kyori.adventure.text.Component.empty() : this.data.name;
+        syncCustomFromHandle();
+        return ItemData.styledName(this);
     }
 
     @Override public String translationKey() {
-        return "item." + this.type.getKey().getNamespace() + "." + this.type.getKey().getKey();
+        return ItemData.descriptionId(this.type);
     }
 
     @Override public boolean isRepairableBy(ItemStack other) {
-        return other != null && other.getType() == this.type;
+        return ItemData.repairableBy(this, other);
     }
 
     @Override public int getMaxItemUseDuration(org.bukkit.entity.LivingEntity entity) {
-        return 0;
+        return ItemData.useDuration(this);
     }
 
     @Override public java.util.List<net.kyori.adventure.text.Component> computeTooltipLines(
@@ -283,7 +282,33 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
 
     @Override public boolean editPersistentDataContainer(
             java.util.function.Consumer<org.bukkit.persistence.PersistentDataContainer> consumer) {
-        return false;
+        if (isEmpty()) {
+            return false;
+        }
+        syncCustomFromHandle();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> tags = (Map<String, Object>) PdcImpl.copy(pdcTags());
+        consumer.accept(new PdcImpl(tags).api);
+        Map<String, Object> custom = new LinkedHashMap<>(this.data.custom);
+        if (tags.isEmpty()) {
+            custom.remove(PDC);
+        } else {
+            custom.put(PDC, tags);
+        }
+        this.data.custom = custom;
+        this.refreshHandle();
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> pdcTags() {
+        return this.data.custom.get(PDC) instanceof Map<?, ?> m ? (Map<String, Object>) m : new LinkedHashMap<>();
+    }
+
+    /** Только чтение: править — {@link #editPersistentDataContainer} или через мету. */
+    @Override public io.papermc.paper.persistence.PersistentDataContainerView getPersistentDataContainer() {
+        syncCustomFromHandle();
+        return new PdcImpl(java.util.Collections.unmodifiableMap(pdcTags()));
     }
 
     @Override public Material getType() { return type; }

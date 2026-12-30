@@ -42,6 +42,30 @@ class PaperCommandsTest {
         return Stub.of(Plugin.class, new FakePlugin(new PluginDescriptionFile(new StringReader(yaml)), enabled));
     }
 
+    /** {@code SimpleCommandMap.register}: имя и алиас ванильной команды достаются плагину. */
+    @Test
+    void pluginCommandsReplaceVanillaOnes() {
+        var map = new org.bukkit.command.SimpleCommandMap(null, new java.util.HashMap<>());
+        for (String name : List.of("perf", "msg", "seed")) {
+            map.register("minecraft", new ChunkwakeServer.VanillaCommand(name));
+        }
+        Command own = new Command("perf", "", "", List.of("msg")) {
+            @Override public boolean execute(CommandSender sender, String label, String[] args) { return true; }
+        };
+        assertTrue(map.register("shop", own));
+        assertEquals(own, map.getCommand("perf"));
+        assertEquals(own, map.getCommand("msg"));
+        assertEquals("perf", map.getCommand("minecraft:perf").getName());
+        assertTrue(map.getCommand("minecraft:perf") instanceof ChunkwakeServer.VanillaCommand);
+        assertTrue(map.getCommand("seed") instanceof ChunkwakeServer.VanillaCommand);
+        // Второй плагин занятое имя уже не получит.
+        Command late = new Command("perf") {
+            @Override public boolean execute(CommandSender sender, String label, String[] args) { return true; }
+        };
+        assertEquals(false, map.register("late", late));
+        assertEquals(own, map.getCommand("perf"));
+    }
+
     private static String plain(Component c) {
         return PlainTextComponentSerializer.plainText().serialize(c);
     }

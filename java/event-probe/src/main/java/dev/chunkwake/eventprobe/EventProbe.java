@@ -60,6 +60,10 @@ public final class EventProbe extends JavaPlugin implements Listener {
                     ApiCheck.run(EventProbe.this, line -> getLogger().info("EVENTPROBE check " + line));
                     return true;
                 }
+                if (args.length > 0 && args[0].equals("decor")) {
+                    DecorCheck.run(line -> getLogger().info("EVENTPROBE check " + line), args.length > 1);
+                    return true;
+                }
                 if (args.length > 1 && args[0].equals("see") && sender instanceof org.bukkit.entity.Player p) {
                     SeeCheck.run(EventProbe.this, p, args[1]);
                     return true;
