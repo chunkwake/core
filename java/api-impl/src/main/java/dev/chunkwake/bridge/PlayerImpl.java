@@ -493,6 +493,7 @@ public final class PlayerImpl extends PlayerMore {
     public void resourcePackStatus(
             UUID pack,
             org.bukkit.event.player.PlayerResourcePackStatusEvent.Status status) {
+        packCallbacks.received(pack, status.ordinal(), api);
         resourcePackStatus = status;
         ResourcePack info = packs.get(pack);
         if (info == null || !info.required()) {

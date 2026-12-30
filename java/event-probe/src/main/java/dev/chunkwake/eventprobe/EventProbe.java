@@ -49,6 +49,10 @@ public final class EventProbe extends JavaPlugin implements Listener {
             throw new IllegalStateException(e);
         }
         getLogger().info("EVENTPROBE listening " + listening);
+        if (System.getenv("CHUNKWAKE_PACK_PROBE") != null) {
+            getServer().getPluginManager().registerEvents(
+                    new PackCheck(line -> getLogger().info("EVENTPROBE check " + line)), this);
+        }
         getServer().getCommandMap().register("eventprobe", new org.bukkit.command.Command("eventprobe") {
             @Override
             public boolean execute(org.bukkit.command.CommandSender sender, String label, String[] args) {

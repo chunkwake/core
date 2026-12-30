@@ -36,7 +36,7 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.messaging.StandardMessenger;
 
 /**
- * Фаза configuration: номера 460–467 {@code live::Event} и
+ * Фаза configuration: номера 460–468 {@code live::Event} и
  * {@code PlayerConfigurationConnection} поверх команд {@code config <uuid> …}.
  */
 final class ConfigurationEvents {
@@ -96,6 +96,7 @@ final class ConfigurationEvents {
         private volatile String properties = "";
         private volatile boolean connected = true;
         private final Map<String, CompletableFuture<byte[]>> cookies = new ConcurrentHashMap<>();
+        private final PackCallbacks packs = new PackCallbacks();
 
         Connection(ChunkwakeServer server, UUID id) {
             this.server = server;
@@ -269,6 +270,7 @@ final class ConfigurationEvents {
                     if (request.replace()) {
                         clearResourcePacks();
                     }
+                    packs.expect(request);
                     for (ResourcePackInfo pack : request.packs()) {
                         Component prompt = request.prompt();
                         Body body = new Body().uuid(pack.id()).string(pack.uri().toString())
@@ -297,6 +299,11 @@ final class ConfigurationEvents {
                     send("resource_pack_pop", new Body().bool(false));
                 }
             };
+        }
+
+        void pack(String line) {
+            String[] f = line.split(" ");
+            packs.received(UUID.fromString(f[0]), Integer.parseInt(f[1]), getAudience());
         }
 
         void cookie(String key, String hex) {
@@ -429,6 +436,10 @@ final class ConfigurationEvents {
         }, PlayerCustomClickEvent.getHandlerList());
         EventTable.on(466, c -> {
             connection(c).cookie(c.line(3), c.line(4));
+            return "";
+        });
+        EventTable.on(468, c -> {
+            connection(c).pack(c.line(3));
             return "";
         });
         EventTable.on(467, c -> {

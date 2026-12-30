@@ -100,6 +100,8 @@ pub(super) struct Phase<'a> {
     plugins: Option<(&'a dyn ConfigurationHooks, &'a ConfigUser)>,
     commands: Option<mpsc::UnboundedReceiver<String>>,
     cookies: Vec<String>,
+    /// Разбор прошлого статуса ресурс-пака плагинами.
+    pack_notice: Option<oneshot::Receiver<String>>,
     /// Плагин уже вызвал `completeReconfiguration()` (и прямо из события).
     pub(super) completed: bool,
     heard: Instant,
@@ -137,6 +139,7 @@ impl<'a> Phase<'a> {
             plugins,
             commands,
             cookies: Vec::new(),
+            pack_notice: None,
             completed: false,
             heard: Instant::now(),
             alive: Instant::now() + KEEP_ALIVE,
@@ -254,6 +257,16 @@ impl<'a> Phase<'a> {
                 |v| v.iter().map(|b| format!("{b:02x}")).collect(),
             );
             self.notify(Event::ConfigurationCookie, format!("{key}\n{data}"));
+        } else if id == ids.sb_resource_pack {
+            // Плагин может держать вход, пока пак не загрузится.
+            let (pack, action) = (r.uuid()?, r.var_int()?);
+            // Уведомления расходятся по потокам, а статусы плагин ждёт по
+            // порядку: следующий — после разбора прошлого (или секунды, если
+            // обработчик сам ждёт клиента).
+            if let Some(last) = self.pack_notice.take() {
+                let _ = tokio::time::timeout(Duration::from_secs(1), last).await;
+            }
+            self.pack_notice = self.notify(Event::ConfigurationPack, format!("{pack} {action}"));
         } else if id == ids.sb_custom_payload {
             // Моды объявляют каналы ещё до входа в мир; плагины узнают о них
             // после `PlayerJoinEvent`, как в Paper.
@@ -282,11 +295,10 @@ impl<'a> Phase<'a> {
     }
 
     /// Уведомление без ожидания: вне потока плагинов, пока тот может ждать нас.
-    fn notify(&self, kind: Event, tail: String) {
-        if let Some((hooks, user)) = self.plugins {
-            let arg = format!("{}\n{tail}", self.head());
-            let _ = hooks.event(kind, user.uuid, arg, true);
-        }
+    fn notify(&self, kind: Event, tail: String) -> Option<oneshot::Receiver<String>> {
+        let (hooks, user) = self.plugins?;
+        let arg = format!("{}\n{tail}", self.head());
+        hooks.event(kind, user.uuid, arg, true)
     }
 
     pub(super) async fn disconnect(&mut self, json: &str) -> Result<(), NetError> {
@@ -624,6 +636,8 @@ mod tests {
     struct Plugin {
         commands: std::sync::Mutex<Option<mpsc::UnboundedSender<String>>>,
         closed: std::sync::atomic::AtomicUsize,
+        /// Ответ асинхронного события: ждёт статуса ресурс-пака.
+        held: std::sync::Mutex<Option<oneshot::Sender<String>>>,
     }
 
     impl ConfigurationHooks for Plugin {
@@ -642,7 +656,7 @@ mod tests {
             &self,
             kind: Event,
             _: Uuid,
-            _: String,
+            arg: String,
             _: bool,
         ) -> Option<oneshot::Receiver<String>> {
             let command = |line: &str| {
@@ -653,7 +667,16 @@ mod tests {
                 Event::LinksSend => "=t 0 https://a.example",
                 Event::AsyncConfigure => {
                     command("send reset_chat ");
-                    ""
+                    let (tx, rx) = oneshot::channel();
+                    *self.held.lock().unwrap() = Some(tx);
+                    return Some(rx);
+                }
+                Event::ConfigurationPack => {
+                    let want = format!("{} 0", Uuid::from_u128(7));
+                    assert_eq!(arg.lines().last(), Some(want.as_str()));
+                    let held = self.held.lock().unwrap().take().unwrap();
+                    held.send(String::new()).unwrap();
+                    return None;
                 }
                 Event::Reconfigure => {
                     command("complete");
@@ -689,6 +712,7 @@ mod tests {
             ("clientbound", "reset_chat", 6),
             ("clientbound", "keep_alive", 4),
             ("serverbound", "accept_code_of_conduct", 9),
+            ("serverbound", "resource_pack", 6),
         ] {
             table["configuration"][side][format!("minecraft:{name}")] =
                 serde_json::json!({ "protocol_id": id });
@@ -746,6 +770,12 @@ mod tests {
                 .await
                 .unwrap();
             expect(&mut client, cb("reset_chat")).await;
+            // Событие держит вход, пока клиент не ответит о ресурс-паке.
+            let mut w = chunkwake_protocol::Writer::new();
+            w.var_int(sb("resource_pack"))
+                .uuid(Uuid::from_u128(7))
+                .var_int(0);
+            client.send(&w.buf).await.unwrap();
             expect(&mut client, cb("finish_configuration")).await;
             client
                 .send(&[sb("finish_configuration") as u8])

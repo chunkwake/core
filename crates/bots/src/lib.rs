@@ -18,6 +18,8 @@ pub struct Ids {
     cfg_known_packs: i32,
     cfg_finish: i32,
     cfg_keep_alive: i32,
+    cfg_resource_pack_push: i32,
+    sb_cfg_resource_pack: i32,
     sb_cfg_known_packs: i32,
     sb_cfg_finish: i32,
     sb_cfg_keep_alive: i32,
@@ -69,6 +71,8 @@ impl Ids {
             sb_cfg_known_packs: id(Cfg, S, "select_known_packs")?,
             sb_cfg_finish: id(Cfg, S, "finish_configuration")?,
             sb_cfg_keep_alive: id(Cfg, S, "keep_alive")?,
+            cfg_resource_pack_push: id(Cfg, C, "resource_pack_push")?,
+            sb_cfg_resource_pack: id(Cfg, S, "resource_pack")?,
             sb_cfg_client_information: id(Cfg, S, "client_information")?,
             keep_alive: id(Play, C, "keep_alive")?,
             sb_keep_alive: id(Play, S, "keep_alive")?,
@@ -440,6 +444,16 @@ impl Client {
                 ))
                 .await
                 .map_err(err)?;
+            } else if id == ids.cfg_resource_pack_push {
+                // Бот ничего не качает, но, как клиент, сообщает итог: принят, загружен.
+                let pack = r.uuid().map_err(err)?;
+                for action in [3, 4, 0] {
+                    let mut w = Writer::new();
+                    w.var_int(ids.sb_cfg_resource_pack)
+                        .uuid(pack)
+                        .var_int(action);
+                    conn.send(&w.buf).await.map_err(err)?;
+                }
             } else if id == ids.cfg_keep_alive {
                 let mut w = Writer::new();
                 w.var_int(ids.sb_cfg_keep_alive).i64(r.i64().map_err(err)?);

@@ -1514,6 +1514,8 @@ pub enum Event {
     ConfigurationCookie = 466,
     /// Соединение вышло из configuration (без аргумента).
     ConfigurationClosed = 467,
+    /// Ответ клиента о ресурс-паке в configuration: `пак действие`.
+    ConfigurationPack = 468,
     /// Ответ клиента на `Player.retrieveCookie`: `ключ hex|-`.
     CookieResponse = 500,
     /// `EntityInsideBlockEvent`: `<сущность> x y z` -> `c` или пусто.

@@ -295,10 +295,14 @@ public abstract class PlayerMore extends PlayerSettings implements EntityExtras,
 
     private void sendBook(ItemStack book) { askEntity("openbook " + StackImpl.line(book)); }
 
+    /** {@code ServerCommonPacketListenerImpl.packCallbacks}. */
+    final PackCallbacks packCallbacks = new PackCallbacks();
+
     public void sendResourcePacks(ResourcePackRequest request) {
         if (request.replace()) {
             player().clearResourcePacks();
         }
+        packCallbacks.expect(request);
         for (ResourcePackInfo pack : request.packs()) {
             String prompt = request.prompt() == null ? null : net.kyori.adventure.text.serializer.legacy
                     .LegacyComponentSerializer.legacySection().serialize(request.prompt());
