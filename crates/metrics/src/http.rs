@@ -1041,24 +1041,29 @@ mod tests {
         let localhost = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
         // Порт из эфемерного диапазона не годится: Windows выдаёт их блоками,
         // и соседние тоже оказываются заняты. Ищем пару в обычном диапазоне.
-        let (busy, port) = (40000..50000u16)
-            .find_map(|base| {
-                let busy = std::net::TcpListener::bind((localhost, base)).ok()?;
-                // Следующий порт должен быть свободен: тогда перебор очевиден.
-                std::net::TcpListener::bind((localhost, base + 1)).ok()?;
-                Some((busy, base))
-            })
-            .expect("свободная пара портов");
-        // `from_std` требует неблокирующий сокет, иначе tokio паникует при
-        // регистрации. Порт от этого не освобождается — он всё равно занят.
-        busy.set_nonblocking(true).unwrap();
-        let busy = TcpListener::from_std(busy).unwrap();
+        let mut from = 40000u16;
+        let (busy, port) = loop {
+            let (busy, port) = (from..50000u16)
+                .find_map(|base| {
+                    let busy = std::net::TcpListener::bind((localhost, base)).ok()?;
+                    // Следующий порт должен быть свободен: тогда перебор очевиден.
+                    std::net::TcpListener::bind((localhost, base + 1)).ok()?;
+                    Some((busy, base))
+                })
+                .expect("свободная пара портов");
+            // `from_std` требует неблокирующий сокет, иначе tokio паникует при
+            // регистрации. Порт от этого не освобождается — он всё равно занят.
+            busy.set_nonblocking(true).unwrap();
+            let busy = TcpListener::from_std(busy).unwrap();
 
-        let snapshot = shared();
-        let bound = spawn(localhost, port, snapshot, Access::local())
-            .await
-            .unwrap();
-        assert_eq!(bound, port + 1, "занятый порт пропущен");
+            match spawn(localhost, port, shared(), Access::local()).await {
+                Ok(bound) if bound == port + 1 => break (busy, port),
+                Ok(bound) => assert_ne!(bound, port, "занятый порт пропущен"),
+                Err(_) => {}
+            }
+            // Соседний порт успел занять другой процесс: берём пару подальше.
+            from = port + 3;
+        };
 
         // `fetch` с настройкой на занятый порт тоже находит сервер.
         let fetched = fetch("127.0.0.1", port, None).await.unwrap();
