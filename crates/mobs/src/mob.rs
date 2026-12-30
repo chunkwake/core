@@ -188,6 +188,9 @@ pub struct Mob {
     /// `JumpControl.jump` этого тика и `noJumpDelay`.
     pub jump: bool,
     pub no_jump_delay: u8,
+    /// `Entity.needsSync`: толчок или удар клиенты видят сразу, не дожидаясь
+    /// срока отправки.
+    pub needs_sync: bool,
     /// Ход вбок `xxa` (`MoveControl.strafe`).
     pub xxa: f64,
     /// Паук лезет по стене (`Spider.isClimbing`, бит 1 `DATA_FLAGS_ID`).
@@ -1233,6 +1236,7 @@ impl Mob {
             yya: 0.0,
             jump: false,
             no_jump_delay: 0,
+            needs_sync: false,
             xxa: 0.0,
             climbing: false,
             on_fire: false,

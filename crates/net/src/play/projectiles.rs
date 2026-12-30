@@ -1690,6 +1690,7 @@ impl PlayPlan {
                     if let Some(kick) = ar::punch_kick(punch, push) {
                         let yields = (1.0 - entry.mob.knockback_resistance()).max(0.0);
                         if yields > 0.0 {
+                            entry.mob.needs_sync = true;
                             entry.mob.vel[0] += kick[0] * yields;
                             entry.mob.vel[1] += kick[1];
                             entry.mob.vel[2] += kick[2] * yields;

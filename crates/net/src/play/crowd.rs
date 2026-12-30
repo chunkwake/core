@@ -364,6 +364,7 @@ impl PlayPlan {
                 // Серный куб раздвигает себя сам (`sulfur::touch_boxes`).
                 && e.mob.species != crate::mobs::Species::SulfurCube
             {
+                e.mob.needs_sync = true;
                 e.mob.vel[0] += x * sign;
                 e.mob.vel[2] += z * sign;
             }

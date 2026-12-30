@@ -311,6 +311,7 @@ impl PlayPlan {
                 continue;
             }
             let power = (3.5 - dist) * 0.7 * multiplier;
+            e.mob.needs_sync = true;
             e.mob.vel[0] += d[0] / dist * power;
             e.mob.vel[1] += 0.7;
             e.mob.vel[2] += d[2] / dist * power;

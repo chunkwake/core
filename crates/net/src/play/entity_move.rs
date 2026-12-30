@@ -11,8 +11,6 @@ const MIN_STEP_SQR: f64 = 1.0e-7;
 /// Чем закончился шаг.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Step {
-    /// Уткнулась в стену или потолок на заметной скорости.
-    pub(super) bumped: bool,
     /// `verticalCollisionBelow`, он же `onGround`.
     pub(super) landed: bool,
     /// Блок, который задаёт трение (`getBlockPosBelowThatAffectsMyMovement`).
@@ -51,10 +49,8 @@ impl PlayPlan {
                 pos[i] += got[i];
             }
         }
-        let mut bumped = false;
         for i in [0, 2] {
             if (got[i] - mv[i]).abs() >= EPSILON {
-                bumped |= mv[i].abs() > 1.0e-3;
                 vel[i] = 0.0;
             }
         }
@@ -63,7 +59,6 @@ impl PlayPlan {
         let stopped = got[1] != mv[1];
         let landed = stopped && mv[1] < 0.0;
         if stopped {
-            bumped |= mv[1] > 0.0;
             // `restituteMovementAfterCollisions`.
             let name = self.state_name(w.block(cell(0.2)).unwrap_or(AIR));
             let bounce = if !landed || -mv[1] <= body.gravity {
@@ -102,11 +97,7 @@ impl PlayPlan {
             vel[0] *= f64::from(k);
             vel[2] *= f64::from(k);
         }
-        Step {
-            bumped,
-            landed,
-            ground,
-        }
+        Step { landed, ground }
     }
 
     /// `Block.getFriction` блока под ногами.

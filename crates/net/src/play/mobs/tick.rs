@@ -20,6 +20,10 @@ const SHULKER_FACES: [[i32; 3]; 6] = [
 /// `ServerEntity`: раз в столько рассылок уходит точная позиция вместо дельты
 /// (`teleportDelay > 400`).
 const SYNC_TICKS: u32 = 400;
+/// `EntityType.updateInterval` мобов: клиент тянет каждый шаг три тика.
+const UPDATE_INTERVAL: u32 = 3;
+/// `ServerEntity.FORCED_POS_UPDATE_PERIOD`.
+const FORCED_TICKS: u32 = 60;
 
 /// Рейд глазами разбойника.
 #[derive(Clone, Copy)]
@@ -33,6 +37,82 @@ struct RaidSnap {
 
 #[own_unit]
 impl PlayPlan {
+    /// `ServerEntity.sendChanges`: место и повороты моба, если изменились.
+    fn sync_mob_move(&self, id: i32, e: &mut MobEntry, packets: &mut Vec<(i32, Vec<u8>)>) {
+        e.mob.needs_sync = false;
+        let m = &e.mob;
+        let q = play::quantize(m.pos);
+        let turned = play::turned(e.sent_rot.0, m.yaw) || play::turned(e.sent_rot.1, m.pitch);
+        if e.vehicle.is_some() {
+            // Место седока клиент считает сам, а после высадки ему нужна
+            // точная точка.
+            e.sent = q;
+            e.moves = SYNC_TICKS - 1;
+            if turned {
+                packets.push((
+                    id,
+                    play::move_entity_rot(self.ids.move_entity_rot, id, m.yaw, m.pitch, false),
+                ));
+                (e.sent_rot.0, e.sent_rot.1) = (m.yaw, m.pitch);
+            }
+        } else {
+            // Стоячий моб молчит, поэтому землю под ним клиент узнаёт
+            // отдельной точной позицией.
+            let landed = m.on_ground != e.sent_ground;
+            if landed {
+                e.sent_ground = m.on_ground;
+                e.moves = SYNC_TICKS - 1;
+            }
+            let moved =
+                play::moved(e.sent, q) || q != e.sent && m.tick_count.is_multiple_of(FORCED_TICKS);
+            if moved || landed || turned {
+                e.moves += 1;
+                let step = play::delta(e.sent, q).filter(|_| !e.moves.is_multiple_of(SYNC_TICKS));
+                let packet = match step {
+                    None => play::entity_position_sync_head(
+                        self.ids.entity_position_sync,
+                        id,
+                        m.pos,
+                        (m.yaw, m.pitch, m.head_yaw),
+                        m.on_ground,
+                    ),
+                    Some(d) if moved && turned => play::move_entity_pos_rot(
+                        self.ids.move_entity_pos_rot,
+                        id,
+                        d,
+                        m.yaw,
+                        m.pitch,
+                        m.on_ground,
+                    ),
+                    Some(d) if moved => {
+                        play::move_entity_pos(self.ids.move_entity_pos, id, d, m.on_ground)
+                    }
+                    Some(_) => play::move_entity_rot(
+                        self.ids.move_entity_rot,
+                        id,
+                        m.yaw,
+                        m.pitch,
+                        m.on_ground,
+                    ),
+                };
+                packets.push((id, packet));
+                if moved || step.is_none() {
+                    e.sent = q;
+                }
+                if turned || step.is_none() {
+                    (e.sent_rot.0, e.sent_rot.1) = (m.yaw, m.pitch);
+                }
+                if step.is_none() {
+                    e.sent_rot.2 = m.head_yaw;
+                }
+            }
+        }
+        if play::turned(e.sent_rot.2, m.head_yaw) {
+            packets.push((id, play::rotate_head(self.ids.rotate_head, id, m.head_yaw)));
+            e.sent_rot.2 = m.head_yaw;
+        }
+    }
+
     pub(in crate::play) fn tick_mobs(&self) {
         // Запись моба — пять килобайт, а между тиками кэш остывает. Без
         // подсказки каждая строка кэша ждала бы своей очереди.
@@ -4018,69 +4098,13 @@ impl PlayPlan {
                                     ));
                                 }
                             }
-                            let q = play::quantize(m.pos);
-                            let rot = (m.yaw, m.pitch, m.head_yaw);
-                            // Место седока клиент считает сам (`ServerEntity`),
-                            // а после высадки ему нужна точная точка.
-                            let seated = e.vehicle.is_some();
-                            if seated {
-                                e.sent = q;
-                                e.moves = SYNC_TICKS - 1;
-                            }
-                            // Стоячий моб молчит, поэтому землю под ним клиент
-                            // узнаёт отдельной точной позицией.
-                            let landed = m.on_ground != e.sent_ground;
-                            if landed && !seated {
-                                e.sent_ground = m.on_ground;
-                                e.moves = SYNC_TICKS - 1;
-                            }
-                            let moved = q != e.sent || landed && !seated;
-                            let turned = (rot.0 - e.sent_rot.0).abs() > 1.0
-                                || (rot.1 - e.sent_rot.1).abs() > 1.0;
-                            if seated && turned {
-                                let [yaw, pitch] = [m.yaw, m.pitch];
-                                packets.push((
-                                    id,
-                                    play::move_entity_rot(
-                                        self.ids.move_entity_rot,
-                                        id,
-                                        yaw,
-                                        pitch,
-                                        false,
-                                    ),
-                                ));
-                                (e.sent_rot.0, e.sent_rot.1) = (yaw, pitch);
-                            } else if moved || turned {
-                                e.moves += 1;
-                                let packet = match play::delta(e.sent, q)
-                                    .filter(|_| !e.moves.is_multiple_of(SYNC_TICKS))
-                                {
-                                    Some(d) => play::move_entity_pos_rot(
-                                        self.ids.move_entity_pos_rot,
-                                        id,
-                                        d,
-                                        m.yaw,
-                                        m.pitch,
-                                        m.on_ground,
-                                    ),
-                                    None => play::entity_position_sync_head(
-                                        self.ids.entity_position_sync,
-                                        id,
-                                        m.pos,
-                                        (m.yaw, m.pitch, m.head_yaw),
-                                        m.on_ground,
-                                    ),
-                                };
-                                packets.push((id, packet));
-                                e.sent = q;
-                                (e.sent_rot.0, e.sent_rot.1) = (rot.0, rot.1);
-                            }
-                            if (rot.2 - e.sent_rot.2).abs() > 1.0 {
-                                packets.push((
-                                    id,
-                                    play::rotate_head(self.ids.rotate_head, id, m.head_yaw),
-                                ));
-                                e.sent_rot.2 = rot.2;
+                            // Прыжок `needsSync` ставит всегда: с земли вверх.
+                            let leapt = e.sent_ground && !m.on_ground && m.vel[1] > 0.2;
+                            let due = m.needs_sync
+                                || leapt
+                                || m.tick_count.is_multiple_of(UPDATE_INTERVAL);
+                            if due {
+                                self.sync_mob_move(id, e, &mut packets);
                             }
                         }
                         (

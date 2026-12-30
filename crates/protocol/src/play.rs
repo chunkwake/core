@@ -1799,6 +1799,30 @@ pub fn move_entity_pos_rot(
     w.buf
 }
 
+/// `move_entity_pos` с линейной дельтой: сдвиг без поворота.
+pub fn move_entity_pos(id: i32, entity_id: i32, delta: [i16; 3], on_ground: bool) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(entity_id).var_int(on_ground as i32);
+    for d in delta {
+        w.u16(d as u16);
+    }
+    w.buf
+}
+
+/// `ServerEntity.positionChanged`: сдвиг короче `sqrt(7.63e-6)` блока клиентам
+/// не нужен.
+pub fn moved(from: [i64; 3], to: [i64; 3]) -> bool {
+    let sum: f64 = (0..3)
+        .map(|i| ((to[i] - from[i]) as f64 / 4096.0).powi(2))
+        .sum();
+    sum >= f64::from(7.6293945E-6f32)
+}
+
+/// Поворот сменился хотя бы на единицу пакета (1/256 оборота).
+pub fn turned(from: f32, to: f32) -> bool {
+    angle(from) != angle(to)
+}
+
 /// `move_entity_rot`: поворот без сдвига.
 pub fn move_entity_rot(id: i32, entity_id: i32, yaw: f32, pitch: f32, on_ground: bool) -> Vec<u8> {
     let mut w = Writer::new();
@@ -1831,6 +1855,24 @@ pub fn delta(from: [i64; 3], to: [i64; 3]) -> Option<[i16; 3]> {
 #[cfg(test)]
 mod move_tests {
     use super::*;
+
+    /// `VecDeltaCodec.delta(...).lengthSqr() >= 7.6293945E-6F`.
+    #[test]
+    fn tiny_steps_are_not_sent() {
+        assert!(!moved([0; 3], [11, 0, 0]));
+        assert!(moved([0; 3], [12, 0, 0]));
+        assert!(moved(UNSENT, [0; 3]));
+        assert!(!turned(0.1, 1.3));
+        assert!(turned(0.1, 1.5));
+    }
+
+    #[test]
+    fn position_only_step_has_no_rotation() {
+        assert_eq!(
+            move_entity_pos(9, 7, [1, 0, -1], true),
+            [9, 7, 1, 0, 1, 0, 0, 0xff, 0xff]
+        );
+    }
 
     #[test]
     fn pose_metadata_uses_serializer_20() {

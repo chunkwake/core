@@ -203,14 +203,18 @@ impl PlayPlan {
         let mut counts = [0usize; mb::Category::ALL.len()];
         // `NaturalSpawner.createState`: не считаются `isPersistenceRequired`
         // и `requiresCustomPersistence` (наездник, поводок, рейд, эндермен с блоком).
-        for e in self.sim().mobs.lock().unwrap().values() {
+        // `getAllEntities` видит все загруженные чанки, а не только круг
+        // симуляции: иначе ушедший дальше игрок собирал новых мобов без конца.
+        let mut living: Vec<(Species, [i32; 3])> = Vec::new();
+        let mobs = self.sim().mobs.lock().unwrap();
+        let world = self.dim_state().edited.read().unwrap();
+        for e in mobs.values() {
             let m = &e.mob;
             let chunk = (
                 (m.pos[0].floor() as i32) >> 4,
                 (m.pos[2].floor() as i32) >> 4,
             );
-            // Кап считает только симуляцию. Дальние записи в карте сюда не входят.
-            if !simulated.contains(&chunk) {
+            if !simulated.contains(&chunk) && !world.contains_key(&chunk) {
                 continue;
             }
             let ctx = mb::DespawnCtx {
@@ -223,8 +227,11 @@ impl PlayPlan {
                 && !mb::requires_custom_persistence(m, ctx)
             {
                 counts[slot(m.species.category())] += 1;
+                living.push((m.species, m.pos.map(|c| c.floor() as i32)));
             }
         }
+        drop(world);
+        drop(mobs);
         let weather = self.weather();
         let light = SpawnLight {
             darken: self.sky_darken_now(dim, weather.rain, weather.thunder),
@@ -250,6 +257,11 @@ impl PlayPlan {
         let mut plan: Vec<(Species, [i32; 3], bool)> = Vec::new();
         // `LocalMobCapCalculator` и `PotentialCalculator` живут один цикл спавна.
         let mut local_counts = vec![[0u32; mb::Category::ALL.len()]; players.len()];
+        for &(species, at) in &living {
+            for i in mb::players_near_chunk(&players, (at[0] >> 4, at[2] >> 4)) {
+                local_counts[i][slot(species.category())] += 1;
+            }
+        }
         let mut potential = mb::SpawnPotential::default();
         // `NaturalSpawner.getFilteredSpawningCategories`: период и лимит
         // категории задают `bukkit.yml` и плагины.
@@ -272,6 +284,16 @@ impl PlayPlan {
             .map(|(cat, rule)| (cat, rule.limit, mb::mob_cap(rule.limit, cap_chunks)))
             .collect();
         self.with_world(|w| {
+            // Живые мобы тоже заряжают биом (`MobSpawnSettings.getMobSpawnCost`).
+            for &(species, at) in &living {
+                let charge = w
+                    .biome_at(at)
+                    .and_then(|b| self.category_spawns(species.category()).get(b as usize))
+                    .and_then(|b| b.costs.iter().find(|c| c.0 == species.name()));
+                if let Some(&(_, _, charge)) = charge {
+                    potential.add(at, charge);
+                }
+            }
             /// Чанков, чьи точки готовятся за раз.
             const BATCH: usize = 64;
             let mut starts: Vec<Option<SpawnStart>> = Vec::new();

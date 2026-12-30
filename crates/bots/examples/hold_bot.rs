@@ -22,17 +22,19 @@ async fn main() {
     .await
     .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    // Пакеты о чужих движениях: по ним видно, сколько лишнего шлёт сервер.
+    let mut moves = 0u32;
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() {
             break;
         }
         match tokio::time::timeout(left, c.next_event()).await {
-            Ok(Ok(Event::Position(_))) => continue,
+            Ok(Ok(Event::EntityMoved { .. })) => moves += 1,
             Ok(Ok(_)) => continue,
             Ok(Err(_)) => break,
             Err(_) => break,
         }
     }
-    println!("hold_bot: done {seconds}s");
+    println!("hold_bot: done {seconds}s, entity moves {moves}");
 }

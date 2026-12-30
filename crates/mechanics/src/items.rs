@@ -29,6 +29,8 @@ pub struct Dropped {
     pub health: i16,
     /// `Entity.remainingFireTicks`.
     pub fire: u32,
+    /// Место, скорость и опора, которые клиенты уже знают (`ServerEntity`).
+    sent: ([f64; 3], [f64; 3], bool),
 }
 
 #[chunkwake_units::own_unit]
@@ -47,7 +49,25 @@ impl Dropped {
             no_gravity: false,
             health: HEALTH,
             fire: 0,
+            sent: (pos, vel, false),
         }
+    }
+
+    /// `ServerEntity.sendChanges`: что изменилось для клиентов — место и
+    /// скорость. Прижатый к стене предмет стоит, и слать о нём нечего.
+    pub fn news(&mut self) -> (bool, bool) {
+        let gap = |a: [f64; 3], b: [f64; 3]| -> f64 { (0..3).map(|i| (a[i] - b[i]).powi(2)).sum() };
+        let (pos, vel, ground) = self.sent;
+        let moved = gap(pos, self.pos) >= f64::from(7.6293945E-6f32) || ground != self.on_ground;
+        let diff = gap(vel, self.vel);
+        let sped = diff > 1.0e-7 || diff > 0.0 && self.vel == [0.0; 3];
+        if moved {
+            (self.sent.0, self.sent.2) = (self.pos, self.on_ground);
+        }
+        if sped {
+            self.sent.1 = self.vel;
+        }
+        (moved, sped)
     }
 
     /// `ItemEntity.hurtServer`: здоровье целое, дробь урона теряется.
@@ -315,6 +335,28 @@ mod tests {
         assert!(in_reach(feet, [0.0, 63.3, 0.0]));
         assert!(!in_reach(feet, [2.0, 64.0, 0.0]));
         assert!(!in_reach(feet, [0.0, 67.0, 0.0]));
+    }
+
+    /// Прижатый к стене предмет не шлёт ничего, а сдвиг и скорость — порознь.
+    #[test]
+    fn only_changes_are_news() {
+        let stack = Stack {
+            item: 1,
+            count: 1,
+            damage: 0,
+            extra: 0,
+        };
+        let mut d = Dropped::new([0.0; 3], [0.1, 0.0, 0.0], stack, BLOCK_DELAY);
+        assert_eq!(d.news(), (false, false));
+        d.pos[0] = 0.002;
+        assert_eq!(d.news(), (false, false), "меньше порога");
+        d.pos[0] = 0.003;
+        assert_eq!(d.news(), (true, false));
+        assert_eq!(d.news(), (false, false));
+        d.vel = [0.0; 3];
+        assert_eq!(d.news(), (false, true));
+        d.on_ground = true;
+        assert_eq!(d.news(), (true, false));
     }
 
     #[test]

@@ -222,6 +222,7 @@ fn gossip_merge_decay_and_reputation() {
         walk_deadline: 0,
         walk_target_cell: None,
         sent_pos: [0; 3],
+        sent_yaw: 0.0,
         no_ai: false,
         wander_timer: 0,
         last_home_check: 0,

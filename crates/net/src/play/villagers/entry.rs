@@ -241,6 +241,7 @@ pub struct Villager {
     pub walk_target_cell: Option<[i32; 3]>,
     /// Последняя отправленная позиция (`VecDeltaCodec`).
     pub sent_pos: [i64; 3],
+    pub sent_yaw: f32,
     /// `NoAI`: пробы и датапаки отключают мозг.
     pub no_ai: bool,
     /// Счётчик прогулки в `idle`.

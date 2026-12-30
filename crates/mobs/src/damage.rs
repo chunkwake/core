@@ -189,6 +189,7 @@ pub fn knockback(m: &mut Mob, power: f64, xd: f64, zd: f64) {
     if len <= 1e-4 {
         return;
     }
+    m.needs_sync = true;
     let before = m.vel;
     m.vel[0] = m.vel[0] / 2.0 - xd / len * power;
     m.vel[2] = m.vel[2] / 2.0 - zd / len * power;

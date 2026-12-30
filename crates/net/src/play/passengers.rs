@@ -62,6 +62,7 @@ impl Passenger for MobEntry {
         MobEntry::ride_to(self, pos, yaw)
     }
     fn shove(&mut self, [x, z]: [f64; 2]) {
+        self.mob.needs_sync = true;
         self.mob.vel[0] += x;
         self.mob.vel[2] += z;
     }

@@ -966,7 +966,7 @@ impl PlayPlan {
         touch: &mut Touch,
     ) -> bool {
         const SIZE: (f64, f64) = (0.25, 0.25);
-        let was_on_ground = d.on_ground;
+        let before = d.vel;
         self.item_burns(d, w, touch);
         let was_wet = self.fluid_push(w, d.pos, SIZE, &mut d.vel);
         // Плавучесть: медленно всплывает, теряя скорость.
@@ -986,14 +986,12 @@ impl PlayPlan {
         }
         // Почти лежащий предмет двигается раз в 4 тика.
         let slow = d.vel[0] * d.vel[0] + d.vel[2] * d.vel[2] <= f64::from(1.0e-5f32);
-        let mut hit = false;
         if !d.on_ground || !slow || d.age.wrapping_add(id as u32).is_multiple_of(4) {
             let body = entity_move::Body {
                 size: SIZE,
                 gravity: items::GRAVITY,
             };
             let step = self.move_body(w, body, &mut d.pos, &mut d.vel);
-            hit = step.bumped;
             d.on_ground = step.landed;
             self.item_contact(d, w, burns, touch);
             let mut friction = 0.98f32;
@@ -1019,7 +1017,9 @@ impl PlayPlan {
         if d.resting() && wet.water == 0.0 && wet.lava == 0.0 {
             d.vel = [0.0; 3];
         }
-        hit || d.on_ground != was_on_ground || (wet.water > 0.0) != (was_wet.water > 0.0)
+        // `needsSync`: предмет в жидкости или резко сменил скорость.
+        let jolt: f64 = (0..3).map(|i| (d.vel[i] - before[i]).powi(2)).sum();
+        wet.water > 0.0 || wet.lava > 0.0 || jolt > 0.01
     }
 
     pub(super) fn tick_items(&self) {
@@ -1087,6 +1087,10 @@ impl PlayPlan {
                     })
                 };
                 // Вода смывает лежащий предмет сразу, огонь и кактус его губят.
+                // `EntityType.ITEM.updateInterval`.
+                let due = (game_time as u32)
+                    .wrapping_add(id as u32)
+                    .is_multiple_of(items::SYNC_TICKS);
                 let calm = d.fire == 0
                     && self.environment_kind(w.block(cell)) & crate::environment::HARMS_ITEMS == 0;
                 if d.resting() && calm && dry(cell) {
@@ -1095,6 +1099,12 @@ impl PlayPlan {
                     }
                     if d.age.is_multiple_of(40) {
                         merging.push(id);
+                    }
+                    if due {
+                        let news = d.news();
+                        if news.0 || news.1 {
+                            syncs.push((id, d.pos, d.vel, d.on_ground, news));
+                        }
                     }
                     // Раз в 4 тика: не убрали ли опору.
                     if !d.age.is_multiple_of(4) || held(w, d.pos) {
@@ -1145,8 +1155,11 @@ impl PlayPlan {
                 if chunk_of(old_pos) != chunk_of(d.pos) {
                     index_stale = true;
                 }
-                if hit || d.age.is_multiple_of(items::SYNC_TICKS) {
-                    syncs.push((id, d.pos, d.vel, d.on_ground));
+                if hit || due {
+                    let news = d.news();
+                    if news.0 || news.1 {
+                        syncs.push((id, d.pos, d.vel, d.on_ground, news));
+                    }
                 }
                 let void = d.pos[1] < min_y as f64 - items::VOID_DEPTH;
                 if ask_despawn && !void && d.expired() {
@@ -1281,24 +1294,20 @@ impl PlayPlan {
             syncs
                 .drain(..)
                 .filter(|s| !gone_set.contains(&s.0))
-                .flat_map(|(id, pos, vel, on_ground)| {
-                    [
-                        (
+                .flat_map(|(id, pos, vel, on_ground, (moved, sped))| {
+                    let place = moved.then(|| {
+                        play::entity_position_sync(
+                            self.ids.entity_position_sync,
                             id,
-                            play::entity_position_sync(
-                                self.ids.entity_position_sync,
-                                id,
-                                pos,
-                                0.0,
-                                0.0,
-                                on_ground,
-                            ),
-                        ),
-                        (
-                            id,
-                            play::set_entity_motion(self.ids.set_entity_motion, id, vel),
-                        ),
-                    ]
+                            pos,
+                            0.0,
+                            0.0,
+                            on_ground,
+                        )
+                    });
+                    let speed =
+                        sped.then(|| play::set_entity_motion(self.ids.set_entity_motion, id, vel));
+                    [place, speed].into_iter().flatten().map(move |p| (id, p))
                 }),
         );
         for (id, stack) in updated {

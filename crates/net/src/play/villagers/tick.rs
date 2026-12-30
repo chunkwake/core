@@ -3,9 +3,14 @@
 use super::*;
 
 /// Сдвинулся или повернулся — сказать клиентам.
-fn note_move(moves: &mut Vec<VillagerMove>, id: i32, v: &mut Villager, yaw_before: f32) {
+/// Раз в `updateInterval`, а подъём с земли — сразу.
+fn note_move(moves: &mut Vec<VillagerMove>, id: i32, v: &mut Villager, now: i64) {
+    if (now + i64::from(id)) % 3 != 0 && v.body.vel[1] <= 0.2 {
+        return;
+    }
     let at = play::quantize(v.pos);
-    if at != v.sent_pos || v.yaw != yaw_before {
+    if play::moved(v.sent_pos, at) || play::turned(v.sent_yaw, v.yaw) {
+        v.sent_yaw = v.yaw;
         moves.push((id, v.pos, v.yaw, v.sent_pos, !v.airborne));
         v.sent_pos = at;
     }
@@ -213,7 +218,6 @@ impl PlayPlan {
             };
             // `Entity.baseTick`: `tickCount++` (UseBonemeal-гейт `% 10`).
             v.tick_count += 1;
-            let yaw_before = v.yaw;
             if self.body_base(id, v, &rules, &mut toll) {
                 dead.push(id);
                 continue;
@@ -227,7 +231,7 @@ impl PlayPlan {
                     &rules,
                     &mut toll,
                 );
-                note_move(&mut moves, id, v, yaw_before);
+                note_move(&mut moves, id, v, now);
                 continue;
             }
             // `HurtBySensor`/`VillagerHostilesSensor`: независимые сканы раз
@@ -523,7 +527,7 @@ impl PlayPlan {
                 &rules,
                 &mut toll,
             );
-            note_move(&mut moves, id, v, yaw_before);
+            note_move(&mut moves, id, v, now);
             if v.trader == TraderKind::Villager
                 && !trades_and_gifts_active(v.activity)
                 && v.gift_wait.is_some()
