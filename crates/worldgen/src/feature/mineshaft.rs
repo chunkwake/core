@@ -850,10 +850,10 @@ impl Piece {
                     && pal.supports_center_below(state)
                     && !mats.falling.contains(&block_id(pal, state))
                 {
-                    let hook = [pos[0], world_y + 1, pos[2]];
-                    self.put(level, hook[0], hook[1], hook[2], mats.fence);
+                    // Прямой `setBlock` без `SHAPE_CHECK_BLOCKS`: с соседями
+                    // этот забор ваниль не соединяет.
+                    self.put(level, pos[0], world_y + 1, pos[2], mats.fence);
                     self.column(level, pos[0], pos[2], world_y + 2, ay, mats.chain);
-                    connect_fences(pal, level, window, mats, &[hook]);
                     return;
                 }
                 above = distance <= 50 && empty && ay < max_y;
@@ -1717,7 +1717,7 @@ pub(crate) fn fence_updates(
         let id = block_id(pal, current);
         if floor_torches.contains(&id) {
             let below = get(pos[0], pos[1] - 1, pos[2]);
-            if below.is_some_and(|b| !pal.sturdy(b, 1)) {
+            if below.is_some_and(|b| !Palette::flag(&pal.center_up, b)) {
                 out.push((*pos, pal.defaults["minecraft:air"]));
             }
             continue;
@@ -1934,8 +1934,7 @@ fn orient(pal: &Palette, state: u32, facing: Option<Dir>) -> u32 {
     } else {
         state
     };
-    let state = rotate_state(pal, state, rot);
-    rotate_rail(pal, state, rot)
+    rotate_state(pal, state, rot)
 }
 
 fn mirror_left_right(pal: &Palette, state: u32) -> u32 {
@@ -1983,29 +1982,6 @@ fn mirror_left_right(pal: &Palette, state: u32) -> u32 {
         }
     }
     state
-}
-
-fn rotate_rail(pal: &Palette, state: u32, rot: Rot) -> u32 {
-    if rot == Rot::None {
-        return state;
-    }
-    let Some(shape) = pal.prop(state, "shape").map(str::to_owned) else {
-        return state;
-    };
-    let turned = match (shape.as_str(), rot) {
-        ("north_south", Rot::Cw90 | Rot::Ccw90) => "east_west",
-        ("east_west", Rot::Cw90 | Rot::Ccw90) => "north_south",
-        ("ascending_north", Rot::Cw90) => "ascending_east",
-        ("ascending_east", Rot::Cw90) => "ascending_south",
-        ("ascending_south", Rot::Cw90) => "ascending_west",
-        ("ascending_west", Rot::Cw90) => "ascending_north",
-        ("south_east", Rot::Cw90) => "south_west",
-        ("south_west", Rot::Cw90) => "north_west",
-        ("north_west", Rot::Cw90) => "north_east",
-        ("north_east", Rot::Cw90) => "south_east",
-        _ => return state,
-    };
-    pal.with_prop(state, "shape", turned).unwrap_or(state)
 }
 
 fn def(pal: &Palette, name: &str) -> u32 {

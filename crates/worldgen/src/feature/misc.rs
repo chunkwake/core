@@ -68,16 +68,33 @@ impl Disk {
                 if dx * dx + dz * dz > rad * rad {
                     continue;
                 }
+                let mut above = false;
                 for y in (bottom + 1..=top).rev() {
                     let p = [o[0] + dx, y, o[2] + dz];
-                    if self.target.test(&*level, pal, p)
-                        && let Some(s) = self.provider.get(&*level, pal, r, p)
-                    {
+                    if !self.target.test(&*level, pal, p) {
+                        above = false;
+                    } else if let Some(s) = self.provider.get(&*level, pal, r, p) {
                         put(level, p, s);
+                        if !above {
+                            mark_above(pal, level, p);
+                        }
+                        above = true;
                     }
                 }
             }
         }
+    }
+}
+
+/// `Feature.markAboveForPostProcessing`: до двух блоков над `p`, пока не
+/// встретится воздух. Растение над новой почвой пересчитается с чанком.
+pub(super) fn mark_above(pal: &Palette, level: &mut dyn Level, p: Pos) {
+    for d in 1..=2 {
+        let q = add(p, [0, d, 0]);
+        if pal.is_air(get(level, q)) {
+            return;
+        }
+        level.mark_shape(q[0], q[1], q[2]);
     }
 }
 
@@ -329,15 +346,7 @@ impl Lake {
                         let above = yy >= 4;
                         put(level, p, if above { air } else { fluid });
                         if above {
-                            // `markAboveForPostProcessing`: до двух блоков над
-                            // воздухом, пока не встретится воздух.
-                            for d in 1..=2 {
-                                let q = add(p, [0, d, 0]);
-                                if pal.is_air(get(level, q)) {
-                                    break;
-                                }
-                                level.mark_shape(q[0], q[1], q[2]);
-                            }
+                            mark_above(pal, level, p);
                         }
                     }
                 }
@@ -356,6 +365,7 @@ impl Lake {
                                 && self.to_barrier.test(&*level, pal, p)
                             {
                                 put(level, p, barrier);
+                                mark_above(pal, level, p);
                             }
                         }
                     }
@@ -1134,6 +1144,7 @@ impl Multiface {
                 && self.valid(pal, &*level, existing, at, face)
             {
                 if let Some(s) = self.state_for(pal, &*level, existing, at, face) {
+                    level.mark_shape(at[0], at[1], at[2]);
                     put(level, at, s);
                     return true;
                 }
@@ -1160,6 +1171,7 @@ impl Multiface {
                 return false;
             };
             put(level, p, s);
+            level.mark_shape(p[0], p[1], p[2]);
             if r.next_float() < self.spread {
                 // `spreadFromFaceTowardRandomDirection`.
                 for to in shuffled(r, (0..6).collect()) {
@@ -2550,12 +2562,8 @@ impl Iceberg {
             }
         }
 
-        // Щербина: у эллипса с шансом 0.1, у круга с 0.3.
-        let do_cut_out = if is_ellipse {
-            r.next_double() > 0.1
-        } else {
-            r.next_double() > 0.3
-        };
+        // Щербина: у эллипса с шансом 0.9, у круга с 0.3.
+        let do_cut_out = r.next_double() > if is_ellipse { 0.1 } else { 0.7 };
         if do_cut_out {
             ice_ber.cut_out(
                 level,
@@ -2594,8 +2602,16 @@ impl Ice<'_> {
         s == self.packed || s == self.snow || s == self.blue_ice
     }
 
+    /// Снежный слой (`Blocks.SNOW`), а не блок снега.
+    fn is_layer(&self, s: u32) -> bool {
+        self.pal
+            .blocks
+            .get("minecraft:snow")
+            .is_some_and(|b| b.0 == self.pal.block_of[s as usize])
+    }
+
     fn remove_floating_snow(&self, level: &mut dyn Level, p: Pos) {
-        if level.get(p[0], p[1] + 1, p[2]) == self.snow {
+        if self.is_layer(level.get(p[0], p[1] + 1, p[2])) {
             self.set(level, [p[0], p[1] + 1, p[2]], self.air);
         }
     }
@@ -2642,9 +2658,9 @@ impl Ice<'_> {
             );
             y_off += 1;
         }
-        let bottom = -height + r.next_int_bound(5);
+        // Нижний край ваниль бросает заново на каждом слое.
         let mut y_off = -1;
-        while y_off > bottom {
+        while y_off > -height + r.next_int_bound(5) {
             let radius = height_dependent_radius_steep(r, -y_off, height, width);
             self.carve(
                 radius, y_off, origin, level, true, angle, local, ellipse_a, ellipse_c,
@@ -2677,7 +2693,7 @@ impl Ice<'_> {
                 }
                 let p = [origin[0] + xo, origin[1] + y_off, origin[2] + zo];
                 let state = level.get(p[0], p[1], p[2]);
-                if !self.is_iceberg(state) && state != self.snow {
+                if !self.is_iceberg(state) {
                     continue;
                 }
                 if under_water {
@@ -2790,7 +2806,7 @@ impl Ice<'_> {
                 for y_off in 0..=height {
                     let p = [origin[0] + x, origin[1] + y_off, origin[2] + z];
                     let state = level.get(p[0], p[1], p[2]);
-                    if !self.is_iceberg(state) && state != self.snow {
+                    if !self.is_iceberg(state) && !self.is_layer(state) {
                         continue;
                     }
                     let below = level.get(p[0], p[1] - 1, p[2]);

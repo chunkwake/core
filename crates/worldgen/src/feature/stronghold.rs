@@ -1211,7 +1211,6 @@ impl<'a> Draw<'a> {
             "minecraft:mob_spawner",
             super::spawner_nbt(Some(entity)),
         );
-        let _roll = self.rng.next_int_bound(1);
     }
 
     /// `StructurePiece.fillColumnDown`: воздух, жидкость, лишайник и

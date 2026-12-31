@@ -1218,7 +1218,11 @@ impl Placer<'_> {
                 piece_rot = rotate(piece_rot, Rot::Cw90);
                 self.one_x_one(floor, false)
             }
-            None => self.one_x_one(floor, true),
+            // Ваниль бросает обычную комнату и тут же заменяет её потайной.
+            None => {
+                self.one_x_one(floor, false);
+                self.one_x_one(floor, true)
+            }
         };
         // `getZeroPositionWithTransform(new BlockPos(1, 0, 0), NONE, pieceRot, 7, 7)`.
         let zero = template::zero_with_transform([1, 0, 0], Mirror::None, piece_rot, 7, 7);
@@ -1257,7 +1261,8 @@ impl Placer<'_> {
         if floor == 0 {
             format!("1x2_s{}", self.rng.next_int_bound(2) + 1)
         } else {
-            "1x2_se1".to_string()
+            // Комната одна, но бросок `nextInt(1)` ваниль делает.
+            format!("1x2_se{}", self.rng.next_int_bound(1) + 1)
         }
     }
 

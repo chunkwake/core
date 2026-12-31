@@ -37,10 +37,15 @@ pub(crate) fn prof() -> bool {
 }
 
 /// `CHUNKWAKE_FEATURE_TRACE=1` — каждый вызов фичи в stderr: чанк (`D`), шаг и
-/// номер (`F`), место, состояние случайности и вид (`P`), блоки (`S`).
+/// номер (`F`), место, состояние случайности и вид (`P`). С `=2` ещё и блоки (`S`).
 pub(crate) fn feature_trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("CHUNKWAKE_FEATURE_TRACE").is_some())
+}
+
+pub(crate) fn block_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CHUNKWAKE_FEATURE_TRACE").is_some_and(|v| v == "2"))
 }
 
 /// `CHUNKWAKE_ICE_TRACE=1` — какой айсберг и где.
@@ -1483,7 +1488,9 @@ impl Generator {
         z: i32,
         memo: &mut BiomeMemo,
     ) -> u32 {
-        // `ChunkAccess.getNoiseBiome` прижимает y к высоте мира.
+        // `ChunkAccess.getBiome` прижимает к границам мира саму высоту, до
+        // «дрожания». Ад и Край выше своего шума: там мир кончается на 256.
+        let y = y.clamp(self.min_y, (self.min_y + self.height).max(256) - 1);
         let min_q = self.min_y >> 2;
         let max_q = min_q + (self.height >> 2) - 1;
         let mut cell = |qx: i32, qy: i32, qz: i32| {

@@ -3176,7 +3176,7 @@ fn build_dimension_with_state(
     let min_y = noise.min_y;
     let height = noise.height;
     // Клиент ждёт секции на всю высоту `dimension_type` (у Ада и Края 256),
-    // а шум заполняет только свои 128: выше — воздух, как у `ProtoChunk`.
+    // а шум заполняет только свои 128: выше — воздух и постройки.
     let dim_height = dimension_height(data_dir, dimension_key)
         .unwrap_or(height)
         .max(height);
@@ -3189,7 +3189,8 @@ fn build_dimension_with_state(
         default_fluid,
     )
     .and_then(|w| {
-        w.with_memory_limits(memory.proto_limit, memory.base_column_limit)
+        w.with_world_height(dim_height)
+            .with_memory_limits(memory.proto_limit, memory.base_column_limit)
             .with_features_palette(data_dir, palette, biome_ids)
     })
     .map_err(|e| format!("{settings} generator: {e}"))?;

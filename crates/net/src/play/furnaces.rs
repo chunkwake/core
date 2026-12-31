@@ -237,13 +237,10 @@ impl PlayPlan {
         let mut nbt = self.block_entity(pos).map(|be| be.nbt).unwrap_or_default();
         nbt.remove("chunkwake:experience");
         nbt.insert("Items".into(), Tag::List(self.items_nbt(&f.slots)));
-        nbt.insert("cooking_time_spent".into(), Tag::Short(f.cook as i16));
-        nbt.insert("cooking_total_time".into(), Tag::Short(f.cook_total as i16));
-        nbt.insert(
-            "lit_time_remaining".into(),
-            Tag::Short(f.lit_remaining as i16),
-        );
-        nbt.insert("lit_total_time".into(), Tag::Short(f.lit_total as i16));
+        nbt.insert("cooking_time_spent".into(), Tag::Int(f.cook));
+        nbt.insert("cooking_total_time".into(), Tag::Int(f.cook_total));
+        nbt.insert("lit_time_remaining".into(), Tag::Int(f.lit_remaining));
+        nbt.insert("lit_total_time".into(), Tag::Int(f.lit_total));
         nbt.insert("speed_multiplier".into(), Tag::Float(f.speed));
         if f.xp > 0.0 {
             nbt.insert("chunkwake:experience".into(), Tag::Float(f.xp));
@@ -278,7 +275,8 @@ impl PlayPlan {
             stand.fuel = be.nbt.get("Fuel").and_then(Tag::as_i64).unwrap_or(0) as i32;
             stand.total_time = be
                 .nbt
-                .get("chunkwake:total_brew_time")
+                .get("total_brew_time")
+                .or_else(|| be.nbt.get("chunkwake:total_brew_time"))
                 .and_then(Tag::as_i64)
                 .map_or(400, |v| v.max(1) as i32);
             stand.ingredient = be
@@ -298,16 +296,10 @@ impl PlayPlan {
     pub(super) fn save_brewing(&self, pos: [i32; 3], stand: &crate::brewing::Stand) {
         let mut nbt = self.block_entity(pos).map(|b| b.nbt).unwrap_or_default();
         nbt.insert("Items".into(), Tag::List(self.items_nbt(&stand.slots)));
-        nbt.insert("BrewTime".into(), Tag::Short(stand.time as i16));
-        nbt.insert("Fuel".into(), Tag::Byte(stand.fuel as i8));
-        if stand.total_time != 400 {
-            nbt.insert(
-                "chunkwake:total_brew_time".into(),
-                Tag::Int(stand.total_time),
-            );
-        } else {
-            nbt.remove("chunkwake:total_brew_time");
-        }
+        nbt.insert("BrewTime".into(), Tag::Int(stand.time));
+        nbt.insert("Fuel".into(), Tag::Int(stand.fuel));
+        nbt.insert("total_brew_time".into(), Tag::Int(stand.total_time));
+        nbt.remove("chunkwake:total_brew_time");
         if let Some(item) = stand.ingredient {
             nbt.insert("chunkwake:brewing_ingredient".into(), Tag::Int(item));
         } else {

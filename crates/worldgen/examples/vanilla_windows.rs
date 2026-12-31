@@ -207,18 +207,16 @@ fn run(a: &[String]) -> Result<(), String> {
     };
     let mut noise = Generator::load_settings(&data, seed, None, settings)?;
     noise.bind_biomes(biomes.clone());
-    let (min_y, height) = (noise.min_y, noise.height as usize);
+    // Мир выше шума: у Ада и Края `dimension_type` на 256 блоков.
+    let (min_y, height) = (noise.min_y, noise.height.max(256) as usize);
     let blocks = chunkwake_data::world::Blocks::load(&data).map_err(|e| e.to_string())?;
     let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
     let noise = std::sync::Arc::new(noise);
     let build = || {
         use chunkwake_worldgen::pipeline::Overworld;
-        Overworld::new_for(noise.clone(), &state, &biomes, stone, liquid)?.with_features(
-            &data,
-            &blocks.states(),
-            &state,
-            &biomes,
-        )
+        Overworld::new_for(noise.clone(), &state, &biomes, stone, liquid)?
+            .with_world_height(height as i32)
+            .with_features(&data, &blocks.states(), &state, &biomes)
     };
     let world = build()?;
     let path = work.join("order.txt");
@@ -304,6 +302,8 @@ fn run(a: &[String]) -> Result<(), String> {
         let v: Vec<i32> = v.split(',').filter_map(|p| p.parse().ok()).collect();
         v.try_into().ok()
     });
+    // `CHUNKWAKE_DIFFS=1`: каждый отличающийся блок отдельной строкой.
+    let every = std::env::var_os("CHUNKWAKE_DIFFS").is_some();
     // Декорация в порядке ванили. Чанк, у которого декорированы все соседи,
     // больше никто не изменит: он сразу забирается, и память не растёт.
     let mut decorated: BTreeSet<(i32, i32)> = BTreeSet::new();
@@ -320,10 +320,12 @@ fn run(a: &[String]) -> Result<(), String> {
                 && around(p)
                 && let Some(c) = world.chunk(p.0, p.1)
             {
+                let mut states: Vec<u16> = c.states.iter().map(|&s| s as u16).collect();
+                states.resize(height * 256, 0);
                 ready.insert(
                     p,
                     Ours {
-                        states: c.states.iter().map(|&s| s as u16).collect(),
+                        states,
                         biomes: c.biomes.clone(),
                         tiles: our_tiles(&c, p),
                         mobs: c.entities.iter().filter_map(entity).collect(),
@@ -384,6 +386,9 @@ fn run(a: &[String]) -> Result<(), String> {
                                 }
                                 bad += 1;
                                 let at = [cx * 16 + x as i32, min_y + y as i32, cz * 16 + z as i32];
+                                if every {
+                                    eprintln!("diff {at:?} {} | {}", short(o), short(p));
+                                }
                                 pairs.entry((o, p)).or_insert((0, at)).0 += 1;
                             }
                         }

@@ -476,11 +476,11 @@ impl Draw<'_> {
     }
 
     /// `DesertPyramidStructure.afterPlace`: крыша всегда `suspicious_sand`,
-    /// из списка — от 5 до 7 подозрительных, остальные песок. Лут кисти не пишется.
+    /// из списка — от 5 до 7 подозрительных, остальные песок.
     fn suspicious(&mut self) {
         let suspicious = self.block("minecraft:suspicious_sand");
         let sand = self.block("minecraft:sand");
-        self.raw(suspicious, self.roof);
+        self.hide(suspicious, self.roof);
         self.sands
             .sort_by(|a, b| a[1].cmp(&b[1]).then(a[2].cmp(&b[2])).then(a[0].cmp(&b[0])));
         self.sands.dedup();
@@ -501,11 +501,31 @@ impl Draw<'_> {
         for p in self.sands.clone() {
             if left > 0 {
                 left -= 1;
-                self.raw(suspicious, p);
+                self.hide(suspicious, p);
             } else {
                 self.raw(sand, p);
             }
         }
+    }
+
+    /// `placeSuspiciousSand`: сид лута кисти — `BlockPos.asLong`.
+    fn hide(&mut self, suspicious: u32, p: [i32; 3]) {
+        use chunkwake_world::nbt::Tag;
+        self.raw(suspicious, p);
+        if !self.chunk.contains(p) {
+            return;
+        }
+        let [x, y, z] = p.map(i64::from);
+        let seed = (x & 0x3FF_FFFF) << 38 | (z & 0x3FF_FFFF) << 12 | y & 0xFFF;
+        let nbt = [
+            (
+                "LootTable".into(),
+                Tag::String("minecraft:archaeology/desert_pyramid".into()),
+            ),
+            ("LootTableSeed".into(), Tag::Long(seed)),
+        ];
+        self.level
+            .set_block_entity(p[0], p[1], p[2], "minecraft:brushable_block", nbt.into());
     }
 
     fn desert(&mut self) {

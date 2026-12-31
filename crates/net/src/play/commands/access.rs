@@ -1910,8 +1910,7 @@ impl PlayPlan {
     fn ensure_container(&self, pos: [i32; 3]) -> Option<BlockEntity> {
         let name = self.block_name_at(pos)?;
         let id = super::super::container_entity(&name).or(match name.as_str() {
-            "minecraft:beehive" => Some("minecraft:beehive"),
-            "minecraft:bee_nest" => Some("minecraft:bee_nest"),
+            "minecraft:beehive" | "minecraft:bee_nest" => Some("minecraft:beehive"),
             "minecraft:command_block"
             | "minecraft:chain_command_block"
             | "minecraft:repeating_command_block" => Some("minecraft:command_block"),

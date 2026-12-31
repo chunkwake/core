@@ -1675,15 +1675,13 @@ impl Tags {
                         .unwrap_or(self.bee_nest);
                     self.set_decoration(c, p, s);
                     let bees = 2 + c.r.next_int_bound(2);
-                    for _ in 0..bees {
-                        c.r.next_int_bound(599);
-                    }
+                    let ticks: Vec<i32> = (0..bees).map(|_| c.r.next_int_bound(599)).collect();
                     c.level.set_block_entity(
                         p[0],
                         p[1],
                         p[2],
-                        "minecraft:bee_nest",
-                        bee_nest_nbt(bees as usize),
+                        "minecraft:beehive",
+                        bee_nest_nbt(&ticks),
                     );
                 }
             }
@@ -2130,6 +2128,7 @@ impl Fallen {
             s = c.pal.with_prop(s, "axis", a).unwrap_or(s);
         }
         c.put(p, s);
+        super::misc::mark_above(c.pal, c.level, p);
     }
 
     fn decorate(&self, c: &mut Ctx, logs: JavaSet, list: &[Decorator]) {
@@ -2198,16 +2197,17 @@ impl Fallen {
     }
 }
 
-/// `BeehiveBlockEntity` для природного гнезда: до трёх жильцов в `bees`.
-fn bee_nest_nbt(bees: usize) -> Compound {
+/// `BeehiveBlockEntity` природного гнезда: `Occupant.create(ticks)` на каждую
+/// пчелу, нектара у них нет.
+fn bee_nest_nbt(ticks: &[i32]) -> Compound {
     let mut list = Vec::new();
-    for _ in 0..bees.min(3) {
+    for &ticks in ticks {
         let mut entity = Compound::new();
         entity.insert("id".into(), Tag::String("minecraft:bee".into()));
         let mut occupant = Compound::new();
         occupant.insert("entity_data".into(), Tag::Compound(entity));
-        occupant.insert("ticks_in_hive".into(), Tag::Int(0));
-        occupant.insert("min_ticks_in_hive".into(), Tag::Int(0));
+        occupant.insert("ticks_in_hive".into(), Tag::Int(ticks));
+        occupant.insert("min_ticks_in_hive".into(), Tag::Int(600));
         list.push(Tag::Compound(occupant));
     }
     Compound::from([("bees".into(), Tag::List(list))])
@@ -2218,8 +2218,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn natural_bee_nest_has_two_or_three_occupants() {
-        let nbt = bee_nest_nbt(3);
+    fn natural_bee_nest_keeps_time_in_hive() {
+        let nbt = bee_nest_nbt(&[5, 598, 0]);
         let Some(Tag::List(list)) = nbt.get("bees") else {
             panic!("no bees list");
         };
@@ -2231,10 +2231,7 @@ mod tests {
             panic!("no entity_data");
         };
         assert_eq!(data.get("id").and_then(Tag::as_str), Some("minecraft:bee"));
-        let capped_nbt = bee_nest_nbt(9);
-        let Some(Tag::List(capped)) = capped_nbt.get("bees") else {
-            panic!("no capped bees list");
-        };
-        assert_eq!(capped.len(), 3);
+        assert_eq!(first.get("ticks_in_hive"), Some(&Tag::Int(5)));
+        assert_eq!(first.get("min_ticks_in_hive"), Some(&Tag::Int(600)));
     }
 }

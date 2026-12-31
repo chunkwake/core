@@ -2853,7 +2853,11 @@ fn item_replace_starts_the_furnace_timer() {
         );
         assert!(put.contains("replace.success.known_item"), "{put}");
         let time = run(&plan, &format!("data get block 3 {y} 3 cooking_total_time"));
-        assert!(time.contains("200s"), "{block}: {time}");
+        // `output.putInt`: число без суффикса `s`.
+        assert!(
+            time.contains("200") && !time.contains("200s"),
+            "{block}: {time}"
+        );
     }
     // `DecoratedPotBlockEntity` и `ShelfBlockEntity` — тоже `Container`.
     for block in ["decorated_pot", "chiseled_bookshelf", "oak_shelf"] {

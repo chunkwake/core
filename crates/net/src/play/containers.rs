@@ -123,8 +123,7 @@ pub fn generated_block_entity(block: &str) -> Option<BlockEntity> {
         match block {
             "minecraft:ender_chest" => "minecraft:ender_chest",
             "minecraft:beacon" => "minecraft:beacon",
-            "minecraft:beehive" => "minecraft:beehive",
-            "minecraft:bee_nest" => "minecraft:bee_nest",
+            "minecraft:beehive" | "minecraft:bee_nest" => "minecraft:beehive",
             "minecraft:bell" => "minecraft:bell",
             "minecraft:comparator" => "minecraft:comparator",
             "minecraft:conduit" => "minecraft:conduit",
@@ -242,7 +241,7 @@ pub fn generated_block_entity(block: &str) -> Option<BlockEntity> {
             nbt.insert("warning_level".into(), Tag::Int(0));
             nbt
         }
-        "minecraft:beehive" | "minecraft:bee_nest" => {
+        "minecraft:beehive" => {
             let mut nbt = Compound::new();
             nbt.insert("bees".into(), Tag::List(Vec::new()));
             nbt.insert("Bukkit.MaxEntities".into(), Tag::Int(3));

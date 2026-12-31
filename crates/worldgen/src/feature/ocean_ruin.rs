@@ -280,23 +280,28 @@ fn ruin_height(pal: &Palette, level: &dyn Level, pos: [i32; 3], corner: [i32; 3]
     }
 }
 
+/// Тег `minecraft:ice`.
 fn is_ice(pal: &Palette, state: u32) -> bool {
-    let Some(block) = pal.block_index(state) else {
-        return false;
-    };
-    pal.blocks
-        .get("minecraft:ice")
-        .is_some_and(|b| b.0 == block)
+    pal.block_name(state).is_some_and(|name| {
+        matches!(
+            name,
+            "minecraft:ice"
+                | "minecraft:packed_ice"
+                | "minecraft:blue_ice"
+                | "minecraft:frosted_ice"
+        )
+    })
 }
 
 /// `OceanRuinPieces.addPieces`.
 pub(crate) fn build(loaded: &Loaded, cfg: Cfg, sx: i32, sz: i32, seed: i64) -> Vec<Piece> {
     let mut rng = Legacy::new(0);
     rng.set_large_feature_seed(seed, sx, sz);
+    let origin = [sx * 16, 90, sz * 16];
+    // `generatePieces` выбирает поворот до размера.
+    let rot = template::ROTS[rng.next_int_bound(4) as usize];
     let large = rng.next_float() <= cfg.large_probability;
     let integrity = if large { 0.9 } else { 0.8 };
-    let origin = [sx * 16, 90, sz * 16];
-    let rot = template::ROTS[rng.next_int_bound(4) as usize];
     let mut out = Vec::new();
     add_piece(
         loaded, &mut out, &mut rng, cfg, origin, rot, large, integrity,

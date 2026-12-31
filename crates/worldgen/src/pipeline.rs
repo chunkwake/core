@@ -133,6 +133,9 @@ pub(crate) struct Surface {
 
 pub struct Overworld {
     noise: Arc<Generator>,
+    /// Высота мира (`dimension_type`): у Ада и Края 256 при шуме в 128, и
+    /// выше шума стоят только фичи и структуры — башни городов Края.
+    world_height: i32,
     surface: Option<Surface>,
     carve: CarveBlocks,
     stone: u32,
@@ -525,6 +528,7 @@ impl Overworld {
         let stone = need(default_block)?;
         let surface = Self::compile_surface(&noise, state, biome_ids, [stone, carve.air])?;
         Ok(Self {
+            world_height: noise.height,
             noise,
             surface,
             carve,
@@ -539,6 +543,12 @@ impl Overworld {
             plugin_area: Mutex::new(Area::default()),
             wake: Condvar::new(),
         })
+    }
+
+    /// Высота измерения, если она больше высоты шума.
+    pub fn with_world_height(mut self, height: i32) -> Self {
+        self.world_height = height.max(self.noise.height);
+        self
     }
 
     /// Лимиты горячих данных, выбранные серверным профилем памяти.
@@ -901,8 +911,8 @@ impl Overworld {
         let need = (self.noise.height.max(0) as usize) * 256;
         if states.len() < need {
             states.resize(need, self.carve.air);
-        } else if states.len() > need {
-            states.truncate(need);
+        } else {
+            states.truncate(self.world_height as usize * 256);
         }
         Blocks {
             states,
@@ -986,6 +996,13 @@ impl Overworld {
                     .expect("own proto chunk stays in the area")
                     .unpack();
                 feature::bubble_columns(&features.palette, &mut chunk.states);
+                feature::tiles::finish(
+                    &features.palette,
+                    &chunk.states,
+                    [cx, cz],
+                    self.noise.min_y,
+                    &mut chunk.block_entities,
+                );
                 return Some(chunk);
             }
         }
@@ -1079,12 +1096,12 @@ impl Overworld {
     /// Чанк, которого нет в области, сторону не меняет: его блоки ушли вместе
     /// с отдачей.
     fn refresh_shapes(&self, features: &Features, area: &mut Area, cx: i32, cz: i32) {
-        self.refresh_chunk_shapes(features, area, cx, cz, true);
+        self.refresh_chunk_shapes(features, area, cx, cz, None);
         // Уходящий чанк последний раз видит готовых соседей: их клетки на
         // границе получают свою сторону от него. Их собственный список
         // пометок не чистим — они ещё не отданы.
         for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            self.refresh_chunk_shapes(features, area, cx + dx, cz + dz, false);
+            self.refresh_chunk_shapes(features, area, cx + dx, cz + dz, Some((cx, cz)));
         }
     }
 
@@ -1094,7 +1111,7 @@ impl Overworld {
         area: &mut Area,
         cx: i32,
         cz: i32,
-        own: bool,
+        leaving: Option<(i32, i32)>,
     ) {
         // Сжатые соседи читаются ниже без распаковки — распаковать заранее.
         area.protos.thaw((cx, cz));
@@ -1115,9 +1132,11 @@ impl Overworld {
         if chunk.shape_posts.is_empty() {
             return;
         }
-        let posts = chunk.shape_posts.clone();
+        let mut posts = chunk.shape_posts.clone();
+        // `postProcessGeneration` идёт по секциям, внутри — в порядке пометок.
+        posts.sort_by_key(|p| p[1] >> 4);
         let min_y = self.noise.min_y;
-        let height = self.noise.height;
+        let height = self.world_height;
         let get = |x: i32, y: i32, z: i32| -> Option<u32> {
             let ry = y - min_y;
             if ry < 0 || ry >= height {
@@ -1148,7 +1167,30 @@ impl Overworld {
                 chunk.live_heights = None;
             }
         }
-        if own && let Some(chunk) = area.protos.get_mut(&(cx, cz)) {
+        let near = |p: [i32; 3]| (p[0] >> 4, p[2] >> 4);
+        let there: [bool; 9] = std::array::from_fn(|i| {
+            let (dx, dz) = (i as i32 % 3 - 1, i as i32 / 3 - 1);
+            area.protos.get(&(cx + dx, cz + dz)).is_some()
+        });
+        let mut view = AreaView {
+            protos: &mut area.protos,
+            min_y,
+            height,
+            sea_level: self.noise.sea_level,
+            air: self.carve.air,
+        };
+        for &pos in &posts {
+            feature::settle(&features.palette, &mut view, pos, leaving.is_some(), |p| {
+                let (x, z) = near(p);
+                match leaving {
+                    Some(gone) => (x, z) == gone,
+                    None => there[((z - cz + 1) * 3 + x - cx + 1) as usize],
+                }
+            });
+        }
+        if leaving.is_none()
+            && let Some(chunk) = area.protos.get_mut(&(cx, cz))
+        {
             chunk.shape_posts.clear();
         }
     }
@@ -1196,6 +1238,7 @@ impl Overworld {
             cx,
             cz,
             noise: &self.noise,
+            world_height: self.world_height,
             palette: &features.palette,
             air: self.carve.air,
             memo: RefCell::new(Default::default()),
@@ -1538,6 +1581,7 @@ struct Region<'a> {
     cx: i32,
     cz: i32,
     noise: &'a Generator,
+    world_height: i32,
     palette: &'a feature::Palette,
     air: u32,
     /// Кэш «дрожания» по чанку региона: он отсчитывается от своего чанка.
@@ -1559,7 +1603,7 @@ impl Region<'_> {
 
     fn index(&self, x: i32, y: i32, z: i32) -> Option<(usize, usize)> {
         let ry = y - self.noise.min_y;
-        if ry < 0 || ry >= self.noise.height {
+        if ry < 0 || ry >= self.world_height {
             return None;
         }
         let slot = self.slot(x, z)?;
@@ -1567,6 +1611,59 @@ impl Region<'_> {
             slot,
             (ry as usize * 16 + (z & 15) as usize) * 16 + (x & 15) as usize,
         ))
+    }
+}
+
+/// Горячие прото-чанки области как мир: для пост-обработки готового чанка.
+struct AreaView<'a> {
+    protos: &'a mut Protos,
+    min_y: i32,
+    height: i32,
+    sea_level: i32,
+    air: u32,
+}
+
+impl AreaView<'_> {
+    fn cell(&self, x: i32, y: i32, z: i32) -> Option<usize> {
+        let ry = y - self.min_y;
+        (0..self.height)
+            .contains(&ry)
+            .then(|| (ry as usize * 16 + (z & 15) as usize) * 16 + (x & 15) as usize)
+    }
+}
+
+impl feature::Level for AreaView<'_> {
+    fn min_y(&self) -> i32 {
+        self.min_y
+    }
+    fn height(&self) -> i32 {
+        self.height
+    }
+    fn get(&self, x: i32, y: i32, z: i32) -> u32 {
+        self.cell(x, y, z)
+            .and_then(|i| self.protos.get(&(x >> 4, z >> 4))?.states.get(i))
+            .map_or(self.air, |&s| u32::from(s))
+    }
+    fn set(&mut self, x: i32, y: i32, z: i32, state: u32) {
+        if let Some(i) = self.cell(x, y, z)
+            && let Some(chunk) = self.protos.get_mut(&(x >> 4, z >> 4))
+            && let Some(slot) = chunk.states.get_mut(i)
+        {
+            *slot = state as u16;
+            chunk.live_heights = None;
+        }
+    }
+    fn can_write(&self, x: i32, z: i32) -> bool {
+        self.protos.get(&(x >> 4, z >> 4)).is_some()
+    }
+    fn surface(&self, _: Heightmap, _: i32, _: i32) -> i32 {
+        self.min_y
+    }
+    fn sea_level(&self) -> i32 {
+        self.sea_level
+    }
+    fn biome(&self, _: i32, _: i32, _: i32) -> u32 {
+        0
     }
 }
 
@@ -1607,6 +1704,9 @@ impl feature::Level for Region<'_> {
         self.noise.min_y
     }
     fn height(&self) -> i32 {
+        self.world_height
+    }
+    fn gen_height(&self) -> i32 {
         self.noise.height
     }
     fn get(&self, x: i32, y: i32, z: i32) -> u32 {
@@ -1622,7 +1722,7 @@ impl feature::Level for Region<'_> {
             .unwrap_or(self.air)
     }
     fn set(&mut self, x: i32, y: i32, z: i32, state: u32) {
-        if crate::feature_trace() {
+        if crate::block_trace() {
             eprintln!("S {x} {y} {z} {state}");
         }
         let Some((s, i)) = self.index(x, y, z) else {
@@ -1632,6 +1732,14 @@ impl feature::Level for Region<'_> {
             return;
         };
         debug_assert!(state <= u32::from(u16::MAX), "block state id fits u16");
+        if i >= c.states.len() {
+            // Выше шума чанк дорастает, только когда туда что-то ставят.
+            if state == self.air {
+                return;
+            }
+            let air = self.air as u16;
+            c.states.resize(self.world_height as usize * 256, air);
+        }
         c.states[i] = state as u16;
         let column = ((z & 15) * 16 + (x & 15)) as usize;
         let mut heights = self.heights.borrow_mut();
@@ -1679,7 +1787,7 @@ impl feature::Level for Region<'_> {
                 let mut found = [0i32; 4];
                 // Биты ещё не найденных карт по `Heightmap::index`.
                 let mut left = (1u8 << Heightmap::ALL.len()) - 1;
-                for ry in (0..self.noise.height).rev() {
+                for ry in (0..(c.states.len() / 256) as i32).rev() {
                     let state = u32::from(c.states[ry as usize * 256 + column]);
                     for kind in Heightmap::ALL {
                         let bit = 1 << kind.index();
@@ -2196,5 +2304,46 @@ mod tests {
             ids.iter().filter(|s| s.as_str() == "minecraft:cat").count() == 1,
             "{start:?}: {ids:?}"
         );
+    }
+
+    /// Мир Края выше своего шума: башни и корабль города стоят над `y = 128`.
+    #[test]
+    fn end_city_grows_above_the_noise() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let registries = chunkwake_data::registries::RegistryData::load(&data).unwrap();
+        let biome_ids: HashMap<String, u32> = registries
+            .synchronized
+            .iter()
+            .find(|r| r.name == "worldgen/biome")
+            .map(|r| (r.entries.iter().cloned()).zip(0..).collect())
+            .unwrap_or_default();
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let mut noise = crate::Generator::load_settings(&data, 1, None, "minecraft:end").unwrap();
+        noise.bind_biomes(biome_ids.clone());
+        let air = state("minecraft:air").unwrap();
+        let (stone, liquid) = ("minecraft:end_stone", "minecraft:air");
+        let world = Overworld::new_for(Arc::new(noise), &state, &biome_ids, stone, liquid)
+            .unwrap()
+            .with_world_height(256)
+            .with_features(&data, &blocks.states(), &state, &biome_ids)
+            .unwrap();
+        let start = world
+            .locate_structure("minecraft:end_city", [0, 64, 0], &HashSet::new())
+            .expect("город Края на сиде 1");
+        let (sx, sz) = (start[0] >> 4, start[2] >> 4);
+        let mut above = 0;
+        for dz in -3..=3 {
+            for dx in -3..=3 {
+                let Some(chunk) = world.chunk(sx + dx, sz + dz) else {
+                    continue;
+                };
+                let high = chunk.states.get(128 * 256..).unwrap_or_default();
+                above += high.iter().filter(|&&s| s != air).count();
+            }
+        }
+        assert!(above > 0, "над y = 128 пусто");
     }
 }

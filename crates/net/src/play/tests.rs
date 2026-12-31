@@ -746,7 +746,7 @@ fn generated_block_entities_cover_vanilla_block_entity_types() {
         ("minecraft:acacia_shelf", "minecraft:shelf"),
         ("minecraft:beacon", "minecraft:beacon"),
         ("minecraft:beehive", "minecraft:beehive"),
-        ("minecraft:bee_nest", "minecraft:bee_nest"),
+        ("minecraft:bee_nest", "minecraft:beehive"),
         ("minecraft:bell", "minecraft:bell"),
         ("minecraft:comparator", "minecraft:comparator"),
         ("minecraft:conduit", "minecraft:conduit"),

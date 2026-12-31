@@ -24,6 +24,10 @@ pub(super) enum Edge {
     MossyCarpet,
     /// `HangingMossBlock`: `tip` по блоку снизу.
     HangingMoss,
+    /// `BaseTorchBlock`: держится за середину блока снизу.
+    Torch,
+    /// `WallTorchBlock` и `LadderBlock`: держатся за грань позади.
+    Wall,
 }
 
 impl Edge {
@@ -38,6 +42,8 @@ impl Edge {
             "CocoaBlock" => Self::Cocoa,
             "HangingMossBlock" => Self::HangingMoss,
             "MossyCarpetBlock" => Self::MossyCarpet,
+            "TorchBlock" | "RedstoneTorchBlock" => Self::Torch,
+            "WallTorchBlock" | "RedstoneWallTorchBlock" | "LadderBlock" => Self::Wall,
             "FlowerBlock"
             | "TallGrassBlock"
             | "BushBlock"
@@ -155,7 +161,14 @@ fn updated(pal: &Palette, level: &dyn Level, pos: Pos, state: u32, dir: usize, o
                 state
             }
         }
-        Edge::Snowy | Edge::Vine => state,
+        Edge::Torch if dir == 0 && !Palette::flag(&pal.center_up, other) => air(),
+        Edge::Wall
+            if pal.prop(state, "facing") == Some(DIRECTION_NAMES[dir ^ 1])
+                && !pal.sturdy(other, dir ^ 1) =>
+        {
+            air()
+        }
+        Edge::Snowy | Edge::Vine | Edge::Torch | Edge::Wall => state,
     }
 }
 
@@ -217,6 +230,35 @@ pub(super) fn update_at_edge(
                 }
             }
         }
+    }
+}
+
+/// `Block.updateFromNeighbourShapes` для клетки, помеченной фичей
+/// (`LevelChunk.postProcessGeneration`). Стороны без `known` не смотрятся.
+/// `gone` — соседний чанк, который видно в последний раз: пока свои соседи не
+/// готовы, по нему решают только блоки, что держатся за одну грань.
+pub(crate) fn settle(
+    pal: &Palette,
+    level: &mut dyn Level,
+    pos: Pos,
+    gone: bool,
+    known: impl Fn(Pos) -> bool,
+) {
+    let was = at(level, pos);
+    let edge = pal.edge(was);
+    if edge == Edge::Fixed || gone && !matches!(edge, Edge::Multiface | Edge::Wall) {
+        return;
+    }
+    let mut state = was;
+    // `UPDATE_SHAPE_ORDER`: запад, восток, север, юг, низ, верх.
+    for dir in [4, 5, 2, 3, 0, 1] {
+        let near = add(pos, DIRS[dir]);
+        if known(near) {
+            state = updated(pal, level, pos, state, dir, at(level, near));
+        }
+    }
+    if state != was {
+        level.set(pos[0], pos[1], pos[2], state);
     }
 }
 
@@ -393,5 +435,54 @@ mod tests {
         edge(&pal, &mut level, [0, 70, 0]);
         let snowy = state(&pal, "minecraft:grass_block", &[("snowy", "true")]);
         assert_eq!(level.get(0, 69, 0), snowy);
+    }
+
+    /// `BaseTorchBlock.canSurvive` — `canSupportCenter`: столб забора держит
+    /// факел, хотя полной верхней грани у него нет.
+    #[test]
+    fn marked_torch_needs_only_the_centre_below() {
+        let Some(pal) = palette() else { return };
+        let air = pal.defaults["minecraft:air"];
+        let torch = pal.defaults["minecraft:torch"];
+        for (below, left) in [("minecraft:oak_fence", torch), ("minecraft:air", air)] {
+            let mut level = RecordLevel::air(-64, 384, 63, air);
+            level.set(0, 69, 0, pal.defaults[below]);
+            level.set(0, 70, 0, torch);
+            settle(&pal, &mut level, [0, 70, 0], false, |_| true);
+            assert_eq!(level.get(0, 70, 0), left, "{below}");
+        }
+    }
+
+    /// Лишайник на границе чанка теряет грань, когда соседний блок уже
+    /// заменён, а у неизвестного соседа — держится.
+    #[test]
+    fn marked_lichen_drops_a_face_without_support() {
+        let Some(pal) = palette() else { return };
+        let air = pal.defaults["minecraft:air"];
+        let one = state(&pal, "minecraft:glow_lichen", &[("east", "true")]);
+        let two = pal.with_prop(one, "down", "true").unwrap();
+        let down = state(&pal, "minecraft:glow_lichen", &[("down", "true")]);
+        for (start, known, left) in [(one, true, air), (two, true, down), (one, false, one)] {
+            let mut level = RecordLevel::air(-64, 384, 63, air);
+            level.set(15, 69, 0, pal.defaults["minecraft:stone"]);
+            level.set(15, 70, 0, start);
+            settle(&pal, &mut level, [15, 70, 0], false, |p| known || p[0] < 16);
+            assert_eq!(level.get(15, 70, 0), left);
+        }
+    }
+
+    /// Трава над гравием, которым диск заменил дёрн, пропадает.
+    #[test]
+    fn marked_grass_falls_on_new_ground() {
+        let Some(pal) = palette() else { return };
+        let air = pal.defaults["minecraft:air"];
+        let grass = pal.defaults["minecraft:short_grass"];
+        for (ground, left) in [("minecraft:gravel", air), ("minecraft:dirt", grass)] {
+            let mut level = RecordLevel::air(-64, 384, 63, air);
+            level.set(0, 69, 0, pal.defaults[ground]);
+            level.set(0, 70, 0, grass);
+            settle(&pal, &mut level, [0, 70, 0], false, |_| true);
+            assert_eq!(level.get(0, 70, 0), left, "{ground}");
+        }
     }
 }

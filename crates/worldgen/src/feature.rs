@@ -20,6 +20,10 @@ pub type States = [Option<(&'static str, &'static [(&'static str, &'static str)]
 pub trait Level {
     fn min_y(&self) -> i32;
     fn height(&self) -> i32;
+    /// `ChunkGenerator.getGenDepth`: высота шума, у Ада и Края меньше мира.
+    fn gen_height(&self) -> i32 {
+        self.height()
+    }
     /// Блок; вне региона и высоты мира — воздух.
     fn get(&self, x: i32, y: i32, z: i32) -> u32;
     fn set(&mut self, x: i32, y: i32, z: i32, state: u32);
@@ -293,6 +297,8 @@ pub struct Palette {
     solid: Arc<StateSet>,
     replaceable: Arc<StateSet>,
     liquid: Arc<StateSet>,
+    /// Состояния блоков, у которых есть блок-сущность.
+    tiles: Arc<StateSet>,
     /// Коллизия — один полный куб. Для блоков этих шаблонов это совпадает
     /// с `isCollisionShapeFullBlock && !hasDynamicShape`.
     full_cube: Arc<StateSet>,
@@ -312,6 +318,8 @@ pub struct Palette {
     tag_dir: std::path::PathBuf,
     /// Теги, которые читает `canSurvive`.
     support: Support,
+    /// `#features_cannot_replace`.
+    protected: Arc<StateSet>,
     /// Сид мира: шумы фич вроде жеод строятся от него.
     pub(crate) world_seed: i64,
     /// Климат биомов для `Biome.getTemperature`. Индекс — сетевой ID биома;
@@ -602,6 +610,7 @@ impl Palette {
             solid: none.clone(),
             replaceable: none.clone(),
             liquid: none.clone(),
+            tiles: Arc::default(),
             full_cube: none.clone(),
             sturdy: Arc::new(vec![0; n]),
             center_down: none.clone(),
@@ -633,6 +642,7 @@ impl Palette {
             tags: HashMap::new(),
             tag_dir: data_dir.join("data/minecraft/tags/block"),
             support: Support::default(),
+            protected: Default::default(),
             world_seed: 0,
             climate: Arc::new(Vec::new()),
         };
@@ -642,6 +652,7 @@ impl Palette {
                 .map(|list| state_layout(list, &p.props, &p.strings))
                 .collect(),
         );
+        p.tiles = Arc::new(tiles::states(&p));
         for name in ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"] {
             for s in p.states_of(name) {
                 Arc::make_mut(&mut p.air).set(s as usize, true);
@@ -719,6 +730,9 @@ impl Palette {
             .unwrap_or_default();
         p.motion_no_leaves = p
             .tag("minecraft:blocks_motion_in_heightmap_no_leaves")
+            .unwrap_or_default();
+        p.protected = p
+            .tag("minecraft:features_cannot_replace")
             .unwrap_or_default();
         let mut tag = |name: &str| p.tag(name).unwrap_or_default();
         p.support = Support {
@@ -1218,10 +1232,12 @@ use java_set::JavaSet;
 mod pyramid;
 pub(crate) use pyramid::region_random;
 mod shape;
+pub(crate) use shape::settle;
 mod shore;
 pub(crate) mod stronghold;
 pub(crate) mod structure;
 mod template;
+pub mod tiles;
 mod treasure;
 pub(crate) use template::{
     load_public, load_template_file, place_into, place_public, size_public, template_file_info,
@@ -3046,7 +3062,7 @@ impl Anchor {
         match self {
             Self::Absolute(y) => y,
             Self::AboveBottom(o) => level.min_y() + o,
-            Self::BelowTop(o) => level.min_y() + level.height() - 1 - o,
+            Self::BelowTop(o) => level.min_y() + level.gen_height() - 1 - o,
             Self::RelativeToSea(o) => level.sea_level() + o,
         }
     }

@@ -365,6 +365,7 @@ impl Elem {
         matches!(self, Self::Empty)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn place(
         &self,
         features: &Features,
@@ -373,6 +374,7 @@ impl Elem {
         r: &mut Worldgen,
         window: template::Bounds,
         reference: [i32; 3],
+        dry: bool,
     ) -> bool {
         match self {
             Self::Empty => true,
@@ -395,10 +397,11 @@ impl Elem {
                 features.seed,
                 reference,
                 features.keep_jigsaws,
+                !dry,
             ),
             Self::List { parts, .. } => {
                 for part in parts {
-                    if !part.place(features, level, piece, r, window, reference) {
+                    if !part.place(features, level, piece, r, window, reference, dry) {
                         return false;
                     }
                 }
@@ -511,6 +514,8 @@ struct Kind {
     start_height: Option<StartHeight>,
     /// `ENCAPSULATE` вместо `beard_thin`.
     encapsulate: bool,
+    /// `liquid_settings: ignore_waterlogging`: вода мира не заливает блоки.
+    dry: bool,
     /// `BEARD_BOX`: высота от земли до верха коробки.
     boxed: bool,
     /// `BURY` у jigsaw.
@@ -580,6 +585,8 @@ pub(crate) struct Layout {
     ruin: bool,
     /// `ENCAPSULATE`: коробка входит в бороду с половинным масштабом.
     encapsulate: bool,
+    /// `liquid_settings: ignore_waterlogging`: вода мира не заливает блоки.
+    dry: bool,
     step: i32,
     seed_index: i32,
 }
@@ -995,6 +1002,7 @@ impl Structures {
             portal: false,
             ruin: false,
             encapsulate: false,
+            dry: false,
             step: 0,
             seed_index: 0,
         };
@@ -1563,7 +1571,7 @@ impl Structures {
                 }
                 piece
                     .element
-                    .place(features, level, piece, r, window, reference);
+                    .place(features, level, piece, r, window, reference, layout.dry);
             }
             // Руины портала и океанские руины ставятся своими Elem; общих
             // действий после кусков у них нет.
@@ -1798,6 +1806,7 @@ impl Structures {
                 portal: false,
                 ruin: false,
                 encapsulate: false,
+                dry: false,
                 step: kind.step,
                 seed_index: kind.seed_index,
             });
@@ -1952,6 +1961,7 @@ impl Structures {
             portal: false,
             ruin: false,
             encapsulate: kind.encapsulate,
+            dry: kind.dry,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -1995,6 +2005,7 @@ impl Structures {
             portal: false,
             ruin: false,
             encapsulate: kind.encapsulate,
+            dry: kind.dry,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -2038,6 +2049,7 @@ impl Structures {
             portal: false,
             ruin: false,
             encapsulate: false,
+            dry: false,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -2085,6 +2097,7 @@ impl Structures {
             portal: false,
             ruin: false,
             encapsulate: kind.encapsulate,
+            dry: kind.dry,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -2133,6 +2146,7 @@ impl Structures {
             portal: false,
             ruin: false,
             encapsulate: false,
+            dry: false,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -2183,6 +2197,7 @@ impl Structures {
             portal: false,
             ruin: false,
             encapsulate: kind.encapsulate,
+            dry: kind.dry,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -2228,6 +2243,7 @@ impl Structures {
             portal: false,
             ruin: true,
             encapsulate: false,
+            dry: false,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -2281,6 +2297,7 @@ impl Structures {
             portal: true,
             ruin: false,
             encapsulate: kind.encapsulate,
+            dry: kind.dry,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -2464,6 +2481,7 @@ impl Structures {
             portal: false,
             ruin: false,
             encapsulate: kind.encapsulate,
+            dry: kind.dry,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -2504,6 +2522,7 @@ impl Structures {
             portal: false,
             ruin: false,
             encapsulate: kind.encapsulate,
+            dry: kind.dry,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -2549,6 +2568,7 @@ impl Structures {
             portal: false,
             ruin: false,
             encapsulate: kind.encapsulate,
+            dry: kind.dry,
             step: kind.step,
             seed_index: kind.seed_index,
         })
@@ -3191,6 +3211,7 @@ impl FossilPiece {
             seed,
             self.pos,
             false,
+            true,
         );
         // `placeDriedGhast`: `forkPositional().at(center)` от сида мира.
         let factory = Legacy::new(seed).next_long();
@@ -3266,6 +3287,7 @@ fn fossil_layout(kind: &Kind, sx: i32, sz: i32, columns: &dyn Columns) -> Option
         portal: false,
         ruin: false,
         encapsulate: false,
+        dry: false,
         step: kind.step,
         seed_index: kind.seed_index,
     })
@@ -3537,6 +3559,7 @@ impl Loader<'_> {
             beard: adapt == "beard_thin",
             start_height,
             encapsulate: adapt == "encapsulate",
+            dry: v["liquid_settings"].as_str() == Some("ignore_waterlogging"),
             aliases,
             // `DimensionPadding.CODEC` принимает и число, и `{bottom, top}`.
             start_jigsaw: v["start_jigsaw_name"].as_str().map(mc),
@@ -3607,6 +3630,7 @@ impl Loader<'_> {
             ruin: None,
             start_height: None,
             encapsulate: false,
+            dry: false,
             aliases: Vec::new(),
             padding: (0, 0),
             start_jigsaw: None,
@@ -3664,6 +3688,7 @@ impl Loader<'_> {
             ruin: None,
             start_height: None,
             encapsulate: false,
+            dry: false,
             aliases: Vec::new(),
             padding: (0, 0),
             start_jigsaw: None,
@@ -3712,6 +3737,7 @@ impl Loader<'_> {
             ruin: None,
             start_height: None,
             encapsulate: false,
+            dry: false,
             aliases: Vec::new(),
             padding: (0, 0),
             start_jigsaw: None,
@@ -3759,6 +3785,7 @@ impl Loader<'_> {
             ruin: None,
             start_height: None,
             encapsulate: false,
+            dry: false,
             aliases: Vec::new(),
             padding: (0, 0),
             start_jigsaw: None,
@@ -3814,6 +3841,7 @@ impl Loader<'_> {
             ruin: None,
             start_height: None,
             encapsulate: false,
+            dry: false,
             aliases: Vec::new(),
             padding: (0, 0),
             start_jigsaw: None,
@@ -3909,6 +3937,7 @@ impl Loader<'_> {
             ruin: None,
             start_height: None,
             encapsulate: false,
+            dry: false,
             aliases: Vec::new(),
             padding: (0, 0),
             start_jigsaw: None,
@@ -3972,6 +4001,7 @@ impl Loader<'_> {
             ruin: None,
             start_height: None,
             encapsulate: false,
+            dry: false,
             aliases: Vec::new(),
             padding: (0, 0),
             start_jigsaw: None,
@@ -4028,6 +4058,7 @@ impl Loader<'_> {
             }),
             start_height: None,
             encapsulate: false,
+            dry: false,
             aliases: Vec::new(),
             padding: (0, 0),
             start_jigsaw: None,
@@ -4545,6 +4576,7 @@ fn command_kind(depth: i32) -> Kind {
         ruin: None,
         start_height: None,
         encapsulate: false,
+        dry: false,
         aliases: Vec::new(),
         padding: (0, 0),
         start_jigsaw: None,
@@ -4585,9 +4617,9 @@ fn paint(layout: &Layout, features: &Features, level: &mut dyn Level, seed: i64)
     });
     let mut rng = Worldgen::new(seed);
     for piece in &layout.pieces {
-        piece
-            .element
-            .place(features, level, piece, &mut rng, window, reference);
+        piece.element.place(
+            features, level, piece, &mut rng, window, reference, layout.dry,
+        );
     }
     if layout.mansion
         && let Some(&cobble) = features.palette.defaults.get("minecraft:cobblestone")

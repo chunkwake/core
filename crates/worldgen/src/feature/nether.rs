@@ -508,7 +508,7 @@ impl HugeFungus {
             total *= 2;
         }
         // `ChunkGenerator.getGenDepth`: высота шума, без сдвига на `minY`.
-        if !self.planted && origin[1] + total + 1 >= level.height() {
+        if !self.planted && origin[1] + total + 1 >= level.gen_height() {
             return;
         }
         let huge = !self.planted && r.next_float() < 0.06;

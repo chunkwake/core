@@ -153,6 +153,8 @@ def compare(base, seed, dim, args):
         command.append(str(located))
     try:
         run = subprocess.run(command, capture_output=True, encoding='utf8', creationflags=stand.LOW_PRIORITY)
+        if os.environ.get('CHUNKWAKE_DIFFS'):
+            print(run.stderr)
     finally:
         listing.unlink()
         located.unlink()

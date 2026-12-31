@@ -244,6 +244,7 @@ fn portal_processors(
     }];
     out.push(template::Processor::Rule(rules));
     out.push(template::Processor::Age(setup.mossiness));
+    out.push(template::Processor::Protected(protected(pal)));
     out.push(template::Processor::LavaSubmerged);
     if setup.blackstone {
         out.push(template::Processor::Blackstone);
@@ -510,50 +511,11 @@ fn replaceable_as_netherrack(
 
 /// `#minecraft:features_cannot_replace`.
 fn protected_state(pal: &Palette, state: u32) -> bool {
-    static MASK: std::sync::OnceLock<Arc<super::StateSet>> = std::sync::OnceLock::new();
-    let _ = MASK;
-    let _ = state;
-    PROTECTED.with(|mask| {
-        let mut slot = mask.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(build_protected(pal));
-        }
-        slot.as_ref()
-            .is_some_and(|m| m.get(state as usize).copied().unwrap_or(false))
-    })
+    protected(pal).get(state as usize).copied().unwrap_or(false)
 }
 
-thread_local! {
-    static PROTECTED: std::cell::RefCell<Option<Arc<super::StateSet>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-fn build_protected(pal: &Palette) -> Arc<super::StateSet> {
-    let mut set = std::collections::HashSet::new();
-    for name in [
-        "minecraft:bedrock",
-        "minecraft:spawner",
-        "minecraft:chest",
-        "minecraft:end_portal",
-        "minecraft:end_portal_frame",
-        "minecraft:nether_portal",
-        "minecraft:obsidian",
-        "minecraft:crying_obsidian",
-        "minecraft:reinforced_deepslate",
-        "minecraft:barrier",
-        "minecraft:structure_block",
-        "minecraft:jigsaw",
-        "minecraft:command_block",
-        "minecraft:chain_command_block",
-        "minecraft:repeating_command_block",
-        "minecraft:structure_void",
-        "minecraft:light",
-    ] {
-        if let Some((id, _)) = pal.blocks.get(name) {
-            set.insert(*id);
-        }
-    }
-    Arc::new(pal.block_of.iter().map(|b| set.contains(b)).collect())
+fn protected(pal: &Palette) -> Arc<super::StateSet> {
+    Arc::clone(&pal.protected)
 }
 
 fn place_netherrack(

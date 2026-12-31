@@ -1142,6 +1142,12 @@ fn mirror_block(pal: &Palette, state: u32, mirror: crate::templates::Mirror) -> 
             state = next;
         }
     }
+    // `DoorBlock.mirror`: петли переходят на другую сторону.
+    if let Some(hinge) = pal.prop(state, "hinge") {
+        let other = if hinge == "left" { "right" } else { "left" };
+        state = pal.with_prop(state, "hinge", other).unwrap_or(state);
+    }
+    state = turn_rail(pal, state, |dir| flipped(dir).unwrap_or(direction(dir)));
     // `CrossCollisionBlock.mirror` и `WallBlock.mirror`: стороны north/south
     // (LEFT_RIGHT) или east/west (FRONT_BACK) меняются местами.
     if let (Some(n), Some(e), Some(s), Some(w)) = (
@@ -1164,7 +1170,9 @@ fn mirror_block(pal: &Palette, state: u32, mirror: crate::templates::Mirror) -> 
     if let Some(value) = pal.prop(state, "rotation")
         && let Ok(n) = value.parse::<i32>()
     {
-        let turned = ((16 - n) & 15).to_string();
+        // `Mirror.mirror(rotation, 16)`.
+        let from = if mirror == Mirror::LeftRight { 8 } else { 16 };
+        let turned = ((from - n) & 15).to_string();
         if let Some(next) = pal.with_prop(state, "rotation", &turned) {
             state = next;
         }
@@ -1466,8 +1474,7 @@ pub(crate) fn place_anchored(
     let structure_block = pal.blocks.get("minecraft:structure_block").map(|b| b.0);
     let mut markers = Vec::new();
     let mut placed = Vec::new();
-    let mut to_fill = Vec::new();
-    let mut locked = HashSet::new();
+    let mut soak = Soak::new(waterlog_blocks);
     for piece in blocks.iter() {
         let shifted = transform_pivot(rot, piece.pos[0], piece.pos[1], piece.pos[2], pivot);
         let world = [
@@ -1492,30 +1499,8 @@ pub(crate) fn place_anchored(
             continue;
         }
         let rotated = rotate_state(pal, piece.state, rot);
-        let previous = level.get(world[0], world[1], world[2]);
-        let mut state = rotated;
-        let mut fill_later = false;
-        if waterlog_blocks {
-            let template_fluid = pal.fluid(rotated);
-            if template_fluid == Fluid::Water || template_fluid == Fluid::Lava {
-                locked.insert((world[0], world[1], world[2]));
-            } else if pal.prop(rotated, "waterlogged").is_some() {
-                // `LiquidBlockContainer.placeLiquid`: только источник воды.
-                // Течение и воздух ждут соседний источник.
-                if pal.fluid(previous) == Fluid::Water {
-                    if let Some(next) = pal.with_prop(rotated, "waterlogged", "true") {
-                        state = next;
-                    }
-                } else {
-                    fill_later = true;
-                }
-            }
-        }
-        level.set(world[0], world[1], world[2], state);
+        let state = soak.set(pal, level, world, rotated);
         placed.push(world);
-        if fill_later {
-            to_fill.push(world);
-        }
         // `placeInWorld`: NBT шаблона. У иглу и корабля сундук-мишень лова
         // помечен `structure_block`, а NBT-сундук здесь — обычный контейнер
         // с готовыми `Items`; `nextLong` при этом всё равно бросается.
@@ -1523,9 +1508,7 @@ pub(crate) fn place_anchored(
             place_template_nbt(pal, level, world, state, nbt, r);
         }
     }
-    if waterlog_blocks {
-        spread_water(pal, level, &mut to_fill, &locked);
-    }
+    soak.finish(pal, level);
     // `getKnownShape` у корабля и иглу выключен: форма лестницы и связи
     // забора считаются заново. В шаблоне лестница — заглушка `outer_right`.
     settle_stairs(pal, level, &placed);
@@ -1720,13 +1703,14 @@ pub(crate) fn place_ruin(
     }
 
     let mut out = Vec::new();
+    let mut soak = Soak::new(true);
     for (i, item) in kept.into_iter().enumerate() {
         let inside = window.contains(item.world);
         if !inside || !level.can_write(item.world[0], item.world[2]) {
             continue;
         }
         let state = rotate_state(pal, item.state, rot);
-        level.set(item.world[0], item.world[1], item.world[2], state);
+        soak.set(pal, level, item.world, state);
         placed.push(item.world);
         if let Some(seed) = loot[i] {
             let mut nbt = chunkwake_world::nbt::Compound::new();
@@ -1753,6 +1737,11 @@ pub(crate) fn place_ruin(
             out.push((world, Some(meta)));
         }
     }
+    soak.finish(pal, level);
+    settle_stairs(pal, level, &placed);
+    settle_fences(pal, level, &placed);
+    settle_doors(pal, level, &placed);
+    settle_walls(pal, level, &placed);
     place_template_entities(
         level,
         template,
@@ -1762,10 +1751,6 @@ pub(crate) fn place_ruin(
         [0, 0, 0],
         window,
     );
-    settle_stairs(pal, level, &placed);
-    settle_fences(pal, level, &placed);
-    settle_doors(pal, level, &placed);
-    settle_walls(pal, level, &placed);
     out
 }
 
@@ -1791,6 +1776,7 @@ pub(crate) fn place_with(
         return;
     };
     let mut placed = Vec::new();
+    let mut soak = Soak::new(true);
     for piece in blocks.iter() {
         let shifted =
             transform_mirror(mirror, rot, piece.pos[0], piece.pos[1], piece.pos[2], pivot);
@@ -1815,12 +1801,7 @@ pub(crate) fn place_with(
             continue;
         }
         // LiquidSettings.APPLY_WATERLOGGING: вода мира заливает проходимые блоки.
-        level.set(
-            world[0],
-            world[1],
-            world[2],
-            waterlog(pal, level, world, state),
-        );
+        soak.set(pal, level, world, state);
         placed.push(world);
         // `placeInWorld`: NBT шаблона. У руин портала таблица приходит из
         // шаблона, а семя — общий `random.nextLong()` фичи.
@@ -1828,6 +1809,7 @@ pub(crate) fn place_with(
             place_template_nbt(pal, level, world, state, nbt, r);
         }
     }
+    soak.finish(pal, level);
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
     settle_doors(pal, level, &placed);
@@ -1892,6 +1874,7 @@ pub(crate) fn place_mirrored(
     let structure_block = pal.blocks.get("minecraft:structure_block").map(|b| b.0);
     let air = pal.blocks.get("minecraft:air").map(|b| b.0);
     let mut placed = Vec::new();
+    let mut soak = Soak::new(true);
     for piece in blocks.iter() {
         let shifted = transform_mirror(
             mirror,
@@ -1924,7 +1907,7 @@ pub(crate) fn place_mirrored(
             continue;
         }
         let state = mirror_state(pal, piece.state, mirror, rot);
-        level.set(world[0], world[1], world[2], state);
+        soak.set(pal, level, world, state);
         placed.push(world);
         if let Some(nbt) = piece.nbt
             && place_template_nbt(pal, level, world, state, nbt, r)
@@ -1933,11 +1916,57 @@ pub(crate) fn place_mirrored(
             out.push((world, None));
         }
     }
+    soak.finish(pal, level);
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
     settle_doors(pal, level, &placed);
     settle_walls(pal, level, &placed);
     out
+}
+
+/// Затопление блоков шаблона (`LiquidSettings.APPLY_WATERLOGGING`): сперва
+/// источником из самой клетки, потом, когда кусок стоит, источником соседа.
+struct Soak {
+    on: bool,
+    /// Ждут источника по соседству.
+    to_fill: Vec<[i32; 3]>,
+    /// Источники самого шаблона: из них вода не растекается.
+    locked: HashSet<(i32, i32, i32)>,
+}
+
+impl Soak {
+    fn new(on: bool) -> Self {
+        Self {
+            on,
+            to_fill: Vec::new(),
+            locked: HashSet::new(),
+        }
+    }
+
+    /// Поставить блок шаблона; возвращает состояние, которое легло в мир.
+    fn set(&mut self, pal: &Palette, level: &mut dyn Level, at: [i32; 3], state: u32) -> u32 {
+        let [x, y, z] = at;
+        let mut placed = state;
+        if self.on {
+            if matches!(pal.fluid(state), Fluid::Water | Fluid::Lava) {
+                self.locked.insert((x, y, z));
+            } else if pal.prop(state, "waterlogged").is_some() {
+                // `placeLiquid` берёт только источник воды; течение и воздух
+                // ждут соседа.
+                if pal.fluid(level.get(x, y, z)) == Fluid::Water {
+                    placed = pal.with_prop(state, "waterlogged", "true").unwrap_or(state);
+                } else {
+                    self.to_fill.push(at);
+                }
+            }
+        }
+        level.set(x, y, z, placed);
+        placed
+    }
+
+    fn finish(&mut self, pal: &Palette, level: &mut dyn Level) {
+        spread_water(pal, level, &mut self.to_fill, &self.locked);
+    }
 }
 
 /// Соседи `placeInWorld`: вверх, затем север, восток, юг, запад. Вниз не смотрит.
@@ -2084,7 +2113,8 @@ fn settle_doors(pal: &Palette, level: &mut dyn Level, placed: &[[i32; 3]]) {
     }
 }
 
-/// `FenceBlock.updateShape`: сторона включается от такого же забора или прочной грани.
+/// `FenceBlock.updateShape` и `IronBarsBlock.updateShape`: сторона включается
+/// от своих, от калитки или стены и от прочной грани.
 fn settle_fences(pal: &Palette, level: &mut dyn Level, placed: &[[i32; 3]]) {
     let kinds = fence_kinds(pal);
     if kinds.is_empty() {
@@ -2140,49 +2170,81 @@ fn refresh_neighbors(
     }
 }
 
-/// `true` — деревянный забор: он связывается с любым деревянным, не с адским.
-fn fence_kinds(pal: &Palette) -> HashMap<u32, bool> {
+/// С кем блок связывается сторонами: `FenceBlock.isSameFence` и
+/// `IronBarsBlock.attachsTo`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Wood,
+    Nether,
+    /// Стёкла и решётки: друг с другом и со стенами.
+    Pane,
+    /// Калитка сама не меняется, но забор держится за её бок.
+    Gate,
+    Wall,
+    /// `Block.isExceptionForConnection`: прочная грань не в счёт.
+    Never,
+}
+
+fn fence_kinds(pal: &Palette) -> HashMap<u32, Link> {
     let mut kinds = HashMap::new();
     for (name, (id, _)) in pal.blocks.iter() {
-        if name.ends_with("_fence") {
-            kinds.insert(*id, !name.contains("nether_brick"));
-        }
+        let link = if name.ends_with("nether_brick_fence") {
+            Link::Nether
+        } else if name.ends_with("_fence") {
+            Link::Wood
+        } else if name.ends_with("_pane") || name.ends_with("_bars") {
+            Link::Pane
+        } else if name.ends_with("_fence_gate") {
+            Link::Gate
+        } else if name.ends_with("_wall") {
+            Link::Wall
+        } else if name.ends_with("_leaves")
+            || name.ends_with("shulker_box")
+            || matches!(
+                name.trim_start_matches("minecraft:"),
+                "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin"
+            )
+        {
+            Link::Never
+        } else {
+            continue;
+        };
+        kinds.insert(*id, link);
     }
     kinds
 }
 
-fn apply_fence(pal: &Palette, level: &mut dyn Level, pos: [i32; 3], kinds: &HashMap<u32, bool>) {
+fn apply_fence(pal: &Palette, level: &mut dyn Level, pos: [i32; 3], kinds: &HashMap<u32, Link>) {
+    let link = |s: u32| pal.block_index(s).and_then(|id| kinds.get(&id)).copied();
     let state = level.get(pos[0], pos[1], pos[2]);
-    if fence_wood(pal, state, kinds).is_none() {
+    let Some(own @ (Link::Wood | Link::Nether | Link::Pane)) = link(state) else {
         return;
-    }
+    };
     let sides = [
         ("north", [0, 0, -1], 3usize),
         ("south", [0, 0, 1], 2),
         ("west", [-1, 0, 0], 5),
         ("east", [1, 0, 0], 4),
     ];
-    let mut state = state;
+    let mut next = state;
     for (prop, delta, face) in sides {
         let neighbor = level.get(pos[0] + delta[0], pos[1] + delta[1], pos[2] + delta[2]);
-        let connect = same_fence(pal, state, neighbor, kinds) || pal.sturdy(neighbor, face);
+        let other = link(neighbor);
+        let connect = other == Some(own)
+            || match other {
+                Some(Link::Wall) if own == Link::Pane => true,
+                // `FenceGateBlock.connectsToDirection`: ворота стоят поперёк.
+                Some(Link::Gate) if own != Link::Pane => pal
+                    .prop(neighbor, "facing")
+                    .is_some_and(|facing| !same_horiz_axis(facing, prop)),
+                Some(Link::Never) => false,
+                _ => pal.sturdy(neighbor, face),
+            };
         let value = if connect { "true" } else { "false" };
-        if let Some(next) = pal.with_prop(state, prop, value) {
-            state = next;
-        }
+        next = pal.with_prop(next, prop, value).unwrap_or(next);
     }
-    level.set(pos[0], pos[1], pos[2], state);
-}
-
-fn fence_wood(pal: &Palette, state: u32, kinds: &HashMap<u32, bool>) -> Option<bool> {
-    let id = pal.block_of.get(state as usize).copied()?;
-    kinds.get(&id).copied()
-}
-
-fn same_fence(pal: &Palette, a: u32, b: u32, kinds: &HashMap<u32, bool>) -> bool {
-    match (fence_wood(pal, a, kinds), fence_wood(pal, b, kinds)) {
-        (Some(left), Some(right)) => left == right,
-        _ => false,
+    if next != state {
+        level.set(pos[0], pos[1], pos[2], next);
     }
 }
 
@@ -2415,11 +2477,23 @@ fn randomizable(name: &str) -> Option<&'static str> {
 
 /// Тип блок-сущности по имени блока (`Block.getBlockEntityType`) для блоков,
 /// что встречаются в шаблонах структур. `None` — блок-сущности нет.
-fn entity_id(name: &str) -> Option<&'static str> {
+pub(super) fn entity_id(name: &str) -> Option<&'static str> {
+    if name == "minecraft:trapped_chest" {
+        return Some("minecraft:trapped_chest");
+    }
     if let Some(id) = randomizable(name) {
         return Some(id);
     }
     Some(match name {
+        "minecraft:bee_nest" | "minecraft:beehive" => "minecraft:beehive",
+        "minecraft:potent_sulfur" => "minecraft:potent_sulfur",
+        "minecraft:end_gateway" => "minecraft:end_gateway",
+        "minecraft:end_portal" => "minecraft:end_portal",
+        "minecraft:enchanting_table" => "minecraft:enchanting_table",
+        "minecraft:jukebox" => "minecraft:jukebox",
+        "minecraft:daylight_detector" => "minecraft:daylight_detector",
+        "minecraft:beacon" => "minecraft:beacon",
+        "minecraft:conduit" => "minecraft:conduit",
         "minecraft:campfire" | "minecraft:soul_campfire" => "minecraft:campfire",
         "minecraft:bell" => "minecraft:bell",
         "minecraft:furnace" => "minecraft:furnace",
@@ -2448,12 +2522,8 @@ fn entity_id(name: &str) -> Option<&'static str> {
             "minecraft:chest"
         }
         // Вывески и баннеры: `SignBlock` и `BannerBlock` дают свои типы.
-        _ if name.ends_with("_wall_sign")
-            || name.ends_with("_sign")
-            || name.ends_with("_hanging_sign") =>
-        {
-            "minecraft:sign"
-        }
+        _ if name.ends_with("_hanging_sign") => "minecraft:hanging_sign",
+        _ if name.ends_with("_sign") => "minecraft:sign",
         _ if name.ends_with("_wall_banner") || name.ends_with("_banner") => "minecraft:banner",
         _ if name.ends_with("_wall_head")
             || name.ends_with("_head")
@@ -2518,6 +2588,7 @@ fn place_in_world(
     if blocks.is_empty() {
         return false;
     }
+    let mut soak = Soak::new(true);
     for piece in blocks.iter() {
         let shifted = transform(rot, piece.pos[0], piece.pos[1], piece.pos[2]);
         let world = [
@@ -2538,17 +2609,13 @@ fn place_in_world(
         if skipped(pal, state) || !level.can_write(world[0], world[2]) {
             continue;
         }
-        level.set(
-            world[0],
-            world[1],
-            world[2],
-            waterlog(pal, level, world, state),
-        );
+        soak.set(pal, level, world, state);
         // `placeInWorld`: свой NBT шаблона плюс `LootTableSeed`.
         if let Some(nbt) = piece.nbt {
             place_template_nbt(pal, level, world, state, nbt, r);
         }
     }
+    soak.finish(pal, level);
     true
 }
 
@@ -2877,6 +2944,7 @@ pub(crate) fn place_pool(
     world_seed: i64,
     reference: [i32; 3],
     keep_jigsaws: bool,
+    waterlog_blocks: bool,
 ) -> bool {
     if template.palettes.is_empty()
         || template.size[0] < 1
@@ -2922,9 +2990,6 @@ pub(crate) fn place_pool(
             continue;
         }
         let block = pal.block_index(piece.state);
-        if ignore_air && air.is_some_and(|id| block == Some(id)) {
-            continue;
-        }
         if structure_block.is_some_and(|id| block == Some(id)) {
             continue;
         }
@@ -2943,7 +3008,9 @@ pub(crate) fn place_pool(
                 }
             }
         }
-        if !keep {
+        // `LegacySinglePoolElement.getSettings` ставит `STRUCTURE_AND_AIR`
+        // последним: отброшен и воздух, в который превратился `jigsaw`.
+        if !keep || ignore_air && air.is_some_and(|id| pal.block_index(state) == Some(id)) {
             continue;
         }
         if gravity {
@@ -3000,6 +3067,7 @@ pub(crate) fn place_pool(
             }
         }
     }
+    let mut soak = Soak::new(waterlog_blocks);
     for info in infos {
         let world = info.world;
         if !window.contains(world) {
@@ -3009,12 +3077,7 @@ pub(crate) fn place_pool(
         if skipped_keep(pal, state, keep_jigsaws) || !level.can_write(world[0], world[2]) {
             continue;
         }
-        level.set(
-            world[0],
-            world[1],
-            world[2],
-            waterlog(pal, level, world, state),
-        );
+        soak.set(pal, level, world, state);
         if let Some((table, seed)) = info.loot {
             let mut nbt = chunkwake_world::nbt::Compound::new();
             nbt.insert("LootTable".into(), chunkwake_world::nbt::Tag::String(table));
@@ -3031,11 +3094,14 @@ pub(crate) fn place_pool(
             );
             continue;
         }
-        // `placeInWorld`: свой NBT шаблона плюс `LootTableSeed`.
-        if let Some(nbt) = info.piece.nbt {
+        // `placeInWorld`: свой NBT шаблона плюс `LootTableSeed`. Блок на месте
+        // загадки приходит от `JigsawReplacementProcessor` уже без NBT.
+        let own = keep_jigsaws || !finals.contains_key(&info.piece.pos);
+        if let Some(nbt) = info.piece.nbt.filter(|_| own) {
             place_template_nbt(pal, level, world, state, nbt, r);
         }
     }
+    soak.finish(pal, level);
     // `SinglePoolElement.getSettings().setFinalizeEntities(true)`:
     // `placeEntities` идёт после блоков. `ignore_air` и процессоры его не меняют.
     place_template_entities(level, template, rot, Mirror::None, place, [0, 0, 0], window);
@@ -3139,14 +3205,6 @@ fn skipped_keep(pal: &Palette, state: u32, keep_jigsaws: bool) -> bool {
     skipped(pal, state)
 }
 
-fn waterlog(pal: &Palette, level: &dyn Level, world: [i32; 3], state: u32) -> u32 {
-    let existing = level.get(world[0], world[1], world[2]);
-    if !pal.fluid(existing).is_water() || pal.fluid(state).is_water() {
-        return state;
-    }
-    pal.with_prop(state, "waterlogged", "true").unwrap_or(state)
-}
-
 pub(crate) fn rotate_state(pal: &Palette, state: u32, rot: Rot) -> u32 {
     if rot == Rot::None {
         return state;
@@ -3191,7 +3249,35 @@ pub(crate) fn rotate_state(pal: &Palette, state: u32, rot: Rot) -> u32 {
     {
         state = next;
     }
+    state = turn_rail(pal, state, |dir| {
+        rotate_horizontal(dir, rot).unwrap_or("north")
+    });
     rotate_cross(pal, state, rot)
+}
+
+/// `BaseRailBlock.rotate` и `mirror`: форма рельса — пара сторон света.
+/// У лестниц свойство `shape` о другом, их слова сюда не подходят.
+fn turn_rail(pal: &Palette, state: u32, turn: impl Fn(&str) -> &'static str) -> u32 {
+    let Some((a, b)) = pal.prop(state, "shape").and_then(|s| s.split_once('_')) else {
+        return state;
+    };
+    let shape = match (a, b) {
+        ("ascending", dir) => format!("ascending_{}", turn(dir)),
+        ("north" | "south" | "east", "south" | "west" | "east") => {
+            let (a, b) = (turn(a), turn(b));
+            // Север и юг в имени идут первыми, `north_south` и `east_west` —
+            // в одном порядке.
+            if matches!((a, b), ("east" | "west", "north" | "south"))
+                || matches!((a, b), ("south", "north") | ("west", "east"))
+            {
+                format!("{b}_{a}")
+            } else {
+                format!("{a}_{b}")
+            }
+        }
+        _ => return state,
+    };
+    pal.with_prop(state, "shape", &shape).unwrap_or(state)
 }
 
 /// `CrossCollisionBlock.rotate`: стороны north/east/south/west крутятся вокруг Y.
@@ -3925,6 +4011,7 @@ mod tests {
                 1,
                 place,
                 false,
+                true,
             );
             assert!(ok, "{rot:?}");
             assert_eq!(grid.spawned.len(), 1, "{rot:?}");
@@ -4010,6 +4097,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `BaseRailBlock.rotate` и `mirror`: у рельсов поворачивается `shape`.
+    #[test]
+    fn rails_turn_with_the_template() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = Palette::new(&data, &blocks.states(), &state);
+        let rail = |shape: &str| {
+            pal.with_prop(pal.defaults["minecraft:rail"], "shape", shape)
+                .unwrap()
+        };
+        for (from, to) in [
+            ("north_south", "east_west"),
+            ("east_west", "north_south"),
+            ("south_east", "south_west"),
+            ("south_west", "north_west"),
+            ("north_west", "north_east"),
+            ("north_east", "south_east"),
+            ("ascending_north", "ascending_east"),
+            ("ascending_west", "ascending_north"),
+        ] {
+            assert_eq!(
+                rotate_state(&pal, rail(from), Rot::Cw90),
+                rail(to),
+                "{from}"
+            );
+        }
+        // У ступеней `shape` о другом и поворотом не меняется.
+        let stairs = pal.defaults["minecraft:oak_stairs"];
+        let inner = pal.with_prop(stairs, "shape", "inner_left").unwrap();
+        let turned = rotate_state(&pal, inner, Rot::Cw90);
+        assert_eq!(pal.prop(turned, "shape"), Some("inner_left"));
     }
 }
 
