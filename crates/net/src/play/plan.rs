@@ -101,6 +101,8 @@ pub struct PlayPlan {
     /// `#sulfur_cube_swallowable` по номеру предмета: мобы спрашивают о каждом
     /// лежащем предмете каждый тик.
     pub(super) swallowable: std::sync::OnceLock<Vec<bool>>,
+    /// `#piglin_loved` так же.
+    pub(super) piglin_loved: std::sync::OnceLock<Vec<bool>>,
     /// Списки спавна с разобранными видами: см. [`Self::spawn_tables`].
     pub(super) spawn_tables: std::sync::OnceLock<super::mobs::natural_spawn::SpawnTables>,
     /// Состояния порталов Ада, Края и шлюза.
@@ -138,6 +140,8 @@ pub struct PlayPlan {
     pub(crate) seen_credits: Mutex<HashSet<Uuid>>,
     /// Стрелы в теле и `collides`.
     pub(super) bodies: bodies::Bodies,
+    /// Попугаи на плечах игроков.
+    pub(super) shoulders: Mutex<FastMap<Uuid, shoulders::Shoulders>>,
     /// Содержимое открытых станков для `getOpenInventory().getTopInventory()`.
     pub(super) open_tops: Mutex<FastMap<Uuid, Vec<Slot>>>,
     /// `Player.lastDeathLocation`.
@@ -166,8 +170,8 @@ pub struct PlayPlan {
     pub(super) level_sounds: Mutex<FastMap<Uuid, u64>>,
     /// Чанки, для которых структуры уже посчитаны фоном.
     pub(super) structure_warm: Arc<Mutex<super::mining::StructureWarm>>,
-    /// Опыт за достижения: выдаётся в конце тика.
-    pub(super) advancement_experience: Mutex<Vec<(Uuid, i32)>>,
+    /// Номера достижений, чьи награды выдаются в конце тика.
+    pub(super) advancement_rewards: Mutex<Vec<(Uuid, u32)>>,
     /// Инвентарь при прошлой проверке `inventory_changed`.
     pub(super) inventory_seen: Mutex<FastMap<Uuid, advancement_tree::Seen>>,
     /// Книга рецептов по игрокам.
@@ -775,6 +779,7 @@ impl PlayPlan {
             precipitation_mask: std::sync::OnceLock::new(),
             random_ticking: std::sync::OnceLock::new(),
             swallowable: std::sync::OnceLock::new(),
+            piglin_loved: std::sync::OnceLock::new(),
             spawn_tables: std::sync::OnceLock::new(),
             portal_states: std::sync::OnceLock::new(),
             travelled: AtomicBool::new(false),
@@ -806,6 +811,7 @@ impl PlayPlan {
             listing: Mutex::default(),
             spawn_rules: Mutex::default(),
             bodies: Default::default(),
+            shoulders: Mutex::default(),
             open_tops: Mutex::default(),
             selected_tab: Mutex::new(FastMap::default()),
             bukkit_values: Mutex::new(FastMap::default()),
@@ -816,7 +822,7 @@ impl PlayPlan {
             advancement_views: Mutex::new(FastMap::default()),
             level_sounds: Mutex::new(FastMap::default()),
             structure_warm: Arc::default(),
-            advancement_experience: Mutex::new(Vec::new()),
+            advancement_rewards: Mutex::new(Vec::new()),
             inventory_seen: Mutex::new(FastMap::default()),
             recipe_books: Mutex::new(FastMap::default()),
             sign_editors: Mutex::new(FastMap::default()),

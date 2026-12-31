@@ -189,14 +189,20 @@ impl PlayPlan {
                         );
                     }
                 }
-                // `Breeze.tick`: 1 частица блока в наземных позах, 20 в слайде.
-                Out::BreezeGroundParticles(count) => {
-                    self.breeze_ground_particles(id, count);
+                // `RemoveBlockGoal.tick` зомби над черепашьим яйцом.
+                Out::EggCrumbs(at) => self.egg_crumbs(at),
+                Out::EggCrack(at) => {
+                    let pitch = 0.9 + rand::random::<f32>() * 0.2;
+                    self.play_sound(
+                        None,
+                        "minecraft:entity.zombie.destroy_egg",
+                        crate::sounds::HOSTILE,
+                        at.map(|v| f64::from(v) + 0.5),
+                        0.5,
+                        pitch,
+                    );
                 }
-                // `Breeze.emitJumpTrailParticles`: след из 3 частиц.
-                Out::BreezeJumpTrail => self.breeze_jump_trail(id),
-                // `Breeze.playWhirlSound`: звук вихря раз в 1..=80 тиков.
-                Out::BreezeWhirl => self.breeze_whirl(id),
+                Out::EggGone(at) => self.egg_gone(id, at),
                 // `Phantom.PhantomAttackStrategyGoal.tick`: звук пикирования.
                 Out::PhantomSwoop => {
                     let data = self
@@ -254,6 +260,20 @@ impl PlayPlan {
                     }
                 }
                 // `Armadillo.customServerAiStep`: подарок из `armadillo_shed`.
+                // `Camel.makeSound` и `GameEvent.ENTITY_ACTION`.
+                Out::CamelPose(sound) => {
+                    let at = self
+                        .sim()
+                        .mobs
+                        .lock()
+                        .unwrap()
+                        .get(&id)
+                        .map(|e| (e.mob.pos, e.mob.sound(sound)));
+                    if let Some((pos, sound)) = at {
+                        self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                        self.emit_vibration(pos, "minecraft:entity_action");
+                    }
+                }
                 Out::Sound(name, volume) => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos {
@@ -602,6 +622,18 @@ impl PlayPlan {
                     self.hub
                         .send_about(id, inv::entity_event(self.ids.entity_event, id, 64));
                 }
+                Out::PandaPaw { drop } => {
+                    self.hub.send_about(
+                        id,
+                        play::set_equipment(self.ids.set_equipment, id, &[(0, None)]),
+                    );
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let (Some(pos), Some(stack)) = (pos, drop) {
+                        self.drop_item(pos, [0.0, 0.2, 0.0], stack, items::BLOCK_DELAY);
+                    } else if let Some(pos) = pos {
+                        self.emit_vibration(pos, "minecraft:eat");
+                    }
+                }
                 // `Panda.aiStep`: первый тик чихания — звук pre_sneeze.
                 Out::PandaPreSneeze => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
@@ -616,27 +648,13 @@ impl PlayPlan {
                         );
                     }
                 }
-                // `Panda.afterSneeze`: частица у носа, звук, прыжки взрослых
+                // `Panda.afterSneeze`: звук (частицу рисует клиент), прыжки взрослых
                 // панд в 10 блоках и редкий дроп слизи (1/700).
                 Out::PandaSneeze => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     let Some(pos) = pos else {
                         continue;
                     };
-                    if let Some(particle) = self.particle_id("minecraft:sneeze") {
-                        self.hub.send(
-                            None,
-                            play::level_particles(
-                                self.ids.level_particles,
-                                particle,
-                                false,
-                                [pos[0], pos[1] + 1.0, pos[2]],
-                                [0.0; 3],
-                                0.0,
-                                1,
-                            ),
-                        );
-                    }
                     self.play_sound(
                         None,
                         "minecraft:entity.panda.sneeze",
@@ -766,18 +784,32 @@ impl PlayPlan {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
                 }
                 Out::GuardianBeam { target } => self.mob_guardian_beam(id, Uuid::from_u128(target)),
-                Out::PiglinBarter => self.mob_piglin_barter(id),
+                Out::PiglinBarter => self.mob_piglin_barter(id, true),
+                Out::PiglinLetGo => self.mob_piglin_barter(id, false),
+                Out::Rout(from) => self.mob_rout(id, from),
+                Out::SwingDoor { at, open } => self.set_door_open(at, open),
+                Out::Stab { used } => self.mob_stab(id, used),
+                Out::Voice => {
+                    let voice = {
+                        let mobs = self.sim().mobs.lock().unwrap();
+                        mobs.get(&id).map(|e| e.mob.sound(e.mob.voice()))
+                    };
+                    if let Some(voice) = voice {
+                        self.mob_say(id, &voice);
+                    }
+                }
                 Out::PiglinHunt { target } => self.mob_piglin_hunt(id, target),
                 Out::ThrowTrident { target } => self.mob_throw_trident(id, Uuid::from_u128(target)),
                 Out::IceBall { target } => self.mob_ice_ball(id, Uuid::from_u128(target)),
                 Out::Snowball { target } => self.mob_snowball(id, Uuid::from_u128(target)),
-                Out::EvokerFang { pos, warmup } => self.mob_evoker_fang(id, pos, warmup),
+                Out::EvokerFang { fang, low, high } => self.mob_evoker_fang(id, fang, low, high),
+                Out::SummonVex { at, life } => self.mob_summon_vex(id, at, life),
+                Out::WitchAttack { target } => self.mob_witch_attack(id, Uuid::from_u128(target)),
+                Out::Shoulder { owner } => self.mob_shoulder(id, Uuid::from_u128(owner)),
+                Out::Say(sound) => self.mob_say(id, sound),
                 Out::EvokerWololo { target } => self.mob_evoker_wololo(target),
                 Out::IllusionerMirror => self.mob_illusioner_mirror(id),
                 Out::IllusionerBlindness { target } => self.mob_illusioner_blindness(target),
-                Out::WitchThrow { target, potion } => {
-                    self.mob_witch_throw(id, Uuid::from_u128(target), potion);
-                }
                 // `Ravager.post_tick`: стан кончился — звук рёва.
                 Out::RavagerRoarStart => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
@@ -793,7 +825,6 @@ impl PlayPlan {
                     }
                 }
                 Out::RavagerRoar => self.mob_ravager_roar(id),
-                Out::RavagerStunParticle => self.mob_ravager_stun_particle(id),
                 Out::ShootSkull { head, target } => {
                     self.wither_shoot(id, head.into(), Uuid::from_u128(target));
                 }
@@ -1116,17 +1147,18 @@ impl PlayPlan {
                 Out::ResetAnger => self.spread_universal_anger(id),
                 Out::Alert(attacker) => {
                     let mut mobs = self.sim().mobs.lock().unwrap();
-                    let Some((species, pos)) = mobs.get(&id).map(|e| (e.mob.species, e.mob.pos))
+                    let Some((species, pos, r, owner)) = mobs
+                        .get(&id)
+                        .map(|e| (e.mob.species, e.mob.pos, e.mob.follow_range(), e.mob.owner))
                     else {
                         continue;
                     };
-                    let r = species.follow_range();
                     for (&other, e) in mobs.iter_mut() {
                         let m = &mut e.mob;
                         if other != id
-                            && m.species == species
                             && m.alive()
                             && m.target.is_none()
+                            && mb::heeds_alert(species, owner, m)
                             && (m.pos[0] - pos[0]).abs() < r + 1.0
                             && (m.pos[1] - pos[1]).abs() < 11.0
                             && (m.pos[2] - pos[2]).abs() < r + 1.0
@@ -1644,7 +1676,7 @@ impl PlayPlan {
                     // `Rabbit.getBreedOffspring`: 1 из 20 — по биому, то есть
                     // тот, что дал `finalizeSpawn`.
                     if !rand::random::<u32>().is_multiple_of(20) {
-                        e.mob.rabbit_variant = own;
+                        e.mob.set_rabbit_variant(own);
                     }
                 } else {
                     // `Axolotl.useRareVariant`: 1 из 1200 — синий.

@@ -512,6 +512,7 @@ impl PlayPlan {
     pub(super) async fn send_xp(
         &self,
         conn: &mut Connection,
+        entity: i32,
         xp: &crate::xp::Experience,
     ) -> Result<(), NetError> {
         conn.send(&chunkwake_protocol::inventory::set_experience(
@@ -519,6 +520,11 @@ impl PlayPlan {
             xp.progress,
             xp.level,
             xp.total,
+        ))
+        .await?;
+        let data = self.ids.set_entity_data;
+        conn.send(&chunkwake_protocol::inventory::set_entity_score(
+            data, entity, xp.score,
         ))
         .await
     }

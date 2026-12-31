@@ -132,7 +132,7 @@ async fn main() {
     p.pump(1500).await;
     p.chat.clear();
     p.cmd(&format!(
-        "execute unless blocks {x} {y} {z} {} {} {z} {x} {} {z} all run say VEIN_LEFT",
+        "execute unless blocks {x} {y} {z} {} {} {z} {x} {} {z} all run tellraw @s \"VEIN_LEFT\"",
         x + 3,
         y + 1,
         y + 10

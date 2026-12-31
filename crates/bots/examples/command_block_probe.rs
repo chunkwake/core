@@ -121,9 +121,11 @@ async fn main() {
         .unwrap();
     drain(&mut c, 300).await;
     c.captured_by.clear();
-    c.send_raw(&command("execute if score A cbt matches 42 run say cbt_ok"))
-        .await
-        .unwrap();
+    c.send_raw(&command(
+        "execute if score A cbt matches 42 run tellraw @s \"cbt_ok\"",
+    ))
+    .await
+    .unwrap();
     drain(&mut c, 400).await;
     let score = c.captured_by.iter().any(|(pid, body)| {
         *pid == sys_chat && body.windows(b"cbt_ok".len()).any(|w| w == b"cbt_ok")

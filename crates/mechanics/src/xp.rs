@@ -8,6 +8,8 @@ pub struct Experience {
     /// Доля до следующего уровня, 0..1.
     pub progress: f32,
     pub total: i32,
+    /// `Player.getScore`: все полученные очки, число на экране смерти.
+    pub score: i32,
     /// `enchantmentSeed`: от него варианты на столе; меняется после зачарования.
     pub seed: i32,
 }
@@ -27,6 +29,7 @@ pub fn needed(level: i32) -> i32 {
 impl Experience {
     /// `giveExperiencePoints`: очки в полоску с переносом на уровни.
     pub fn add_points(&mut self, points: i32) {
+        self.score = self.score.wrapping_add(points);
         self.progress += points as f32 / needed(self.level) as f32;
         self.total = self.total.saturating_add(points).max(0);
         while self.progress < 0.0 {
@@ -52,6 +55,7 @@ impl Experience {
         if self.level < 0 {
             *self = Self {
                 seed: self.seed,
+                score: self.score,
                 ..Self::default()
             };
         }
@@ -137,6 +141,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn score_counts_points_and_survives_spending() {
+        let mut x = Experience::default();
+        x.add_points(50);
+        x.add_levels(-10);
+        assert_eq!((x.total, x.score), (0, 50));
+        x.add_points(-20);
+        assert_eq!(x.score, 30);
+    }
+
+    #[test]
     fn levels_like_vanilla() {
         let mut x = Experience::default();
         // 0→1 — 7 очков, 1→2 — 9: 16 очков — ровно 2 уровня.
@@ -150,6 +164,7 @@ mod tests {
             x,
             Experience {
                 seed: 42,
+                score: 21,
                 ..Default::default()
             }
         );

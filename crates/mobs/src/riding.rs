@@ -131,6 +131,7 @@ pub struct Steed {
     pub walker: path::Walker,
     /// Куда всадник поворачивает скакуна (`vehicle.lookAt(target, 30, 30)`).
     pub look: Option<[f64; 3]>,
+    pub species: Species,
 }
 
 /// Правит ли первый седок-моб скакуном (`Mob.getControllingPassenger`).
@@ -154,7 +155,11 @@ pub fn take_reins(rider: &mut Mob, mount: &mut Mob, min_y: i32, difficulty: u8) 
     let walker = own_walker(mount, min_y, difficulty, wet);
     std::mem::swap(&mut rider.nav, &mut mount.nav);
     rider.move_ctl = MoveControl::default();
-    rider.steed = Some(Box::new(Steed { walker, look: None }));
+    rider.steed = Some(Box::new(Steed {
+        walker,
+        look: None,
+        species: mount.species,
+    }));
     mount.led = true;
 }
 

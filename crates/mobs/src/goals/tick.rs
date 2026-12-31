@@ -5,8 +5,23 @@ use super::*;
 pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
     match g {
         Goal::Aqua(a) => a.tick(m, c),
+        Goal::Errand(e) => e.tick(m, c),
+        Goal::Fox(f) => f.tick(m, c),
+        Goal::Panda(p) => p.tick(m, c),
+        Goal::Visit(v) => v.tick(m, c),
+        Goal::Breeze(g) => g.tick(m, c),
+        Goal::Roam(g) => g.tick(m, c),
+        Goal::Muse(g) => g.tick(m, c),
+        Goal::Retreat => nether::retreat(m, c),
+        Goal::Shun { .. } => {}
+        Goal::Covet(g) => g.tick(m, c),
+        Goal::PiglinLife(g) => g.tick(m, c),
+        Goal::Spell(s) => s.tick(m, c),
+        Goal::Lob(l) => l.tick(m, c),
+        Goal::HeadHome { .. } | Goal::PushDoor { .. } => {}
+        Goal::Spear(g) => g.tick(m, c),
         Goal::Spellcast => {
-            if let Some(p) = m.target.and_then(|t| c.prey(t).or_else(|| c.player(t))) {
+            if let Some(p) = m.target.and_then(|t| c.anyone(t)) {
                 m.look_ctl.set(p.eye(), 30.0, 30.0);
             }
         }
@@ -93,17 +108,17 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 }
                 m.nav.stop();
             } else {
-                move_to(m, c, target, 1, 1.0);
+                move_to(m, c, target, 1, ALLAY_DEPOSIT);
             }
         }
         Goal::AllayFollow { to } => {
-            let Some(target) = allay_liked_target(m, c) else {
+            let Some(target) = allay_target(m, c) else {
                 m.nav.stop();
                 return;
             };
             *to = target;
-            if dist2(target, m.pos) > 16.0 * 16.0 {
-                move_to(m, c, target, 1, 1.0);
+            if !allay_close(m, target) {
+                move_to(m, c, target, 1, ALLAY_DEPOSIT);
             } else {
                 m.nav.stop();
             }
@@ -127,7 +142,7 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 return;
             }
             *to = g.pos;
-            move_to(m, c, g.pos, 1, 1.0);
+            move_to(m, c, g.pos, 1, ALLAY_RETRIEVE);
         }
         Goal::Breed {
             speed,
@@ -154,10 +169,13 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 MAX_HEAD_Y + 20.0,
                 MAX_HEAD_X,
             );
-            let stop = if m.species.is_nautilus() && !m.is_baby() {
-                3.5
-            } else {
-                2.5
+            // `FollowTemptation`: насколько близко подходит.
+            let stop = match m.species {
+                Species::Armadillo if m.is_baby() => 1.0,
+                Species::Armadillo => 2.0,
+                Species::Camel | Species::CamelHusk | Species::Sniffer if !m.is_baby() => 3.5,
+                s if s.is_nautilus() && !m.is_baby() => 3.5,
+                _ => 2.5,
             };
             if dist2(m.pos, p.pos) < stop * stop {
                 m.nav.stop();
@@ -178,33 +196,23 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 }
             }
         }
-        Goal::FollowOwner {
-            speed,
-            recalc,
-            teleport_cooldown,
-        } => {
+        Goal::FollowOwner { speed, recalc, .. } => {
             let Some(owner) = m.owner.and_then(|o| c.player(o)) else {
                 return;
             };
-            let d2 = dist2(m.pos, owner.pos);
-            if d2 > 144.0 {
-                *teleport_cooldown -= 1;
-                if *teleport_cooldown <= 0 {
-                    m.wolf_teleport_to = Some(owner.uuid);
-                    *teleport_cooldown = 10;
-                }
-                m.nav.stop();
-                return;
+            // `shouldTryTeleportToOwner`: дальше 12 блоков.
+            let far = dist2(m.pos, owner.pos) >= 144.0;
+            if !far {
+                m.look_ctl.set(owner.eye(), 10.0, MAX_HEAD_X);
             }
-            *teleport_cooldown = 0;
-            if d2 > 4.0 {
-                *recalc -= 1;
-                if *recalc <= 0 {
-                    *recalc = reduced(10);
-                    move_to(m, c, owner.pos, 2, *speed);
+            *recalc -= 1;
+            if *recalc <= 0 {
+                *recalc = reduced(10);
+                if far {
+                    m.wolf_teleport_to = Some(owner.uuid);
+                } else {
+                    move_to(m, c, owner.pos, 1, *speed);
                 }
-            } else {
-                m.nav.stop();
             }
         }
         Goal::LookAtPlayer { at, time, .. } => {
@@ -528,10 +536,6 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::LongJump(jump) => jump.tick(m, c),
         Goal::Croak { left } => *left -= 1,
-        Goal::PandaIdle { time, .. } => {
-            *time -= 1;
-            m.nav.stop();
-        }
         Goal::GoatRam {
             cooldown,
             target,
@@ -799,8 +803,15 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 phantom_circle_select_next(m, angle, d, h, cw);
             }
         }
-        Goal::Panic { .. }
-        | Goal::Stroll { .. }
+        Goal::Panic { speed, .. } => {
+            if brained(m.species)
+                && m.nav.is_done()
+                && let Some(p) = panic_pos(m, c)
+            {
+                move_to(m, c, p, 1, *speed);
+            }
+        }
+        Goal::Stroll { .. }
         | Goal::SilverfishMerge { .. }
         | Goal::NearestPlayer { .. }
         | Goal::HurtBy { .. }

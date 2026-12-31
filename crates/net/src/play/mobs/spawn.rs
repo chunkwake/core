@@ -276,6 +276,22 @@ impl PlayPlan {
         })
     }
 
+    /// `ServerPlayer.respawnEntityOnShoulder`: `setOwner(player)` и место у головы.
+    pub(in crate::play) fn spawn_shoulder_mob(
+        &self,
+        kind: Species,
+        pos: [f64; 3],
+        owner: Uuid,
+        tag: &Compound,
+    ) -> Option<i32> {
+        let reason = Some("SHOULDER_ENTITY");
+        self.spawn_mob_final_saved(kind, pos, 0.0, false, reason, false, Some(tag), |m| {
+            self.apply_mob_nbt(m, tag);
+            m.owner = Some(owner.as_u128());
+            m.pos = pos;
+        })
+    }
+
     pub(super) fn spawn_biome_tag(&self, pos: [f64; 3], tag: &str) -> bool {
         self.biome_name_at(pos.map(|v| v.floor() as i32))
             .is_some_and(|name| {
@@ -613,7 +629,7 @@ impl PlayPlan {
         if finalize && species == Species::ZombieNautilus {
             self.finalize_zombie_nautilus(&mut m, reason);
         }
-        if finalize && species == Species::CamelHusk {
+        if finalize && species.is_camel() {
             m.camel_last_pose_tick = (self.game_time.load(Ordering::Relaxed) - 53).max(0);
         }
         // `EntityType.loadEntityRecursive`: с NBT моб читается целиком, как из

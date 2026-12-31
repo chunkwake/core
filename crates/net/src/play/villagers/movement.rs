@@ -302,7 +302,7 @@ impl PlayPlan {
         target: [f64; 3],
         modifier: f64,
     ) -> Option<([f64; 3], f32)> {
-        let speed = walk_blocks(v.trader, modifier);
+        let speed = walk_blocks(v.attr("minecraft:movement_speed"), modifier);
         let dx = target[0] - v.pos[0];
         let dz = target[2] - v.pos[2];
         let dist = (dx * dx + dz * dz).sqrt();

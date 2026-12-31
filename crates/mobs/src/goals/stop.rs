@@ -5,6 +5,27 @@ use super::*;
 pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
     match g {
         Goal::Aqua(a) => a.stop(m),
+        Goal::Errand(e) => e.stop(m),
+        Goal::Fox(f) => f.stop(m, c),
+        Goal::Panda(p) => p.stop(m, c),
+        Goal::Visit(v) => v.stop(m),
+        Goal::Breeze(g) => g.stop(m),
+        Goal::Roam(_) | Goal::Retreat | Goal::Shun { .. } => m.nav.stop(),
+        Goal::Covet(_) => {
+            m.nav.stop();
+            m.mood.covets = false;
+        }
+        Goal::PiglinLife(g) => g.stop(m),
+        Goal::Muse(g) => g.stop(m),
+        Goal::Spell(s) => s.stop(),
+        Goal::Lob(l) => l.stop(),
+        Goal::HeadHome { .. } => {}
+        Goal::PushDoor { door } => m.out.push(Out::SwingDoor {
+            at: *door,
+            open: false,
+        }),
+        Goal::Spear(g) => g.stop(m),
+        Goal::Spellcast => m.evoker_spell = 0,
         // `LlamaFollowCaravanGoal.stop`: покинуть караван.
         Goal::LlamaCaravan { speed, .. } => {
             if let Some(head) = m.caravan_head.take() {
@@ -48,6 +69,7 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.horse_standing = false;
         }
         Goal::Melee(_) => {
+            m.bear_standing = false;
             // Творческий или наблюдатель — цель сбрасывается.
             if m.target.is_some_and(|t| target_prey(m, c, t).is_none()) {
                 m.target = None;
@@ -112,11 +134,6 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::TurtleGoWater { target, .. } => *target = None,
         Goal::TurtleGoHome { .. } => m.turtle_going_home = false,
         Goal::TurtleTravel { .. } => m.turtle_travel = None,
-        Goal::PandaIdle { .. } => {
-            m.set_panda_flag(crate::PANDA_SITTING, false);
-            m.set_panda_flag(crate::PANDA_ON_BACK, false);
-            m.set_panda_flag(crate::PANDA_ROLLING, false);
-        }
         Goal::GoatRam {
             cooldown, target, ..
         } => {
@@ -245,7 +262,6 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::RaidCelebration => m.raider_celebrating = false,
         Goal::Float
-        | Goal::Spellcast
         | Goal::Panic { .. }
         | Goal::LookAround { .. }
         | Goal::AvoidPlayer { .. }

@@ -137,7 +137,7 @@ final class PersistCheck {
                 n.setResponsive(true);
             }
             case AbstractArrow a -> a.setVelocity(new Vector());
-            case Mob m when !(m instanceof org.bukkit.entity.Villager) -> {
+            case Mob m -> {
                 out.accept("ok наряжаем " + m.getType());
                 m.getAttribute(Attribute.MAX_HEALTH).setBaseValue(55);
                 m.getAttribute(Attribute.MOVEMENT_SPEED).addModifier(new AttributeModifier(key, 0.5,
@@ -198,7 +198,7 @@ final class PersistCheck {
                 same(what + ": масштаб", new Vector3f(0.5f, 2, 1), b.getTransformation().getScale());
                 same(what + ": сдвиг", new Vector3f(1, 2, 3), b.getTransformation().getTranslation());
             }
-            case Mob m when !(m instanceof org.bukkit.entity.Villager) -> same(what + ": атрибуты", "55.0 50.0 1 "
+            case Mob m -> same(what + ": атрибуты", "55.0 50.0 1 "
                             + (what.startsWith("сразу") ? 1 : 0),
                     m.getMaxHealth() + " " + m.getHealth() + " "
                             + m.getAttribute(Attribute.MOVEMENT_SPEED).getModifiers().stream()

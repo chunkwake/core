@@ -260,7 +260,9 @@ impl PlayPlan {
         let look = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
         match name {
             "minecraft:end_gateway" => {
-                let exit = self.gateway_exit(at);
+                let Some(exit) = self.gateway_exit(at) else {
+                    return;
+                };
                 let Some(e) =
                     self.portal_event(uuid, "END_GATEWAY", (exit, look.0, look.1, from), 0)
                 else {
@@ -311,31 +313,188 @@ impl PlayPlan {
     }
 
     /// `TheEndGatewayBlockEntity.getPortalPosition`: точный выход — середина
-    /// низа `exit_portal`, иначе ближайшая площадка рядом с ним. Шлюзы
-    /// генерации (`end_gateway_return`) ведут к (100, 50, 0) точно; без
-    /// блок-сущности считается так же.
-    pub(super) fn gateway_exit(&self, at: [i32; 3]) -> [f64; 3] {
-        let be = self.block_entity(at);
-        let nbt = be.as_ref().map(|b| &b.nbt);
-        let exit = nbt
-            .and_then(|n| n.get("exit_portal"))
+    /// низа `exit_portal`, иначе самый высокий блок рядом с ним. Шлюз без
+    /// выхода находит остров и ставит там обратный; `None` — вне Края. Без
+    /// блок-сущности выход у площадки (100, 50, 0).
+    pub(super) fn gateway_exit(&self, at: [i32; 3]) -> Option<[f64; 3]> {
+        let middle = |p: [i32; 3]| {
+            [
+                f64::from(p[0]) + 0.5,
+                f64::from(p[1]),
+                f64::from(p[2]) + 0.5,
+            ]
+        };
+        let Some(mut be) = self
+            .block_entity(at)
+            .filter(|b| b.id == "minecraft:end_gateway")
+        else {
+            return Some(middle([100, 50, 0]));
+        };
+        let exit = be
+            .nbt
+            .get("exit_portal")
             .and_then(|t| t.as_int_array())
-            .filter(|a| a.len() == 3)
-            .map(|a| [a[0], a[1], a[2]]);
-        let exact = nbt
-            .and_then(|n| n.get("ExactTeleport"))
+            .and_then(|a| <[i32; 3]>::try_from(a).ok());
+        let exact = be
+            .nbt
+            .get("ExactTeleport")
             .and_then(|t| t.as_i64())
             .is_some_and(|v| v != 0);
-        let (exit, exact) = match exit {
-            Some(e) => (e, exact),
-            None => ([100, 50, 0], true),
+        let exit = match exit {
+            Some(exit) => exit,
+            None if self.active_dim() != Dimension::End => return None,
+            None => {
+                let mut exit = self.outer_island(at);
+                exit[1] += 10;
+                self.return_gateway(exit, at);
+                let tag = chunkwake_world::nbt::Tag::IntArray(exit.to_vec());
+                be.nbt.insert("exit_portal".into(), tag);
+                self.set_block_entity(at, Some(be));
+                exit
+            }
         };
-        let pos = [exit[0] as f64 + 0.5, exit[1] as f64, exit[2] as f64 + 0.5];
         if exact {
-            pos
-        } else {
-            self.landing_spot(self.active_dim(), pos)
+            return Some(middle(exit));
         }
+        // `findExitPosition`: бедрок оправы и сам столбец шлюза не в счёт.
+        self.arrive_near(exit, 5);
+        let [x, y, z] = self.tallest_block([exit[0], exit[1] + 2, exit[2]], 5, false);
+        Some(middle([x, y + 1, z]))
+    }
+
+    /// Чанки вокруг места прибытия: ваниль грузит их чтением блока.
+    fn arrive_near(&self, at: [i32; 3], reach: i32) {
+        for x in (at[0] - reach) >> 4..=(at[0] + reach) >> 4 {
+            for z in (at[2] - reach) >> 4..=(at[2] + reach) >> 4 {
+                self.load_chunk(x, z, true);
+            }
+        }
+    }
+
+    /// Обратный шлюз `EndGatewayFeature.knownExit(from, false)`.
+    fn return_gateway(&self, at: [i32; 3], from: [i32; 3]) {
+        let name = "minecraft:end_gateway_delayed";
+        self.arrive_near(at, 1);
+        commands::place_cmd::grow_feature(self, name, at, 0, true);
+        if let Some(mut be) = self.block_entity(at) {
+            let tag = chunkwake_world::nbt::Tag::IntArray(from.to_vec());
+            be.nbt.insert("exit_portal".into(), tag);
+            self.set_block_entity(at, Some(be));
+        }
+    }
+
+    /// `findOrCreateValidTeleportPos`: остров в 1024 блоках от центра по лучу
+    /// через шлюз; пусто — вырастает новый.
+    fn outer_island(&self, gateway: [i32; 3]) -> [i32; 3] {
+        let (dx, dz) = (f64::from(gateway[0]), f64::from(gateway[2]));
+        let len = dx.hypot(dz);
+        // `Vec3.normalize`: у самого центра направления нет.
+        let (dx, dz) = if len < 1.0e-5 {
+            (0.0, 0.0)
+        } else {
+            (dx / len, dz / len)
+        };
+        let chunk = |r: f64| {
+            let cell = |v: f64| (v * r / 16.0).floor() as i32;
+            (cell(dx), cell(dz))
+        };
+        let empty = |r: f64| {
+            let (x, z) = chunk(r);
+            self.load_chunk(x, z, true);
+            self.chunk_top(x, z).is_none()
+        };
+        let mut r = 1024.0;
+        for _ in 0..16 {
+            if empty(r) {
+                break;
+            }
+            r -= 16.0;
+        }
+        for _ in 0..16 {
+            if !empty(r) {
+                break;
+            }
+            r += 16.0;
+        }
+        let (cx, cz) = chunk(r);
+        self.load_chunk(cx, cz, true);
+        let spot = self.island_spot(cx, cz).unwrap_or_else(|| {
+            let cell = |v: f64| (v * r + 0.5).floor() as i32;
+            let at = [cell(dx), 75, cell(dz)];
+            self.arrive_near(at, 8);
+            // `BlockPos.asLong`.
+            let [x, y, z] = at.map(i64::from);
+            let seed = (x & 0x3ff_ffff) << 38 | (z & 0x3ff_ffff) << 12 | (y & 0xfff);
+            commands::place_cmd::grow_feature(self, "minecraft:end_island", at, seed, true);
+            at
+        });
+        self.arrive_near(spot, 16);
+        self.tallest_block(spot, 16, true)
+    }
+
+    /// Верх самой высокой непустой секции чанка.
+    fn chunk_top(&self, cx: i32, cz: i32) -> Option<i32> {
+        let world = self.dim_state().edited.read().unwrap();
+        let (column, _) = world.get(&(cx, cz))?;
+        let filled = column.sections.iter().rposition(|s| s.non_air() > 0)?;
+        Some(self.min_y() + filled as i32 * 16 + 15)
+    }
+
+    /// `findValidSpawnInChunk`: ближайший к (0, 0, 0) камень Края от высоты 30
+    /// с двумя свободными клетками сверху.
+    fn island_spot(&self, cx: i32, cz: i32) -> Option<[i32; 3]> {
+        let top = self.chunk_top(cx, cz)?;
+        let block = |p| self.with_world(|w| w.block(p));
+        let free = |p| !block(p).is_some_and(|s| self.full_cube(s));
+        let mut best: Option<(f64, [i32; 3])> = None;
+        for z in cz * 16..cz * 16 + 16 {
+            for y in 30..=top {
+                for x in cx * 16..cx * 16 + 16 {
+                    let stone = block([x, y, z])
+                        .is_some_and(|s| self.state_name(s) == "minecraft:end_stone");
+                    if !stone || !free([x, y + 1, z]) || !free([x, y + 2, z]) {
+                        continue;
+                    }
+                    let d = [x, y, z].map(|v| (f64::from(v) + 0.5).powi(2));
+                    let d = d[0] + d[1] + d[2];
+                    if best.is_none_or(|(b, _)| d < b) {
+                        best = Some((d, [x, y, z]));
+                    }
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// `findTallestBlock`: самый высокий полный блок квадрата; нет — `around`.
+    fn tallest_block(&self, around: [i32; 3], dist: i32, bedrock: bool) -> [i32; 3] {
+        let floor = self.min_y();
+        let ceiling = ((around[0] - dist) >> 4..=(around[0] + dist) >> 4)
+            .flat_map(|x| ((around[2] - dist) >> 4..=(around[2] + dist) >> 4).map(move |z| (x, z)))
+            .filter_map(|(x, z)| self.chunk_top(x, z))
+            .max()
+            .unwrap_or(floor);
+        let mut best: Option<[i32; 3]> = None;
+        for dx in -dist..=dist {
+            for dz in -dist..=dist {
+                if dx == 0 && dz == 0 && !bedrock {
+                    continue;
+                }
+                let (x, z) = (around[0] + dx, around[2] + dz);
+                let low = best.map_or(floor, |b| b[1]);
+                let found = (low + 1..=ceiling).rev().find(|&y| {
+                    self.with_world(|w| w.block([x, y, z])).is_some_and(|s| {
+                        s != AIR
+                            && self.full_cube(s)
+                            && (bedrock || self.state_name(s) != "minecraft:bedrock")
+                    })
+                });
+                if let Some(y) = found {
+                    best = Some([x, y, z]);
+                }
+            }
+        }
+        best.unwrap_or(around)
     }
 
     /// `EndPlatformFeature.createEndPlatform`: обсидиан 5×5 под точкой и
@@ -885,42 +1044,6 @@ impl PlayPlan {
             height: 3,
             along_x: axis_x,
         })
-    }
-
-    /// Уровень поверхности для портала: столбец с опорой снизу и двумя
-    /// свободными клетками.
-    pub(super) fn landing_spot(&self, dim: Dimension, mut pos: [f64; 3]) -> [f64; 3] {
-        let base = [
-            pos[0].floor() as i32,
-            pos[1].floor() as i32,
-            pos[2].floor() as i32,
-        ];
-        let min_y = self.min_y_of(dim);
-        let height = self.template_of(dim).map_or(128, |t| t.height() as i32);
-        for dy in 0..8 {
-            let y = base[1] + dy;
-            if y + 1 >= min_y + height {
-                break;
-            }
-            let free = |p: [i32; 3]| {
-                self.block_in(dim, p).is_some_and(|s| {
-                    let n = self.state_name(s);
-                    n.ends_with(":air") || n == "minecraft:nether_portal"
-                })
-            };
-            let solid = |p: [i32; 3]| {
-                self.block_in(dim, p)
-                    .is_some_and(|s| self.survival.placement.sturdy(s, 1))
-            };
-            if free([base[0], y, base[2]])
-                && free([base[0], y + 1, base[2]])
-                && solid([base[0], y - 1, base[2]])
-            {
-                pos[1] = y as f64;
-                return pos;
-            }
-        }
-        pos
     }
 
     /// Меняет измерение игроку: `respawn` клиенту и пересылка чанков.

@@ -272,19 +272,6 @@ pub(super) fn friction_speed(speed: f64, friction: f64) -> f64 {
     }
 }
 
-/// Поза бриза вне стрельбы: `BreezeAi.SlideToTargetSink` скользит, пока у
-/// навигации есть путь (`Slide.checkExtraStartConditions`: на земле и не в
-/// воде), в воздухе — `LONG_JUMPING`, иначе `STANDING`.
-pub fn breeze_pose(on_ground: bool, in_water: bool, path_done: bool) -> u8 {
-    if !on_ground {
-        POSE_LONG_JUMPING
-    } else if !in_water && !path_done {
-        POSE_SLIDING
-    } else {
-        POSE_STANDING
-    }
-}
-
 pub(super) fn in_water(m: &Mob, w: &World) -> bool {
     if let Some((water, _)) = m.wet {
         return water;
@@ -311,7 +298,7 @@ pub(super) fn in_liquid(m: &Mob, w: &World) -> bool {
 }
 
 /// `Entity.isFree`: рамка в `pos` не задевает ни блоков, ни воды.
-fn is_free(pos: [f64; 3], half: f64, h: f64, w: &World) -> bool {
+pub fn is_free(pos: [f64; 3], half: f64, h: f64, w: &World) -> bool {
     let lo = [pos[0] - half, pos[1], pos[2] - half];
     let hi = [pos[0] + half, pos[1] + h, pos[2] + half];
     if any_collider(lo, hi, w) {
@@ -487,7 +474,7 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     // `travelFlying`: ни земли, ни тяжести, только сопротивление среды.
     let floats = matches!(
         m.species,
-        Species::Phantom | Species::Ghast | Species::HappyGhast
+        Species::Phantom | Species::Ghast | Species::HappyGhast | Species::Allay
     );
     let bogged = lava && !floats && m.species != Species::Strider;
     let gravity = if m.no_gravity || floats {
@@ -511,6 +498,9 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         AIR_ACCEL
     } else if m.species == Species::HappyGhast {
         m.flying_speed() * 5.0 / 3.0
+    } else if m.species == Species::Allay {
+        // `travelFlying(input, getSpeed())`.
+        if water || lava { 0.02 } else { m.move_speed }
     } else if let Some(drive) = swims {
         drive
     } else if water || bogged {
@@ -676,25 +666,29 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         }
     } else {
         // `setDiscardFriction`: в дальнем прыжке воздух не тормозит.
-        let leaps =
-            m.pose == POSE_LONG_JUMPING && matches!(m.species, Species::Frog | Species::Goat);
+        let leaps = m.pose == POSE_LONG_JUMPING
+            && matches!(m.species, Species::Frog | Species::Goat | Species::Breeze);
         let f = if leaps {
             1.0
         } else {
             f64::from(grip as f32 * 0.91f32)
         };
-        // `Allay.travel` -> `LivingEntity.travelFlying`: gravity is never
-        // applied, even when the allay has no active MoveTo control.
-        if m.species != Species::Allay {
-            // Без гравитации сопротивление остаётся.
-            let vy = m.vel[1];
-            m.vel[1] = match m.levitation {
+        // Без гравитации сопротивление остаётся; `omnidirectionalAirMover`
+        // тормозит и по высоте.
+        let drag = match m.species {
+            _ if leaps => 1.0,
+            Species::Parrot | Species::Bee => f64::from(0.91f32),
+            _ => AIR_DRAG,
+        };
+        let vy = m.vel[1];
+        m.vel[1] = drag
+            * match m.levitation {
                 Some(level) => vy + (0.05 * (f64::from(level) + 1.0) - vy) * 0.2,
                 None => vy - pull(vy),
-            } * if leaps { 1.0 } else { AIR_DRAG };
-        }
-        // Курица планирует (`Chicken.aiStep`).
-        if m.species == Species::Chicken && !m.on_ground && m.vel[1] < 0.0 {
+            };
+        // Курица и попугай планируют (`aiStep`, `calculateFlapping`).
+        if matches!(m.species, Species::Chicken | Species::Parrot) && !m.on_ground && m.vel[1] < 0.0
+        {
             m.vel[1] *= 0.6;
         }
         m.vel[0] *= f;
@@ -770,7 +764,7 @@ pub(super) fn navigation_for(species: Species) -> Navigation {
         Species::Bat | Species::Phantom | Species::Ghast | Species::HappyGhast | Species::Allay => {
             Navigation::flying()
         }
-        Species::Bee | Species::Wither => Navigation::flying(),
+        Species::Bee | Species::Wither | Species::Parrot => Navigation::flying(),
         Species::Drowned => Navigation::amphibious(),
         Species::Axolotl | Species::Frog | Species::Turtle => Navigation::amphibious(),
         _ => Navigation::new(matches!(species, Species::Spider | Species::CaveSpider)),

@@ -97,6 +97,7 @@ impl PlayPlan {
 
     /// `Player.startAutoSpinAttack`: урон по мобам вокруг и пометка убийцы.
     pub(in crate::play) fn riptide_spin(&self, uuid: Uuid, feet: [f64; 3], level: i32) {
+        self.release_shoulders(uuid);
         let radius = 3.0 + 0.5 * f64::from(level);
         let mut hits = Vec::new();
         let near = |p: [f64; 3]| {
@@ -379,6 +380,15 @@ impl PlayPlan {
         None
     }
 
+    /// `LivingEntity.setLastHurtMob`: за ударом хозяина следят его волки.
+    /// Зовут без замков мобов и жителей.
+    pub(in crate::play) fn note_hurt(&self, uuid: Uuid, victim: u128) {
+        let now = self.game_time.load(Ordering::Relaxed);
+        if let Some(l) = self.live.lock().unwrap().get_mut(&uuid) {
+            l.last_hurt = Some((victim, now));
+        }
+    }
+
     /// `LivingEntity.stabAttack` для набора целей: урон `deals_damage`,
     /// отбрасывание `deals_knockback`, звук удара и анимация.
     #[allow(clippy::too_many_arguments)]
@@ -397,6 +407,7 @@ impl PlayPlan {
         let power = 0.4 + 0.5 * f64::from(knockback_level.max(0));
         let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
         let mut hits = Vec::new();
+        let mut last = None;
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             for &id in ids {
@@ -427,8 +438,12 @@ impl PlayPlan {
                 }
                 if hit {
                     hits.push((id, died, e.mob.pos));
+                    last = Some(e.mob.uuid);
                 }
             }
+        }
+        if let Some(victim) = last {
+            self.note_hurt(uuid, victim);
         }
         for (id, died, pos) in &hits {
             self.show_hurt(*id);
@@ -799,6 +814,7 @@ impl PlayPlan {
             l.last_hurt_by = Some(uuid.as_u128());
             l.last_hurt_by_at = self.game_time.load(Ordering::Relaxed);
         }
+        self.note_hurt(uuid, target_uuid.as_u128());
         let away = [target_pos[0] - pos[0], target_pos[2] - pos[2]];
         let yields = 1.0 - self.player_attribute(target_uuid, "minecraft:knockback_resistance");
         if let Some(vel) = melee_push(away, yaw, extra, yields, target_ground)
@@ -920,8 +936,8 @@ impl PlayPlan {
             .lock()
             .unwrap()
             .get(&target)
-            .map(|v| (v.pos, v.size()));
-        if let Some((vpos, vsize)) = villager_pos {
+            .map(|v| (v.pos, v.size(), v.uuid.as_u128()));
+        if let Some((vpos, vsize, vuuid)) = villager_pos {
             if damage <= 0.0
                 || !hit.far
                     && !self.in_attack_range(
@@ -945,6 +961,7 @@ impl PlayPlan {
                 self.attack_sound("nodamage", pos);
                 return None;
             }
+            self.note_hurt(uuid, vuuid);
             // `causeExtraKnockback`.
             let extra = 0.5 * f64::from(level("minecraft:knockback"))
                 + hit.push
@@ -1042,7 +1059,7 @@ impl PlayPlan {
         let extra = 0.5 * f64::from(level("minecraft:knockback"))
             + hit.push
             + if sprint_knock { 0.5 } else { 0.0 };
-        let (result, mpos, species, target_ground, dealt, high) = {
+        let (result, mpos, species, target_ground, dealt, high, victim) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let e = mobs.get_mut(&target)?;
             let health_before = e.mob.health;
@@ -1071,6 +1088,7 @@ impl PlayPlan {
                 e.mob.on_ground,
                 (health_before - e.mob.health).max(0.0),
                 e.mob.size().1,
+                e.mob.uuid,
             )
         };
         // `hurt` вернул None — урон не прошёл, триггер не шлём.
@@ -1078,6 +1096,7 @@ impl PlayPlan {
             self.attack_sound("nodamage", pos);
             return None;
         };
+        self.note_hurt(uuid, victim);
         self.advancement_player_hurt_entity(
             uuid,
             species.name(),

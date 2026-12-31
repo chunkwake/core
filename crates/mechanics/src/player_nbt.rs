@@ -15,6 +15,9 @@ pub const EQUIPMENT: [(usize, &str); 5] = [
 /// Окно: основной инвентарь 9..36, хотбар 36..45. У ванилы хотбар 0..9.
 pub const HOTBAR: usize = 36;
 
+/// Попугаи на плечах игрока.
+pub const SHOULDERS: [&str; 2] = ["ShoulderEntityLeft", "ShoulderEntityRight"];
+
 /// Поля `WardenSpawnTracker` в порядке [`PlayerSave::warden_tracker`].
 pub const WARDEN_TRACKER: [&str; 3] = [
     "ticks_since_last_warning",
@@ -89,6 +92,7 @@ pub fn to_nbt<'a>(
         ("XpLevel".into(), Tag::Int(s.xp.level)),
         ("XpP".into(), Tag::Float(s.xp.progress)),
         ("XpTotal".into(), Tag::Int(s.xp.total)),
+        ("Score".into(), Tag::Int(s.xp.score)),
         ("XpSeed".into(), Tag::Int(s.xp.seed)),
         (
             "playerGameType".into(),
@@ -139,6 +143,11 @@ pub fn to_nbt<'a>(
     }
     if let Some(v) = &s.root_vehicle {
         root.insert("RootVehicle".into(), Tag::Compound(v.clone()));
+    }
+    for (key, mob) in SHOULDERS.iter().zip(&s.shoulders) {
+        if let Some(mob) = mob {
+            root.insert((*key).into(), Tag::Compound(mob.clone()));
+        }
     }
     if let Some(a) = s.abilities {
         let mode = s.game_mode.unwrap_or(0);

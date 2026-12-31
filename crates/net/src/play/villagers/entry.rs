@@ -221,6 +221,8 @@ pub struct Villager {
     pub last_traded_player: Option<Uuid>,
     /// `LivingEntity.health`.
     pub health: f32,
+    /// Правки атрибутов (`/attribute`, NBT, плагины); без них пусто.
+    pub attrs: Option<Box<crate::attributes::MobAttrs>>,
     /// `LivingEntity.activeEffects` (из торговли — `regeneration`).
     pub effects: Vec<crate::survival::Effect>,
     /// Текущее занятие по `villager_schedule`.

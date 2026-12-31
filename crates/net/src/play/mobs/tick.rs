@@ -201,11 +201,31 @@ impl PlayPlan {
             .is_some_and(|s| self.water_at(Some(s)))
         };
         mb::set_crossbow_item(self.item_id("minecraft:crossbow"));
+        mb::set_bow_item(self.item_id("minecraft:bow"));
+        mb::set_kinetic_items(|| {
+            let items = self.survival.items.iter().enumerate();
+            items
+                .filter_map(|(id, i)| Some((id as i32, i.kinetic?.use_duration())))
+                .collect()
+        });
+        mb::set_panda_food(|| {
+            (0..self.item_names.len() as i32)
+                .filter(|&i| self.has_item_tag("minecraft:panda_eats_from_ground", i))
+                .collect()
+        });
         // Кого монстры могут атаковать: игроки этого мира не в творческом.
         let mut prey: Vec<mb::Prey> = Vec::new();
         let mut player_modes: FastMap<u128, u8> = FastMap::default();
         let mut warden_players: FastSet<u128> = FastSet::default();
         let mut known_speed: Vec<(u128, f64)> = Vec::new();
+        // `FollowPlayerRiddenEntityGoal`: кто правит лодкой и где она.
+        let mut helms: Vec<(u128, [f64; 3], f32)> = {
+            let boats = self.sim().boats.lock().unwrap();
+            boats
+                .values()
+                .filter_map(|b| Some((b.rider_uuids().first()?.as_u128(), b.pos, b.yaw)))
+                .collect()
+        };
         let hands: Vec<Hands> = {
             let live = self.live.lock().unwrap();
             let mut players = self.hub.players.lock().unwrap();
@@ -250,6 +270,13 @@ impl PlayPlan {
                             swimming,
                             gold,
                             sprinting: l.is_some_and(|l| l.sprinting),
+                            sneaking: l.is_some_and(|l| l.sneaking),
+                            species: None,
+                            baby: false,
+                            body: mb::Body {
+                                yaw: p.yaw,
+                                ..mb::Body::PLAYER
+                            },
                         });
                     }
                     let held = l.map_or([None, None], |l| {
@@ -347,9 +374,23 @@ impl PlayPlan {
                             kind = Some(mb::TEMPER_SWALLOW);
                             break;
                         }
-                    } else if species.is_tempted(n) {
+                    } else if species.is_tempted(n)
+                        // `Wolf.isInterestedInFood`: ещё и кость.
+                        || species == Species::Wolf && *n == "minecraft:bone"
+                    {
                         kind = Some(mb::TEMPER_FOOD);
                         break;
+                    } else if species == Species::Piglin {
+                        // `isPlayerHoldingLovedItem`: на него пиглин смотрит.
+                        if self
+                            .survival
+                            .item_tags
+                            .get("minecraft:piglin_loved")
+                            .is_some_and(|tag| tag.contains(*n))
+                        {
+                            kind = Some(mb::TEMPER_FOOD);
+                            break;
+                        }
                     } else if species == Species::HappyGhast && n.ends_with("_harness") {
                         // `#happy_ghast_tempt_items`: еда или упряжь.
                         kind = Some(mb::TEMPER_HARNESS);
@@ -375,6 +416,10 @@ impl PlayPlan {
                 swimming: h.3,
                 gold: false,
                 sprinting: false,
+                sneaking: prey.iter().any(|p| p.uuid == h.2 && p.sneaking),
+                species: None,
+                baby: false,
+                body: mb::Body::PLAYER,
             })
             .collect();
         let untouchable: Vec<u128> = player_modes
@@ -465,8 +510,6 @@ impl PlayPlan {
         // `SonicBoom.tick`: (цель, грудь стража, глаза цели, направление).
         type BoomShot = (Uuid, [f64; 3], [f64; 3], [f64; 3], u128);
         let mut booms: Vec<BoomShot> = Vec::new();
-        // `EvokerSummonSpellGoal.performSpellCasting`: 3 позиции vexes.
-        let mut vex_summons: Vec<[f64; 3]> = Vec::new();
         let mut trampling = Vec::new();
         let mut bee_works = Vec::new();
         // Шаги и плавание: место, событие и кто идёт.
@@ -489,7 +532,7 @@ impl PlayPlan {
             let mut hurts = Vec::new();
             for v in villagers.values().filter(|v| v.health > 0.0) {
                 let uuid = v.uuid.as_u128();
-                points.push((uuid, v.pos));
+                points.push((uuid, v.pos, v.age < 0));
                 // `TraderLlama.TraderLlamaDefendWanderingTraderGoal` смотрит
                 // на `getLastHurtByMob` и его метку времени у торговца.
                 if v.trader == super::villagers::TraderKind::Wandering
@@ -529,6 +572,7 @@ impl PlayPlan {
             let names = self.item_names.iter();
             names.map(|n| mb::sulfur::can_swallow(n, tags)).collect()
         });
+        let loved = self.piglin_loves();
         let items: Vec<mb::GroundItem> = {
             let dropped = self.sim().dropped.lock().unwrap();
             dropped
@@ -549,24 +593,24 @@ impl PlayPlan {
                     swallowable: swallowable
                         .get(d.stack.item as usize)
                         .is_some_and(|&yes| yes),
+                    loved: loved.get(d.stack.item as usize).is_some_and(|&yes| yes),
                 })
                 .collect()
         };
         // `Fox.DefendTrustedTargetGoal`: кто недавно ударил игрока.
-        let player_hurts: Vec<(u128, u128, i64)> = {
+        // `OwnerHurtTargetGoal` волка — кого ударил сам игрок.
+        let player_hurts: Vec<(u128, u128, i64, bool)> = {
             let live = self.live.lock().unwrap();
             live.iter()
-                .filter_map(|(uuid, l)| {
-                    l.last_hurt_by
-                        .map(|attacker| (uuid.as_u128(), attacker, l.last_hurt_by_at))
+                .flat_map(|(uuid, l)| {
+                    let by = l.last_hurt_by.map(|by| (by, l.last_hurt_by_at, false));
+                    let hit = l.last_hurt.map(|(whom, at)| (whom, at, true));
+                    let id = uuid.as_u128();
+                    [by, hit]
+                        .into_iter()
+                        .flatten()
+                        .map(move |(who, at, dealt)| (id, who, at, dealt))
                 })
-                .collect()
-        };
-        // `Witch.performRangedAttack`: здоровье и эффекты цели-игрока.
-        let player_status: Vec<(u128, f32, Vec<crate::survival::Effect>)> = {
-            let live = self.live.lock().unwrap();
-            live.iter()
-                .map(|(uuid, l)| (uuid.as_u128(), l.health, l.effects.clone()))
                 .collect()
         };
         let team_board = self.team_board();
@@ -602,17 +646,13 @@ impl PlayPlan {
             let mut nautilus_prey: Vec<u128> = Vec::new();
             let mut has_parrot = false;
             let mut dismounts = Vec::new();
-            // `EvokerSummonSpellGoal`: vexes в 16 блоках.
-            let mut vex_positions: Vec<[f64; 3]> = Vec::new();
             // `OfferFlowerGoal`: кандидаты `#candidate_for_iron_golem_gift`.
             let mut copper_golems: Vec<(u128, [f64; 3], bool)> = Vec::new();
-            // `EvokerWololoSpellGoal`: синие овцы в 16 блоках для превращения.
-            let mut blue_sheep: Vec<(u128, [f64; 3])> = Vec::new();
             // `DragonHoldingPatternPhase.findNewTarget`: шанс посадки и атаки
             // зависит от числа живых кристаллов Края.
-            let mut alive_crystals = 0i32;
             let mut iron_golem_uuids: FastSet<u128> = FastSet::default();
             let mut golem_spots: Vec<[f64; 3]> = Vec::new();
+            let mut wanderers = false;
             let has_warden = mobs
                 .values()
                 .any(|e| e.mob.species == Species::Warden && e.mob.alive());
@@ -632,27 +672,7 @@ impl PlayPlan {
                     (e.mob.pos, w, h)
                 })
                 .collect();
-            let (
-                mut has_dragon,
-                mut has_axolotl,
-                mut has_zoglin,
-                mut has_brute,
-                mut has_ocelot,
-                mut has_fox,
-                mut has_llama,
-                mut has_trader_llama,
-                mut has_goat,
-                mut has_panda,
-                mut has_frog,
-                mut has_zombie,
-                mut has_snow_golem,
-                mut has_iron_golem,
-                mut has_wolf,
-                mut has_shulker,
-            ) = (
-                false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
-            );
+            let mut has_dragon = false;
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
                 if let Some(v) = e.vehicle
@@ -682,34 +702,7 @@ impl PlayPlan {
                 }
                 match species {
                     Species::EnderDragon => has_dragon = true,
-                    Species::Axolotl => has_axolotl = true,
-                    Species::Zoglin => has_zoglin = true,
-                    Species::PiglinBrute => has_brute = true,
-                    Species::Ocelot => has_ocelot = true,
-                    Species::Fox => has_fox = true,
-                    Species::Llama => has_llama = true,
-                    Species::TraderLlama => {
-                        has_llama = true;
-                        has_trader_llama = true;
-                    }
-                    Species::Goat => has_goat = true,
-                    Species::Panda => has_panda = true,
-                    Species::Frog => has_frog = true,
-                    Species::Zombie
-                    | Species::Husk
-                    | Species::Drowned
-                    | Species::Frostbite
-                    | Species::ZombieVillager => {
-                        has_zombie = true;
-                    }
-                    Species::SnowGolem => has_snow_golem = true,
-                    Species::IronGolem => has_iron_golem = true,
-                    Species::Wolf => has_wolf = true,
-                    Species::Shulker => has_shulker = true,
                     Species::Parrot => has_parrot = true,
-                    Species::Sheep if e.mob.alive() && e.mob.color == 11 => {
-                        blue_sheep.push((e.mob.uuid, e.mob.pos));
-                    }
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -717,6 +710,15 @@ impl PlayPlan {
                 }
                 if has_warden && species != Species::Warden {
                     warden_mob_targets.insert(e.mob.uuid);
+                }
+                wanderers |= matches!(
+                    species,
+                    Species::Fox | Species::Zombie | Species::ZombieVillager | Species::Husk
+                );
+                if species.is_nautilus()
+                    && let Some((uuid, _)) = e.rider
+                {
+                    helms.push((uuid.as_u128(), e.mob.pos, e.mob.yaw));
                 }
                 if species == Species::IronGolem {
                     iron_golem_uuids.insert(e.mob.uuid);
@@ -746,14 +748,16 @@ impl PlayPlan {
                     // `PiglinAi.HUNTED_RECENTLY` у соседних взрослых пиглинов.
                     kin.push(e.mob.kin(id));
                 }
-                match species {
-                    Species::Vex => vex_positions.push(e.mob.pos),
-                    Species::CopperGolem => copper_golems.push((e.mob.uuid, e.mob.pos, true)),
-                    Species::EndCrystal => alive_crystals += 1,
-                    _ => {}
+                if species == Species::CopperGolem {
+                    copper_golems.push((e.mob.uuid, e.mob.pos, true));
                 }
             }
-            self.sim().golem_watch.lock().unwrap().golems = golem_spots;
+            {
+                let mut watch = self.sim().golem_watch.lock().unwrap();
+                watch.golems = golem_spots;
+                // Лиса и зомби ходят по деревне только ночью.
+                watch.wanderers = wanderers && darken >= 4;
+            }
             // Один замок мира на все проверки воды, и только когда наутилус
             // реально тикает. `block()` на каждого моба ждал пролив света и
             // держал тик по 250–400 мс, пока клиент не получал чанки.
@@ -788,7 +792,7 @@ impl PlayPlan {
                             vehicle: None,
                         });
                     }
-                    for &(uuid, pos) in &villager_points {
+                    for &(uuid, pos, _) in &villager_points {
                         nautilus_targets.push(mb::NautilusTarget {
                             uuid,
                             pos,
@@ -920,486 +924,71 @@ impl PlayPlan {
             let gift_candidates: Vec<(u128, [f64; 3], bool)> = {
                 let mut list: Vec<(u128, [f64; 3], bool)> = villager_points
                     .iter()
-                    .map(|&(uuid, pos)| (uuid, pos, false))
+                    .map(|&(uuid, pos, _)| (uuid, pos, false))
                     .collect();
                 list.extend(copper_golems);
                 list
             };
-            // Живые цели вида `wanted` — для списков добычи ниже.
-            let targets = |wanted: fn(Species) -> bool, swimming: bool| -> Vec<mb::Prey> {
-                mobs.values()
-                    .filter(|e| e.mob.alive() && wanted(e.mob.species))
-                    .map(|e| mb::Prey {
-                        kind: crate::mobs::PreyKind::Other,
-                        uuid: e.mob.uuid,
-                        pos: e.mob.pos,
-                        swimming,
-                        gold: false,
-                        sprinting: false,
-                    })
-                    .collect()
-            };
-            // `SnowGolem`: `NearestAttackableTargetGoal<Mob>` с `Enemy` —
-            // враждебные мобы (`Category::Monster`).
-            let snow_prey: Vec<mb::Prey> = if has_snow_golem {
-                targets(|s| s.category() == mb::Category::Monster, false)
-            } else {
-                Vec::new()
-            };
-            // `IronGolem`: `NearestAttackableTargetGoal<Mob>` `Enemy && !Creeper`.
-            let golem_prey: Vec<mb::Prey> = if has_iron_golem {
-                targets(
-                    |s| s.category() == mb::Category::Monster && s != Species::Creeper,
-                    false,
-                )
-            } else {
-                Vec::new()
-            };
-            // `Wolf`: дичь — овцы, кролики, лисы и детёныши черепах на суше.
-            let wolf_prey: Vec<mb::Prey> = if has_wolf {
-                let mut list = targets(
-                    |s| matches!(s, Species::Sheep | Species::Rabbit | Species::Fox),
-                    false,
-                );
-                list.extend(
-                    mobs.values()
-                        .filter(|e| e.mob.alive() && turtle_baby_on_land(&e.mob))
-                        .map(|e| mb::Prey {
-                            kind: crate::mobs::PreyKind::Other,
-                            uuid: e.mob.uuid,
-                            pos: e.mob.pos,
-                            swimming: false,
-                            gold: false,
-                            sprinting: false,
-                        }),
-                );
-                // Скелеты — тоже добыча, прочим монстрам волк лишь отвечает.
-                let monsters = targets(|s| s.category() == mb::Category::Monster, false);
-                let bones: FastSet<u128> = mobs
-                    .values()
-                    .filter(|e| e.mob.species.is_skeleton_like())
-                    .map(|e| e.mob.uuid)
-                    .collect();
-                list.extend(monsters.into_iter().map(|p| mb::Prey {
-                    kind: if bones.contains(&p.uuid) {
-                        crate::mobs::PreyKind::Skeleton
-                    } else {
-                        crate::mobs::PreyKind::Enemy
-                    },
-                    ..p
-                }));
-                list
-            } else {
-                Vec::new()
-            };
-            // `#minecraft:axolotl_hunt_targets`: кого ищет аксолотль.
-            let hunt: Vec<mb::Prey> = if has_axolotl {
-                targets(mb::axolotl_hunt_target, true)
-            } else {
-                Vec::new()
-            };
-            // `Ocelot.registerGoals`: куры и детёныши черепах на суше
-            // (`Turtle.BABY_ON_LAND_SELECTOR`).
-            let ocelot_prey: Vec<mb::Prey> = if has_ocelot {
-                let mut list = targets(|s| s == Species::Chicken, false);
-                list.extend(
-                    mobs.values()
-                        .filter(|e| e.mob.alive() && turtle_baby_on_land(&e.mob))
-                        .map(|e| mb::Prey {
-                            kind: crate::mobs::PreyKind::Other,
-                            uuid: e.mob.uuid,
-                            pos: e.mob.pos,
-                            swimming: false,
-                            gold: false,
-                            sprinting: false,
-                        }),
-                );
-                list
-            } else {
-                Vec::new()
-            };
-            // `Fox`: куры, кролики и рыба.
-            let fox_prey: Vec<mb::Prey> = if has_fox {
-                targets(mb::fox_prey, false)
-            } else {
-                Vec::new()
-            };
-            // `Llama.LlamaAttackWolfGoal`: только неприрученные волки.
-            let llama_prey: Vec<mb::Prey> = if has_llama {
-                mobs.values()
-                    .filter(|e| e.mob.alive() && e.mob.species == Species::Wolf && !e.mob.tamed)
-                    .map(|e| mb::Prey {
-                        kind: crate::mobs::PreyKind::Other,
-                        uuid: e.mob.uuid,
-                        pos: e.mob.pos,
-                        swimming: false,
-                        gold: false,
-                        sprinting: false,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            // `TraderLlama.registerGoals`: кроме унаследованного волка,
-            // зомби (кроме зомбифицированного пиглина) и разбойники.
-            let trader_prey: Vec<mb::Prey> = if has_trader_llama {
-                let mut list = llama_prey.clone();
-                list.extend(targets(
-                    |s| {
-                        matches!(
-                            s,
-                            Species::Zombie
-                                | Species::ZombieVillager
-                                | Species::Husk
-                                | Species::Drowned
-                                | Species::Frostbite
-                                | Species::Pillager
-                                | Species::Vindicator
-                                | Species::Evoker
-                                | Species::Illusioner
-                        )
-                    },
-                    false,
-                ));
-                list
-            } else {
-                Vec::new()
-            };
-            // `Zombie.registerGoals`: игроки, жители, железные големы и
-            // черепахи (голем/черепаха — мобы, жители лежат отдельно).
-            let zombie_prey: Vec<mb::Prey> = if has_zombie {
-                let mut list = prey.clone();
-                list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
-                    kind: crate::mobs::PreyKind::Villager,
-                    uuid,
-                    pos,
-                    swimming: false,
-                    gold: false,
-                    sprinting: false,
-                }));
-                let kinds = [
-                    (Species::IronGolem, crate::mobs::PreyKind::IronGolem),
-                    (Species::Axolotl, crate::mobs::PreyKind::Axolotl),
-                ];
-                for (species, kind) in kinds {
-                    list.extend(
-                        mobs.values()
-                            .filter(|e| e.mob.alive() && e.mob.species == species)
-                            .map(|e| mb::Prey {
-                                kind,
-                                uuid: e.mob.uuid,
-                                pos: e.mob.pos,
-                                swimming: false,
-                                gold: false,
-                                sprinting: false,
-                            }),
-                    );
+            let menus = Menus::build(&mobs, &prey, &villager_points);
+            let hurt = |trusted: u128, other: u128, at: i64, dealt: bool| {
+                let mut found = mb::TrustedHurt {
+                    trusted,
+                    attacker: mb::Prey::villager(other, [0.0; 3], false, mb::PreyKind::Villager),
+                    at,
+                    dealt,
+                    tame: false,
+                    owner: None,
+                };
+                if let Some(p) = watchers.iter().find(|p| p.uuid == other) {
+                    found.attacker = *p;
+                } else if let Some(e) = mobs.values().find(|e| e.mob.uuid == other) {
+                    if !e.mob.alive() {
+                        return None;
+                    }
+                    found.attacker = mb::Prey::of(&e.mob, mb::PreyKind::Other);
+                    found.tame = e.mob.tamed;
+                    found.owner = e.mob.owner;
+                } else {
+                    let &(_, pos, baby) = villager_points.iter().find(|v| v.0 == other)?;
+                    found.attacker = mb::Prey::villager(other, pos, baby, mb::PreyKind::Villager);
                 }
-                // `NearestAttackableTargetGoal<Turtle>` с `BABY_ON_LAND_SELECTOR`.
-                list.extend(
-                    mobs.values()
-                        .filter(|e| e.mob.alive() && turtle_baby_on_land(&e.mob))
-                        .map(|e| mb::Prey {
-                            kind: crate::mobs::PreyKind::Other,
-                            uuid: e.mob.uuid,
-                            pos: e.mob.pos,
-                            swimming: false,
-                            gold: false,
-                            sprinting: false,
-                        }),
-                );
-                list
-            } else {
-                Vec::new()
-            };
-            // `GoatAi.RAM_TARGET_CONDITIONS`: все живые, кроме коз.
-            let goat_prey: Vec<mb::Prey> = if has_goat {
-                let mut list = prey.clone();
-                list.extend(targets(mb::goat_ram_target, false));
-                list
-            } else {
-                Vec::new()
-            };
-            // `Panda` отвечает на удар по обидчику (HurtByTargetGoal).
-            let panda_prey: Vec<mb::Prey> = if has_panda {
-                let mut list = prey.clone();
-                list.extend(targets(|s| s != Species::Panda, false));
-                list
-            } else {
-                Vec::new()
-            };
-            // `Frog.canEat`: только мелкие слизни и магмовые кубы.
-            let frog_prey: Vec<mb::Prey> = if has_frog {
-                mobs.values()
-                    .filter(|e| e.mob.alive() && mb::frog_can_eat(&e.mob))
-                    .map(|e| mb::Prey {
-                        kind: crate::mobs::PreyKind::Other,
-                        uuid: e.mob.uuid,
-                        pos: e.mob.pos,
-                        swimming: false,
-                        gold: false,
-                        sprinting: false,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            // `ShulkerDefenseAttackGoal`: чужие `Enemy` (враждебные мобы),
-            // но не гасты (`Mob.canAttack` запрещает бить гастов).
-            let shulker_prey: Vec<mb::Prey> = if has_shulker {
-                let mut list = prey.clone();
-                list.extend(
-                    mobs.values()
-                        .filter(|e| {
-                            e.mob.alive()
-                                && e.mob.species.is_monster()
-                                && e.mob.species != Species::Ghast
-                        })
-                        .map(|e| mb::Prey {
-                            kind: crate::mobs::PreyKind::Enemy,
-                            uuid: e.mob.uuid,
-                            pos: e.mob.pos,
-                            swimming: false,
-                            gold: false,
-                            sprinting: false,
-                        }),
-                );
-                list
-            } else {
-                Vec::new()
-            };
-            // `Guardian.GuardianAttackSelector`: игроки, спруты (включая
-            // светящихся) и аксолотли; цель ближе 3 блоков не берётся.
-            let guardian_prey: Vec<mb::Prey> = if mobs.values().any(|e| {
-                e.mob.alive() && matches!(e.mob.species, Species::Guardian | Species::ElderGuardian)
-            }) {
-                let mut list = prey.clone();
-                list.extend(targets(
-                    |s| matches!(s, Species::Squid | Species::GlowSquid | Species::Axolotl),
-                    false,
-                ));
-                list
-            } else {
-                Vec::new()
-            };
-            // `Zoglin` атакует почти всех живых, `PiglinBrute` — игроков и
-            // големов. Игроки уже в `prey`, добавлены до захвата `mobs`.
-            let zoglin_prey: Vec<mb::Prey> = if has_zoglin {
-                let mut list = prey.clone();
-                list.extend(targets(mb::zoglin_target, false));
-                list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
-                    kind: crate::mobs::PreyKind::Other,
-                    uuid,
-                    pos,
-                    swimming: false,
-                    gold: false,
-                    sprinting: false,
-                }));
-                list
-            } else {
-                Vec::new()
-            };
-            // `WitherBoss.LIVING_ENTITY_SELECTOR`: всё живое, кроме нежити.
-            let wither_prey: Vec<mb::Prey> = if mobs
-                .values()
-                .any(|e| e.mob.species == Species::Wither && e.mob.alive())
-            {
-                let mut list = prey.clone();
-                list.extend(targets(mb::wither_target, false));
-                list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
-                    kind: crate::mobs::PreyKind::Other,
-                    uuid,
-                    pos,
-                    swimming: false,
-                    gold: false,
-                    sprinting: false,
-                }));
-                list
-            } else {
-                Vec::new()
-            };
-            let brute_prey: Vec<mb::Prey> = if has_brute {
-                let mut list = prey.clone();
-                list.extend(targets(mb::piglin_brute_target, false));
-                list
-            } else {
-                Vec::new()
-            };
-            // Общий список целей разбойников, пауков и слизней: игроки,
-            // жители и железные големы; `NearestOfKind` выбирает нужный вид.
-            let hostile_prey: Vec<mb::Prey> = if mobs.values().any(|e| {
-                e.mob.alive()
-                    && matches!(
-                        e.mob.species,
-                        Species::Pillager
-                            | Species::Vindicator
-                            | Species::Evoker
-                            | Species::Illusioner
-                            | Species::Ravager
-                            | Species::Spider
-                            | Species::CaveSpider
-                            | Species::Slime
-                            | Species::MagmaCube
-                    )
-            }) {
-                let mut list = prey.clone();
-                list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
-                    kind: crate::mobs::PreyKind::Villager,
-                    uuid,
-                    pos,
-                    swimming: false,
-                    gold: false,
-                    sprinting: false,
-                }));
-                list.extend(targets(|s| s == Species::IronGolem, false).into_iter().map(
-                    |mut p| {
-                        p.kind = crate::mobs::PreyKind::IronGolem;
-                        p
-                    },
-                ));
-                list
-            } else {
-                Vec::new()
-            };
-            // `PiglinAi`: игроки и взрослые способные к охоте хоглины.
-            let piglin_prey: Vec<mb::Prey> = if mobs
-                .values()
-                .any(|e| e.mob.alive() && e.mob.species == Species::Piglin)
-            {
-                let mut list = prey.clone();
-                list.extend(
-                    mobs.values()
-                        .filter(|e| {
-                            e.mob.alive()
-                                && e.mob.species == Species::Hoglin
-                                && !e.mob.is_baby()
-                                && !e.mob.hoglin_cannot_be_hunted
-                        })
-                        .map(|e| mb::Prey {
-                            kind: crate::mobs::PreyKind::Hoglin,
-                            uuid: e.mob.uuid,
-                            pos: e.mob.pos,
-                            swimming: false,
-                            gold: false,
-                            sprinting: false,
-                        }),
-                );
-                list
-            } else {
-                Vec::new()
-            };
-            // `Enderman`: игроки и эндермиты.
-            let enderman_prey: Vec<mb::Prey> = if mobs
-                .values()
-                .any(|e| e.mob.alive() && e.mob.species == Species::Enderman)
-            {
-                let mut list = prey.clone();
-                list.extend(targets(|s| s == Species::Endermite, false).into_iter().map(
-                    |mut p| {
-                        p.kind = crate::mobs::PreyKind::Endermite;
-                        p
-                    },
-                ));
-                list
-            } else {
-                Vec::new()
-            };
-            // `VindicatorJohnnyAttackGoal`: любая живая цель.
-            // `AdultSensorAnyType` детёныша гаста видит и жителей.
-            let ghast_prey: Vec<mb::Prey> = if happy.is_empty() {
-                Vec::new()
-            } else {
-                villager_points
-                    .iter()
-                    .map(|&(uuid, pos)| mb::Prey {
-                        kind: crate::mobs::PreyKind::Villager,
-                        uuid,
-                        pos,
-                        swimming: false,
-                        gold: false,
-                        sprinting: false,
-                    })
-                    .collect()
-            };
-            let johnny_prey: Vec<mb::Prey> = if mobs.values().any(|e| {
-                e.mob.alive() && e.mob.species == Species::Vindicator && e.mob.vindicator_johnny
-            }) {
-                let mut list = prey.clone();
-                list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
-                    kind: crate::mobs::PreyKind::Villager,
-                    uuid,
-                    pos,
-                    swimming: false,
-                    gold: false,
-                    sprinting: false,
-                }));
-                list.extend(targets(|s| s == Species::IronGolem, false).into_iter().map(
-                    |mut p| {
-                        p.kind = crate::mobs::PreyKind::IronGolem;
-                        p
-                    },
-                ));
-                list.extend(mobs.values().filter(|e| e.mob.alive()).map(|e| mb::Prey {
-                    kind: crate::mobs::PreyKind::Other,
-                    uuid: e.mob.uuid,
-                    pos: e.mob.pos,
-                    swimming: false,
-                    gold: false,
-                    sprinting: false,
-                }));
-                list
-            } else {
-                Vec::new()
-            };
-            let resolve_prey = |attacker: u128| -> Option<mb::Prey> {
-                if let Some(p) = watchers.iter().find(|p| p.uuid == attacker) {
-                    return Some(*p);
-                }
-                let e = mobs
-                    .values()
-                    .find(|e| e.mob.uuid == attacker && e.mob.alive())?;
-                Some(mb::Prey {
-                    kind: crate::mobs::PreyKind::Other,
-                    uuid: attacker,
-                    pos: e.mob.pos,
-                    swimming: false,
-                    gold: false,
-                    sprinting: false,
-                })
+                Some(found)
             };
             let mut trusted_hurts: Vec<mb::TrustedHurt> = Vec::new();
             // `Fox.DefendTrustedTargetGoal`: кто недавно ударил игрока.
             if !player_hurts.is_empty() {
                 let now = self.game_time.load(Ordering::Relaxed);
-                trusted_hurts.extend(player_hurts.iter().filter_map(|&(trusted, attacker, at)| {
-                    if now.saturating_sub(at) > 600 {
-                        return None;
-                    }
-                    Some(mb::TrustedHurt {
-                        trusted,
-                        attacker: resolve_prey(attacker)?,
-                        at,
-                    })
-                }));
+                trusted_hurts.extend(player_hurts.iter().filter_map(
+                    |&(trusted, other, at, dealt)| {
+                        // `LivingEntity.baseTick`: обидчика забывают через 100 тиков.
+                        if !dealt && now.saturating_sub(at) > 100 {
+                            return None;
+                        }
+                        hurt(trusted, other, at, dealt)
+                    },
+                ));
             }
             // `TraderLlama.TraderLlamaDefendWanderingTraderGoal`: последний
             // обидчик странствующего торговца, к поводку которого привязана
             // лама. Срок давности не проверяется — как `lastHurtByMobTimestamp`.
-            trusted_hurts.extend(trader_hurts.iter().filter_map(|&(trusted, attacker, at)| {
-                Some(mb::TrustedHurt {
-                    trusted,
-                    attacker: resolve_prey(attacker)?,
-                    at,
-                })
-            }));
+            trusted_hurts.extend(
+                trader_hurts
+                    .iter()
+                    .filter_map(|&(trusted, other, at)| hurt(trusted, other, at, false)),
+            );
             let server_tick = self.server_tick();
             let job = self.hooks().map_or(0, |h| h.job());
             if has_dragon {
                 let in_end = self.active_dim() == crate::play::Dimension::End;
+                let fight = {
+                    let f = self.dragon_fight.lock().unwrap();
+                    (f.dragon, f.alive)
+                };
                 for e in mobs.values_mut() {
                     if e.mob.species == Species::EnderDragon {
-                        // Вне Края боя нет (`getDragonFight() == null`).
-                        e.mob.dragon_crystals = if in_end { alive_crystals } else { -1 };
+                        // Боя нет вне Края и у чужого дракона (`dragonFight == null`).
+                        let own = in_end && fight.0 == Some(e.mob.uuid);
+                        e.mob.dragon_crystals = if own { fight.1 } else { -1 };
                     }
                 }
             }
@@ -1426,6 +1015,8 @@ impl PlayPlan {
             };
             // `PlayWithItemsGoal`: до чтения мира — замок предметов под
             // ним не берут (`scripts/lock_order.py`).
+            // `hasMovedHorizontallyRecently`.
+            helms.retain(|h| known_speed.iter().any(|(u, v)| *u == h.0 && *v > 1.0e-3));
             for e in mobs.values_mut() {
                 if e.mob.species == Species::Dolphin
                     && e.mob.alive()
@@ -1435,6 +1026,32 @@ impl PlayPlan {
                 {
                     e.mob.air = e.environment.air;
                     self.dolphin_item_tick(&mut e.mob);
+                    let m = &mut e.mob;
+                    let old = m.escort.and_then(|(u, ..)| helms.iter().find(|h| h.0 == u));
+                    let near = |h: &&(u128, [f64; 3], f32)| {
+                        (0..3).all(|i| (h.1[i] - m.pos[i]).abs() < 6.0)
+                    };
+                    m.escort = old.or_else(|| helms.iter().find(near)).copied();
+                }
+            }
+            // `VexCopyOwnerTargetGoal` и `Illusioner.hasEffect(INVISIBILITY)`.
+            let invisible = self.survival.effects.get("minecraft:invisibility");
+            let owner_targets: FastMap<u128, u128> = mobs
+                .values()
+                .filter(|e| e.mob.species == Species::Evoker)
+                .filter_map(|e| Some((e.mob.uuid, e.mob.target?)))
+                .collect();
+            for e in mobs.values_mut() {
+                let m = &mut e.mob;
+                match m.species {
+                    Species::Vex => {
+                        m.owner_target = m.owner.and_then(|o| owner_targets.get(&o).copied());
+                    }
+                    Species::Illusioner => {
+                        m.hidden =
+                            invisible.is_some_and(|id| m.effects.iter().any(|fx| fx.id == *id));
+                    }
+                    _ => {}
                 }
             }
             // Один замок мира на всю фазу: коробки коллизий читаются тысячами раз.
@@ -1514,7 +1131,6 @@ impl PlayPlan {
                         let mut darkness = Vec::new();
                         let mut elder_curses = Vec::new();
                         let mut booms = Vec::new();
-                        let mut vex_summons = Vec::new();
                         let mut trampling = Vec::new();
                         let mut bee_works = Vec::new();
                         let mut treads = Vec::new();
@@ -1586,6 +1202,7 @@ impl PlayPlan {
                                     ];
                                     let in_village = raid_village.has(block);
                                     e.mob.raider_raid_ongoing = raid.ongoing;
+                                    e.mob.raider_raid_active = raid.active;
                                     e.mob.raider_raid_lost = raid.lost;
                                     e.mob.raider_raid_calling = raid.ongoing && !in_village;
                                     e.mob.raider_raid_center = Some(raid.center);
@@ -1597,6 +1214,7 @@ impl PlayPlan {
                                     }
                                 } else {
                                     e.mob.raider_raid_ongoing = false;
+                                    e.mob.raider_raid_active = false;
                                     e.mob.raider_raid_lost = false;
                                     e.mob.raider_raid_calling = false;
                                     e.mob.raider_raid_center = None;
@@ -1778,8 +1396,8 @@ impl PlayPlan {
                                     s.and_then(|s| cells.get(s as usize)).map_or(0, |c| c.tags)
                                 };
                                 let tags = tags_of(state);
-                                let has = |bit: u8| tags & bit != 0;
-                                let age = |bit: u8| {
+                                let has = |bit: u16| tags & bit != 0;
+                                let age = |bit: u16| {
                                     let state = state.filter(|_| has(bit))?;
                                     let age = self.survival.placement.prop(state, "age")?;
                                     age.parse::<u8>().ok()
@@ -1802,10 +1420,12 @@ impl PlayPlan {
                                                 self.state_name(s),
                                             )
                                         }),
-                                    air: matches!(
-                                        species,
-                                        Species::Phantom | Species::Bat | Species::Drowned
-                                    ) && has(cell_tags::AIR),
+                                    perch: has(cell_tags::PERCH),
+                                    snow: has(cell_tags::SNOW),
+                                    replaceable: has(cell_tags::REPLACEABLE),
+                                    turtle_egg: has(cell_tags::TURTLE_EGG),
+                                    bamboo: has(cell_tags::BAMBOO),
+                                    air: has(cell_tags::AIR),
                                     sweet_berry_age: age(cell_tags::SWEET_BERRY),
                                     glow_berries: has(cell_tags::GLOW_BERRY),
                                     carrot_age: age(cell_tags::CARROT),
@@ -2010,7 +1630,11 @@ impl PlayPlan {
                                     e.mob.crops_grown = e.mob.crops_grown.saturating_add(1);
                                 }
                             }
+                            if std::mem::take(&mut e.mob.egg_ask) {
+                                e.mob.egg_spot = self.turtle_egg_near(w, e.mob.pos);
+                            }
                             if species == Species::Axolotl {
+                                let hunt = menus.of(&e.mob);
                                 if e.mob.axolotl_play_dead > 0 {
                                     e.mob.target = None;
                                 } else if e
@@ -2049,86 +1673,13 @@ impl PlayPlan {
                             let mut senses = mb::Senses {
                                 players: &watchers,
                                 untouchable: &untouchable,
+                                grudges: &menus.grudges,
+                                crowd: &menus.crowd,
                                 rand: &mut rand,
-                                prey: if species == Species::Wolf {
-                                    &wolf_prey[..]
-                                } else if species == Species::IronGolem {
-                                    &golem_prey[..]
-                                } else if species == Species::SnowGolem {
-                                    &snow_prey[..]
-                                } else if species == Species::Axolotl {
-                                    &hunt[..]
-                                } else if species == Species::Zoglin {
-                                    &zoglin_prey[..]
-                                } else if species == Species::Wither {
-                                    &wither_prey[..]
-                                } else if species == Species::PiglinBrute {
-                                    &brute_prey[..]
-                                } else if species == Species::Ocelot {
-                                    &ocelot_prey[..]
-                                } else if species == Species::Fox {
-                                    &fox_prey[..]
-                                } else if species == Species::Goat {
-                                    &goat_prey[..]
-                                } else if species == Species::Panda {
-                                    &panda_prey[..]
-                                } else if species == Species::Frog {
-                                    &frog_prey[..]
-                                } else if species == Species::TraderLlama {
-                                    &trader_prey[..]
-                                } else if species == Species::Llama {
-                                    &llama_prey[..]
-                                } else if matches!(
-                                    species,
-                                    Species::Zombie
-                                        | Species::Husk
-                                        | Species::Drowned
-                                        | Species::Frostbite
-                                        | Species::ZombieVillager
-                                ) {
-                                    &zombie_prey[..]
-                                } else if species == Species::Vindicator {
-                                    if e.mob.vindicator_johnny {
-                                        &johnny_prey[..]
-                                    } else {
-                                        &hostile_prey[..]
-                                    }
-                                } else if matches!(
-                                    species,
-                                    Species::Pillager
-                                        | Species::Evoker
-                                        | Species::Illusioner
-                                        | Species::Ravager
-                                        | Species::Spider
-                                        | Species::CaveSpider
-                                        | Species::Slime
-                                        | Species::MagmaCube
-                                ) {
-                                    &hostile_prey[..]
-                                } else if species == Species::Piglin {
-                                    &piglin_prey[..]
-                                } else if species == Species::Enderman {
-                                    &enderman_prey[..]
-                                } else if matches!(
-                                    species,
-                                    Species::Guardian | Species::ElderGuardian
-                                ) {
-                                    &guardian_prey[..]
-                                } else if species == Species::Shulker {
-                                    &shulker_prey[..]
-                                } else if species == Species::HappyGhast {
-                                    &ghast_prey[..]
-                                } else if species == Species::Phantom {
-                                    &phantom_prey[..]
-                                } else if monster
-                                    || matches!(
-                                        species,
-                                        Species::PolarBear | Species::Armadillo | Species::Dolphin
-                                    )
-                                {
-                                    &prey[..]
+                                prey: if species == Species::Phantom {
+                                    &phantom_prey
                                 } else {
-                                    &[]
+                                    menus.of(&e.mob)
                                 },
                                 // Уже отфильтрованные по виду: строки предметов не сравниваются.
                                 tempters: &food_by_species[species as usize][..],
@@ -2220,8 +1771,10 @@ impl PlayPlan {
                                     }
                                 }
                             }
-                            if species == Species::Hoglin && e.mob.tick_count.is_multiple_of(10) {
-                                e.mob.flee_from = self.nearest_hoglin_repellent(w, e.mob.pos);
+                            if matches!(species, Species::Hoglin | Species::Piglin)
+                                && e.mob.tick_count.is_multiple_of(20)
+                            {
+                                e.mob.flee_from = self.nearest_repellent(w, species, e.mob.pos);
                             }
                             // `CatRelaxOnOwnerGoal.canUse`: спящий владелец в 10
                             // блоках, его кровать/блок из `#cats_can_lie_on`,
@@ -2790,252 +2343,40 @@ impl PlayPlan {
                                 despawned.push(id);
                                 continue;
                             }
-                            // `FollowOwnerGoal.tryTeleportToOwner`: волк
-                            // переносится к владельцу, если тот дальше 12 блоков.
-                            if species == Species::Wolf
-                                && let Some(owner) = e.mob.wolf_teleport_to.take()
+                            // `TamableAnimal.teleportToAroundBlockPos`: в кольце
+                            // 2–3 блоков от хозяина, на твёрдое.
+                            if let Some(owner) = e.mob.wolf_teleport_to.take()
                                 && let Some(p) = watchers.iter().find(|p| p.uuid == owner).copied()
                             {
-                                let air = |q: [i32; 3]| {
+                                let feet = p.pos.map(|v| v.floor() as i32);
+                                let (wide, tall) = e.mob.size();
+                                let walk = mb::walker(&e.mob, &world, difficulty, false);
+                                let leaves = |q: [i32; 3]| {
                                     w.block(q)
-                                        .is_some_and(|s| self.state_name(s).ends_with(":air"))
+                                        .is_some_and(|s| self.state_name(s).ends_with("_leaves"))
                                 };
-                                let mut spot = None;
-                                for _ in 0..10 {
-                                    let x = (p.pos[0] + (rand() * 2.0 - 1.0) * 3.0).floor() as i32;
-                                    let y = (p.pos[1] + (rand() * 2.0 - 1.0)).floor() as i32;
-                                    let z = (p.pos[2] + (rand() * 2.0 - 1.0) * 3.0).floor() as i32;
-                                    let floor = [x, y - 1, z];
-                                    if air([x, y, z])
-                                        && air([x, y + 1, z])
-                                        && w.block(floor)
-                                            .is_some_and(|s| self.survival.placement.sturdy(s, 1))
-                                    {
-                                        spot = Some([
-                                            f64::from(x) + 0.5,
-                                            f64::from(y),
-                                            f64::from(z) + 0.5,
-                                        ]);
-                                        break;
+                                let mut near = |n: i32| (rand() * f64::from(2 * n + 1)) as i32 - n;
+                                let spot = (0..10).find_map(|_| {
+                                    let (x, z) = (near(3), near(3));
+                                    if x.abs() < 2 && z.abs() < 2 {
+                                        return None;
                                     }
-                                }
+                                    let q = [feet[0] + x, feet[1] + near(1), feet[2] + z];
+                                    let below = [q[0], q[1] - 1, q[2]];
+                                    let to = [
+                                        f64::from(q[0]) + 0.5,
+                                        f64::from(q[1]),
+                                        f64::from(q[2]) + 0.5,
+                                    ];
+                                    let stands = mb::path::type_static(&world, &walk, q)
+                                        == mb::path::PathType::Walkable
+                                        && (species == Species::Parrot || !leaves(below));
+                                    (stands && mb::is_free(to, wide / 2.0, tall, &world))
+                                        .then_some(to)
+                                });
                                 if let Some(pos) = spot {
                                     e.mob.pos = pos;
-                                    e.mob.vel = [0.0; 3];
-                                    e.mob.on_ground = true;
                                     e.mob.nav.stop();
-                                }
-                            }
-                            // `Evoker`: приоритет призыва vexes (4), затем
-                            // `EvokerAttackSpellGoal` (5) и `EvokerWololoSpellGoal` (6).
-                            if species == Species::Evoker && e.mob.alive() {
-                                e.mob.spell_cooldown = e.mob.spell_cooldown.saturating_sub(1);
-                                e.mob.evoker_fang_cooldown =
-                                    e.mob.evoker_fang_cooldown.saturating_sub(1);
-                                e.mob.evoker_wololo_cooldown =
-                                    e.mob.evoker_wololo_cooldown.saturating_sub(1);
-                                if e.mob.spell_cast > 0 {
-                                    e.mob.spell_cast -= 1;
-                                    if e.mob.spell_cast == 0 {
-                                        match e.mob.evoker_spell {
-                                            1 => {
-                                                let near = vex_positions
-                                                    .iter()
-                                                    .filter(|p| {
-                                                        mb::dist2(**p, e.mob.pos) <= 16.0 * 16.0
-                                                    })
-                                                    .count();
-                                                if near < (rand::random::<u32>() % 8 + 1) as usize {
-                                                    for _ in 0..3 {
-                                                        let ox = i32::try_from(
-                                                            rand::random::<u32>() % 5,
-                                                        )
-                                                        .unwrap_or(0)
-                                                            - 2;
-                                                        let oz = i32::try_from(
-                                                            rand::random::<u32>() % 5,
-                                                        )
-                                                        .unwrap_or(0)
-                                                            - 2;
-                                                        vex_summons.push([
-                                                            e.mob.pos[0] + f64::from(ox),
-                                                            e.mob.pos[1] + 1.0,
-                                                            e.mob.pos[2] + f64::from(oz),
-                                                        ]);
-                                                    }
-                                                }
-                                            }
-                                            2 => {
-                                                if let Some(p) = e.mob.target.and_then(|t| {
-                                                    watchers.iter().find(|p| p.uuid == t).copied()
-                                                }) {
-                                                    for (pos, warmup) in
-                                                        mb::evoker_fang_layout(e.mob.pos, p.pos)
-                                                    {
-                                                        e.mob.out.push(
-                                                            mb::goals::Out::EvokerFang {
-                                                                pos,
-                                                                warmup,
-                                                            },
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                            3 => {
-                                                let eye = e.mob.eye();
-                                                let best = blue_sheep
-                                                    .iter()
-                                                    .filter(|(_, pos)| {
-                                                        mb::dist2(*pos, e.mob.pos) <= 16.0 * 16.0
-                                                            && sight(
-                                                                eye,
-                                                                [pos[0], pos[1] + 0.8, pos[2]],
-                                                            )
-                                                    })
-                                                    .min_by(|a, b| {
-                                                        mb::dist2(a.1, e.mob.pos)
-                                                            .total_cmp(&mb::dist2(b.1, e.mob.pos))
-                                                    })
-                                                    .map(|(uuid, _)| *uuid);
-                                                if let Some(target) = best {
-                                                    e.mob.out.push(mb::goals::Out::EvokerWololo {
-                                                        target,
-                                                    });
-                                                }
-                                            }
-                                            _ => {}
-                                        }
-                                        e.mob.evoker_spell = 0;
-                                        sounds.push((
-                                            "minecraft:entity.evoker.cast_spell".to_owned(),
-                                            e.mob.eye(),
-                                            1.0,
-                                            false,
-                                            crate::sounds::HOSTILE,
-                                        ));
-                                    }
-                                } else if e.mob.target.is_some() && e.mob.spell_cooldown == 0 {
-                                    e.mob.evoker_spell = 1;
-                                    e.mob.spell_cast = 100;
-                                    e.mob.spell_cooldown = 340;
-                                    e.mob.nav.stop();
-                                    sounds.push((
-                                        "minecraft:entity.evoker.prepare_summon".to_owned(),
-                                        e.mob.eye(),
-                                        1.0,
-                                        false,
-                                        crate::sounds::HOSTILE,
-                                    ));
-                                } else if e.mob.target.is_some() && e.mob.evoker_fang_cooldown == 0
-                                {
-                                    e.mob.evoker_spell = 2;
-                                    e.mob.spell_cast = 40;
-                                    e.mob.evoker_fang_cooldown = 60;
-                                    e.mob.nav.stop();
-                                    sounds.push((
-                                        "minecraft:entity.evoker.prepare_attack".to_owned(),
-                                        e.mob.eye(),
-                                        1.0,
-                                        false,
-                                        crate::sounds::HOSTILE,
-                                    ));
-                                } else if e.mob.target.is_none()
-                                    && e.mob.evoker_wololo_cooldown == 0
-                                    && mob_griefing
-                                {
-                                    let eye = e.mob.eye();
-                                    let has_target = blue_sheep.iter().any(|(_, pos)| {
-                                        mb::dist2(*pos, e.mob.pos) <= 16.0 * 16.0
-                                            && sight(eye, [pos[0], pos[1] + 0.8, pos[2]])
-                                    });
-                                    if has_target {
-                                        e.mob.evoker_spell = 3;
-                                        e.mob.spell_cast = 40;
-                                        e.mob.evoker_wololo_cooldown = 140;
-                                        e.mob.nav.stop();
-                                        sounds.push((
-                                            "minecraft:entity.evoker.prepare_wololo".to_owned(),
-                                            eye,
-                                            1.0,
-                                            false,
-                                            crate::sounds::HOSTILE,
-                                        ));
-                                    }
-                                }
-                            }
-                            // `Illusioner`: зеркало (4) → невидимость 1200 тиков,
-                            // слепота (5) на сложной сложности; каст 20 тиков,
-                            // кулдауны 340/180, приоритет зеркала выше.
-                            if species == Species::Illusioner && e.mob.alive() {
-                                e.mob.illusioner_mirror_cooldown =
-                                    e.mob.illusioner_mirror_cooldown.saturating_sub(1);
-                                e.mob.illusioner_blindness_cooldown =
-                                    e.mob.illusioner_blindness_cooldown.saturating_sub(1);
-                                if e.mob.spell_cast > 0 {
-                                    e.mob.spell_cast -= 1;
-                                    if e.mob.spell_cast == 0 {
-                                        match e.mob.evoker_spell {
-                                            4 => e.mob.out.push(mb::goals::Out::IllusionerMirror),
-                                            5 => {
-                                                if let Some(t) = e.mob.target {
-                                                    e.mob.out.push(
-                                                        mb::goals::Out::IllusionerBlindness {
-                                                            target: t,
-                                                        },
-                                                    );
-                                                }
-                                            }
-                                            _ => {}
-                                        }
-                                        if e.mob.evoker_spell != 0 {
-                                            sounds.push((
-                                                "minecraft:entity.illusioner.cast_spell".to_owned(),
-                                                e.mob.eye(),
-                                                1.0,
-                                                false,
-                                                crate::sounds::HOSTILE,
-                                            ));
-                                        }
-                                        e.mob.evoker_spell = 0;
-                                    }
-                                } else if let Some(t) = e.mob.target {
-                                    let invisible = self
-                                        .survival
-                                        .effects
-                                        .get("minecraft:invisibility")
-                                        .is_some_and(|id| {
-                                            e.mob.effects.iter().any(|fx| fx.id == *id)
-                                        });
-                                    if !invisible && e.mob.illusioner_mirror_cooldown == 0 {
-                                        e.mob.evoker_spell = 4;
-                                        e.mob.spell_cast = 20;
-                                        e.mob.illusioner_mirror_cooldown = 340;
-                                        e.mob.nav.stop();
-                                        sounds.push((
-                                            "minecraft:entity.illusioner.prepare_mirror".to_owned(),
-                                            e.mob.eye(),
-                                            1.0,
-                                            false,
-                                            crate::sounds::HOSTILE,
-                                        ));
-                                    } else if difficulty == 3
-                                        && e.mob.illusioner_blindness_cooldown == 0
-                                        && e.mob.illusioner_blind_target != Some(t)
-                                    {
-                                        e.mob.evoker_spell = 5;
-                                        e.mob.spell_cast = 20;
-                                        e.mob.illusioner_blindness_cooldown = 180;
-                                        e.mob.illusioner_blind_target = Some(t);
-                                        e.mob.nav.stop();
-                                        sounds.push((
-                                            "minecraft:entity.illusioner.prepare_blindness"
-                                                .to_owned(),
-                                            e.mob.eye(),
-                                            1.0,
-                                            false,
-                                            crate::sounds::HOSTILE,
-                                        ));
-                                    }
                                 }
                             }
                             // `Warden.customServerAiStep` + `SonicBoom`.
@@ -3514,7 +2855,9 @@ impl PlayPlan {
                                     }
                                 } else {
                                     let target_prey = e.mob.target.and_then(|t| {
-                                        watchers.iter().find(|p| p.uuid == t).copied()
+                                        watchers.iter().find(|p| p.uuid == t).copied().or_else(
+                                            || menus.crowd.iter().find(|p| p.uuid == t).copied(),
+                                        )
                                     });
                                     let target_dist2 = target_prey
                                         .map_or(f64::INFINITY, |p| mb::dist2(p.pos, e.mob.pos));
@@ -3555,50 +2898,6 @@ impl PlayPlan {
                                             crate::sounds::HOSTILE,
                                         ));
                                         vibrations.push((e.mob.pos, "minecraft:drink"));
-                                    } else if let Some((target, p)) = e.mob.target.zip(target_prey)
-                                    {
-                                        let target_eye =
-                                            [p.pos[0], p.pos[1] + mb::PLAYER_EYE, p.pos[2]];
-                                        let eye = e.mob.eye();
-                                        let see = self.clear_line(w, eye, target_eye);
-                                        let dx = p.pos[0] - e.mob.pos[0];
-                                        let dz = p.pos[2] - e.mob.pos[2];
-                                        let dist = (dx * dx + dz * dz).sqrt();
-                                        e.mob.witch_attack_time -= 1;
-                                        if e.mob.witch_attack_time == 0 {
-                                            if see {
-                                                let (health, effects) = match player_status
-                                                    .iter()
-                                                    .find(|(id, _, _)| *id == target)
-                                                {
-                                                    Some((_, h, e)) => (*h, e.as_slice()),
-                                                    None => (20.0, &[][..]),
-                                                };
-                                                let target_has = |name: &str| {
-                                                    self.survival.effects.get(name).is_some_and(
-                                                        |id| effects.iter().any(|e| e.id == *id),
-                                                    )
-                                                };
-                                                let potion = mb::witch_attack_potion(
-                                                    dist,
-                                                    health,
-                                                    target_has("minecraft:poison"),
-                                                    target_has("minecraft:slowness"),
-                                                    target_has("minecraft:weakness"),
-                                                    rand(),
-                                                );
-                                                e.mob.out.push(mb::goals::Out::WitchThrow {
-                                                    target,
-                                                    potion,
-                                                });
-                                                e.mob.witch_attack_time = 60;
-                                            }
-                                        } else if e.mob.witch_attack_time < 0 {
-                                            let f = (dist / 10.0).clamp(0.1, 1.0);
-                                            e.mob.witch_attack_time = (f * 60.0) as i32;
-                                        }
-                                    } else {
-                                        e.mob.witch_attack_time = -1;
                                     }
                                 }
                             }
@@ -3725,7 +3024,14 @@ impl PlayPlan {
                                 ));
                             }
                             if let Some(target) = e.mob.strike.take() {
-                                let damage = if species == Species::IronGolem {
+                                // `IronGolem.doHurtTarget` и
+                                // `HoglinBase.hurtAndThrowTarget`: разброс урона.
+                                let scatters = match species {
+                                    Species::IronGolem => true,
+                                    Species::Hoglin | Species::Zoglin => !e.mob.is_baby(),
+                                    _ => false,
+                                };
+                                let damage = if scatters {
                                     mb::iron_golem_attack_damage(
                                         e.mob.attack_damage(),
                                         rand::random(),
@@ -3740,6 +3046,27 @@ impl PlayPlan {
                                     e.mob.pos,
                                     damage,
                                 ));
+                                // Событие 4 и звук удара у хоглина, зоглина и
+                                // крикинга (`doHurtTarget`).
+                                if matches!(
+                                    species,
+                                    Species::Hoglin | Species::Zoglin | Species::Creaking
+                                ) {
+                                    packets.push((
+                                        id,
+                                        inv::entity_event(self.ids.entity_event, id, 4),
+                                    ));
+                                    // Крикинга озвучивает клиент по событию.
+                                    if species != Species::Creaking {
+                                        sounds.push((
+                                            e.mob.sound("attack"),
+                                            e.mob.pos,
+                                            1.0,
+                                            e.mob.is_baby(),
+                                            crate::sounds::HOSTILE,
+                                        ));
+                                    }
+                                }
                                 if species == Species::IronGolem {
                                     packets.push((
                                         id,
@@ -3891,6 +3218,8 @@ impl PlayPlan {
                                     {
                                         // `Warden.getAmbientSound` в рыке — null.
                                         None
+                                    } else if matches!(species, Species::Piglin | Species::Hoglin) {
+                                        Some(m.sound(m.voice()))
                                     } else {
                                         Some(m.sound("ambient"))
                                     };
@@ -3998,7 +3327,6 @@ impl PlayPlan {
                             bucks,
                             darkness,
                             booms,
-                            vex_summons,
                             trampling,
                             vibrations,
                             gift_poppies,
@@ -4041,18 +3369,17 @@ impl PlayPlan {
                     bucks.extend(part.8);
                     darkness.extend(part.9);
                     booms.extend(part.10);
-                    vex_summons.extend(part.11);
-                    trampling.extend(part.12);
-                    vibrations.extend(part.13);
-                    gift_poppies.extend(part.14);
-                    enderman_blocks.extend(part.15);
-                    elder_curses.extend(part.16);
-                    exact_sounds.extend(part.17);
-                    sulfur_blasts.extend(part.18);
-                    bee_works.extend(part.19);
-                    cracks.extend(part.20);
-                    treads.extend(part.21);
-                    frosts.extend(part.22);
+                    trampling.extend(part.11);
+                    vibrations.extend(part.12);
+                    gift_poppies.extend(part.13);
+                    enderman_blocks.extend(part.14);
+                    elder_curses.extend(part.15);
+                    exact_sounds.extend(part.16);
+                    sulfur_blasts.extend(part.17);
+                    bee_works.extend(part.18);
+                    cracks.extend(part.19);
+                    treads.extend(part.20);
+                    frosts.extend(part.21);
                 }
             });
             drop_reins(&mut mobs, &reins);
@@ -4074,7 +3401,7 @@ impl PlayPlan {
             self.apply_copper_transport_ops(transport_ops);
         }
         if let Some(watch) = watch {
-            resync = self.check_mobs(watch, &mut outs, &mut vex_summons, &mut enderman_blocks);
+            resync = self.check_mobs(watch, &mut outs, &mut enderman_blocks);
             packets.retain(|(id, _)| !resync.contains(id));
         }
         // `Mob.aiStep` + `Fox.pickUpItem`: лиса подбирает предмет, с которым
@@ -4083,6 +3410,7 @@ impl PlayPlan {
         let mut fox_taken = Vec::new();
         let mut fox_equipment = Vec::new();
         let mut fox_spits = Vec::new();
+        let mut panda_takes = Vec::new();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let mut dropped = self.sim().dropped.lock().unwrap();
@@ -4100,6 +3428,22 @@ impl PlayPlan {
                     .is_some_and(|i| i.food.is_some())
             };
             for (&id, e) in mobs.iter_mut() {
+                // `Panda.pickUpItem`: пустые лапы забирают всю стопку.
+                if e.mob.species == Species::Panda
+                    && mob_griefing
+                    && e.mob.alive()
+                    && e.mob.equipment[0].is_none()
+                    && let Some((item_id, stack)) = dropped
+                        .iter()
+                        .filter(|(i, d)| d.free_for_mobs() && !fox_taken.contains(*i))
+                        .find(|(_, d)| mb::panda_eats(d.stack.item) && reach(&e.mob, d.pos))
+                        .map(|(&i, d)| (i, d.stack))
+                {
+                    e.mob.equipment[0] = Some(stack);
+                    fox_taken.push(item_id);
+                    panda_takes.push((item_id, id, stack.count));
+                    fox_equipment.push((id, Some(stack)));
+                }
                 if e.mob.species != Species::Fox || !e.mob.alive() {
                     continue;
                 }
@@ -4184,6 +3528,12 @@ impl PlayPlan {
                 false,
                 crate::sounds::NEUTRAL,
             ));
+        }
+        for (item, by, count) in panda_takes {
+            self.hub.send_about(
+                item,
+                inv::take_item_entity(self.ids.take_item_entity, item, by, count),
+            );
         }
         if !fox_taken.is_empty() {
             self.hub.send(
@@ -4337,17 +3687,6 @@ impl PlayPlan {
             }
         }
         self.darken(darkness);
-        // `EvokerSummonSpellGoal.performSpellCasting`: 3 vexes.
-        for pos in vex_summons {
-            if let Some(id) = self.spawn_mob(Species::Vex, pos, 0.0, false, None) {
-                let mut mobs = self.sim().mobs.lock().unwrap();
-                if let Some(entry) = mobs.get_mut(&id) {
-                    entry.mob.limited_life =
-                        20 * (30 + i32::try_from(rand::random::<u32>() % 90).unwrap_or(0));
-                    entry.mob.no_gravity = true;
-                }
-            }
-        }
         // `SonicBoom.tick`: частицы по лучу, звук, 10 урона и отбрасывание.
         for (target, source, eye, dir, warden) in booms {
             self.play_sound(
@@ -4648,10 +3987,11 @@ impl PlayPlan {
                 if e.mob.species == Species::EnderDragon {
                     // Последняя порция опыта — до отметки «убит впервые».
                     if !e.mob.discard {
-                        self.dragon_throes(e.mob.pos, e.mob.death_time as i32, true);
+                        let time = e.mob.death_time as i32;
+                        self.dragon_throes(e.mob.uuid, e.mob.pos, time, true);
                     }
                     if self.active_dim() == crate::play::Dimension::End {
-                        self.dragon_killed();
+                        self.dragon_killed(e.mob.uuid);
                     }
                 }
                 if let Some(&(_, count)) = splits.iter().find(|s| s.0 == id) {
@@ -4663,6 +4003,5 @@ impl PlayPlan {
         self.tick_hoglin_zombification();
         self.tick_husk_conversion();
         self.tick_silverfish_wake();
-        self.tick_witch_heals();
     }
 }

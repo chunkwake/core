@@ -76,7 +76,7 @@ impl Probe {
         let word = format!("yes{}", self.total);
         self.chat.clear();
         self.cmd(&format!(
-            "execute if block {} {} {} minecraft:{block} run say {word}",
+            "execute if block {} {} {} minecraft:{block} run tellraw @s \"{word}\"",
             pos[0], pos[1], pos[2]
         ))
         .await;
@@ -129,7 +129,7 @@ impl Probe {
         let word = format!("ent{}", self.total);
         self.chat.clear();
         self.cmd(&format!(
-            "execute if entity @e[type=minecraft:{kind},distance=..40] run say {word}"
+            "execute if entity @e[type=minecraft:{kind},distance=..40] run tellraw @s \"{word}\""
         ))
         .await;
         self.pump(150).await;

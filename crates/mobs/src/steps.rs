@@ -128,13 +128,7 @@ impl Mob {
 
     /// Наследник `Monster` (а не просто категория «монстры»).
     fn is_monster_class(&self) -> bool {
-        use Species::*;
-        self.species.is_monster()
-            && !self.species.is_cube()
-            && !matches!(
-                self.species,
-                Ghast | Phantom | EnderDragon | Hoglin | Shulker
-            )
+        self.species.is_monster_class()
     }
 
     /// `getFallSounds`: звук падения с уроном `damage`.

@@ -76,47 +76,6 @@ impl PlayPlan {
         }
     }
 
-    /// Ближайший блок `#minecraft:hoglin_repellents` в кубе ±8/±3.
-    pub(super) fn nearest_hoglin_repellent(
-        &self,
-        w: &WorldView<'_>,
-        pos: [f64; 3],
-    ) -> Option<[f64; 3]> {
-        let tag = self
-            .survival
-            .block_tags
-            .get("minecraft:hoglin_repellents")?;
-        let base = [
-            pos[0].floor() as i32,
-            pos[1].floor() as i32,
-            pos[2].floor() as i32,
-        ];
-        let mut best: Option<([f64; 3], f64)> = None;
-        for dx in -8..=8 {
-            for dy in -3..=3 {
-                for dz in -8..=8 {
-                    let p = [base[0] + dx, base[1] + dy, base[2] + dz];
-                    let Some(state) = w.block(p) else {
-                        continue;
-                    };
-                    if !tag.contains(self.state_name(state)) {
-                        continue;
-                    }
-                    let at = [
-                        f64::from(p[0]) + 0.5,
-                        f64::from(p[1]) + 0.5,
-                        f64::from(p[2]) + 0.5,
-                    ];
-                    let d = mb::dist2(at, pos);
-                    if best.is_none_or(|(_, bd)| d < bd) {
-                        best = Some((at, d));
-                    }
-                }
-            }
-        }
-        best.map(|(at, _)| at)
-    }
-
     /// `Hoglin`/`AbstractPiglin.customServerAiStep` → `finishConversion`: вне
     /// `piglin_safe` измерения `timeInOverworld` растёт каждый тик, и на 301-м
     /// хоглин становится зоглином, пиглин и грубый пиглин — зомбифицированным
@@ -162,6 +121,18 @@ impl PlayPlan {
                 continue;
             };
             let at = entry.mob.pos;
+            if entry.mob.species == Species::Piglin {
+                // `Piglin.finishConversion`: `cancelAdmiring` и инвентарь.
+                let admired = (entry.mob.piglin_admiring > 0)
+                    .then(|| entry.mob.item(1))
+                    .flatten();
+                for item in admired
+                    .into_iter()
+                    .chain(entry.mob.chest_items.iter().flatten().copied())
+                {
+                    self.drop_item(at, popped(), item, items::BLOCK_DELAY);
+                }
+            }
             self.play_sound(None, sound, crate::sounds::HOSTILE, at, 1.0, 1.0);
             // `ConversionType.SINGLE`: имя, постоянство, `NoAI`, детёныш,
             // снаряжение с шансами выпадения; `addEffect(NAUSEA, 200)`.
@@ -177,6 +148,9 @@ impl PlayPlan {
                         copy_conversion(old, m);
                         if target == Species::ZombifiedPiglin {
                             m.equipment = old.equipment;
+                            if old.piglin_admiring > 0 {
+                                m.equipment[1] = None;
+                            }
                             m.drop_chances = old.drop_chances;
                         }
                         if let Some(nausea) = nausea {
@@ -473,112 +447,6 @@ impl PlayPlan {
             self.hub.send(
                 None,
                 play::level_event(self.ids.level_event, 1027, pos, 0, false),
-            );
-        }
-    }
-
-    /// `Witch.performRangedAttack` по союзному разбойнику: бросок зелья
-    /// лечения (`instant_health` при HP ≤ 4, иначе `regeneration`).
-    pub(in crate::play) fn tick_witch_heals(&self) {
-        let raids: Vec<[f64; 3]> = self
-            .raids
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|r| r.active())
-            .map(raids::Raid::middle)
-            .collect();
-        if raids.is_empty() {
-            return;
-        }
-        let mut throws: Vec<([f64; 3], [f64; 3], bool)> = Vec::new();
-        {
-            let mut mobs = self.sim().mobs.lock().unwrap();
-            for entry in mobs.values_mut() {
-                if entry.mob.species == Species::Witch && entry.mob.alive() {
-                    entry.mob.witch_heal_cooldown = entry.mob.witch_heal_cooldown.saturating_sub(1);
-                }
-            }
-            let raiders: Vec<(i32, [f64; 3], f32, f32)> = mobs
-                .iter()
-                .filter(|(_, e)| {
-                    e.mob.alive() && e.mob.species.is_raider() && e.mob.species != Species::Witch
-                })
-                .map(|(&id, e)| (id, e.mob.pos, e.mob.health, e.mob.max_health()))
-                .collect();
-            let ready: Vec<(i32, [f64; 3])> = mobs
-                .iter()
-                .filter(|(_, e)| {
-                    e.mob.species == Species::Witch
-                        && e.mob.alive()
-                        && e.mob.witch_heal_cooldown == 0
-                        && raids
-                            .iter()
-                            .any(|c| mb::dist2(*c, e.mob.pos) <= 96.0 * 96.0)
-                })
-                .map(|(&id, e)| (id, e.mob.pos))
-                .collect();
-            for (witch, wpos) in ready {
-                let Some(target) = raiders
-                    .iter()
-                    .filter(|(_, pos, health, max)| {
-                        health < max && mb::dist2(*pos, wpos) <= 10.0 * 10.0
-                    })
-                    .min_by(|a, b| mb::dist2(a.1, wpos).total_cmp(&mb::dist2(b.1, wpos)))
-                else {
-                    continue;
-                };
-                if let Some(entry) = mobs.get_mut(&witch) {
-                    entry.mob.witch_heal_cooldown = 60;
-                }
-                throws.push((wpos, target.1, target.2 <= 4.0));
-            }
-        }
-        for (wpos, tpos, instant) in throws {
-            // Радиус splash-зелья — 4 блока, сила падает с расстоянием.
-            let allies: Vec<(i32, f64)> = {
-                let mobs = self.sim().mobs.lock().unwrap();
-                mobs.iter()
-                    .filter(|(_, e)| e.mob.alive() && e.mob.species.is_raider())
-                    .filter_map(|(&id, e)| {
-                        let d = mb::dist2(e.mob.pos, tpos).sqrt();
-                        (d <= 4.0).then(|| (id, (1.0 - d / 4.0).clamp(0.0, 1.0)))
-                    })
-                    .collect()
-            };
-            for (id, strength) in allies {
-                if instant {
-                    if let Some(&effect_id) = self.survival.effects.get("minecraft:instant_health")
-                    {
-                        self.mob_potion_effect(
-                            id,
-                            survival::Effect::plain(effect_id, 0, 1),
-                            survival::instant_effect("minecraft:instant_health", 0),
-                            strength,
-                            None,
-                            None,
-                        );
-                    }
-                } else if let Some(&effect_id) = self.survival.effects.get("minecraft:regeneration")
-                {
-                    let duration = (900.0 * strength).floor() as i32;
-                    self.mob_potion_effect(
-                        id,
-                        survival::Effect::plain(effect_id, 0, duration.max(1)),
-                        survival::instant_effect("minecraft:regeneration", 0),
-                        strength,
-                        None,
-                        None,
-                    );
-                }
-            }
-            self.play_sound(
-                None,
-                "minecraft:entity.witch.throw",
-                crate::sounds::HOSTILE,
-                wpos,
-                1.0,
-                1.0,
             );
         }
     }

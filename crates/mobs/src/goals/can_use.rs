@@ -5,8 +5,56 @@ use super::*;
 pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
         Goal::Aqua(a) => a.can_use(m, c),
+        Goal::Errand(e) => e.can_use(m, c),
+        Goal::Fox(f) => f.can_use(m, c),
+        Goal::Panda(p) => p.can_use(m, c),
+        Goal::Visit(v) => v.can_use(m, c),
+        Goal::Breeze(_) => true,
+        Goal::Roam(_) => m.target.is_none(),
+        Goal::Muse(g) => g.may(m),
+        Goal::Retreat => nether::may_retreat(m, c),
+        Goal::Shun { to, speed } => {
+            let Some(way) = nether::shun(m, c) else {
+                return false;
+            };
+            (*to, *speed) = way;
+            true
+        }
+        Goal::Covet(g) => g.can_use(m, c),
+        Goal::PiglinLife(_) => m.target.is_none(),
+        Goal::Spell(s) => s.can_use(m, c),
+        Goal::Lob(l) => l.can_use(m, c),
+        Goal::HeadHome { to } => {
+            let Some((home, _)) = m.home.filter(|_| !m.within_home(m.pos)) else {
+                return false;
+            };
+            let at = [
+                f64::from(home[0]) + 0.5,
+                f64::from(home[1]),
+                f64::from(home[2]) + 0.5,
+            ];
+            match pos_towards(m, c, 16, 7, at, std::f64::consts::FRAC_PI_2) {
+                Some(p) => {
+                    *to = p;
+                    true
+                }
+                None => false,
+            }
+        }
+        Goal::PushDoor { door } => {
+            let found = m.raider_raid_active.then(|| door_ahead(m, c.w)).flatten();
+            *door = found.unwrap_or(*door);
+            found.is_some()
+        }
+        Goal::Spear(g) => g.can_use(m, c),
         Goal::Float => {
-            !m.stays_still() && (deep_water(m, c.w) || m.wet.is_some_and(|(_, lava)| lava))
+            let floats =
+                !m.stays_still() && (deep_water(m, c.w) || m.wet.is_some_and(|(_, lava)| lava));
+            // `FoxFloatGoal.start`.
+            if floats && m.species == Species::Fox {
+                fox::fox_clear(m);
+            }
+            floats
         }
         Goal::FloatAround { .. } => crate::ghast::wants_to_float(m),
         Goal::GhastTempt { calm_down, player } => {
@@ -28,10 +76,11 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         Goal::Spellcast => m.spell_cast > 0,
         Goal::Panic { to, .. } => {
-            if !should_panic(m) {
+            // `FoxPanicGoal`: защитница не паникует.
+            if !should_panic(m) || m.fox_flag(crate::FOX_DEFENDING) {
                 return false;
             }
-            match default_pos(m, c, 5, 4) {
+            match panic_pos(m, c) {
                 Some(p) => {
                     *to = p;
                     true
@@ -60,7 +109,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     })
                     .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
                     .map(|k| k.id);
-            partner.is_some()
+            partner.is_some() && (m.species != Species::Panda || panda_mates(m, c))
         }
         Goal::Tempt {
             calm_down, player, ..
@@ -83,36 +132,44 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             player.is_some()
         }
         Goal::FollowParent { parent, .. } => {
-            if m.age >= 0 {
+            if m.age >= 0 || m.fox_flag(crate::FOX_DEFENDING) {
                 return false;
             }
             let (w, h) = m.size();
+            // `BabyFollowAdult`: взрослый в 5–16 блоках (`AdultSensor`).
+            let brain = brained(m.species);
+            let (wide, tall, from) = if brain {
+                (16.0, 16.0, 25.0)
+            } else {
+                (8.0, 4.0, 9.0)
+            };
             let near =
                 c.s.kin
                     .iter()
                     .filter(|k| {
                         k.species == m.species
                             && k.age >= 0
-                            && (k.pos[0] - m.pos[0]).abs() <= 8.0 + w
-                            && (k.pos[1] - m.pos[1]).abs() <= 4.0 + h
-                            && (k.pos[2] - m.pos[2]).abs() <= 8.0 + w
+                            && (k.pos[0] - m.pos[0]).abs() <= wide + w
+                            && (k.pos[1] - m.pos[1]).abs() <= tall + h
+                            && (k.pos[2] - m.pos[2]).abs() <= wide + w
                     })
                     .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)));
             match near {
-                Some(k) if dist2(k.pos, m.pos) >= 9.0 => {
+                Some(k) if dist2(k.pos, m.pos) >= from && !m.camel_stays() => {
                     *parent = Some(k.id);
                     true
                 }
                 _ => false,
             }
         }
-        Goal::FollowOwner { .. } => {
-            if !m.tamed || m.sitting {
+        Goal::FollowOwner { start, .. } => {
+            // `unableToMoveToOwner`.
+            if !m.tamed || m.sitting || m.passenger || m.leash.is_some() {
                 return false;
             }
             m.owner
                 .and_then(|o| c.player(o))
-                .is_some_and(|p| dist2(m.pos, p.pos) >= 100.0)
+                .is_some_and(|p| dist2(m.pos, p.pos) >= *start * *start)
         }
         Goal::Stroll {
             interval,
@@ -172,7 +229,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             } else if *avoid_water {
                 if wet {
                     land_pos(m, c, h + 5, v)
-                } else if c.next_float() >= 0.001 {
+                } else if c.next_float() >= stroll_chance(m.species) {
                     land_pos(m, c, h, v)
                 } else {
                     default_pos(m, c, h, v)
@@ -230,24 +287,33 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         Goal::LookAtPlayer { range, at, .. } => {
             // `CopperGolemAi`: взгляд на игрока не перекрывает транспорт.
-            if m.species == Species::CopperGolem && m.transport_active() {
+            if m.species == Species::CopperGolem && m.transport_active()
+                || m.fox_flag(crate::FOX_FACEPLANTED | crate::FOX_INTERESTED)
+            {
                 return false;
             }
             if c.next_float() >= 0.02 {
                 return false;
             }
-            *at = if let Some(t) = m.target {
-                Some(t)
-            } else {
-                // `getNearestPlayer(lookAtContext, x, eyeY, z)`: в дальности и на виду.
-                let eye = m.eye();
-                let r = range.max(2.0);
+            if m.species == Species::Panda {
+                if !m.panda_can_act() {
+                    return false;
+                }
+                if let Some(gaze) = m.panda_gaze.take() {
+                    *at = Some(gaze);
+                    return true;
+                }
+            }
+            // `getNearestPlayer(lookAtContext, x, eyeY, z)`: в дальности и на
+            // виду. Свою цель ванильная цель тут же перезаписывает.
+            let eye = m.eye();
+            let r = range.max(2.0);
+            *at =
                 c.s.players
                     .iter()
                     .filter(|p| dist2(p.pos, m.pos) <= r * r && c.sees(m, p))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
-                    .map(|p| p.uuid)
-            };
+                    .map(|p| p.uuid);
             at.is_some()
         }
         Goal::LookAround { .. } => c.next_float() < 0.02,
@@ -356,8 +422,16 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             true
         }
         Goal::Melee(g) => {
+            // `PandaAttackGoal.canUse`.
+            if m.species == Species::Panda && !m.panda_can_act() {
+                return false;
+            }
             // `MeleeAttack` пиглина: не с арбалетом в руке и не детёнышем.
             if m.species == Species::Piglin && (crate::holds_crossbow(m) || m.is_baby()) {
+                return false;
+            }
+            // `AbstractSkeleton.reassessWeaponGoal`: с луком не дерётся.
+            if m.species.is_bow_skeleton() && crate::holds_bow(m) {
                 return false;
             }
             // `IronGolem.canAttack`: созданный игроком голем не бьёт игроков.
@@ -387,6 +461,11 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         } => {
             // `ShulkerNearestAttackGoal.canUse`: на мирной сложности не цель.
             if m.species == Species::Shulker && c.s.difficulty == 0 {
+                return false;
+            }
+            // `NearestAttackableWitchTargetGoal`: пока идёт перерыв после
+            // лечения своих, игроков ведьма не трогает.
+            if m.species == Species::Witch && m.witch_heal_cooldown > 0 {
                 return false;
             }
             if *day_neutral && mob_brightness(m, c) >= 0.5 {
@@ -526,7 +605,10 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 return false;
             }
             // `HURT_BY_TARGETING` без дальности и взгляда: лишь бы можно было бить.
-            stamp != *timestamp && target_prey(m, c, attacker).is_some()
+            stamp != *timestamp
+                && !mob_allied(c, attacker)
+                && target_prey(m, c, attacker).is_some_and(|p| avenges(m.species, p.species))
+                && brain_grudge(m, c, attacker)
         }
         Goal::Swell { .. } => {
             m.swell_dir > 0
@@ -534,7 +616,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .and_then(|t| c.player(t))
                     .is_some_and(|p| dist2(m.pos, p.pos) < 9.0)
         }
-        Goal::RangedBow(_) => m.target.is_some(),
+        Goal::RangedBow(_) => m.target.is_some() && crate::holds_bow(m),
         Goal::ZombieThrow { .. } => zombie_throws(m, c, false),
         // `RangedAttackGoal.canUse`: цель жива и видна.
         Goal::LlamaSpit { .. } => {
@@ -644,23 +726,13 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             if !c.info(b).sky {
                 return false;
             }
-            // `getHidePos`.
-            for _ in 0..10 {
-                let p = [
-                    b[0] + c.next_int(20) - 10,
-                    b[1] + c.next_int(6) - 3,
-                    b[2] + c.next_int(20) - 10,
-                ];
-                if !c.info(p).sky && walk_value(m, c, p) < 0.0 {
-                    *to = [
-                        f64::from(p[0]) + 0.5,
-                        f64::from(p[1]),
-                        f64::from(p[2]) + 0.5,
-                    ];
-                    return true;
+            match fox::hide_pos(m, c) {
+                Some(p) => {
+                    *to = p;
+                    true
                 }
+                None => false,
             }
-            false
         }
         // `Ocelot.reassessTrustingGoals`: без доверия игрок в 16 блоках
         // включает убегание (0.8 → спринт 1.33).
@@ -671,13 +743,18 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             if m.species == Species::Ocelot && m.ocelot_trusting {
                 return false;
             }
-            if m.species == Species::Cat && m.tamed {
+            if m.species == Species::Cat && m.tamed
+                || m.species == Species::Panda
+                    && (m.panda_variant() != crate::PANDA_WORRIED || !m.panda_can_act())
+                || m.species == Species::Rabbit && m.rabbit_variant == crate::RABBIT_EVIL
+            {
                 return false;
             }
             let Some(p) =
                 c.s.players
                     .iter()
-                    .filter(|p| m.species != Species::Fox || !m.fox_trusts(p.uuid))
+                    .filter(|p| !c.s.untouchable.contains(&p.uuid))
+                    .filter(|p| m.species != Species::Fox || !p.sneaking && !m.fox_trusts(p.uuid))
                     .filter(|p| dist2(p.pos, m.pos) <= range * range)
                     // `getBoundingBox().inflate(maxDist, 3, maxDist)`.
                     .filter(|p| {
@@ -721,7 +798,21 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 AvoidKind::Creaking => Species::Creaking,
                 AvoidKind::Armadillo => Species::Armadillo,
                 AvoidKind::Guardian => Species::Guardian,
+                AvoidKind::Llama => Species::Llama,
+                AvoidKind::Monster => {
+                    // `PandaAvoidGoal`: только встревоженная панда.
+                    if m.species == Species::Panda
+                        && (m.panda_variant() != crate::PANDA_WORRIED || !m.panda_can_act())
+                    {
+                        return false;
+                    }
+                    return avoid_monster(m, c, *range, from, to);
+                }
             };
+            // `WolfAvoidEntityGoal`: ручной волк лам не боится.
+            if *kind == AvoidKind::Llama && m.tamed {
+                return false;
+            }
             let range = *range;
             let Some(k) =
                 c.s.kin
@@ -825,7 +916,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         // `AllayAi.GoAndGiveItemsToTarget`: собранное сверх предмета в руке
         // несём к блоку нот или к игроку, давшему предмет.
         Goal::AllayDeliver { to } => {
-            if m.species != Species::Allay || m.allay_dancing || m.allay_throw_cooldown > 0 {
+            if m.species != Species::Allay || m.allay_throw_cooldown > 0 {
                 return false;
             }
             if !m.equipment[0].is_some_and(|s| s.count > 1) {
@@ -837,14 +928,13 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *to = target;
             true
         }
-        // `Allay`: ищет предмет того же вида, что держит, в 16 блоках.
-        // `AllayAi.StayCloseToTarget`: подтягиваемся к `LikedPlayer`,
+        // `AllayAi.StayCloseToTarget`: подтягиваемся к нотному блоку или `LikedPlayer`,
         // если он ушёл дальше 16 блоков.
         Goal::AllayFollow { to } => {
-            if m.species != Species::Allay || m.allay_dancing {
+            if m.species != Species::Allay {
                 return false;
             }
-            let Some(target) = allay_liked_target(m, c) else {
+            let Some(target) = allay_target(m, c) else {
                 return false;
             };
             if dist2(target, m.pos) <= 16.0 * 16.0 {
@@ -854,11 +944,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             true
         }
         Goal::AllayPickup { target, to } => {
-            if m.species != Species::Allay
-                || m.allay_dancing
-                || m.allay_throw_cooldown > 0
-                || !c.s.mob_griefing
-            {
+            if m.species != Species::Allay || m.allay_throw_cooldown > 0 || !c.s.mob_griefing {
                 return false;
             }
             let Some(wanted) = m.equipment[0] else {
@@ -871,7 +957,8 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 c.s.items
                     .iter()
                     .filter(|g| g.item == wanted.item && g.pickup_delay == 0)
-                    .filter(|g| dist2(g.pos, m.pos) <= 256.0)
+                    // `NearestItemSensor`: 32 блока вокруг, 16 вверх и вниз.
+                    .filter(|g| dist2(g.pos, m.pos) < 1024.0 && (g.pos[1] - m.pos[1]).abs() <= 16.0)
                     .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
             else {
                 return false;
@@ -883,20 +970,22 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         // `mustSee` решает лишь, держать ли цель за стеной: заметить её моб
         // может только глазами (`TargetingConditions.checkLineOfSight`).
         Goal::NearestPrey { interval, tg, .. } => {
-            if m.species == Species::Wolf && m.tamed {
+            // `NonTameRandomTargetGoal`; лиса и кот выросшие, медведь людей
+            // сам не ищет: это дело `PolarBearAttackPlayersGoal`.
+            if matches!(m.species, Species::Wolf | Species::Cat) && m.tamed {
                 return false;
             }
+            let bear = m.species == Species::PolarBear;
             if *interval > 0 && c.next_int(*interval) != 0 {
                 return false;
             }
             let range = m.follow_range();
             let eye = m.eye();
-            // Волку в списке нужны и те, кому он лишь отвечает.
-            let wolf = m.species == Species::Wolf;
             tg.target_mob =
                 c.s.prey
                     .iter()
-                    .filter(|p| !wolf || p.kind == PreyKind::Other)
+                    .filter(|p| p.kind != PreyKind::Skeleton)
+                    .filter(|p| !(bear && p.kind == PreyKind::Player))
                     .filter(|p| combat_ok(m, c, p, range))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
@@ -981,16 +1070,32 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         // `Fox.DefendTrustedTargetGoal.canUse`: обидчик доверенного игрока,
         // не доверенный сам по себе; проверка раз в 10 тиков.
         Goal::DefendTrusted {
+            dealt,
             target,
             timestamp,
             tg,
+        } if m.species == Species::Wolf => {
+            let Some(h) = owner_quarrel(m, c, *dealt, *timestamp) else {
+                return false;
+            };
+            *target = Some(h.attacker.uuid);
+            tg.target_mob = Some(h.attacker.uuid);
+            *timestamp = h.at;
+            true
+        }
+        Goal::DefendTrusted {
+            target,
+            timestamp,
+            tg,
+            ..
         } => {
             if c.next_int(10) != 0 {
                 return false;
             }
             let range = m.follow_range();
             let Some(h) = c.s.trusted_hurts.iter().find(|h| {
-                m.protects_trusted(h.trusted)
+                !h.dealt
+                    && m.protects_trusted(h.trusted)
                     && !m.protects_trusted(h.attacker.uuid)
                     && h.at != *timestamp
                     && combat_ok(m, c, &h.attacker, range)
@@ -1042,26 +1147,6 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 6000
             };
             m.is_baby() && m.panda_can_act() && c.next_int(reduced(chance)) == 0
-        }
-        Goal::PandaIdle { action, time } => {
-            if m.target.is_some()
-                || m.love > 0
-                || !m.panda_can_act()
-                || crate::in_water(m, c.w)
-                || c.next_int(200) != 0
-            {
-                return false;
-            }
-            *action = match c.next_int(3) {
-                0 => 1,
-                1 => 2,
-                _ => 3,
-            };
-            *time = match *action {
-                1 | 2 => 100 + c.next_int(200),
-                _ => 20 + c.next_int(40),
-            };
-            true
         }
         // `FrogAi.Tongue`: цель — мелкий куб в 10 блоках, до которого есть путь.
         Goal::FrogTongue {
@@ -1302,4 +1387,76 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             m.target.is_none() || m.phantom_phase == crate::PHANTOM_CIRCLE
         }
     }
+}
+
+/// Вероятность `WaterAvoidingRandomStrollGoal` выбрать точку не на суше.
+fn stroll_chance(species: Species) -> f32 {
+    match species {
+        Species::Blaze => 0.0,
+        Species::SnowGolem | Species::Cat | Species::Ocelot => 1.0e-5,
+        _ => 0.001,
+    }
+}
+
+/// `HurtByTargetGoal.toIgnoreDamage`: каким обидчикам вид не отвечает.
+fn avenges(species: Species, attacker: Option<Species>) -> bool {
+    let Some(by) = attacker else {
+        // `Breeze.canAttack`: житель его не заботит, а игрок не из мобов.
+        return true;
+    };
+    match species {
+        // `Mob.canAttack`: гаста не берёт целью никто.
+        _ if by == Species::Ghast => false,
+        s if s.is_raider() || s == Species::Vex => !by.is_raider(),
+        Species::Drowned | Species::Shulker => by != species,
+        Species::Dolphin => !matches!(by, Species::Guardian | Species::ElderGuardian),
+        Species::IronGolem => by != Species::Creeper,
+        Species::Breeze => by == Species::IronGolem,
+        Species::Hoglin => by != Species::Hoglin,
+        Species::Zoglin => !matches!(by, Species::Zoglin | Species::Creeper),
+        Species::Piglin => by != Species::Piglin,
+        Species::PiglinBrute => !matches!(by, Species::Piglin | Species::PiglinBrute),
+        _ => true,
+    }
+}
+
+/// Мстит ли моб с «мозгом»: детёныш хоглина только бежит, а целью, что
+/// дальше прежней на 4 блока, никто из них не прельстится
+/// (`isOtherTargetMuchFurtherAwayThanCurrentAttackTarget`).
+fn brain_grudge(m: &Mob, c: &Ctx, attacker: u128) -> bool {
+    let calm = match m.species {
+        Species::Hoglin => !m.is_baby(),
+        Species::Zoglin | Species::Piglin | Species::PiglinBrute => true,
+        _ => return true,
+    };
+    let far = |uuid| c.prey(uuid).map(|p| dist2(p.pos, m.pos));
+    calm && match (m.target.and_then(far), far(attacker)) {
+        (Some(now), Some(new)) => new <= now + 16.0,
+        _ => true,
+    }
+}
+
+/// `AvoidEntityGoal<Monster>`: бежать от ближайшего чудовища.
+fn avoid_monster(m: &Mob, c: &mut Ctx, range: f64, from: &mut [f64; 3], to: &mut [f64; 3]) -> bool {
+    if m.species == Species::Rabbit && m.rabbit_variant == crate::RABBIT_EVIL {
+        return false;
+    }
+    let Some(foe) =
+        c.s.crowd
+            .iter()
+            .filter(|p| p.species.is_some_and(Species::is_monster_class))
+            .filter(|p| dist2(p.pos, m.pos) <= range * range && (p.pos[1] - m.pos[1]).abs() <= 3.0)
+            .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+            .copied()
+    else {
+        return false;
+    };
+    let Some(pos) = pos_away(m, c, 16, 7, foe.pos) else {
+        return false;
+    };
+    if dist2(foe.pos, pos) < dist2(foe.pos, m.pos) {
+        return false;
+    }
+    (*from, *to) = (foe.pos, pos);
+    true
 }

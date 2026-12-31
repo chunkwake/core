@@ -97,7 +97,8 @@ impl Probe {
 
     async fn say(&mut self, line: &str, marker: &str) -> bool {
         self.chat.clear();
-        self.cmd(&format!("{line} run say {marker}")).await;
+        self.cmd(&format!("{line} run tellraw @s \"{marker}\""))
+            .await;
         self.chat.contains(marker)
     }
 
@@ -209,9 +210,9 @@ async fn main() {
     }
     p.fox.expect("лиса не заспавнилась");
 
-    // `FOX_DEFENDING` — бит 64 в `DATA_FLAGS_ID` (19).
+    // `FOX_DEFENDING` — бит 128 в `DATA_FLAGS_ID` (19).
     assert!(
-        p.wait_flag(64, 20).await,
+        p.wait_flag(128, 20).await,
         "лиса не встала на защиту доверенного игрока (flags={})",
         p.flags
     );

@@ -46,6 +46,8 @@ pub struct Live {
     pub last_hurt_by: Option<u128>,
     /// `LivingEntity.getLastHurtByMobTimestamp` (тики игры).
     pub last_hurt_by_at: i64,
+    /// `LivingEntity.getLastHurtMob` и метка времени: кого ударил игрок.
+    pub last_hurt: Option<(u128, i64)>,
     pub extra: Extra,
 }
 
@@ -177,6 +179,7 @@ impl Live {
         self.xp.level.hash(&mut h);
         self.xp.progress.to_bits().hash(&mut h);
         self.xp.total.hash(&mut h);
+        self.xp.score.hash(&mut h);
         self.sneaking.hash(&mut h);
         self.sprinting.hash(&mut h);
         self.dimension.hash(&mut h);
@@ -1708,6 +1711,7 @@ mod tests {
             dimension: crate::dimension::Dimension::Overworld,
             last_hurt_by: None,
             last_hurt_by_at: 0,
+            last_hurt: None,
             extra: Default::default(),
         };
         let c = Control::parse_t("slot 0 minecraft:bread 3", ids).unwrap();

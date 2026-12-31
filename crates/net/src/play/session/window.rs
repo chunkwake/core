@@ -449,7 +449,7 @@ impl PlayPlan {
                 self.push_ender(uuid, &state.ender);
             }
             if old_level != state.xp.level {
-                self.send_xp(conn, &state.xp).await?;
+                self.send_xp(conn, me.entity_id, &state.xp).await?;
             }
             if resync
                 || plugin_changed
@@ -758,7 +758,7 @@ impl PlayPlan {
             }
             self.send_window(conn, &mut state.inv, sess.window.as_ref(), wid)
                 .await?;
-            self.send_xp(conn, &state.xp).await?;
+            self.send_xp(conn, me.entity_id, &state.xp).await?;
         }
         if let Some(w) = sess.window.as_mut().filter(|w| w.kind == Kind::Enchanting) {
             self.refresh_enchant(conn, w, state.xp.seed, uuid).await?;

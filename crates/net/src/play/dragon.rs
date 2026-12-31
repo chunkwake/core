@@ -263,12 +263,14 @@ impl PlayPlan {
 
     /// `EnderDragon.tickDeath`: рёв на весь сервер и опыт — 12000 за первого
     /// дракона, 500 за следующих.
-    pub(super) fn dragon_throes(&self, pos: [f64; 3], time: i32, silent: bool) {
+    pub(super) fn dragon_throes(&self, uuid: u128, pos: [f64; 3], time: i32, silent: bool) {
         if time == 1 && !silent {
             self.global_level_event(1028, pos.map(|v| v.floor() as i32), 0);
         }
-        let first = self.active_dim() == Dimension::End
-            && !self.dragon_fight.lock().unwrap().has_previously_killed;
+        let first = self.active_dim() == Dimension::End && {
+            let fight = self.dragon_fight.lock().unwrap();
+            fight.dragon == Some(uuid) && !fight.has_previously_killed
+        };
         let xp = throes_xp(time, if first { 12_000 } else { 500 });
         if xp > 0 && self.rule_flag("mob_drops") {
             self.spawn_orbs_with(pos, xp, crate::orbs::REASON_ENTITY_DEATH, None, None);
@@ -317,15 +319,15 @@ impl PlayPlan {
         }
     }
 
-    /// `EnderDragonFight.setDragonKilled`: активный выходной портал и
-    /// драконье яйцо после первого убийства.
-    pub(super) fn dragon_killed(&self) {
+    /// `EnderDragonFight.setDragonKilled`: активный выходной портал, шлюз на
+    /// внешние острова и драконье яйцо после первого убийства.
+    pub(super) fn dragon_killed(&self, uuid: u128) {
         if self.active_dim() != Dimension::End {
             return;
         }
         let first = {
             let mut fight = self.dragon_fight.lock().unwrap();
-            if fight.killed {
+            if fight.dragon != Some(uuid) || fight.killed {
                 return;
             }
             fight.killed = true;
@@ -333,11 +335,10 @@ impl PlayPlan {
             fight.has_previously_killed = true;
             first
         };
-        self.save_dragon_fight();
-        let pos = self.exit_portal_pos();
-        self.end_podium(pos, true);
+        self.spawn_exit_portal(true);
+        self.spawn_next_gateway();
         if first {
-            let at = [pos[0], pos[1] + 4, pos[2]];
+            let at = [0, self.motion_blocking_top(0, 0).unwrap_or(0), 0];
             // `DragonEggFormEvent`: отмена оставляет подиум без яйца.
             if !self.wants(Event::DragonEggForm)
                 || !self.entity_cancelled(Event::DragonEggForm, || {

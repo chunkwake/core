@@ -737,7 +737,7 @@ pub fn compute_modified_friction(f: f32, modifier: f32) -> f32 {
     (1.0 - (1.0 - f) * modifier).clamp(0.0, 1.0)
 }
 
-fn move_relative(m: &mut Mob, amount: f64, forward: f64) {
+pub(crate) fn move_relative(m: &mut Mob, amount: f64, forward: f64) {
     let (mut ix, mut iy, mut iz) = (m.xxa, m.yya, forward);
     let l2 = ix * ix + iy * iy + iz * iz;
     if l2 < 1.0e-7 {
@@ -1069,6 +1069,10 @@ mod tests {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
             kind: super::PreyKind::Player,
         };
         let far = super::Prey {

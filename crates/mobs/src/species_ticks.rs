@@ -99,7 +99,7 @@ pub(super) fn blaze_ai_step(m: &mut Mob, s: &Senses) {
         m.blaze_last_seen = 0;
         return;
     };
-    let Some(p) = s.prey.iter().find(|p| p.uuid == target).copied() else {
+    let Some(p) = s.victim(target) else {
         return;
     };
     let seen = (s.sight)(m.eye(), p.eye());
@@ -129,7 +129,7 @@ pub(super) fn blaze_ai_step(m: &mut Mob, s: &Senses) {
 /// `FlyingMoveControl` не затирал взгляд.
 pub(super) fn ghast_face_movement_direction(m: &mut Mob, s: &Senses) {
     let (dx, dz) = if let Some(target) = m.target {
-        let Some(p) = s.prey.iter().find(|p| p.uuid == target) else {
+        let Some(p) = s.victim(target) else {
             return;
         };
         let dx = p.pos[0] - m.pos[0];
@@ -173,42 +173,6 @@ pub fn snow_golem_trail_positions(pos: [f64; 3]) -> [[i32; 3]; 4] {
 /// `SnowGolem.aiStep`: тает при базовой температуре биома > 1.0 или в воде/дожде.
 pub fn snow_golem_melts(temperature: f64, wet: bool) -> bool {
     temperature > 1.0 || wet
-}
-
-/// `Evoker.EvokerAttackSpellGoal.conjureFangs`: при цели ближе 3 блоков —
-/// 5 клыков внутренним кольцом (r=1.5) и 8 внешним (r=2.5), иначе 5 клыков
-/// линией к цели с шагом 1.25. Возвращает позиции и задержки появления.
-pub fn evoker_fang_layout(caster: [f64; 3], target: [f64; 3]) -> Vec<([f64; 3], u16)> {
-    let dx = target[0] - caster[0];
-    let dz = target[2] - caster[2];
-    let angle = dz.atan2(dx);
-    let y = caster[1].floor();
-    let mut out = Vec::new();
-    if dx * dx + dz * dz < 9.0 {
-        for i in 0..5 {
-            let a = angle + i as f64 * std::f64::consts::PI * 0.4;
-            out.push((
-                [caster[0] + a.cos() * 1.5, y, caster[2] + a.sin() * 1.5],
-                20,
-            ));
-        }
-        for i in 0..8 {
-            let a = angle + i as f64 * std::f64::consts::PI + std::f64::consts::FRAC_PI_4;
-            out.push((
-                [caster[0] + a.cos() * 2.5, y, caster[2] + a.sin() * 2.5],
-                30,
-            ));
-        }
-    } else {
-        for i in 0..5 {
-            let d = 1.25 * (i as f64 + 1.0);
-            out.push((
-                [caster[0] + angle.cos() * d, y, caster[2] + angle.sin() * d],
-                20 + i as u16 * 2,
-            ));
-        }
-    }
-    out
 }
 
 /// `Witch.performRangedAttack`: выбор атакующего splash-зелья.
@@ -290,45 +254,10 @@ pub(super) fn ravager_tick(m: &mut Mob) {
     }
     if m.ravager_stun_tick > 0 {
         m.ravager_stun_tick -= 1;
-        // `Ravager.stunEffect`: частица `ENTITY_EFFECT` раз в 6 тиков.
-        if rand::random::<u32>().is_multiple_of(6) {
-            m.out.push(Out::RavagerStunParticle);
-        }
         if m.ravager_stun_tick == 0 {
             m.out.push(Out::RavagerRoarStart);
             m.ravager_roar_tick = 20;
         }
-    }
-}
-
-/// `SnowGolem`: `RangedAttackGoal` — снежок раз в 20 тиков, дистанция 10,
-/// скорость 1.25; `seeTime < 5` или дальше 10 блоков — идти к цели.
-pub(super) fn snow_golem_ai_step(m: &mut Mob, s: &Senses) {
-    let Some(p) = m
-        .target
-        .and_then(|t| s.prey.iter().find(|p| p.uuid == t).copied())
-    else {
-        m.snowball_time = -1;
-        m.snowball_seen = 0;
-        return;
-    };
-    let see = (s.sight)(m.eye(), p.eye());
-    if see {
-        m.snowball_seen += 1;
-    } else {
-        m.snowball_seen = 0;
-    }
-    let d2 = dist2(m.pos, p.pos);
-    m.look_ctl.set(p.eye(), 30.0, 30.0);
-    m.snowball_time -= 1;
-    if m.snowball_time == 0 {
-        if see {
-            m.out.push(Out::Snowball { target: p.uuid });
-            m.snowball_time = 20;
-        }
-    } else if m.snowball_time < 0 {
-        let f = (d2.sqrt() / 10.0).clamp(0.1, 1.0);
-        m.snowball_time = (f * 20.0) as i32;
     }
 }
 
@@ -386,7 +315,7 @@ pub(super) fn guardian_ai_step(m: &mut Mob, s: &Senses) {
         m.guardian_last_target = None;
         return;
     };
-    let Some(p) = s.prey.iter().find(|p| p.uuid == target).copied() else {
+    let Some(p) = s.victim(target) else {
         return;
     };
     m.nav.stop();
@@ -426,10 +355,7 @@ pub(super) fn shulker_ai_step(m: &mut Mob, s: &mut Senses) {
     if s.difficulty == 0 {
         m.target = None;
     }
-    let target = m
-        .target
-        .and_then(|t| s.prey.iter().find(|p| p.uuid == t))
-        .copied();
+    let target = m.target.and_then(|t| s.victim(t));
     let Some(p) = target else {
         if m.shulker_peek == 100 {
             m.shulker_peek = 0;
@@ -585,47 +511,29 @@ pub(super) fn bee_ai_step(m: &mut Mob, s: &mut Senses) {
         .set_wanted([p.pos[0], p.pos[1] + 1.0, p.pos[2]], 1.0);
 }
 
-/// `Vex`: летит к цели, машет мечом раз в 20 тиков.
-pub(super) fn vex_ai_step(m: &mut Mob, s: &mut Senses) {
+/// `Vex.tick` и `VexMoveControl.tick`: летит сквозь блоки, у точки тормозит.
+pub(super) fn vex_move_control(m: &mut Mob, s: &Senses) {
     m.no_gravity = true;
-    let target = m
-        .target
-        .and_then(|t| s.players.iter().find(|p| p.uuid == t).copied())
-        .or_else(|| {
-            s.players
-                .iter()
-                .copied()
-                .filter(|p| dist2(p.pos, m.pos) <= 16.0 * 16.0)
-                .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
-        });
-    let Some(p) = target else {
-        m.zza = 0.0;
-        m.xxa = 0.0;
-        m.vel[1] *= 0.9;
+    m.no_physics = true;
+    (m.xxa, m.yya, m.zza) = (0.0, 0.0, 0.0);
+    if m.move_ctl.op != path::MoveOp::MoveTo {
         return;
+    }
+    let to: [f64; 3] = std::array::from_fn(|i| m.move_ctl.wanted[i] - m.pos[i]);
+    let far = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+    let (width, height) = m.size();
+    if far < (width * 2.0 + height) / 3.0 {
+        m.move_ctl.op = path::MoveOp::Wait;
+        m.vel = m.vel.map(|v| v * 0.5);
+        return;
+    }
+    let push = m.move_ctl.speed * 0.05 / far;
+    m.vel = std::array::from_fn(|i| m.vel[i] + to[i] * push);
+    let (dx, dz) = match m.target.and_then(|t| s.victim(t)) {
+        Some(p) => (p.pos[0] - m.pos[0], p.pos[2] - m.pos[2]),
+        None => (m.vel[0], m.vel[2]),
     };
-    m.target = Some(p.uuid);
-    let dx = p.pos[0] - m.pos[0];
-    let dz = p.pos[2] - m.pos[2];
-    let dy = p.pos[1] + 1.0 - m.pos[1];
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    m.yaw = (path::atan2(dz, dx) * 57.295_776) as f32 - 90.0;
-    m.head_yaw = m.yaw;
-    m.pitch = -(path::atan2(dy, horizontal.max(1e-4)) * 57.295_776) as f32;
-    if horizontal > 0.4 {
-        m.vel[0] = dx / horizontal * 0.45;
-        m.vel[2] = dz / horizontal * 0.45;
-    } else {
-        m.vel[0] = 0.0;
-        m.vel[2] = 0.0;
-    }
-    m.vel[1] = (dy * 0.15).clamp(-0.3, 0.3);
-    m.zza = 0.0;
-    m.xxa = 0.0;
-    let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-    if distance <= 1.5 && m.tick_count.is_multiple_of(20) {
-        m.strike = Some(p.uuid);
-    }
+    m.yaw = -(path::atan2(dx, dz) as f32) * 57.295_776;
 }
 
 /// `Armadillo`: сброс scute по таймеру и состояния
@@ -986,12 +894,7 @@ pub fn frog_can_eat(m: &Mob) -> bool {
 pub fn fox_prey(species: Species) -> bool {
     matches!(
         species,
-        Species::Chicken
-            | Species::Rabbit
-            | Species::Cod
-            | Species::Salmon
-            | Species::TropicalFish
-            | Species::Pufferfish
+        Species::Chicken | Species::Rabbit | Species::Cod | Species::Salmon | Species::TropicalFish
     )
 }
 

@@ -61,12 +61,16 @@ pub(super) fn tick_dash(m: &mut Mob) -> bool {
 
 #[own_unit]
 impl PlayPlan {
-    pub(in crate::play) fn nautilus_input(&self, uuid: Uuid, id: i32, input: u8) {
+    /// Клавиши седока: наутилус плывёт по ним, лежачий верблюд от «вперёд»
+    /// встаёт.
+    pub(in crate::play) fn ride_input(&self, uuid: Uuid, id: i32, input: u8) {
         if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id)
-            && e.mob.species.is_nautilus()
             && e.rider.is_some_and(|r| r.0 == uuid)
         {
-            e.mob.nautilus_input = input;
+            e.mob.rider_forward = input & 3 == 1;
+            if e.mob.species.is_nautilus() {
+                e.mob.nautilus_input = input;
+            }
         }
     }
 

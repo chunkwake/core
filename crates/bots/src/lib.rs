@@ -1045,6 +1045,25 @@ fn err(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
 }
 
+/// Текст компонента вместе с `extra`. Ответ `/data` — раскрашенный NBT: его
+/// части склеиваются в SNBT без пробелов (`Pos:[0.5d,64.0d,0.5d]`).
+pub fn with_extra(
+    text: &str,
+    v: &serde_json::Value,
+    flatten: fn(&serde_json::Value) -> String,
+) -> String {
+    let mut out = text.to_owned();
+    for part in v["extra"].as_array().into_iter().flatten() {
+        let part = flatten(part);
+        match part.as_str() {
+            " " | "\n" if text.is_empty() => {}
+            ": " => out.push(':'),
+            _ => out.push_str(&part),
+        }
+    }
+    out
+}
+
 /// Команды, которые поднимают рейд у кровати, и пауза после каждой в мс.
 ///
 /// Деревней место делает занятая кровать, поэтому сперва нужен житель;

@@ -34,7 +34,7 @@ fn flatten(v: &serde_json::Value) -> String {
         return n.to_string();
     }
     if let Some(s) = v.get("text").and_then(serde_json::Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(serde_json::Value::as_array) {
@@ -134,7 +134,7 @@ impl Probe {
     async fn phase(&mut self, phase: &str) -> bool {
         self.chat.clear();
         self.cmd(&format!(
-            "execute if block {X} {Y} {Z} minecraft:sculk_sensor[sculk_sensor_phase={phase}] run say SENSOR_ACTIVE"
+            "execute if block {X} {Y} {Z} minecraft:sculk_sensor[sculk_sensor_phase={phase}] run tellraw @s \"SENSOR_ACTIVE\""
         ))
         .await;
         self.chat.contains("SENSOR_ACTIVE")

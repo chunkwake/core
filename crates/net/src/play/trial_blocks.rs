@@ -545,7 +545,11 @@ impl PlayPlan {
                 (*id, e.mob.pos, kept)
             })
         });
-        let Some((id, at, kept)) = found else {
+        let object = || {
+            let target = self.command_target(Uuid::from_u128(uuid))?;
+            Some((target.entity_id, target.pos, Vec::new()))
+        };
+        let Some((id, at, kept)) = found.or_else(object) else {
             return;
         };
         self.trial_level_event(at.map(|v| v.floor() as i32), 3012, 0);
@@ -599,7 +603,7 @@ impl PlayPlan {
         out
     }
 
-    /// `TrialSpawner.spawnMob`; не-мобы из `spawn_data` не поддерживаются.
+    /// `TrialSpawner.spawnMob`.
     fn spawn_trial_mob(
         &self,
         pos: [i32; 3],
@@ -608,7 +612,8 @@ impl PlayPlan {
         ominous: bool,
     ) -> Option<u128> {
         let entity = data.get("entity").and_then(Tag::as_compound)?;
-        let species = Species::from_name(entity.get("id")?.as_str()?)?;
+        let kind = crate::play::commands::args::resource_name(entity.get("id")?.as_str()?);
+        let species = Species::from_name(&kind);
         let fixed = super::spawners::fixed_pos(entity);
         let at = fixed.unwrap_or_else(|| {
             let spread = |c: i32| {
@@ -619,17 +624,15 @@ impl PlayPlan {
             let y = pos[1] + (rand::random::<u8>() % 3) as i32 - 1;
             [spread(pos[0]), f64::from(y), spread(pos[2])]
         });
-        let (w, h) = species.size();
-        let free = mb::box_free(at, w, h, &|c| self.shape_at(self.block(c), c));
-        if !free || !self.sees_block(at, pos) {
+        if !self.sees_block(at, pos) {
             return None;
         }
-        // `Mob.checkSpawnObstruction`: в жидкости не появляется.
         let cell = at.map(|v| v.floor() as i32);
-        if self
-            .block(cell)
-            .is_some_and(|s| crate::fluids::state_fluid(&self.survival.placement, s).is_some())
-        {
+        let custom = data.get("custom_spawn_rules");
+        let Some(species) = species else {
+            return self.spawn_trial_object(pos, &kind, at, entity, custom, ominous);
+        };
+        if !self.spawner_place_fits(species, at, custom, true) {
             return None;
         }
         let equipment = self.trial_equipment(pos, data);
@@ -653,11 +656,44 @@ impl PlayPlan {
             self.remove_entity(id);
             return None;
         }
+        self.trial_spawn_effects(pos, cell, at, ominous);
+        self.mob_uuid(id)
+    }
+
+    fn trial_spawn_effects(&self, pos: [i32; 3], cell: [i32; 3], at: [f64; 3], ominous: bool) {
         let flag = i32::from(ominous);
         self.trial_level_event(pos, 3011, flag);
         self.trial_level_event(cell, 3012, flag);
         self.emit_game_event(at, "entity_place");
-        self.mob_uuid(id)
+    }
+
+    /// Не-моб из `spawn_data` (стойка, вагонетка, лодка): правил вида и
+    /// снаряжения у него нет.
+    fn spawn_trial_object(
+        &self,
+        pos: [i32; 3],
+        kind: &str,
+        at: [f64; 3],
+        entity: &Compound,
+        custom: Option<&Tag>,
+        ominous: bool,
+    ) -> Option<u128> {
+        let (w, h) = super::commands::selector_facts::kind_size(kind);
+        let cell = at.map(|v| v.floor() as i32);
+        let rules = custom.and_then(Tag::as_compound);
+        if !mb::box_free(at, w, h, &|c| self.shape_at(self.block(c), c))
+            || rules.is_some_and(|r| !self.custom_spawn_rules_fit(r, cell))
+        {
+            return None;
+        }
+        let yaw = rand::random::<f32>() * 360.0;
+        let id = self.summon_object(kind, at, yaw, Some(entity))?;
+        if let Some(target) = self.command_target(entity_uuid(id)) {
+            self.keep_summoned_nbt(&target, entity);
+        }
+        self.board_summoned(id, entity);
+        self.trial_spawn_effects(pos, cell, at, ominous);
+        Some(self.native_uuid(id).as_u128())
     }
 }
 
@@ -684,9 +720,14 @@ impl TrialEnv for SpawnerWorld<'_> {
 
     fn mob_gone(&mut self, mob: u128) -> bool {
         let mobs = self.plan.sim().mobs.lock().unwrap();
-        !mobs.values().any(|e| {
-            e.mob.uuid == mob && e.mob.health > 0.0 && block_closer(self.pos, e.mob.pos, 47.000_1)
-        })
+        let near = |at| block_closer(self.pos, at, 47.000_1);
+        if let Some(e) = mobs.values().find(|e| e.mob.uuid == mob) {
+            return !(e.mob.health > 0.0 && near(e.mob.pos));
+        }
+        drop(mobs);
+        // Не-моб из `spawn_data`.
+        let object = self.plan.command_target(Uuid::from_u128(mob));
+        !object.is_some_and(|t| near(t.pos))
     }
 
     fn detect(&mut self, range: i32, line_of_sight: bool) -> Vec<u128> {

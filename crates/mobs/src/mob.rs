@@ -115,6 +115,8 @@ pub struct Mob {
     pub aggressive: bool,
     /// `lastHurtByMob` и его `tickCount` (держится 100 тиков).
     pub last_hurt_by: Option<(u128, u32)>,
+    /// Кого ударил последним; хоглин решает по нему, не пора ли отступать.
+    pub struck: Option<u128>,
     /// `lastDamageSource`: `tickCount` удара и входит ли он в `panic_causes`.
     /// `damage_type` последнего урона (сообщение о смерти питомца).
     pub last_damage_kind: &'static str,
@@ -347,14 +349,13 @@ pub struct Mob {
     pub player_created: bool,
     /// `SnowGolem.DATA_PUMPKIN_ID`: тыква на голове (по умолчанию есть).
     pub has_pumpkin: bool,
-    /// `RangedAttackGoal` снежного голема: задержка и тики видимости.
-    pub snowball_time: i32,
-    pub snowball_seen: i32,
     /// `PiglinAi`: оставшиеся тики любования золотом (`ADMIRING_ITEM`);
     /// по истечении — бартер (`Out::PiglinBarter`).
     pub piglin_admiring: i32,
     /// `ADMIRING_DISABLED`: после удара игроком любование недоступно.
     pub piglin_admiring_disabled: i32,
+    /// Страхи, праздник и голос пиглина и хоглина.
+    pub mood: crate::goals::Mood,
     /// `Piglin.cannotHunt` (NBT `CannotHunt`).
     pub piglin_cannot_hunt: bool,
     /// `PiglinAi.HUNTED_RECENTLY`: тики до следующей охоты на хоглина.
@@ -422,18 +423,8 @@ pub struct Mob {
     pub glow_dark: i32,
     /// `Entity.Pose` для метаданных (Breeze: INHALING/LONG_JUMPING/SHOOTING/SLIDING).
     pub pose: u8,
-    /// `Breeze.Shoot`: тики вдоха, перезарядка и длительность позы выстрела.
-    pub breeze_charge: i32,
-    pub breeze_cooldown: i32,
-    pub breeze_pose_time: i32,
-    /// `Breeze.jumpTrailStartedTick`: первые 5 тиков длинного прыжка — след.
-    pub breeze_jump_trail: i32,
-    /// `Breeze.soundTick`: тики до следующего `entity.breeze.whirl`.
-    pub breeze_sound_tick: i32,
     /// `Rabbit.jumpDelayTicks`: пауза между прыжками кролика.
     pub rabbit_jump_delay: i32,
-    /// `PolarBear`: цель взята защитой детёныша, а не за обиду.
-    pub polar_bear_guard: bool,
     /// `Armadillo`: состояние шара, тики в нём и таймер сброса scute.
     pub armadillo_state: u8,
     pub armadillo_state_time: i32,
@@ -461,6 +452,17 @@ pub struct Mob {
     pub panda_unhappy: i32,
     pub panda_sneeze: i32,
     pub panda_eat: i32,
+    /// `isScared`: тревожная панда в грозу.
+    pub panda_scared: bool,
+    /// `rollCounter` и `rollDelta`.
+    pub panda_roll: i32,
+    pub panda_roll_push: [f64; 2],
+    /// `gotBamboo` и `didBite`: повод остыть.
+    pub panda_got_bamboo: bool,
+    pub panda_did_bite: bool,
+    /// `unhappyCooldown` и на кого панда посмотрит, загрустив.
+    pub panda_breed_wait: u32,
+    pub panda_gaze: Option<u128>,
     /// `Frog.DATA_VARIANT_ID` и `DATA_TONGUE_TARGET_ID` (-1 — нет цели).
     pub frog_variant: u8,
     pub frog_tongue_target: i32,
@@ -521,6 +523,12 @@ pub struct Mob {
     /// `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
     pub camel_dash: bool,
     pub camel_last_pose_tick: i64,
+    /// Игровое время мира на последнем тике моба.
+    pub level_now: i64,
+    /// Седок держит «вперёд» (`Player.zza`).
+    pub rider_forward: bool,
+    /// Конец паники мобов с «мозгом» (`AnimalPanic`, 100–120 тиков).
+    pub panic_end: u32,
     /// `Camel` DASH: сколько тиков ещё горит флаг и кулдаун до следующего.
     pub camel_dash_ticks: i32,
     pub camel_dash_cooldown: i32,
@@ -552,6 +560,12 @@ pub struct Mob {
     /// `Cat.IS_LYING`/`RELAX_STATE_ONE` (21/22) и `CatRelaxOnOwnerGoal`.
     pub cat_lying: bool,
     pub cat_relaxed: bool,
+    /// `Wolf.DATA_INTERESTED_ID`: просит еду (`BegGoal`).
+    pub wolf_begging: bool,
+    /// На мобе эффект невидимости (`minecraft:invisibility`).
+    pub hidden: bool,
+    /// `Raider.hasActiveRaid`.
+    pub raider_raid_active: bool,
     pub cat_relax_ticks: i32,
     pub cat_relax_target: Option<[i32; 3]>,
     pub cat_relax_owner_pos: Option<[f64; 3]>,
@@ -593,8 +607,11 @@ pub struct Mob {
     pub pig_sound_variant: u8,
     pub chicken_variant: u8,
     pub chicken_sound_variant: u8,
-    /// `Fox.SleepGoal` countdown.
-    pub fox_sleep_countdown: i32,
+    /// `crouchAmount` в пятых долях: полностью присела на [`goals::FOX_CROUCHED`].
+    pub fox_crouch: u8,
+    /// Зомби пора искать черепашьи яйца и что сервер нашёл (`RemoveBlockGoal`).
+    pub egg_ask: bool,
+    pub egg_spot: Option<[i32; 3]>,
     /// `Fox.ticksSinceEaten`: еда в пасти съедается на 560/600 тиках.
     pub fox_ticks_since_eaten: i32,
     /// `Rabbit.moreCarrotTicks`: пауза перед следующим набегом на грядки.
@@ -690,27 +707,21 @@ pub struct Mob {
     pub warden_dig_cooldown: u32,
     /// `SpellcasterIllager`: оставшиеся тики каста (Evoker/Illusioner).
     pub spell_cast: u32,
-    /// `Evoker`: кулдаун призыва vexes (340 тиков).
-    pub spell_cooldown: u32,
     /// `SpellcasterIllager`: текущее заклинание (Evoker: 1 vexes, 2 fangs,
     /// 3 wololo; Illusioner: 4 зеркало, 5 слепота).
     pub evoker_spell: u8,
-    /// `Evoker`: кулдаун атаки клыками (60 тиков).
-    pub evoker_fang_cooldown: u32,
-    /// `Evoker`: кулдаун wololo (140 тиков).
-    pub evoker_wololo_cooldown: u32,
-    /// `Illusioner`: кулдаун зеркала (340 тиков).
-    pub illusioner_mirror_cooldown: u32,
-    /// `Illusioner`: кулдаун слепоты (180 тиков).
-    pub illusioner_blindness_cooldown: u32,
-    /// `Illusioner.BlindnessSpellGoal.lastTargetId`: цель последней слепоты.
-    pub illusioner_blind_target: Option<u128>,
     /// `Ravager.AttackTick`/`StunTick`/`RoarTick` (NBT и анимации).
     pub ravager_attack_tick: i32,
     pub ravager_stun_tick: i32,
     pub ravager_roar_tick: i32,
     /// `Vex.setLimitedLife`: оставшиеся тики жизни, 0 — без ограничения.
     pub limited_life: i32,
+    /// `Vex.boundOrigin`: вокруг этой клетки досаждатель кружит.
+    pub bound_origin: Option<[i32; 3]>,
+    /// `Vex.isCharging`: рывок к цели (видят клиенты).
+    pub vex_charging: bool,
+    /// Цель хозяина (`Vex.owner`), снятая перед тиком.
+    pub owner_target: Option<u128>,
     /// `Vex`: срок жизни истёк — удалить без лута (`discard`).
     pub discard: bool,
     /// `IronGolem.offerFlowerTick`: 400 тиков показа цветка.
@@ -758,8 +769,6 @@ pub struct Mob {
     pub led: bool,
     /// `Witch`: кулдаун лечения союзников (`RangedAttackGoal`, 60 тиков).
     pub witch_heal_cooldown: u32,
-    /// `Witch.RangedAttackGoal(1.0, 60, 10.0)`: задержка броска.
-    pub witch_attack_time: i32,
     /// `Witch.usingTime`: тики питья зелья (0 — не пьёт).
     pub witch_drink_time: i32,
     /// Какое зелье пьёт: 1 лечение, 2 огнестойкость, 3 скорость, 4 подводное дыхание.
@@ -790,6 +799,15 @@ pub struct Mob {
     pub ignited: bool,
     /// Скелет: тики натяжения лука (`getTicksUsingItem`); `None` — не тянет.
     pub using_item: Option<i32>,
+    /// `PolarBear.isStanding` и тики до следующего рыка.
+    pub bear_standing: bool,
+    pub bear_growl: u8,
+    /// Дельфин: кого из правящих лодкой или наутилусом сопровождает.
+    pub escort: Option<(u128, [f64; 3], f32)>,
+    /// `recentKineticEnemies`: кого копьё задело и на каком тике.
+    pub stabbed: Vec<(u128, u32)>,
+    /// Место на прошлом тике тарана: `getKnownSpeed`.
+    pub stab_from: Option<[f64; 3]>,
     /// Слизень: размер (`AbstractCubeMob.ID_SIZE`, 1..127), прошлое
     /// касание земли (`wasOnGround`) и `CubeMobMoveControl`.
     pub cube_size: i32,
@@ -897,6 +915,7 @@ impl Mob {
             look_ctl: LookControl::default(),
             aggressive: false,
             last_hurt_by: None,
+            struck: None,
             last_damage_source: None,
             impact: None,
             killing: None,
@@ -995,10 +1014,9 @@ impl Mob {
             immune_to_zombification: false,
             player_created: false,
             has_pumpkin: true,
-            snowball_time: -1,
-            snowball_seen: 0,
             piglin_admiring: 0,
             piglin_admiring_disabled: 0,
+            mood: Default::default(),
             piglin_cannot_hunt: false,
             piglin_hunted_recently: 0,
             hoglin_cannot_be_hunted: false,
@@ -1032,13 +1050,7 @@ impl Mob {
             creaking_shrug: 0,
             glow_dark: 0,
             pose: 0,
-            breeze_charge: 0,
-            breeze_cooldown: 0,
-            breeze_pose_time: 0,
-            breeze_jump_trail: 0,
-            breeze_sound_tick: 0,
             rabbit_jump_delay: 0,
-            polar_bear_guard: false,
             armadillo_state: ARMADILLO_IDLE,
             armadillo_state_time: 0,
             armadillo_scute_time: 6000 + (rand::random::<u32>() % 6000) as i32,
@@ -1057,6 +1069,13 @@ impl Mob {
             panda_unhappy: 0,
             panda_sneeze: 0,
             panda_eat: 0,
+            panda_scared: false,
+            panda_roll: 0,
+            panda_roll_push: [0.0; 2],
+            panda_got_bamboo: false,
+            panda_did_bite: false,
+            panda_breed_wait: 0,
+            panda_gaze: None,
             frog_variant: FROG_TEMPERATE,
             frog_tongue_target: -1,
             frog_pregnant: false,
@@ -1093,6 +1112,9 @@ impl Mob {
             age_lock_particle_timer: 0,
             camel_dash: false,
             camel_last_pose_tick: 0,
+            level_now: 0,
+            rider_forward: false,
+            panic_end: 0,
             camel_dash_ticks: 0,
             camel_dash_cooldown: 0,
             horse_temper: 0,
@@ -1114,6 +1136,9 @@ impl Mob {
             cat_collar: 14,
             cat_lying: false,
             cat_relaxed: false,
+            wolf_begging: false,
+            hidden: false,
+            raider_raid_active: false,
             cat_relax_ticks: 0,
             cat_relax_target: None,
             cat_relax_owner_pos: None,
@@ -1143,7 +1168,9 @@ impl Mob {
             pig_sound_variant: PIG_SOUND_CLASSIC,
             chicken_variant: CHICKEN_VARIANT_TEMPERATE,
             chicken_sound_variant: CHICKEN_SOUND_CLASSIC,
-            fox_sleep_countdown: rand::random::<u32>() as i32 % 140,
+            fox_crouch: 0,
+            egg_ask: false,
+            egg_spot: None,
             fox_ticks_since_eaten: 0,
             more_carrot_ticks: 0,
             mooshroom_brown: false,
@@ -1209,17 +1236,14 @@ impl Mob {
             warden_dig: 0,
             warden_dig_cooldown: WARDEN_DIG_COOLDOWN,
             spell_cast: 0,
-            spell_cooldown: 0,
             evoker_spell: 0,
-            evoker_fang_cooldown: 0,
-            evoker_wololo_cooldown: 0,
-            illusioner_mirror_cooldown: 0,
-            illusioner_blindness_cooldown: 0,
-            illusioner_blind_target: None,
             ravager_attack_tick: 0,
             ravager_stun_tick: 0,
             ravager_roar_tick: 0,
             limited_life: 0,
+            bound_origin: None,
+            vex_charging: false,
+            owner_target: None,
             discard: false,
             offer_flower: 0,
             offer_target: None,
@@ -1245,7 +1269,6 @@ impl Mob {
             steed: None,
             led: false,
             witch_heal_cooldown: 0,
-            witch_attack_time: -1,
             witch_drink_time: 0,
             witch_drink_kind: 0,
             nav: navigation_for(species),
@@ -1291,6 +1314,11 @@ impl Mob {
             powered: false,
             ignited: false,
             using_item: None,
+            bear_standing: false,
+            bear_growl: 0,
+            escort: None,
+            stabbed: Vec::new(),
+            stab_from: None,
             cube_size: if species == Species::SulfurCube { 2 } else { 1 },
             sulfur: sulfur::State::default(),
             squid: squid::State::default(),
@@ -1442,10 +1470,34 @@ impl Mob {
         ) + self.knock_bonus
     }
 
+    /// `Rabbit.Variant.EVIL`: кролик-убийца.
+    pub fn killer_rabbit(&self) -> bool {
+        self.species == Species::Rabbit && self.rabbit_variant == crate::RABBIT_EVIL
+    }
+
+    /// `Rabbit.setVariant`: убийца получает имя и цели охотника.
+    pub fn set_rabbit_variant(&mut self, variant: u8) {
+        let was = self.killer_rabbit();
+        self.rabbit_variant = variant;
+        if was == self.killer_rabbit() {
+            return;
+        }
+        (self.goals, self.targets) = if was {
+            goals::for_species(Species::Rabbit)
+        } else {
+            goals::killer_rabbit()
+        };
+        if !was && self.custom_name.is_none() {
+            self.custom_name = Some(r#"{"translate":"entity.minecraft.killer_bunny"}"#.into());
+        }
+    }
+
     /// База брони: у магмового куба — тройной размер (`MagmaCube.setSize`).
     fn base_armor(&self) -> f64 {
         if self.species == Species::MagmaCube {
             f64::from(self.cube_size * 3)
+        } else if self.killer_rabbit() {
+            8.0
         } else {
             self.species.info().armor
         }
@@ -1461,6 +1513,11 @@ impl Mob {
             "minecraft:follow_range" => self.species.follow_range(),
             "minecraft:armor" => self.base_armor(),
             "minecraft:knockback_resistance" => info.knockback_resistance,
+            "minecraft:attack_knockback" => match self.species {
+                Species::Hoglin | Species::Zoglin => 1.0,
+                Species::Ravager | Species::Warden => 1.5,
+                _ => return None,
+            },
             "minecraft:step_height" => info.step_height,
             "minecraft:safe_fall_distance" => f64::from(self.species.safe_fall()),
             "minecraft:jump_strength"
@@ -1883,19 +1940,6 @@ impl Mob {
         }
     }
 
-    /// `PiglinAi.wantsToPickup`: золотой слиток подбирается только взрослым
-    /// пиглином с пустой левой рукой, не во время любования и не при
-    /// заблокированном любовании с активной целью боя.
-    pub fn piglin_wants_item(&self, item: &str) -> bool {
-        self.species == Species::Piglin
-            && self.alive()
-            && !self.is_baby()
-            && item == "minecraft:gold_ingot"
-            && self.item(1).is_none()
-            && self.piglin_admiring == 0
-            && !(self.piglin_admiring_disabled > 0 && self.target.is_some())
-    }
-
     /// `Fox.addTrustedEntity`: не больше двух, старые вытесняются.
     pub fn fox_trust(&mut self, uuid: u128) {
         if self.species != Species::Fox || self.fox_trusted.contains(&Some(uuid)) {
@@ -1929,6 +1973,14 @@ impl Mob {
             && !self.panda_flag(PANDA_ON_BACK)
             && !self.panda_flag(PANDA_ROLLING)
             && self.panda_eat <= 0
+            && !self.panda_scared
+    }
+
+    /// `Panda.sit` из `tryToSit`: в воде её не зовут.
+    pub fn panda_sit(&mut self) {
+        self.zza = 0.0;
+        self.nav.stop();
+        self.set_panda_flag(PANDA_SITTING, true);
     }
 
     /// `Mob.setSpeed`: скорость и ход вперёд.
@@ -2123,6 +2175,9 @@ impl Mob {
             6.0 + self.phantom_size as f32
         } else if self.species.is_cube() {
             self.cube_size as f32
+        } else if self.killer_rabbit() {
+            // База 3 и постоянная прибавка `evil` 5.
+            8.0
         } else if self.is_baby() && matches!(self.species, Species::Hoglin | Species::Zoglin) {
             // `ageBoundaryReached`/`setBaby`: удар детёныша — 0.5.
             0.5

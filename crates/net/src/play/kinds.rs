@@ -47,19 +47,24 @@ pub(crate) struct MobCell {
     /// полная жидкость или форма, закрывающая свет всей нижней гранью.
     pub smothers: bool,
     /// Чем блок интересен целям мобов: биты [`cell_tags`].
-    pub tags: u8,
+    pub tags: u16,
 }
 
 /// Биты [`MobCell::tags`].
 pub(crate) mod cell_tags {
-    pub const WARM: u8 = 1;
-    pub const SNIFFABLE: u8 = 1 << 1;
-    pub const SAND: u8 = 1 << 2;
-    pub const SILVERFISH: u8 = 1 << 3;
-    pub const SWEET_BERRY: u8 = 1 << 4;
-    pub const GLOW_BERRY: u8 = 1 << 5;
-    pub const CARROT: u8 = 1 << 6;
-    pub const AIR: u8 = 1 << 7;
+    pub const WARM: u16 = 1;
+    pub const SNIFFABLE: u16 = 1 << 1;
+    pub const SAND: u16 = 1 << 2;
+    pub const SILVERFISH: u16 = 1 << 3;
+    pub const SWEET_BERRY: u16 = 1 << 4;
+    pub const GLOW_BERRY: u16 = 1 << 5;
+    pub const CARROT: u16 = 1 << 6;
+    pub const AIR: u16 = 1 << 7;
+    pub const PERCH: u16 = 1 << 8;
+    pub const SNOW: u16 = 1 << 9;
+    pub const REPLACEABLE: u16 = 1 << 10;
+    pub const TURTLE_EGG: u16 = 1 << 11;
+    pub const BAMBOO: u16 = 1 << 12;
 }
 
 /// `useShapeForLightOcclusion`: свет закрывает форма блока, а не он целиком.
@@ -94,15 +99,16 @@ impl PlayPlan {
             let pl = &self.survival.placement;
             let edible = self.survival.block_tags.get("minecraft:edible_for_sheep");
             let tag = |name: &str| self.survival.block_tags.get(name);
-            let (warm, sniffable, sand) = (
+            let (warm, sniffable, sand, logs) = (
                 tag("minecraft:strider_warm_blocks"),
                 tag("minecraft:sniffer_diggable_block"),
                 tag("minecraft:sand"),
+                tag("minecraft:logs"),
             );
             let tags = |state: u32| {
                 use cell_tags::*;
                 let name = self.state_name(state);
-                let on = |yes: bool, bit: u8| if yes { bit } else { 0 };
+                let on = |yes: bool, bit: u16| if yes { bit } else { 0 };
                 on(warm.is_some_and(|t| t.contains(name)), WARM)
                     | on(sniffable.is_some_and(|t| t.contains(name)), SNIFFABLE)
                     | on(sand.is_some_and(|t| t.contains(name)), SAND)
@@ -127,6 +133,14 @@ impl PlayPlan {
                     )
                     | on(name == "minecraft:carrots", CARROT)
                     | on(name.ends_with(":air"), AIR)
+                    | on(
+                        logs.is_some_and(|t| t.contains(name)) || name.ends_with("_leaves"),
+                        PERCH,
+                    )
+                    | on(name == "minecraft:snow", SNOW)
+                    | on(pl.support.replaceable(pl, state), REPLACEABLE)
+                    | on(name == "minecraft:turtle_egg", TURTLE_EGG)
+                    | on(name == "minecraft:bamboo", BAMBOO)
             };
             (0..self.survival.block_names.len() as u32)
                 .map(|state| {

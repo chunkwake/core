@@ -279,6 +279,37 @@ impl PlayPlan {
         }
     }
 
+    /// То же для жителя: скорость всегда, прочее — если его правили.
+    pub(crate) fn villager_attribute_packets(
+        &self,
+        id: i32,
+        v: &crate::play::villagers::Villager,
+    ) -> Vec<Vec<u8>> {
+        const SPEED: &str = "minecraft:movement_speed";
+        let states = v.attrs.iter().flat_map(|a| &a.states);
+        let edited = states
+            .clone()
+            .filter(|(name, _)| attributes::synced(name))
+            .map(|(name, state)| (name.as_str(), Some(state)));
+        let speed = states.clone().all(|(name, _)| name != SPEED);
+        speed
+            .then_some((SPEED, None))
+            .into_iter()
+            .chain(edited)
+            .filter_map(|(name, state): (&str, Option<&AttrState>)| {
+                let attribute = *self.survival.attributes.get(name)?;
+                let base = state.and_then(|s| s.base).unwrap_or(v.attr_base(name));
+                let mods: Vec<_> = state
+                    .into_iter()
+                    .flat_map(|s| &s.modifiers)
+                    .map(|m| (m.id.clone(), m.amount, m.op))
+                    .collect();
+                let packet = self.ids.update_attributes;
+                Some(update_attribute(packet, id, attribute, base, &mods))
+            })
+            .collect()
+    }
+
     /// Атрибуты моба новому наблюдателю (`ServerEntity.sendPairingData`).
     pub(crate) fn mob_attribute_packets(&self, id: i32, mob: &crate::mobs::Mob) -> Vec<Vec<u8>> {
         // Кристалл Края не живой: на его атрибуты клиент отвечает ошибкой
@@ -692,6 +723,11 @@ fn with_state<R>(
     {
         return read(e.mob.attr_state(name).as_ref());
     }
+    if target.game_mode.is_none()
+        && let Some(v) = plan.sim().villagers.lock().unwrap().get(&target.entity_id)
+    {
+        return read(v.attrs.as_ref().and_then(|a| a.state(name)));
+    }
     let map = plan.entity_attributes.lock().unwrap();
     read(map.get(&target.uuid).and_then(|map| map.get(name)))
 }
@@ -827,6 +863,17 @@ fn edit(plan: &PlayPlan, target: &Target, name: &str, change: impl FnOnce(&mut A
         e.mob.edit_attr(name, change);
         return;
     }
+    if target.game_mode.is_none()
+        && let Some(v) = plan
+            .sim()
+            .villagers
+            .lock()
+            .unwrap()
+            .get_mut(&target.entity_id)
+    {
+        v.edit_attr(name, change);
+        return;
+    }
     let mut map = plan.entity_attributes.lock().unwrap();
     let states = map.entry(target.uuid).or_default();
     change(states.entry(name.to_owned()).or_default());
@@ -852,11 +899,18 @@ fn scale_of(input: &mut args::Input<'_>) -> Option<f64> {
 enum Profile {
     Player,
     Mob(Species),
+    /// Житель и странствующий торговец (`Mob.createMobAttributes`).
+    Villager,
 }
 
 fn profile(target: &Target) -> Option<Profile> {
     if target.game_mode.is_some() {
         Some(Profile::Player)
+    } else if matches!(
+        target.name.trim_start_matches("minecraft:"),
+        "villager" | "wandering_trader"
+    ) {
+        Some(Profile::Villager)
     } else {
         Species::from_name(&target.name)
             .filter(|&species| species != Species::EndCrystal)
@@ -891,6 +945,15 @@ pub(crate) fn player_base(name: &str) -> f64 {
 fn bounds_of(plan: &PlayPlan, target: &Target, name: &str) -> Option<Bounds> {
     let species = match profile(target)? {
         Profile::Player => return player_bounds(name),
+        Profile::Villager => {
+            let mut bounds = attributes::bounds(name)?;
+            if !entity_has(&Profile::Villager, name) {
+                return None;
+            }
+            let villagers = plan.sim().villagers.lock().unwrap();
+            bounds.base = villagers.get(&target.entity_id)?.attr_base(name);
+            return Some(bounds);
+        }
         Profile::Mob(species) => species,
     };
     if !entity_has(&Profile::Mob(species), name) {
@@ -927,6 +990,7 @@ fn entity_has(profile: &Profile, name: &str) -> bool {
     }
     match profile {
         Profile::Player => player_only(name),
+        Profile::Villager => name == "minecraft:follow_range",
         Profile::Mob(species) => {
             (name == "minecraft:follow_range" && *species != Species::Mannequin)
                 || (name == "minecraft:attack_damage"

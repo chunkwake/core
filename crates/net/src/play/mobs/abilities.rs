@@ -56,43 +56,82 @@ pub(in crate::play) fn clear_way<'a>(
     }
 }
 
+fn armed_skeleton(s: Species) -> bool {
+    matches!(
+        s,
+        Species::Skeleton
+            | Species::Stray
+            | Species::Bogged
+            | Species::Parched
+            | Species::WitherSkeleton
+    )
+}
+
+/// `wantsToPickUp` и `canHoldItem` видов: чего моб не возьмёт.
+fn refuses(species: Species, baby_rider: bool, item: &str, tagged: impl Fn(&str) -> bool) -> bool {
+    let zombie = matches!(
+        species,
+        Species::Zombie
+            | Species::Husk
+            | Species::Drowned
+            | Species::ZombieVillager
+            | Species::Frostbite
+    );
+    zombie && item == "minecraft:glow_ink_sac"
+        || (armed_skeleton(species) || species == Species::Drowned) && tagged("minecraft:spears")
+        || zombie && baby_rider && tagged("minecraft:eggs")
+}
+
 #[own_unit]
 impl PlayPlan {
-    /// Прямая видимость (`ClipContext.Block.COLLIDER`): точки отрезка через
-    /// каждые 0.2 блока не попадают в коробки коллизии. Стекло видимость
-    /// закрывает, трава и цветы — нет.
     /// `ProjectileUtil.getEntityHitResult` для `PlayerPredicate.lookingAt`:
-    /// имя сущности, на которую смотрит игрок (до 100 блоков, с проверкой
-    /// линии видимости).
-    pub(in crate::play) fn looking_at_entity(&self, uuid: Uuid) -> Option<&'static str> {
+    /// вид и UUID того, на кого смотрит игрок (до 100 блоков, с проверкой
+    /// линии видимости). Наблюдатели не в счёт.
+    pub(in crate::play) fn looking_at_entity(&self, uuid: Uuid) -> Option<(&'static str, u128)> {
         let (feet, yaw, pitch) = self.player_at(uuid)?;
         let eye = eye_of(feet);
         let dir = crate::arrows::aim(f64::from(yaw), f64::from(pitch), 0.0);
-        type LookMob = (i32, [f64; 3], (f64, f64), &'static str);
-        let mobs: Vec<LookMob> = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, e)| e.mob.alive())
-            .map(|(&id, e)| (id, e.mob.pos, e.mob.size(), e.mob.species.name()))
-            .collect();
-        let mut best: Option<(f64, &'static str, [f64; 3], f64)> = None;
-        for (_id, pos, size, name) in mobs {
-            if let Some(t) = ray_aabb(eye, dir, pos, size, 1.0)
-                && t <= 100.0
-                && best.as_ref().is_none_or(|(bt, _, _, _)| t < *bt)
-            {
-                best = Some((t, name, pos, size.1));
-            }
+        type Seen = ([f64; 3], (f64, f64), &'static str, u128);
+        let mut seen: Vec<Seen> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.values()
+                .map(|e| &e.mob)
+                .filter(|m| m.alive())
+                .map(|m| (m.pos, m.size(), m.species.name(), m.uuid))
+                .collect()
+        };
+        {
+            let villagers = self.sim().villagers.lock().unwrap();
+            seen.extend(
+                villagers
+                    .values()
+                    .filter(|v| v.alive())
+                    .map(|v| (v.pos, v.size(), v.trader.entity_name(), v.uuid.as_u128())),
+            );
         }
-        let (_, name, pos, height) = best?;
-        let target = [pos[0], pos[1] + height * 0.85, pos[2]];
+        let dim = self.active_dim();
+        {
+            let players = self.hub.players.lock().unwrap();
+            seen.extend(
+                players
+                    .iter()
+                    .filter(|(u, p)| **u != uuid && p.dimension == dim && p.entry.game_mode != 3)
+                    .map(|(u, p)| (p.pos, (0.6, 1.8), "minecraft:player", u.as_u128())),
+            );
+        }
+        let (_, (pos, size, name, who)) = seen
+            .into_iter()
+            .filter_map(|e| Some((ray_aabb(eye, dir, e.0, e.1, 1.0)?, e)))
+            .filter(|(t, _)| *t <= 100.0)
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let target = [pos[0], pos[1] + size.1 * 0.85, pos[2]];
         self.with_world(|w| self.clear_line(w, eye, target))
-            .then_some(name)
+            .then_some((name, who))
     }
 
+    /// Прямая видимость (`ClipContext.Block.COLLIDER`): точки отрезка через
+    /// каждые 0.2 блока не попадают в коробки коллизии. Стекло видимость
+    /// закрывает, трава и цветы — нет.
     pub(in crate::play) fn clear_line(
         &self,
         w: &WorldView<'_>,
@@ -726,86 +765,9 @@ impl PlayPlan {
             .lock()
             .unwrap()
             .get(&id)
-            .is_some_and(|e| e.mob.piglin_wants_item(&item_name));
+            .is_some_and(|e| e.mob.species == Species::Piglin);
         if piglin {
-            // `PiglinAi.pickUpItem`: слиток берётся по одному, кладётся в
-            // левую руку и запускает любование (119 тиков до бартера).
-            if !self.rule_flag("mob_griefing") {
-                return;
-            }
-            if self.mob_pickup_cancelled(id, item_id, stack.count - 1) {
-                return;
-            }
-            let taken_owner = {
-                let mut dropped = self.sim().dropped.lock().unwrap();
-                let Some(d) = dropped.get_mut(&item_id) else {
-                    return;
-                };
-                if !d.free_for_mobs() {
-                    return;
-                }
-                let owner = d.owner;
-                if d.stack.count > 1 {
-                    d.stack.count -= 1;
-                    let rest = d.stack;
-                    self.hub.send_about(
-                        item_id,
-                        chunkwake_protocol::inventory::set_entity_item(
-                            self.ids.set_entity_data,
-                            item_id,
-                            Some(rest),
-                        ),
-                    );
-                } else {
-                    dropped.remove(&item_id);
-                    self.hub.remove_tracked(&[item_id]);
-                }
-                owner
-            };
-            let pos = {
-                let mut mobs = self.sim().mobs.lock().unwrap();
-                let Some(e) = mobs.get_mut(&id) else {
-                    return;
-                };
-                e.mob.set_item(1, Some(Stack { count: 1, ..stack }));
-                e.mob.piglin_admiring = crate::mobs::PIGLIN_ADMIRE_TICKS;
-                e.mob.nav.stop();
-                e.mob.target = None;
-                e.mob.pos
-            };
-            let one = Stack { count: 1, ..stack };
-            self.hub.send_about(
-                item_id,
-                chunkwake_protocol::inventory::take_item_entity(
-                    self.ids.take_item_entity,
-                    item_id,
-                    id,
-                    1,
-                ),
-            );
-            self.hub.send_about(
-                id,
-                play::set_equipment(self.ids.set_equipment, id, &[(5, Some(one))]),
-            );
-            self.play_sound(
-                None,
-                "minecraft:entity.piglin.admiring_item",
-                crate::sounds::NEUTRAL,
-                pos,
-                1.0,
-                1.0,
-            );
-            self.refresh_mob(id);
-            self.mark_drops_dirty();
-            self.mark_work();
-            if let Some(owner) = taken_owner {
-                self.advancement_thrown_item_picked_up_by_entity(
-                    Uuid::from_u128(owner),
-                    "minecraft:piglin",
-                    false,
-                    Some(&item_name),
-                );
-            }
+            self.piglin_pickup(id, item_id, stack);
             return;
         }
         if self.sulfur_swallow_drop(id, item_id, stack, &item_name) {
@@ -817,86 +779,20 @@ impl PlayPlan {
                 .get(tag)
                 .is_some_and(|t| t.contains(item_name.as_str()))
         };
-        let Some((species, baby, riding, worn, chances, mob_pos)) =
-            self.sim().mobs.lock().unwrap().get(&id).map(|e| {
-                (
-                    e.mob.species,
-                    e.mob.is_baby(),
-                    e.vehicle.is_some(),
-                    e.mob.equipment,
-                    e.mob.drop_chances,
-                    e.mob.pos,
-                )
-            })
-        else {
-            return;
-        };
-        // `wantsToPickUp` и `canHoldItem` видов.
-        let zombie = matches!(
-            species,
-            Species::Zombie
-                | Species::Husk
-                | Species::Drowned
-                | Species::ZombieVillager
-                | Species::Frostbite
-        );
-        let skeleton = matches!(
-            species,
-            Species::Skeleton
-                | Species::Stray
-                | Species::Bogged
-                | Species::Parched
-                | Species::WitherSkeleton
-        );
-        if zombie && item_name == "minecraft:glow_ink_sac"
-            || (skeleton || species == Species::Drowned) && tagged("minecraft:spears")
-            || zombie && baby && riding && tagged("minecraft:eggs")
-        {
-            return;
-        }
-        let favourite = match species {
-            Species::Drowned => "minecraft:drowned_preferred_weapons",
-            Species::Frostbite => "minecraft:frostbite_preferred_weapons",
-            Species::Pillager => "minecraft:pillager_preferred_weapons",
-            Species::Piglin if !baby => "minecraft:piglin_preferred_weapons",
-            _ if skeleton => "minecraft:skeleton_preferred_weapons",
-            _ => "",
-        };
-        let gear = |s: &Stack| {
-            let info = self.survival.items.get(s.item as usize);
-            let name = self.item_name(s.item);
-            let extra = chunkwake_protocol::components::get(s.extra);
-            Gear {
-                preferred: self
-                    .survival
-                    .item_tags
-                    .get(favourite)
-                    .is_some_and(|t| t.contains(name)),
-                attack: info.map_or(0.0, |i| i.attack),
-                armor: info.map_or(0.0, |i| i.armor),
-                toughness: info.map_or(0.0, |i| i.toughness),
-                enchantments: extra.enchantments.len(),
-                damage: s.damage,
-                named: extra.custom_name.is_some(),
-                bound: chunkwake_protocol::components::stack_level(
-                    s.extra,
-                    "minecraft:binding_curse",
-                ) > 0,
-            }
-        };
-        let Some(info) = self.survival.items.get(stack.item as usize) else {
-            return;
-        };
-        let Some(mut slot) = pickup_slot(info.equip) else {
-            return;
-        };
-        if !pickup_better(slot, gear(&stack), worn[slot].as_ref().map(gear)) {
-            // Негодную броню моб возьмёт в пустую руку.
-            if slot < 2 || worn[0].is_some() {
+        let slot = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get(&id) else {
+                return;
+            };
+            let baby_rider = e.mob.is_baby() && e.vehicle.is_some();
+            if refuses(e.mob.species, baby_rider, &item_name, tagged) {
                 return;
             }
-            slot = 0;
-        }
+            self.gear_slot(&e.mob, &stack, true)
+        };
+        let Some(slot) = slot else {
+            return;
+        };
         // `EquipmentSlot.limit`: на тело — одна штука, в руку — вся стопка.
         let taken = Stack {
             count: if slot < 2 { stack.count } else { 1 },
@@ -926,18 +822,7 @@ impl PlayPlan {
                 dropped.remove(&item_id);
             }
         }
-        // Прежний предмет падает по своему шансу.
-        if let Some(old) = worn[slot]
-            && (rand::random::<f32>() - 0.1).max(0.0) < chances[slot]
-        {
-            self.drop_item(mob_pos, popped(), old, items::BLOCK_DELAY);
-        }
-        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
-            e.mob.equipment[slot] = Some(taken);
-            // `setItemSlotAndDropWhenKilled`: подобранное выпадает всегда.
-            e.mob.drop_chances[slot] = 2.0;
-            e.mob.persistent = true;
-        }
+        self.mob_wear(id, slot, taken);
         self.hub.send_about(
             item_id,
             chunkwake_protocol::inventory::take_item_entity(
@@ -947,16 +832,87 @@ impl PlayPlan {
                 taken.count,
             ),
         );
-        let network = mb::EQUIPMENT_SLOTS[slot].1;
-        self.hub.send_about(
-            id,
-            play::set_equipment(self.ids.set_equipment, id, &[(network, Some(taken))]),
-        );
         if rest == 0 {
             self.hub.remove_tracked(&[item_id]);
         }
         self.mark_drops_dirty();
         self.mark_work();
+    }
+
+    /// `Mob.equipItemIfPossible`: куда моб наденет предмет, если тот лучше
+    /// надетого. `spare` — негодную броню взять в пустую руку.
+    pub(super) fn gear_slot(&self, m: &Mob, stack: &Stack, spare: bool) -> Option<usize> {
+        let favourite = match m.species {
+            Species::Drowned => "minecraft:drowned_preferred_weapons",
+            Species::Frostbite => "minecraft:frostbite_preferred_weapons",
+            Species::Pillager => "minecraft:pillager_preferred_weapons",
+            Species::Piglin if !m.is_baby() => "minecraft:piglin_preferred_weapons",
+            s if armed_skeleton(s) => "minecraft:skeleton_preferred_weapons",
+            _ => "",
+        };
+        let tagged = |tag: &str, name: &str| {
+            self.survival
+                .item_tags
+                .get(tag)
+                .is_some_and(|t| t.contains(name))
+        };
+        let gear = |s: &Stack| {
+            let info = self.survival.items.get(s.item as usize);
+            let name = self.item_name(s.item);
+            let extra = chunkwake_protocol::components::get(s.extra);
+            Gear {
+                preferred: tagged(favourite, name)
+                    || m.species == Species::Piglin && tagged("minecraft:piglin_loved", name),
+                attack: info.map_or(0.0, |i| i.attack),
+                armor: info.map_or(0.0, |i| i.armor),
+                toughness: info.map_or(0.0, |i| i.toughness),
+                enchantments: extra.enchantments.len(),
+                damage: s.damage,
+                named: extra.custom_name.is_some(),
+                bound: chunkwake_protocol::components::stack_level(
+                    s.extra,
+                    "minecraft:binding_curse",
+                ) > 0,
+            }
+        };
+        let slot = pickup_slot(self.survival.items.get(stack.item as usize)?.equip)?;
+        let (new, old) = (gear(stack), m.equipment[slot].as_ref().map(gear));
+        let better = match old {
+            // Пиглин меняет на золотое и броню (`Piglin.canReplaceCurrentItem`).
+            Some(old) if m.species == Species::Piglin && new.preferred != old.preferred => {
+                new.preferred && !old.bound
+            }
+            _ => pickup_better(slot, new, old),
+        };
+        if better {
+            return Some(slot);
+        }
+        (spare && slot >= 2 && m.equipment[0].is_none()).then_some(0)
+    }
+
+    /// `setItemSlotAndDropWhenKilled`: надевает поднятое, прежнее падает по
+    /// своему шансу.
+    pub(super) fn mob_wear(&self, id: i32, slot: usize, item: Stack) {
+        let old = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get_mut(&id) else {
+                return;
+            };
+            let m = &mut e.mob;
+            let old = m.equipment[slot].replace(item);
+            let chance = std::mem::replace(&mut m.drop_chances[slot], 2.0);
+            m.persistent = true;
+            old.filter(|_| (rand::random::<f32>() - 0.1).max(0.0) < chance)
+                .map(|old| (old, m.pos))
+        };
+        if let Some((old, pos)) = old {
+            self.drop_item(pos, popped(), old, items::BLOCK_DELAY);
+        }
+        let network = mb::EQUIPMENT_SLOTS[slot].1;
+        self.hub.send_about(
+            id,
+            play::set_equipment(self.ids.set_equipment, id, &[(network, Some(item))]),
+        );
     }
 
     /// `Zombie.hurtServer`: на сложной сложности зовёт одно подкрепление
@@ -1194,127 +1150,31 @@ impl PlayPlan {
         );
     }
 
-    /// `Level.addParticle(BlockParticleOption(BLOCK, state), …)`: облако
-    /// частиц блока в точке `pos` с разбросом/скоростью `delta`.
-    pub(super) fn breeze_block_particles(
-        &self,
-        at: [i32; 3],
-        pos: [f64; 3],
-        delta: [f32; 3],
-        count: i32,
-    ) {
-        let Some(state) = self.block_state_at(at) else {
-            return;
-        };
-        let name = self.state_name(state);
-        if name.ends_with(":air")
-            || matches!(
-                name,
-                "minecraft:barrier" | "minecraft:light" | "minecraft:structure_void"
-            )
-        {
-            return;
-        }
-        let Some(particle) = self.particle_id("minecraft:block") else {
-            return;
-        };
-        let mut body = chunkwake_protocol::Writer::new();
-        body.var_int(state as i32);
-        self.hub.send(
-            None,
-            play::level_particles_with(
-                self.ids.level_particles,
-                particle,
-                Some(&body.buf),
-                false,
-                pos,
-                delta,
-                0.0,
-                count,
-            ),
-        );
-    }
-
-    /// `Breeze.emitGroundParticles`: частицы блока под ногами (пассажир — нет).
-    pub(super) fn breeze_ground_particles(&self, id: i32, count: i32) {
-        let info = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|e| (e.mob.pos, e.vehicle.is_none()));
-        let Some((pos, free)) = info else {
-            return;
-        };
-        if !free {
-            return;
-        }
-        let at = [
-            pos[0].floor() as i32,
-            (pos[1] - 0.1).floor() as i32,
-            pos[2].floor() as i32,
-        ];
-        self.breeze_block_particles(at, pos, [0.0; 3], count);
-    }
-
-    /// `Breeze.emitJumpTrailParticles`: 3 частицы блока в точке
-    /// `pos + delta + (0, 0.1, 0)` со скоростью прыжка.
-    pub(super) fn breeze_jump_trail(&self, id: i32) {
-        let info = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|e| (e.mob.pos, e.mob.vel, e.vehicle.is_none()));
-        let Some((pos, vel, free)) = info else {
-            return;
-        };
-        if !free {
-            return;
-        }
-        let at = [
-            pos[0].floor() as i32,
-            (pos[1] - 0.1).floor() as i32,
-            pos[2].floor() as i32,
-        ];
-        let delta = [vel[0] as f32, vel[1] as f32, vel[2] as f32];
-        self.breeze_block_particles(
-            at,
-            [pos[0] + vel[0], pos[1] + vel[1] + 0.1, pos[2] + vel[2]],
-            delta,
-            3,
-        );
-    }
-
-    /// `Breeze.playWhirlSound`: привязанный к сущности звук для следящих.
-    pub(super) fn breeze_whirl(&self, id: i32) {
-        self.play_entity_sound(
-            id,
-            "minecraft:entity.breeze.whirl",
-            crate::sounds::HOSTILE,
-            0.2 + rand::random::<f32>() * 0.8,
-            0.4 + rand::random::<f32>() * 0.7,
-        );
-    }
-
     /// `Breeze.Shoot`: ветряной заряд из глаз в цель.
     pub(super) fn mob_breeze_wind_charge(&self, id: i32, target: Uuid) {
         let Some((from, uuid, pos)) = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
             let m = &e.mob;
-            (m.eye(), m.uuid, m.pos)
+            // `getFiringYPosition`.
+            let y = m.pos[1] + m.size().1 / 2.0 + f64::from(0.3f32);
+            ([m.pos[0], y, m.pos[2]], m.uuid, m.pos)
         }) else {
             return;
         };
-        let Some(feet) = self.hub.players.lock().unwrap().get(&target).map(|p| p.pos) else {
+        let Some((feet, height)) = self.shot_target(target) else {
             return;
         };
-        let dx = feet[0] - from[0];
-        let dy = feet[1] + mb::PLAYER_SIZE.1 / 2.0 - from[1];
-        let dz = feet[2] - from[2];
-        let len = (dx * dx + dy * dy + dz * dz).max(1e-9).sqrt();
-        let vel = [dx / len, dy / len, dz / len];
+        let rides = self.vehicle_of(target).is_some();
+        let aim = if rides { 0.8 } else { 0.3 };
+        let vel = crate::arrows::shoot(
+            [
+                feet[0] - from[0],
+                feet[1] + height * aim - from[1],
+                feet[2] - from[2],
+            ],
+            f64::from(0.7f32),
+            f64::from(5 - i32::from(self.difficulty().id()) * 4),
+            [rand::random(), rand::random(), rand::random()],
+        );
         let mut arrow = crate::arrows::Arrow::flight(from, vel, true);
         arrow.thrown_kind = Some(crate::arrows::ThrownKind::WindCharge);
         arrow.owner = Some(Uuid::from_u128(uuid));
@@ -1333,7 +1193,7 @@ impl PlayPlan {
             "minecraft:entity.breeze.shoot",
             crate::sounds::HOSTILE,
             pos,
-            1.0,
+            1.5,
             1.0,
         );
     }
@@ -1521,7 +1381,7 @@ impl PlayPlan {
     }
 
     /// Ноги и рост цели выстрела: игрок, моб или житель.
-    fn shot_target(&self, target: Uuid) -> Option<([f64; 3], f64)> {
+    pub(super) fn shot_target(&self, target: Uuid) -> Option<([f64; 3], f64)> {
         if let Some(p) = self.hub.players.lock().unwrap().get(&target) {
             return Some((p.pos, mb::PLAYER_SIZE.1));
         }
@@ -1542,27 +1402,6 @@ impl PlayPlan {
             .values()
             .find(|v| v.uuid == target && v.health > 0.0)
             .map(|v| (v.pos, v.size().1))
-    }
-
-    /// `Evoker.EvokerAttackSpellGoal`: спавн статичного клыка
-    /// `minecraft:evoker_fangs`; урон и исчезновение ведёт `tick_arrows`.
-    pub(super) fn mob_evoker_fang(&self, id: i32, pos: [f64; 3], warmup: u16) {
-        let uuid = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.uuid);
-        let Some(ty) = self
-            .survival
-            .entity_types
-            .get("minecraft:evoker_fangs")
-            .copied()
-        else {
-            return;
-        };
-        let mut shot = crate::arrows::Arrow::flight(pos, [0.0; 3], true);
-        shot.thrown_kind = Some(crate::arrows::ThrownKind::Fangs);
-        shot.entity = Some("minecraft:evoker_fangs");
-        shot.life = warmup;
-        shot.owner = uuid.map(Uuid::from_u128);
-        shot.left_owner = false;
-        self.launch(ty, shot);
     }
 
     /// `Evoker.EvokerWololoSpellGoal`: синяя овца становится красной.
@@ -1626,42 +1465,6 @@ impl PlayPlan {
             e.mob
                 .add_effect(crate::survival::Effect::plain(effect, 0, 400));
         }
-    }
-
-    /// `Ravager.stunEffect`: раз в 6 тиков частица `ENTITY_EFFECT` у головы.
-    pub(super) fn mob_ravager_stun_particle(&self, id: i32) {
-        let Some((pos, size)) = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&id)
-            .filter(|e| e.mob.species == Species::Ravager && e.mob.alive())
-            .map(|e| (e.mob.pos, e.mob.size()))
-        else {
-            return;
-        };
-        let Some(particle) = self.particle_id("minecraft:entity_effect") else {
-            return;
-        };
-        let mut body = chunkwake_protocol::Writer::new();
-        body.i32(0xFF7F_8392u32 as i32).f32(1.0);
-        let x = pos[0] + (rand::random::<f64>() - 0.5) * size.0 * 0.5;
-        let z = pos[2] + (rand::random::<f64>() - 0.5) * size.0 * 0.5;
-        let y = pos[1] + size.1 * 0.85;
-        self.hub.send(
-            None,
-            play::level_particles_with(
-                self.ids.level_particles,
-                particle,
-                Some(&body.buf),
-                false,
-                [x, y, z],
-                [0.0; 3],
-                0.0,
-                1,
-            ),
-        );
     }
 
     /// `Ravager.roar`: живое в рамке, раздутой на 4, кроме раввагеров;
@@ -1832,70 +1635,6 @@ impl PlayPlan {
                 play::set_entity_motion(self.ids.set_entity_motion, entity, impulse),
             );
         }
-    }
-
-    /// `Witch.performRangedAttack`: splash-зелье из глаз (`shoot` 0.75/8.0),
-    /// звук `entity.witch.throw`.
-    pub(super) fn mob_witch_throw(&self, id: i32, target: Uuid, potion_name: &'static str) {
-        let Some((eye, uuid)) = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|e| (e.mob.eye(), e.mob.uuid))
-        else {
-            return;
-        };
-        let target_eye = {
-            let players = self.hub.players.lock().unwrap();
-            if let Some(p) = players.get(&target) {
-                [p.pos[0], p.pos[1] + mb::PLAYER_EYE, p.pos[2]]
-            } else {
-                drop(players);
-                match self
-                    .sim()
-                    .mobs
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .find(|e| e.mob.uuid == target.as_u128())
-                {
-                    Some(e) => e.mob.eye(),
-                    None => return,
-                }
-            }
-        };
-        let Some(potion) = chunkwake_protocol::components::potion_id(potion_name) else {
-            return;
-        };
-        let extra = brewed_stack(0, potion).extra;
-        let from = [eye[0], eye[1] - 0.1, eye[2]];
-        let dir = [
-            target_eye[0] - from[0],
-            target_eye[1] - 1.1 - from[1],
-            target_eye[2] - from[2],
-        ];
-        let vel = crate::arrows::shoot(
-            dir,
-            0.75,
-            8.0,
-            [rand::random(), rand::random(), rand::random()],
-        );
-        let mut shot = crate::arrows::Arrow::flight(from, vel, true);
-        shot.thrown_kind = Some(crate::arrows::ThrownKind::Potion);
-        shot.potion_extra = extra;
-        shot.owner = Some(Uuid::from_u128(uuid));
-        shot.left_owner = false;
-        self.launch(self.survival.potion_entity_type, shot);
-        self.play_sound(
-            None,
-            "minecraft:entity.witch.throw",
-            crate::sounds::HOSTILE,
-            eye,
-            1.0,
-            0.8 + rand::random::<f32>() * 0.4,
-        );
     }
 
     /// `GuardianAttackGoal`: 1 урон (3 на сложной) после 80 тиков луча.
@@ -2148,125 +1887,6 @@ impl PlayPlan {
             }
         }
         Some([x, y, z])
-    }
-
-    /// `PiglinAi.stopHoldingOffHandItem`: взрослый пиглин отдаёт золото —
-    /// очищает левую руку и бросает добычу `gameplay/piglin_bartering` в
-    /// сторону ближайшего игрока (или случайной точки рядом).
-    /// `PiglinAi.broadcastAngerTarget`: взрослые пиглины в 16 блоках тоже
-    /// получают цель и `HUNTED_RECENTLY`.
-    pub(super) fn mob_piglin_hunt(&self, id: i32, target: u128) {
-        let Some((pos, caller)) = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|e| (e.mob.pos, e.mob.uuid))
-        else {
-            return;
-        };
-        let mut mobs = self.sim().mobs.lock().unwrap();
-        for e in mobs.values_mut() {
-            if e.mob.alive()
-                && e.mob.species == Species::Piglin
-                && !e.mob.is_baby()
-                && e.mob.uuid != caller
-                && mb::dist2(e.mob.pos, pos) <= 16.0 * 16.0
-            {
-                e.mob.target = Some(target);
-                e.mob.piglin_hunted_recently = e
-                    .mob
-                    .piglin_hunted_recently
-                    .max(600 + rand::random::<u32>() % 1801);
-            }
-        }
-    }
-
-    pub(super) fn mob_piglin_barter(&self, id: i32) {
-        let Some((pos, eye, input)) = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|e| (e.mob.pos, e.mob.eye(), e.mob.equipment[1]))
-        else {
-            return;
-        };
-        {
-            let mut mobs = self.sim().mobs.lock().unwrap();
-            if let Some(e) = mobs.get_mut(&id) {
-                e.mob.set_item(1, None);
-            }
-        }
-        self.hub.send_about(
-            id,
-            play::set_equipment(self.ids.set_equipment, id, &[(5, None)]),
-        );
-        let no_prop = |_: &str| None;
-        let ctx = crate::loot::Ctx {
-            prop: &no_prop,
-            table: "minecraft:gameplay/piglin_bartering",
-            block: "",
-            tool: None,
-            level: &|_| 0,
-            entity: None,
-            killed_by_player: false,
-            smelt: &|_| None,
-            tagged: &|_| false,
-            location: &|_| false,
-        };
-        let drops = self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng());
-        let origin = pos.map(|v| v.floor() as i32);
-        let player = {
-            let dim = self.active_dim();
-            let players = self.hub.players.lock().unwrap();
-            players
-                .values()
-                .filter(|p| p.collects && p.dimension == dim)
-                .map(|p| {
-                    let target = [p.pos[0], p.pos[1] + 1.0, p.pos[2]];
-                    let d = (p.pos[0] - pos[0]).powi(2)
-                        + (p.pos[1] - pos[1]).powi(2)
-                        + (p.pos[2] - pos[2]).powi(2);
-                    (target, d)
-                })
-                .filter(|(_, d)| *d <= 16.0 * 16.0)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(target, _)| target)
-        };
-        let mut stacks: Vec<Stack> = drops
-            .into_iter()
-            .flat_map(|drop| self.drop_stacks(&drop, Some(origin)))
-            .collect();
-        if !self.barter_event(id, input, &mut stacks) {
-            return;
-        }
-        for stack in stacks {
-            let target = player.unwrap_or_else(|| {
-                [
-                    pos[0] + (rand::random::<f64>() - 0.5) * 2.0,
-                    pos[1] + 1.0,
-                    pos[2] + (rand::random::<f64>() - 0.5) * 2.0,
-                ]
-            });
-            let delta = [target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]];
-            let len = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2])
-                .sqrt()
-                .max(1e-4);
-            let vel = [
-                delta[0] / len * 0.3,
-                delta[1] / len * 0.3,
-                delta[2] / len * 0.3,
-            ];
-            self.drop_item(
-                [pos[0], eye[1] - 0.3, pos[2]],
-                vel,
-                stack,
-                items::BLOCK_DELAY,
-            );
-        }
     }
 
     /// `Slime.remove` у умершего больше 1: 2–4 детей вдвое меньше

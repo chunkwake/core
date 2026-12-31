@@ -30,7 +30,7 @@ pub(super) fn kind_eyes(kind: &str) -> f64 {
     eyes.into()
 }
 
-fn kind_size(kind: &str) -> (f64, f64) {
+pub(in crate::play) fn kind_size(kind: &str) -> (f64, f64) {
     match kind.strip_prefix("minecraft:").unwrap_or(kind) {
         "item" | "snowball" | "ice_ball" | "egg" | "ender_pearl" | "eye_of_ender"
         | "experience_bottle" | "splash_potion" | "lingering_potion" | "firework_rocket"

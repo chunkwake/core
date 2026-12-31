@@ -225,6 +225,8 @@ struct SpawnSite {
     darken: i32,
     thundering: bool,
     rules: mb::MonsterLight,
+    /// `EntitySpawnReason.ignoresLightRequirements`.
+    ignore_light: bool,
 }
 
 #[own_unit]
@@ -311,7 +313,8 @@ impl PlayPlan {
                 let y = block[1] + (rand::random::<u8>() % 3) as i32 - 1;
                 [spread(block[0]), f64::from(y), spread(block[2])]
             });
-            if !self.spawner_place_fits(species, at, data.get("custom_spawn_rules")) {
+            let custom = data.get("custom_spawn_rules");
+            if !self.spawner_place_fits(species, at, custom, false) {
                 continue;
             }
             // `PreSpawnerSpawnEvent` Paper зовёт до создания моба.
@@ -367,7 +370,17 @@ impl PlayPlan {
     /// Место из `serverTick`: рамка свободна, правила записи либо вида
     /// (`SpawnPlacements.checkSpawnRules` с причиной `SPAWNER`) и
     /// `Mob.checkSpawnObstruction`. Опора под ногами спавнеру не нужна.
-    fn spawner_place_fits(&self, species: Species, at: [f64; 3], custom: Option<&Tag>) -> bool {
+    ///
+    /// `trial` — испытательный спавнер: свет ему не важен
+    /// (`EntitySpawnReason.ignoresLightRequirements`), а правила записи
+    /// дополняют правила вида, а не заменяют их.
+    pub(super) fn spawner_place_fits(
+        &self,
+        species: Species,
+        at: [f64; 3],
+        custom: Option<&Tag>,
+        trial: bool,
+    ) -> bool {
         let (w, h) = species.size();
         if !mb::box_free(at, w, h, &|c| self.shape_at(self.block(c), c)) {
             return false;
@@ -377,23 +390,14 @@ impl PlayPlan {
             return false;
         }
         let cell = at.map(|v| v.floor() as i32);
-        let dim = self.active_dim();
-        let weather = self.weather();
-        let (sky, block) = self.with_world(|v| {
-            (
-                v.sky_light_at(cell).unwrap_or(0),
-                v.block_light_at(cell).unwrap_or(0),
-            )
-        });
-        if let Some(rules) = custom.and_then(Tag::as_compound) {
-            let within = |key, level: u8| {
-                let (min, max) = light_limit(rules, key);
-                (min..=max).contains(&i64::from(level))
-            };
-            if !within("block_light_limit", block) || !within("sky_light_limit", sky) {
-                return false;
-            }
-        } else {
+        let custom = custom.and_then(Tag::as_compound);
+        if custom.is_some_and(|rules| !self.custom_spawn_rules_fit(rules, cell)) {
+            return false;
+        }
+        if custom.is_none() || trial {
+            let dim = self.active_dim();
+            let weather = self.weather();
+            let (sky, block) = self.light_pair(cell);
             let site = SpawnSite {
                 sky,
                 block,
@@ -404,6 +408,7 @@ impl PlayPlan {
                 } else {
                     mb::MonsterLight::OVERWORLD
                 },
+                ignore_light: trial,
             };
             if !self.spawner_species_rules(species, cell, &site) {
                 return false;
@@ -432,6 +437,25 @@ impl PlayPlan {
         })
     }
 
+    fn light_pair(&self, cell: [i32; 3]) -> (u8, u8) {
+        self.with_world(|v| {
+            (
+                v.sky_light_at(cell).unwrap_or(0),
+                v.block_light_at(cell).unwrap_or(0),
+            )
+        })
+    }
+
+    /// `CustomSpawnRules.isValidPosition`.
+    pub(super) fn custom_spawn_rules_fit(&self, rules: &Compound, cell: [i32; 3]) -> bool {
+        let (sky, block) = self.light_pair(cell);
+        let within = |key, level: u8| {
+            let (min, max) = light_limit(rules, key);
+            (min..=max).contains(&i64::from(level))
+        };
+        within("block_light_limit", block) && within("sky_light_limit", sky)
+    }
+
     /// Правило вида из `SpawnPlacements` при `EntitySpawnReason.SPAWNER`.
     fn spawner_species_rules(&self, species: Species, pos: [i32; 3], site: &SpawnSite) -> bool {
         let below = [pos[0], pos[1] - 1, pos[2]];
@@ -444,14 +468,15 @@ impl PlayPlan {
         let sea = self.login.spawn.sea_level;
         let one_in = |n: u32| rand::random::<u32>().is_multiple_of(n);
         let dark = || {
-            mb::dark_enough(
-                site.sky,
-                site.block,
-                site.darken,
-                site.thundering,
-                site.rules,
-                &mut rand::random,
-            )
+            site.ignore_light
+                || mb::dark_enough(
+                    site.sky,
+                    site.block,
+                    site.darken,
+                    site.thundering,
+                    site.rules,
+                    &mut rand::random,
+                )
         };
         match species {
             // `checkAnyLightMonsterSpawnRules` и правила, где спавнеру
@@ -512,7 +537,7 @@ impl PlayPlan {
             _ if species.category() == Category::Creature => {
                 // `SkeletonHorse.checkSkeletonHorseSpawnRules`: спавнеру хватает света.
                 if species == Species::SkeletonHorse {
-                    return mb::bright_enough(site.sky, site.block);
+                    return site.ignore_light || mb::bright_enough(site.sky, site.block);
                 }
                 let biome = self.biome_name_at(pos);
                 self.animal_spawn_rules(
@@ -520,7 +545,11 @@ impl PlayPlan {
                     floor,
                     pos,
                     biome.as_deref(),
-                    (site.sky, site.block),
+                    if site.ignore_light {
+                        (15, 15)
+                    } else {
+                        (site.sky, site.block)
+                    },
                 )
             }
             _ => true,

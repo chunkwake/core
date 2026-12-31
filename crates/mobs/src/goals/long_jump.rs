@@ -248,6 +248,17 @@ fn best_leap(m: &Mob, c: &mut Ctx, at: [f64; 3]) -> Option<[f64; 3]> {
 
 /// `LongJumpUtil.calculateJumpVectorForAngle` с проверкой столкновений.
 pub(super) fn leap_at(m: &Mob, w: &World, at: [f64; 3], angle: i32) -> Option<[f64; 3]> {
+    leap_within(m, Some(w), at, angle, f64::from(MAX_JUMP))
+}
+
+/// То же с пределом скорости `max`; с `w` проверяет, свободен ли путь.
+pub(super) fn leap_within(
+    m: &Mob,
+    w: Option<&World>,
+    at: [f64; 3],
+    angle: i32,
+    max: f64,
+) -> Option<[f64; 3]> {
     let (dx, dz) = (at[0] - m.pos[0], at[2] - m.pos[2]);
     let flat = dx.hypot(dz).max(1.0e-9);
     // Целит на полблока ближе середины клетки.
@@ -263,10 +274,14 @@ pub(super) fn leap_at(m: &Mob, w: &World, at: [f64; 3], angle: i32) -> Option<[f
         return None;
     }
     let v = v2.sqrt();
-    if v > f64::from(MAX_JUMP) {
+    if v > max {
         return None;
     }
     let (ahead, up) = (v * cos, v * sin);
+    let speed = [ahead * course.cos(), up, ahead * course.sin()].map(|v| v * f64::from(0.95f32));
+    let Some(w) = w else {
+        return Some(speed);
+    };
     let steps = ((r / ahead).ceil() as i32) * 2;
     let (width, height) = m.size();
     let part = width.min(height);
@@ -304,7 +319,7 @@ pub(super) fn leap_at(m: &Mob, w: &World, at: [f64; 3], angle: i32) -> Option<[f
         }
         prev = Some(next);
     }
-    Some([ahead * course.cos(), up, ahead * course.sin()].map(|v| v * f64::from(0.95f32)))
+    Some(speed)
 }
 
 /// `TryFindLand` (лягушка из воды) и `TryFindLiquid` (аксолотль с суши).
@@ -433,6 +448,8 @@ mod tests {
                 team: None,
                 players: &[],
                 untouchable: &[],
+                grudges: &[],
+                crowd: &[],
                 rand: &mut rnd,
                 prey,
                 tempters: &[],
@@ -459,6 +476,10 @@ mod tests {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
         }
     }
 

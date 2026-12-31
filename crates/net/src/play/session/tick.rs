@@ -210,7 +210,7 @@ impl PlayPlan {
                 .map(|s| self.item_name(s.item));
             match name {
                 Some(name) => {
-                    let look = self.looking_at_entity(uuid);
+                    let look = self.looking_at_entity(uuid).map(|l| l.0);
                     self.advancement_using_item(
                         uuid,
                         name,

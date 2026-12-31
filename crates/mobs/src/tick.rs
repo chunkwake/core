@@ -46,9 +46,7 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         m.strider_suffocating = strider_suffocating(m, w);
     }
     if m.species == Species::Panda {
-        if m.panda_eat > 0 {
-            m.panda_eat -= 1;
-        }
+        goals::panda_tick(m, w, s);
         panda_sneeze_tick(m);
     }
     if m.species == Species::Armadillo && armadillo_ai_step(m, s) {
@@ -68,10 +66,6 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
     if m.species == Species::Bat {
         bat_ai_step(m, w, s);
-        return;
-    }
-    if m.species == Species::Vex {
-        vex_ai_step(m, s);
         return;
     }
     if m.species == Species::Bee {
@@ -102,10 +96,7 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     // `Ghast.GhastShootFireballGoal`: заряд растёт, пока цель ближе 64
     // блоков и видна; на 10 — звук, на 20 — шар и `chargeTime = -40`.
     if m.species == Species::Ghast {
-        let target = m
-            .target
-            .and_then(|t| s.prey.iter().find(|p| p.uuid == t))
-            .copied();
+        let target = m.target.and_then(|t| s.victim(t));
         let visible = target.is_some_and(|p| {
             dist2(p.pos, m.pos) < 64.0 * 64.0
                 && (s.sight)([m.pos[0], m.pos[1] + m.size().1 * 0.5, m.pos[2]], p.eye())
@@ -126,6 +117,9 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         }
         m.ghast_charging = m.ghast_charge > 10;
     }
+    // `SpellcasterIllager.customServerAiStep` и перерыв лекаря у ведьмы.
+    m.spell_cast = m.spell_cast.saturating_sub(1);
+    m.witch_heal_cooldown = m.witch_heal_cooldown.saturating_sub(1);
     let mut goals = std::mem::take(&mut m.goals);
     let mut targets = std::mem::take(&mut m.targets);
     {
@@ -135,7 +129,10 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         let mut c = goals::Ctx { w, s };
         for (list, rest) in [(&mut targets, REST_TARGETS), (&mut goals, REST_GOALS)] {
             // `updateControlFlags`: под всадником-мобом остаются только цели.
-            if m.resting & rest != 0 || m.led && rest == REST_GOALS {
+            if m.resting & rest != 0
+                || m.led && rest == REST_GOALS
+                || rest == REST_TARGETS && m.stays_calm()
+            {
                 list.stop_all(m, &mut c);
             } else if full {
                 list.tick(m, &mut c);
@@ -149,45 +146,6 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     if m.species.holds_anger() {
         update_anger(m, s);
     }
-    // `PolarBear`: игрок в 16 блоках становится целью, пока рядом детёныш;
-    // без детёныша защитная цель снимается (обидчик остаётся через `HurtBy`).
-    if m.species == Species::PolarBear {
-        let cub = s.kin.iter().any(|k| {
-            k.species == Species::PolarBear && k.age < 0 && dist2(k.pos, m.pos) <= 16.0 * 16.0
-        });
-        if cub {
-            if m.target.is_none() {
-                m.target = s
-                    .prey
-                    .iter()
-                    .filter(|p| dist2(p.pos, m.pos) <= 16.0 * 16.0)
-                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
-                    .map(|p| p.uuid);
-                m.polar_bear_guard = m.target.is_some();
-            }
-        } else if m.polar_bear_guard
-            && m.last_hurt_by
-                .is_none_or(|(_, t)| m.tick_count.wrapping_sub(t) > 100)
-        {
-            m.target = None;
-            m.polar_bear_guard = false;
-        }
-    }
-    // `Hoglin`: бежит от блоков `#minecraft:hoglin_repellents`.
-    if m.species == Species::Hoglin
-        && let Some(p) = m.flee_from
-    {
-        let dx = m.pos[0] - p[0];
-        let dz = m.pos[2] - p[2];
-        m.yaw = (path::atan2(dz, dx) * 57.295_776) as f32 - 90.0;
-        m.head_yaw = m.yaw;
-        m.zza = 1.0;
-        m.xxa = 0.0;
-        m.nav.stop();
-        m.move_ctl.op = path::MoveOp::Wait;
-        goals::look_tick(m);
-        return;
-    }
     // `Creaking.checkCanMove`: под взглядом игрока замирает и неуязвим.
     if m.species == Species::Creaking && (m.creaking_observed || m.creaking_tearing > 0) {
         m.vel = [0.0; 3];
@@ -198,86 +156,8 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         goals::look_tick(m);
         return;
     }
-    // `Breeze.Shoot`: 10 тиков вдоха (`INHALING`), выстрел (`SHOOTING`),
-    // затем перезарядка 20 тиков. Пока заряжается — стоит на месте.
-    if m.species == Species::Breeze {
-        // `Breeze.tick`: `soundTick` 1..=80, на нуле — `entity.breeze.whirl`.
-        m.breeze_sound_tick = if m.breeze_sound_tick != 0 {
-            m.breeze_sound_tick - 1
-        } else {
-            1 + ((s.rand)() * 80.0) as i32
-        };
-        if m.breeze_sound_tick == 0 {
-            m.out.push(goals::Out::BreezeWhirl);
-        }
-        if m.breeze_pose_time > 0 {
-            m.breeze_pose_time -= 1;
-            if m.breeze_pose_time == 0 && m.pose == POSE_SHOOTING {
-                m.pose = POSE_STANDING;
-            }
-        }
-        if m.breeze_cooldown > 0 {
-            m.breeze_cooldown -= 1;
-        }
-        if m.breeze_charge > 0 {
-            m.breeze_charge -= 1;
-            m.pose = POSE_INHALING;
-            m.vel = [0.0; 3];
-            m.zza = 0.0;
-            m.xxa = 0.0;
-            m.nav.stop();
-            m.move_ctl.op = path::MoveOp::Wait;
-            if m.breeze_charge == 0
-                && let Some(target) = m.target
-            {
-                m.out.push(goals::Out::BreezeWindCharge { target });
-                m.pose = POSE_SHOOTING;
-                m.breeze_pose_time = 10;
-                m.breeze_cooldown = 20;
-            }
-            // `Breeze.tick`: в `INHALING`/`SHOOTING` — 1 частица блока.
-            m.breeze_jump_trail = 0;
-            m.out.push(goals::Out::BreezeGroundParticles(1));
-            goals::look_tick(m);
-            return;
-        }
-        if m.breeze_cooldown == 0
-            && let Some(target) = m.target
-            && let Some(p) = s.prey.iter().find(|p| p.uuid == target)
-            && dist2(p.pos, m.pos) <= 24.0 * 24.0
-            && (s.sight)(m.eye(), p.eye())
-        {
-            m.breeze_charge = 10;
-            m.pose = POSE_INHALING;
-        } else if m.breeze_pose_time == 0 {
-            let next = breeze_pose(m.on_ground, in_water(m, w), m.nav.is_done());
-            if next == POSE_SLIDING && m.pose != POSE_SLIDING {
-                // `SlideToTargetSink.start`: звук и старт анимации.
-                m.out.push(goals::Out::BreezeSlide);
-            }
-            m.pose = next;
-        }
-        // `Breeze.tick` по текущей позе: 20 частиц в слайде, 1 в остальных
-        // наземных позах, след из 3 частиц первые 5 тиков длинного прыжка.
-        match m.pose {
-            POSE_SLIDING => m.out.push(goals::Out::BreezeGroundParticles(20)),
-            POSE_LONG_JUMPING => {
-                m.breeze_jump_trail += 1;
-                if m.breeze_jump_trail <= 5 {
-                    m.out.push(goals::Out::BreezeJumpTrail);
-                }
-            }
-            _ => {
-                m.breeze_jump_trail = 0;
-                m.out.push(goals::Out::BreezeGroundParticles(1));
-            }
-        }
-    }
     if m.species == Species::Blaze {
         blaze_ai_step(m, s);
-    }
-    if m.species == Species::SnowGolem {
-        snow_golem_ai_step(m, s);
     }
     if m.species == Species::Wither {
         wither_step(m, s);
@@ -314,13 +194,16 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
             m.dives = goals::wants_to_swim(m, s, w);
             m.rises = m.seeks_land
                 || m.target
-                    .and_then(|t| s.prey.iter().find(|p| p.uuid == t))
+                    .and_then(|t| s.victim(t))
                     .is_some_and(|p| p.pos[1] > m.pos[1]);
             m.swims = m.dives && m.eye_in_water && !m.passenger;
         }
         if m.species == Species::Ghast {
             ghast::move_control(m, w, s.rand);
-        } else {
+        } else if m.species == Species::Vex {
+            vex_move_control(m, s);
+        } else if m.species != Species::Panda || m.panda_can_act() {
+            // `PandaMoveControl`: сидя, лёжа и в кувырке не управляется.
             path::move_control(m, w, water);
         }
         // `PhantomLookControl.tick` — пустой, `PhantomMoveControl` сам
@@ -405,6 +288,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         return true;
     }
     m.tick_count = m.tick_count.wrapping_add(1);
+    m.level_now = s.level.now;
     // `Endermite.aiStep`: `Lifetime` растёт, на 2400 моб исчезает.
     if m.species == Species::Endermite {
         if !m.persistent {
@@ -429,9 +313,10 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         }
         if m.piglin_admiring > 0 {
             m.piglin_admiring -= 1;
-            if m.piglin_admiring == 0 {
-                m.out.push(Out::PiglinBarter);
-            }
+        }
+        // `StopHoldingItemIfNoLongerAdmiring`.
+        if m.piglin_admiring == 0 && !m.no_ai && m.item(1).is_some() {
+            m.out.push(Out::PiglinBarter);
         }
     }
     // `Shulker.updatePeekAmount`: 0.05 за тик к raw/100.
@@ -507,31 +392,8 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         }
         m.age_lock_particle_timer -= 1;
     }
-    // `Fox.SleepGoal`: днём под укрытием и без игроков рядом лиса спит.
     if m.species == Species::Fox && !m.no_ai {
-        let (_, h) = m.size();
-        let above = [
-            m.pos[0].floor() as i32,
-            (m.pos[1] + h).floor() as i32,
-            m.pos[2].floor() as i32,
-        ];
-        let sheltered = w.info.is_some_and(|f| !f(above).sky);
-        let near = s.players.iter().any(|p| dist2(p.pos, m.pos) < 144.0);
-        let can = s.bright_outside && sheltered && !near && !m.in_powder_snow;
-        if m.fox_flag(crate::FOX_SLEEPING) {
-            if !can {
-                m.set_fox_flag(crate::FOX_SLEEPING, false);
-                m.fox_sleep_countdown = rand::random::<u32>() as i32 % 140;
-            }
-        } else if m.fox_sleep_countdown > 0 {
-            m.fox_sleep_countdown -= 1;
-        } else if can {
-            m.set_fox_flag(crate::FOX_SLEEPING, true);
-            m.nav.stop();
-            m.move_ctl.op = path::MoveOp::Wait;
-            m.move_ctl.speed = 0.0;
-            m.zza = 0.0;
-        }
+        fox_tick(m, s, in_water(m, w));
     }
     // `TraderLlama.maybeDespawn`: неприрученная без поводка исчезает.
     if m.species == Species::TraderLlama && !m.tamed && !m.persistent && m.leash.is_none() {
@@ -570,27 +432,23 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             }
         }
     }
-    // `CamelAi.RandomSitting`: каждые 400 тиков позы без всадника
-    // верблюд садится или встаёт.
-    if m.species.is_camel()
-        && m.age == 0
-        && !m.in_water
-        && m.on_ground
-        && !m.camel_dash
-        && !m.ridden
-    {
-        let now = i64::from(m.tick_count);
-        if now - m.camel_last_pose_tick.saturating_abs() >= 400 {
-            m.camel_last_pose_tick = if m.camel_last_pose_tick < 0 {
-                now
-            } else {
-                -now
-            };
-        }
+    if m.species.is_camel() {
+        camel::tick(m, w);
+    }
+    m.bear_growl = m.bear_growl.saturating_sub(1);
+    // `ElderGuardian.customServerAiStep`: дом — там, где впервые проснулся.
+    if m.species == Species::ElderGuardian && m.home.is_none() && !m.no_ai {
+        m.home = Some((m.pos.map(|v| v.floor() as i32), 16));
     }
     // `LivingEntity.updateUsingItem`: лук натягивается.
     if let Some(t) = &mut m.using_item {
         *t += 1;
+        let used = *t;
+        if kinetic_use(m).is_some() {
+            m.out.push(Out::Stab { used });
+        }
+    } else {
+        m.stab_from = None;
     }
     // `LivingEntity.aiStep`: задержка прыжка тает до ИИ.
     m.no_jump_delay = m.no_jump_delay.saturating_sub(1);
@@ -613,6 +471,9 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             }
         }
     }
+    if matches!(m.species, Species::Piglin | Species::Hoglin) && !m.no_ai {
+        goals::feel(m, s);
+    }
     if nautilus_charging {
         // `ChargeAttack` — активность FIGHT: обычные цели и навигация не тикают.
     } else if m.sulfur_filled() {
@@ -627,7 +488,6 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.zza = 0.0;
         m.xxa = 0.0;
         m.nav.stop();
-        m.target = None;
     } else {
         server_ai_step(m, w, s);
     }
@@ -794,4 +654,27 @@ fn out_of_water(m: &mut Mob, w: &World, s: &mut Senses) {
         _ => return,
     };
     m.out.push(Out::Sound(flop, 1.0));
+}
+
+/// `Fox.tick` и часть `aiStep`: когда поза сбрасывается сама.
+fn fox_tick(m: &mut Mob, s: &mut Senses, water: bool) {
+    if water || m.target.is_some() || s.level.thunder {
+        m.set_fox_flag(crate::FOX_SLEEPING, false);
+    }
+    if water || m.fox_flag(crate::FOX_SLEEPING) {
+        m.set_fox_flag(crate::FOX_SITTING, false);
+    }
+    if m.target.is_none() {
+        m.set_fox_flag(crate::FOX_CROUCHING | crate::FOX_INTERESTED, false);
+    }
+    m.fox_crouch = if m.fox_flag(crate::FOX_CROUCHING) {
+        (m.fox_crouch + 1).min(goals::FOX_CROUCHED)
+    } else {
+        0
+    };
+    if m.fox_flag(crate::FOX_SLEEPING) {
+        m.jump = false;
+        m.xxa = 0.0;
+        m.zza = 0.0;
+    }
 }

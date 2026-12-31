@@ -63,9 +63,11 @@ impl PlayPlan {
         }
         self.set_client_loading(me.entry.uuid, Some(i64::MAX));
         self.leave_vehicles(me.entry.uuid);
+        self.release_shoulders(me.entry.uuid);
         if let Some((pos, _, _)) = self.player_at(me.entry.uuid) {
             self.emit_vibration_from(pos, "minecraft:entity_die", me.entry.uuid);
             self.forgive_the_dead(me.entry.uuid, pos);
+            self.piglins_rejoice(me.entry.uuid.as_u128(), false, pos);
         }
         {
             self.hub.send(
@@ -161,6 +163,7 @@ impl PlayPlan {
                 };
                 next.add_points(new.1);
                 next.total = new.2;
+                next.score = 0;
                 *xp = next;
             }
             tracing::info!("{} died ({})", me.entry.name, cause.death_key());
@@ -304,6 +307,9 @@ impl PlayPlan {
         }
         if let Some(model) = self.own_model(uuid) {
             conn.send(&model).await?;
+        }
+        if let Some(parrots) = self.shoulder_packet(uuid, me.entity_id) {
+            conn.send(&parrots).await?;
         }
         self.send_health(conn, v).await?;
         self.send_inventory(conn, inv).await?;

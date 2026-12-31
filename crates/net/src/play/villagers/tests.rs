@@ -157,33 +157,9 @@ fn offer_price_clamps_to_item_max_stack() {
     assert_eq!(offer.price(), 10);
 }
 
-#[test]
-fn gossip_merge_decay_and_reputation() {
-    let mut offer = Offer {
-        buy: (1, 20),
-        buy_b: None,
-        wants: [0; 2],
-        sell: Stack::new(2, 1),
-        uses: 0,
-        max_uses: 12,
-        xp: 2,
-        price_mul: 0.05,
-        demand: 0,
-        special_price: 0,
-        max_stack: 64,
-        reward_exp: true,
-        ignore_discounts: false,
-    };
-    // Один трейд: trading = 2, репутация +2, скидка floor(0.1) = 0.
-    offer.apply_special_prices(None, 2);
-    assert_eq!(offer.price(), 20);
-    // Удар по жителю: minor_negative = 25, репутация -25,
-    // +floor(25*0.05) = +2 к цене.
-    offer.apply_special_prices(None, -25);
-    assert_eq!(offer.price(), 22);
-    assert_eq!(offer.special_price, 2);
-
-    let mut v = Villager {
+/// Свежий житель-фермер.
+fn villager() -> Villager {
+    Villager {
         pos: [0.0; 3],
         yaw: 0.0,
         uuid: Uuid::nil(),
@@ -192,7 +168,7 @@ fn gossip_merge_decay_and_reputation() {
         profession: "minecraft:farmer".into(),
         level: 1,
         xp: 0,
-        offers: vec![offer],
+        offers: Vec::new(),
         despawn_delay: 0,
         wander_target: None,
         last_restock: 0,
@@ -234,6 +210,7 @@ fn gossip_merge_decay_and_reputation() {
         interaction_target: None,
         last_gossip_time: 0,
         last_hurt_at: None,
+        attrs: None,
         last_hurt_entity: None,
         hurt_time: 0,
         hurt_by: false,
@@ -314,7 +291,37 @@ fn gossip_merge_decay_and_reputation() {
         celebrate_until: 0,
         last_home_scan: 0,
         failed_homes: std::collections::HashMap::new(),
+    }
+}
+
+#[test]
+fn gossip_merge_decay_and_reputation() {
+    let mut offer = Offer {
+        buy: (1, 20),
+        buy_b: None,
+        wants: [0; 2],
+        sell: Stack::new(2, 1),
+        uses: 0,
+        max_uses: 12,
+        xp: 2,
+        price_mul: 0.05,
+        demand: 0,
+        special_price: 0,
+        max_stack: 64,
+        reward_exp: true,
+        ignore_discounts: false,
     };
+    // Один трейд: trading = 2, репутация +2, скидка floor(0.1) = 0.
+    offer.apply_special_prices(None, 2);
+    assert_eq!(offer.price(), 20);
+    // Удар по жителю: minor_negative = 25, репутация -25,
+    // +floor(25*0.05) = +2 к цене.
+    offer.apply_special_prices(None, -25);
+    assert_eq!(offer.price(), 22);
+    assert_eq!(offer.special_price, 2);
+
+    let mut v = villager();
+    v.offers = vec![offer];
     let player = Uuid::from_u128(7);
     let target = player.as_u128();
     v.add_gossip(target, GossipType::Trading, 2);
@@ -487,6 +494,38 @@ fn breeding_digests_twelve_food() {
     assert_eq!(digest_food(0), -12);
 }
 
+/// Правки атрибутов жителя: максимум здоровья, размер, скорость и NBT.
+#[test]
+fn villager_attributes_apply_and_survive_nbt() {
+    use chunkwake_world::nbt::{Compound, Tag};
+    let entry = |id: &str, base: f64| {
+        let mut c = Compound::new();
+        c.insert("id".into(), Tag::String(id.into()));
+        c.insert("base".into(), Tag::Double(base));
+        Tag::Compound(c)
+    };
+    let mut c = Compound::new();
+    c.insert(
+        "attributes".into(),
+        Tag::List(vec![
+            entry("minecraft:max_health", 80.0),
+            entry("minecraft:scale", 2.0),
+        ]),
+    );
+    c.insert("Health".into(), Tag::Float(70.0));
+    let mut v = villager();
+    let size = v.size();
+    apply_villager_nbt(&mut v, &c, &Default::default(), |_| None, |_| 64);
+    assert_eq!((v.health, v.max_health()), (70.0, 80.0));
+    assert_eq!(v.size(), (size.0 * 2.0, size.1 * 2.0));
+    assert_eq!(v.attr("minecraft:movement_speed"), 0.5);
+    // Новый максимум ниже здоровья срезает его.
+    v.edit_attr("minecraft:max_health", |s| s.base = Some(30.0));
+    assert_eq!(v.health, 30.0);
+    v.edit_attr("minecraft:max_health", |s| s.base = None);
+    assert_eq!((v.health, v.max_health()), (20.0, 20.0));
+}
+
 #[test]
 fn walk_speed_uses_behavior_value_or_default() {
     use TraderKind::{Villager, Wandering};
@@ -494,9 +533,9 @@ fn walk_speed_uses_behavior_value_or_default() {
     assert_eq!(walk_modifier(0.0, Wandering), 0.35);
     assert_eq!(walk_modifier(0.75, Villager), 0.75);
     // Установившийся ход ванили: прогулка 2.7 блока в секунду, паника 6.1.
-    assert!((walk_blocks(Villager, 0.5) - 0.1349).abs() < 1e-3);
-    assert!((walk_blocks(Villager, 0.75) - 0.3035).abs() < 1e-3);
-    assert!((walk_blocks(Wandering, 0.35) - 0.1296).abs() < 1e-3);
+    assert!((walk_blocks(0.5, 0.5) - 0.1349).abs() < 1e-3);
+    assert!((walk_blocks(0.5, 0.75) - 0.3035).abs() < 1e-3);
+    assert!((walk_blocks(0.7, 0.35) - 0.1296).abs() < 1e-3);
 }
 
 #[test]

@@ -525,7 +525,7 @@ impl PlayPlan {
         if left != 0 {
             let old = state.xp.level;
             state.xp.add_points(left);
-            self.send_xp(conn, &state.xp).await?;
+            self.send_xp(conn, collector, &state.xp).await?;
             self.xp_sounds(uuid, old, &state.xp);
         }
         Ok(true)

@@ -27,7 +27,7 @@ fn flatten(v: &Value) -> String {
         return n.to_string();
     }
     if let Some(s) = v.get("text").and_then(Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(Value::as_array) {
@@ -196,7 +196,7 @@ async fn main() {
     .await;
     p.pump(800).await;
     p.chat.clear();
-    p.cmd("execute if entity @e[type=minecraft:turtle,limit=1] run say TURTLE_ALIVE")
+    p.cmd("execute if entity @e[type=minecraft:turtle,limit=1] run tellraw @s \"TURTLE_ALIVE\"")
         .await;
     assert!(
         !p.chat.contains("TURTLE_ALIVE"),

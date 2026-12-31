@@ -160,6 +160,7 @@ impl PlayPlan {
             interaction_target: None,
             last_gossip_time: 0,
             last_hurt_at: None,
+            attrs: None,
             last_hurt_entity: None,
             hurt_time: 0,
             hurt_by: false,
@@ -342,22 +343,7 @@ impl PlayPlan {
                 &[(6, play::Meta::Pose(crate::mobs::POSE_DYING))],
             ));
         }
-        // `Villager.createAttributes` даёт 0,5, торговцу остаётся `Mob` — 0,7.
-        if let Some(speed) =
-            chunkwake_protocol::components::attribute_id("minecraft:movement_speed")
-        {
-            let base = match v.trader {
-                TraderKind::Villager => 0.5,
-                TraderKind::Wandering => 0.7,
-            };
-            out.push(inv::update_attribute(
-                self.ids.update_attributes,
-                id,
-                speed,
-                base,
-                &[],
-            ));
-        }
+        out.extend(self.villager_attribute_packets(id, v));
         // Без места кровати клиент кладёт спящего поперёк неё.
         if v.sleeping.is_some() {
             out.push(chunkwake_protocol::inventory::set_entity_sleeping(

@@ -633,12 +633,14 @@ impl PlayPlan {
             let mobs = self.sim().mobs.lock().unwrap();
             let e = mobs.get(&target.entity_id);
             e.filter(|e| e.mob.species == crate::mobs::Species::EnderDragon)
-                .map(|e| e.mob.pos)
+                .map(|e| (e.mob.uuid, e.mob.pos))
         };
-        if let Some(pos) = dragon {
+        if let Some((uuid, pos)) = dragon {
             self.emit_vibration(pos, "minecraft:entity_die");
             let gone = self.remove_entity(target.entity_id);
-            self.dragon_killed();
+            if self.active_dim() == crate::play::Dimension::End {
+                self.dragon_killed(uuid);
+            }
             return gone;
         }
         let killed = {

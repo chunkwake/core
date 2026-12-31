@@ -19,7 +19,7 @@ impl World for Fake {
         Ok(spec.get("count").and_then(Value::as_i64) == Some(i64::from(stack.count)))
     }
     fn related(&self, _: &View, relation: Relation) -> Vec<View> {
-        if relation == Relation::Vehicle {
+        if matches!(relation, Relation::Vehicle | Relation::Gaze) {
             self.0.clone()
         } else {
             Vec::new()
@@ -136,6 +136,7 @@ fn relations_and_player() {
         food: 20,
         saturation: 5.0,
         gamemode: 1,
+        input: 0b100_0001,
     });
     assert!(holds(
         &w,
@@ -145,6 +146,15 @@ fn relations_and_player() {
         "stats": [{"type": "custom", "stat": "jump", "value": 5}],
         "recipes": {"torch": true}, "advancements": {"story/root": true}}})
     ));
+    // `InputPredicate` и `lookingAt`.
+    let part = |v: Value| holds(&w, &z, json!({"type_specific/player": v}));
+    assert!(part(
+        json!({"input": {"forward": true, "sprint": true, "jump": false}})
+    ));
+    assert!(!part(json!({"input": {"sneak": true}})));
+    assert!(part(json!({"looking_at": {"entity_type": "oak_boat"}})));
+    assert!(!part(json!({"looking_at": {"entity_type": "cow"}})));
+    assert!(check(&json!({"type_specific/player": {"input": {"fly": true}}})).is_err());
 }
 
 #[test]

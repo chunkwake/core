@@ -4,14 +4,81 @@ use super::*;
 
 /// `PanicGoal.shouldPanic`: урон из `panic_causes` за последние 40 тиков.
 pub(crate) fn should_panic(m: &Mob) -> bool {
-    m.last_damage_source
-        .is_some_and(|(stamp, panic)| panic && m.tick_count.wrapping_sub(stamp) <= 40)
+    // Этих пугают только огонь, кактус и прочая среда.
+    let brave = match m.species {
+        Species::Wolf | Species::Panda | Species::Armadillo => true,
+        Species::PolarBear => !m.is_baby(),
+        _ => false,
+    };
+    m.last_damage_source.is_some_and(|(stamp, struck)| {
+        m.tick_count.wrapping_sub(stamp) <= 40
+            && if m.last_damage_kind.is_empty() {
+                struck && !brave
+            } else {
+                crate::damage::scares(m.last_damage_kind, !brave)
+            }
+    })
+}
+
+/// Куда бежать в панике: горящий — к воде в пяти блоках, черепаха — к воде
+/// в семи, остальные куда глаза глядят.
+pub(super) fn panic_pos(m: &Mob, c: &mut Ctx) -> Option<[f64; 3]> {
+    let reach = match m.species {
+        Species::Turtle => 7,
+        _ if m.on_fire => 5,
+        _ => 0,
+    };
+    (reach > 0)
+        .then(|| near_water(m, c.w, reach))
+        .flatten()
+        .or_else(|| match m.species {
+            Species::Allay => crate::ghast::air_pos(m, c, 5, 4, 0),
+            s if brained(s) && !crate::in_water(m, c.w) => land_pos(m, c, 5, 4),
+            _ => default_pos(m, c, 5, 4),
+        })
 }
 
 /// `TargetingConditions.forCombat` к цели: в дальности (от ног моба) и
 /// виден.
 pub(super) fn combat_ok(m: &Mob, c: &Ctx, p: &Prey, range: f64) -> bool {
     dist2(p.pos, m.pos) <= range.max(2.0) * range.max(2.0) && c.sees(m, p)
+}
+
+/// `OwnerHurtByTargetGoal`/`OwnerHurtTargetGoal.canUse`: новая ссора хозяина,
+/// в которую вступит волк.
+pub(super) fn owner_quarrel(
+    m: &Mob,
+    c: &Ctx,
+    dealt: bool,
+    seen: i64,
+) -> Option<crate::TrustedHurt> {
+    let owner = m.owner.filter(|_| m.tamed && !m.sitting)?;
+    // `getOwner`: хозяин в этом же мире.
+    c.player(owner)?;
+    let range = m.follow_range();
+    c.s.trusted_hurts
+        .iter()
+        .find(|h| h.trusted == owner && h.dealt == dealt)
+        .filter(|h| {
+            h.at != seen
+                && h.attacker.uuid != owner
+                && h.attacker.uuid != m.uuid
+                && !c.s.untouchable.contains(&h.attacker.uuid)
+                && m.within_home(h.attacker.pos)
+                && wolf_wants(h, owner)
+                && combat_ok(m, c, &h.attacker, range)
+        })
+        .copied()
+}
+
+/// `Wolf.wantsToAttack`: криперов, гастов и чужих питомцев не трогает,
+/// чужого волка — трогает.
+fn wolf_wants(h: &crate::TrustedHurt, owner: u128) -> bool {
+    match h.attacker.species {
+        Some(Species::Creeper | Species::Ghast) => false,
+        Some(Species::Wolf) => !h.tame || h.owner != Some(owner),
+        _ => !h.tame,
+    }
 }
 
 /// `EndermanLookForPlayerGoal.isAngerInducing`: игрок смотрит в глаза или на
@@ -193,6 +260,18 @@ pub(super) fn allay_liked_target(m: &Mob, c: &Ctx) -> Option<[f64; 3]> {
         .iter()
         .find(|p| p.uuid == liked && dist2(p.pos, m.pos) <= 64.0 * 64.0)
         .map(|p| p.pos)
+}
+
+/// `AllayAi`: подобрать предмет — 1.75, отдать и держаться рядом — 2.25.
+pub(super) const ALLAY_RETRIEVE: f64 = 1.75;
+pub(super) const ALLAY_DEPOSIT: f64 = 2.25;
+
+/// `MoveToTargetSink.reachedTarget` для `closeEnough = 4`.
+pub(super) fn allay_close(m: &Mob, to: [f64; 3]) -> bool {
+    (0..3)
+        .map(|i| (to[i].floor() - m.pos[i].floor()).abs())
+        .sum::<f64>()
+        <= 4.0
 }
 
 pub(super) fn allay_target(m: &Mob, c: &Ctx) -> Option<[f64; 3]> {

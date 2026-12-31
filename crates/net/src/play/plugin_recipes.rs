@@ -607,6 +607,23 @@ impl PlayPlan {
         chunkwake_protocol::components::trim_pattern_id(name)
     }
 
+    /// Результат рецепта из данных вместе с его компонентами.
+    pub(super) fn recipe_out(&self, id: &str, (item, count): (i32, i32)) -> Stack {
+        self.survival
+            .recipes
+            .result_json(id)
+            .and_then(|text| serde_json::from_str(text).ok())
+            .and_then(|json| match crate::stack_nbt::json_to_tag(&json) {
+                chunkwake_world::nbt::Tag::Compound(mut c) => {
+                    c.entry("count".into())
+                        .or_insert(chunkwake_world::nbt::Tag::Int(1));
+                    crate::stack_nbt::from_nbt(&c, |n| self.item_id(n))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| Stack::new(item, count))
+    }
+
     /// Верстак: `(id рецепта, результат)`.
     pub(super) fn find_craft(&self, grid: &[Slot], size: usize) -> Option<(String, Stack)> {
         let ids: Vec<Option<i32>> = grid.iter().map(|s| s.map(|s| s.item)).collect();
@@ -623,17 +640,12 @@ impl PlayPlan {
             .find_recipe_where(&ids, size, |id| set.as_ref().is_none_or(|s| s.keeps(id)));
         if let Some((recipe, (item, count))) = vanilla {
             // `DecoratedPotRecipe.assemble`: `pot_decorations` с четырьмя сторонами.
-            let extra = if matches!(recipe, Recipe::DecoratedPot { .. }) && size == 3 {
+            let mut stack = self.recipe_out(recipe.id(), (item, count));
+            if matches!(recipe, Recipe::DecoratedPot { .. }) && size == 3 {
                 let sides =
                     [1usize, 3, 5, 7].map(|i| grid.get(i).copied().flatten().map(|s| s.item));
-                self.pot_decorations_extra(sides)
-            } else {
-                0
-            };
-            let stack = Stack {
-                extra,
-                ..Stack::new(item, count)
-            };
+                stack.extra = self.pot_decorations_extra(sides);
+            }
             return Some((recipe.id().to_owned(), stack));
         }
         custom_craft(set.as_deref()?, true, grid, size)
@@ -688,7 +700,7 @@ impl PlayPlan {
             && set.as_ref().is_none_or(|s| s.keeps(&c.id))
         {
             return Some(Cook {
-                result: Stack::new(c.result.0, c.result.1),
+                result: self.recipe_out(&c.id, c.result),
                 time: c.time,
                 recipe: index as u32,
                 experience: c.experience,
@@ -766,7 +778,7 @@ impl PlayPlan {
         if index < COOK_BASE {
             let c = self.survival.recipes.cooking_at(index as usize)?;
             let input = c.ingredient.iter().copied().min().unwrap_or(0);
-            let out = Stack::new(c.result.0, c.result.1);
+            let out = self.recipe_out(&c.id, c.result);
             return Some(line(&c.id, c.kind, input, out, c.time, c.experience));
         }
         let set = self.survival.plugin_recipes.get()?;
@@ -799,7 +811,7 @@ impl PlayPlan {
         if let Some(c) = self.survival.recipes.campfire(stack.item)
             && set.as_ref().is_none_or(|s| s.keeps(&c.id))
         {
-            let out = Stack::new(c.result.0, c.result.1);
+            let out = self.recipe_out(&c.id, c.result);
             return Some((c.id.clone(), out, c.time, c.experience));
         }
         custom(true)
@@ -814,7 +826,7 @@ impl PlayPlan {
             .iter()
             .map(|&i| &recipes.stonecutting()[i])
             .filter(|r| set.as_ref().is_none_or(|s| s.keeps(&r.id)))
-            .map(|r| Stack::new(r.result.0, r.result.1))
+            .map(|r| self.recipe_out(&r.id, r.result))
             .collect();
         if let Some(set) = set {
             out.extend(set.customs().filter_map(|c| match &c.kind {
@@ -861,7 +873,7 @@ impl PlayPlan {
             .stonecutting()
             .iter()
             .filter(|r| set.as_ref().is_none_or(|s| s.keeps(&r.id)))
-            .map(|r| (sorted(&r.ingredient), Stack::new(r.result.0, r.result.1)))
+            .map(|r| (sorted(&r.ingredient), self.recipe_out(&r.id, r.result)))
             .collect();
         if let Some(set) = set {
             out.extend(set.customs().filter_map(|c| match &c.kind {

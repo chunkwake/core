@@ -241,7 +241,7 @@ pub(super) type SpawnEntry = (Option<Species>, u32, u32, u32);
 pub(super) type Hands<'a> = ([f64; 3], [Option<&'a str>; 2], u128, bool, f32, f32, bool);
 
 /// Жители до тика мобов: точки и обидчики странствующих торговцев.
-pub(super) type VillagerSnapshot = (Vec<(u128, [f64; 3])>, Vec<(u128, u128, i64)>);
+pub(super) type VillagerSnapshot = (Vec<VillagerPoint>, Vec<(u128, u128, i64)>);
 
 /// Параметры удара `ChargeAttack` (`dealDamageToTarget`/`dealKnockBack`).
 pub(super) struct NautilusHit {
@@ -675,6 +675,7 @@ pub(super) struct MobMeta {
     pub(super) goat_left_horn: bool,
     pub(super) goat_right_horn: bool,
     /// `Panda`: счётчики, гены и флаги.
+    pub(super) bear_standing: bool,
     pub(super) panda_unhappy: i32,
     pub(super) panda_sneeze: i32,
     pub(super) panda_eat: i32,
@@ -717,6 +718,8 @@ pub(super) struct MobMeta {
     /// `Wolf.DATA_COLLAR_COLOR` (21), `DATA_VARIANT_ID` (23),
     /// `DATA_SOUND_VARIANT_ID` (24).
     pub(super) wolf_collar: u8,
+    pub(super) wolf_begging: bool,
+    pub(super) vex_charging: bool,
     pub(super) wolf_variant: u8,
     pub(super) nautilus_warm: bool,
     pub(super) nautilus_dash: bool,
@@ -807,6 +810,7 @@ impl Default for MobMeta {
             goat_screaming: false,
             goat_left_horn: true,
             goat_right_horn: true,
+            bear_standing: false,
             panda_unhappy: 0,
             panda_sneeze: 0,
             panda_eat: 0,
@@ -836,6 +840,8 @@ impl Default for MobMeta {
             cat_lying: false,
             cat_relaxed: false,
             wolf_collar: 14,
+            wolf_begging: false,
+            vex_charging: false,
             wolf_variant: crate::mobs::WOLF_VARIANT_PALE,
             nautilus_warm: false,
             nautilus_dash: false,
@@ -929,6 +935,7 @@ impl MobMeta {
             goat_screaming: m.goat_screaming,
             goat_left_horn: m.goat_left_horn,
             goat_right_horn: m.goat_right_horn,
+            bear_standing: m.bear_standing,
             panda_unhappy: m.panda_unhappy,
             panda_sneeze: m.panda_sneeze,
             panda_eat: m.panda_eat,
@@ -962,6 +969,8 @@ impl MobMeta {
             cat_lying: m.cat_lying,
             cat_relaxed: m.cat_relaxed,
             wolf_collar: m.wolf_collar,
+            wolf_begging: m.wolf_begging,
+            vex_charging: m.vex_charging,
             wolf_variant: m.wolf_variant,
             nautilus_warm: m.nautilus_warm,
             // `AbstractNautilus.tick` снимает DASH при cooldown < 35 до декремента.
@@ -1174,6 +1183,10 @@ impl MobMeta {
             Species::Blaze if old.is_none_or(|m| m.blaze_charged != self.blaze_charged) => {
                 out.push((16, Meta::Byte(u8::from(self.blaze_charged))));
             }
+            // `Vex.DATA_FLAGS_ID`: 16, бит 1 — рывок.
+            Species::Vex if changed(|m| m.vex_charging) => {
+                out.push((16, Meta::Byte(u8::from(self.vex_charging))));
+            }
             // `Guardian.DATA_ID_ATTACK_TARGET`: 17.
             Species::Guardian if old.is_none_or(|m| m.guardian_target != self.guardian_target) => {
                 out.push((17, Meta::Int(self.guardian_target)));
@@ -1208,6 +1221,9 @@ impl MobMeta {
                 }
                 if old.is_none_or(|m| m.owner != self.owner) {
                     out.push((19, Meta::OptUuid(self.owner)));
+                }
+                if changed(|m| m.wolf_begging) {
+                    out.push((20, Meta::Bool(self.wolf_begging)));
                 }
                 if old.is_none_or(|m| m.wolf_collar != self.wolf_collar) {
                     out.push((21, Meta::Int(i32::from(self.wolf_collar))));
@@ -1383,6 +1399,10 @@ impl MobMeta {
             }
             // `Panda`: 18/19/20 — счётчики (INT), 21/22 — гены (BYTE),
             // 23 — флаги (BYTE).
+            // `PolarBear.DATA_STANDING_ID`.
+            Species::PolarBear if old.is_none_or(|m| m.bear_standing != self.bear_standing) => {
+                out.push((18, Meta::Bool(self.bear_standing)));
+            }
             Species::Panda => {
                 if old.is_none_or(|m| m.panda_unhappy != self.panda_unhappy) {
                     out.push((18, Meta::Int(self.panda_unhappy)));

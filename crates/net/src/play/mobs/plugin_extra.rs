@@ -62,7 +62,11 @@ pub(in crate::play) fn read_mob_extra(m: &mut Mob, patch: &Compound) {
     if let Some(v) = flag("cw.show_bottom") {
         m.crystal_no_bottom = !v;
     }
-    m.piglin_dancing = flag("cw.piglin_dancing").unwrap_or(m.piglin_dancing);
+    if let Some(dancing) = flag("cw.piglin_dancing").filter(|&v| v != m.piglin_dancing) {
+        // `Piglin.setDancing`: память о празднике без срока.
+        m.piglin_dancing = dancing;
+        m.mood.feast = dancing.then(|| (m.pos.map(f64::floor), u32::MAX));
+    }
     m.crossbow_charging = flag("cw.piglin_charging").unwrap_or(m.crossbow_charging);
     if let Some(v) = patch.get("cw.wither_invul").and_then(number) {
         m.wither_invul = (v as i32).max(0);

@@ -3047,6 +3047,11 @@ pub fn set_entity_absorption(id: i32, entity_id: i32, amount: f32) -> Vec<u8> {
     set_entity_float(id, entity_id, 17, amount)
 }
 
+/// `Player.DATA_SCORE_ID` (индекс 18): число на экране смерти.
+pub fn set_entity_score(id: i32, entity_id: i32, score: i32) -> Vec<u8> {
+    set_entity_int(id, entity_id, 18, score)
+}
+
 fn set_entity_float(id: i32, entity_id: i32, index: u8, value: f32) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id)

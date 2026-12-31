@@ -108,7 +108,7 @@ pub(super) fn wither_step(m: &mut Mob, s: &mut Senses) {
 }
 
 fn find(s: &Senses, uuid: u128) -> Option<Prey> {
-    s.prey.iter().find(|p| p.uuid == uuid).copied()
+    s.victim(uuid)
 }
 
 fn side_head(m: &mut Mob, heads: &mut WitherHeads, i: usize, s: &mut Senses) {

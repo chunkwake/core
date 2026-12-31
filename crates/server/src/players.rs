@@ -426,6 +426,8 @@ pub fn from_nbt(root: &Compound, ids: &HashMap<String, i32>) -> Option<PlayerSav
             .is_some_and(|v| v != 0),
         bukkit_values: root.get("BukkitValues").and_then(Tag::as_compound).cloned(),
         root_vehicle: root.get("RootVehicle").and_then(Tag::as_compound).cloned(),
+        shoulders: player_nbt::SHOULDERS
+            .map(|key| root.get(key).and_then(Tag::as_compound).cloned()),
         abilities: root.get("abilities").and_then(Tag::as_compound).map(|c| {
             let on = |k: &str| c.get(k).and_then(Tag::as_i64).is_some_and(|v| v != 0);
             let speed = |k: &str, or: f32| match c.get(k) {
@@ -463,6 +465,7 @@ pub fn from_nbt(root: &Compound, ids: &HashMap<String, i32>) -> Option<PlayerSav
                 .and_then(Tag::as_i64)
                 .unwrap_or(0)
                 .max(0) as i32,
+            score: root.get("Score").and_then(Tag::as_i64).unwrap_or(0) as i32,
             seed: root.get("XpSeed").and_then(Tag::as_i64).unwrap_or(0) as i32,
         },
     })
@@ -498,6 +501,7 @@ mod tests {
                 level: 7,
                 progress: 0.5,
                 total: 120,
+                score: 345,
                 seed: -9,
             },
             spawn: Some([8, 64, -2]),
@@ -509,6 +513,13 @@ mod tests {
             raid_omen_position: Some([10, 64, -20]),
             warden_tracker: [120, 2, 80],
             bukkit_values: Some(Compound::from([("myplugin:coins".into(), Tag::Int(42))])),
+            shoulders: [
+                Some(Compound::from([(
+                    "id".into(),
+                    Tag::String("minecraft:parrot".into()),
+                )])),
+                None,
+            ],
             root_vehicle: Some(Compound::from([(
                 "Attach".into(),
                 Tag::IntArray(vec![1, 2, 3, 4]),

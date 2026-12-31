@@ -1,5 +1,6 @@
 //! Дракон Края: полёт по кругу вокруг портала, контактный урон, босс-бар
-//! `entity.minecraft.ender_dragon` и анимация возрождения (100 тиков).
+//! `entity.minecraft.ender_dragon` и лечение кристаллом. Бой целиком —
+//! в `adv_dragon_probe`.
 //!
 //! `dragon_probe <addr> <packets.json> <registries.json>`
 use chunkwake_bots::{Client, Ids};
@@ -12,8 +13,6 @@ const Y: i32 = 100;
 struct Probe {
     c: Client,
     sb_command: i32,
-    sb_select: i32,
-    sb_use_on: i32,
     cb_boss: i32,
     cb_chat: i32,
     cb_meta: i32,
@@ -21,7 +20,6 @@ struct Probe {
     breath: i32,
     breath_particle: bool,
     beam_seen: bool,
-    seq: i32,
     bar_adds: i32,
     bar_removed: bool,
     bar_color: i32,
@@ -38,7 +36,7 @@ fn flatten(v: &serde_json::Value) -> String {
         return v.to_string();
     }
     if let Some(s) = v.get("text").and_then(serde_json::Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(serde_json::Value::as_array) {
@@ -169,29 +167,6 @@ impl Probe {
         self.pump(180).await;
     }
 
-    async fn select(&mut self, slot: u16) {
-        let mut w = self.packet(self.sb_select);
-        w.u16(slot);
-        self.c.send_raw(&w.buf).await.unwrap();
-        self.pump(120).await;
-    }
-
-    async fn use_on(&mut self, pos: [i32; 3]) {
-        self.seq += 1;
-        let mut w = self.packet(self.sb_use_on);
-        w.var_int(0)
-            .i64(chunkwake_protocol::play::pack_block_pos(pos))
-            .var_int(1)
-            .f32(0.5)
-            .f32(0.5)
-            .f32(0.5)
-            .u8(0)
-            .u8(0)
-            .var_int(self.seq);
-        self.c.send_raw(&w.buf).await.unwrap();
-        self.pump(300).await;
-    }
-
     async fn dragon_pos(&mut self) -> Option<[f64; 3]> {
         self.chat.clear();
         self.cmd("data get entity @e[type=minecraft:ender_dragon,limit=1]")
@@ -201,8 +176,10 @@ impl Probe {
 
     async fn dragon_exists(&mut self) -> bool {
         self.chat.clear();
-        self.cmd("execute if entity @e[type=minecraft:ender_dragon] run say DRAGON_ALIVE")
-            .await;
+        self.cmd(
+            "execute if entity @e[type=minecraft:ender_dragon] run tellraw @s \"DRAGON_ALIVE\"",
+        )
+        .await;
         self.chat.contains("DRAGON_ALIVE")
     }
 
@@ -253,8 +230,6 @@ async fn main() {
     let mut p = Probe {
         c,
         sb_command: sb("chat_command"),
-        sb_select: sb("set_carried_item"),
-        sb_use_on: sb("use_item_on"),
         cb_boss,
         cb_chat,
         cb_meta,
@@ -262,7 +237,6 @@ async fn main() {
         breath,
         breath_particle: false,
         beam_seen: false,
-        seq: 0,
         bar_adds: 0,
         bar_removed: false,
         bar_color: -1,
@@ -285,6 +259,28 @@ async fn main() {
         p.cmd(&line).await;
     }
 
+    // Естественный дракон боя: полоса только у него, `/summon` полосы не даёт.
+    for _ in 0..100 {
+        if p.bar_adds > 0 && p.dragon_exists().await {
+            break;
+        }
+        p.pump(200).await;
+    }
+    assert!(p.bar_adds > 0, "босс-бар дракона не появился");
+    assert_eq!(p.bar_color, 0, "цвет бара не pink");
+    assert!(p.bar_progress > 0.99, "прогресс бара: {}", p.bar_progress);
+    assert!(
+        p.bar_name.contains("ender_dragon"),
+        "имя бара: {:?}",
+        p.bar_name
+    );
+    p.cmd("execute in minecraft:the_end run kill @e[type=minecraft:ender_dragon]")
+        .await;
+    p.pump(1500).await;
+    assert!(p.bar_removed, "босс-бар не снят после смерти");
+    let bars = p.bar_adds;
+    println!("dragon boss bar ok");
+
     // Дракон появляется рядом с игроком: контактный урон 6.
     p.cmd(&format!(
         "execute in minecraft:the_end run summon minecraft:ender_dragon 0.5 {Y} 5.5 {{PersistenceRequired:1b,DragonPhase:0}}"
@@ -298,26 +294,10 @@ async fn main() {
     p.cmd("gamemode creative").await;
     p.cmd("effect clear @s").await;
 
-    for _ in 0..40 {
-        if p.bar_adds > 0 {
-            break;
-        }
-        p.pump(150).await;
-    }
-    assert!(p.bar_adds > 0, "босс-бар дракона не появился");
-    assert_eq!(p.bar_color, 0, "цвет бара не pink");
-    assert!(p.bar_progress > 0.99, "прогресс бара: {}", p.bar_progress);
-    assert!(
-        p.bar_name.contains("ender_dragon"),
-        "имя бара: {:?}",
-        p.bar_name
-    );
-    println!("dragon boss bar ok");
-
-    // Полёт по кругу: y стремится к 80, радиус от центра растёт.
+    // Полёт по кругу: узел пути ставится до 20 блоков выше кольца.
     p.pump(6500).await;
     let pos = p.dragon_pos().await.expect("дракон исчез");
-    assert!(pos[1] < 95.0, "дракон не снизился: {pos:?}");
+    assert!(pos[1] < 125.0, "дракон улетел вверх: {pos:?}");
     let radius = (pos[0] * pos[0] + pos[2] * pos[2]).sqrt();
     println!("dragon flight ok (y={}, r={radius:.1})", pos[1]);
     // `checkWalls`: снижаясь, он пробил площадку, на которой стоял.
@@ -331,7 +311,8 @@ async fn main() {
     );
     println!("dragon walls ok");
 
-    // Дыхание в фазе sitting flaming: дракон садится в центр и дышит.
+    // Дыхание: дракон сразу сидит в фазе sitting flaming (5). Своя посадка
+    // случайна и может занять минуты, фазы проверяет `dragon_phases_probe`.
     p.cmd("execute in minecraft:the_end run kill @e[type=minecraft:ender_dragon]")
         .await;
     p.pump(1200).await;
@@ -346,11 +327,10 @@ async fn main() {
     p.cmd("execute in minecraft:the_end run summon minecraft:cow 0.5 70 0.5 {NoAI:1b}")
         .await;
     p.cmd(
-        "execute in minecraft:the_end run summon minecraft:ender_dragon 0.5 80 0.5 {PersistenceRequired:1b,DragonPhase:0}",
+        "execute in minecraft:the_end run summon minecraft:ender_dragon 0.5 70 0.5 {PersistenceRequired:1b,DragonPhase:5}",
     )
     .await;
-    // Дракон садится, сканирует игрока и дышит в фазе flaming; корова
-    // в центре получает урон от облака.
+    // Корова в центре получает урон от облака.
     let mut cow_hurt = false;
     for _ in 0..700 {
         p.chat.clear();
@@ -391,64 +371,7 @@ async fn main() {
     assert!(!p.beam_seen, "луч к дракону клиент рисует сам");
     let healed = p.entity_health("minecraft:ender_dragon").await;
     assert!(healed > 50.0, "кристалл не лечит дракона: {healed}");
-    let before_kill = p.entity_health("minecraft:ender_dragon").await;
-    p.cmd("execute in minecraft:the_end run kill @e[type=minecraft:end_crystal]")
-        .await;
-    p.pump(1500).await;
-    let after = p.entity_health("minecraft:ender_dragon").await;
-    assert!(
-        after <= before_kill - 8.0,
-        "смерть кристалла не нанесла 10 урона: {before_kill} -> {after}"
-    );
-    println!("dragon crystal healing ok ({healed}, {before_kill} -> {after})");
-
-    // Смерть и анимация возрождения: 4 кристалла, пауза, новый дракон.
-    p.cmd("execute in minecraft:the_end run kill @e[type=minecraft:ender_dragon]")
-        .await;
-    p.pump(1800).await;
-    assert!(!p.dragon_exists().await, "дракон не умер");
-    assert!(p.bar_removed, "босс-бар не снят после смерти");
-    p.cmd("execute in minecraft:the_end run item replace entity @s hotbar.0 with minecraft:end_crystal 4")
-        .await;
-    p.select(0).await;
-    for (x, z) in [(3, 0), (-3, 0), (0, 3), (0, -3)] {
-        p.cmd(&format!(
-            "execute in minecraft:the_end run setblock {x} {Y} {z} minecraft:obsidian"
-        ))
-        .await;
-    }
-    p.cmd(&format!(
-        "execute in minecraft:the_end run setblock 0 {Y} 0 minecraft:obsidian"
-    ))
-    .await;
-    p.cmd(&format!(
-        "execute in minecraft:the_end run tp @s 0.5 {} 0.5 0 0",
-        Y + 1
-    ))
-    .await;
-    // После телепорта сервер заново включает load-gate: подтверждаем загрузку.
-    p.pump(600).await;
-    p.c.confirm_loaded().await.unwrap();
-    p.pump(400).await;
-    let before = p.bar_adds;
-    for (x, z) in [(3, 0), (-3, 0), (0, 3), (0, -3)] {
-        // Сервер может заново включить load-gate после телепорта: подтверждаем.
-        p.c.confirm_loaded().await.unwrap();
-        p.pump(200).await;
-        p.use_on([x, Y, z]).await;
-    }
-
-    p.pump(800).await;
-    assert!(
-        !p.dragon_exists().await,
-        "дракон появился без анимации возрождения"
-    );
-    p.pump(5500).await;
-    assert!(p.dragon_exists().await, "дракон не возродился");
-    assert!(
-        p.bar_adds > before,
-        "босс-бар не вернулся после возрождения"
-    );
-    println!("dragon respawn animation ok");
+    println!("dragon crystal healing ok ({healed})");
+    assert_eq!(p.bar_adds, bars, "у призванного дракона появилась полоса");
     println!("dragon_probe: ok");
 }

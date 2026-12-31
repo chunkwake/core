@@ -215,7 +215,7 @@ async fn main() {
             Y + 5,
             Z + 6
         ),
-        format!("tp @s {}.5 {Y} {}.5 90 0", X + 9, Z),
+        format!("tp @s {}.5 {Y} {}.5 90 0", X + 11, Z),
         "time set noon".to_string(),
         "weather clear".to_string(),
         format!("summon minecraft:witch {X}.5 {Y} {Z}.5 {{PersistenceRequired:1b}}"),
@@ -229,7 +229,7 @@ async fn main() {
     }
     assert!(p.witch.is_some(), "ведьма не заспавнилась");
 
-    // Расстояние 9 блоков и нет Slowness: первое зелье — Slowness.
+    // Ведьма останавливается в 10 блоках и нет Slowness: первое зелье — Slowness.
     let start = Instant::now();
     while !p.effects.contains(&p.slowness_id) && start.elapsed() < Duration::from_secs(15) {
         p.pump(250).await;

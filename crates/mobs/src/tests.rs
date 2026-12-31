@@ -161,8 +161,6 @@ fn iron_golem_damage_is_half_plus_random() {
 fn snow_golem_starts_with_pumpkin() {
     let m = Mob::new(Species::SnowGolem, [0.5, 64.0, 0.5], 1);
     assert!(m.has_pumpkin);
-    assert_eq!(m.snowball_time, -1);
-    assert_eq!(m.snowball_seen, 0);
 }
 
 #[test]
@@ -270,48 +268,80 @@ fn farm_animal_variants_and_sounds_match_vanilla() {
 }
 
 #[test]
-fn piglin_pickup_wants_gold_ingot_when_offhand_free() {
+fn piglin_picks_up_by_kind_of_item() {
+    use crate::goals::Find;
     let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
-    assert!(m.piglin_wants_item("minecraft:gold_ingot"));
-    assert!(!m.piglin_wants_item("minecraft:bone"));
+    let gold = Find {
+        currency: true,
+        loved: true,
+        ..Find::default()
+    };
+    let (sword, fits) = (
+        Find {
+            loved: true,
+            ..Find::default()
+        },
+        true,
+    );
+    // `isNotHoldingLovedItemInOffHand`.
+    assert!(m.piglin_wants(gold, false, false, false));
+    assert!(!m.piglin_wants(gold, true, true, false));
+    // Прочее золото — ещё и при месте в инвентаре.
+    assert!(m.piglin_wants(sword, false, fits, false));
+    assert!(!m.piglin_wants(sword, false, false, true));
+    // Самородки и еда.
+    let nugget = Find {
+        nugget: true,
+        ..Find::default()
+    };
+    assert!(m.piglin_wants(nugget, true, fits, false));
+    let pork = Find {
+        food: true,
+        ..Find::default()
+    };
+    assert!(m.piglin_wants(pork, false, fits, false));
+    m.mood.fed = 200;
+    assert!(!m.piglin_wants(pork, false, fits, false));
+    // Обычная вещь — только если лучше надетой.
+    let bow = Find::default();
+    assert!(!m.piglin_wants(bow, false, fits, false));
+    assert!(m.piglin_wants(bow, false, fits, true));
+    let torch = Find {
+        repels: true,
+        ..Find::default()
+    };
+    assert!(!m.piglin_wants(torch, false, fits, true));
+    let leather = Find {
+        for_adults: true,
+        ..Find::default()
+    };
+    assert!(m.piglin_wants(leather, false, fits, true));
     m.age = BABY_AGE;
-    assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
-    m.age = 0;
-    m.set_item(1, Some(Stack::new(1, 1)));
-    assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
-    m.set_item(1, None);
-    m.piglin_admiring = PIGLIN_ADMIRE_TICKS;
-    assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
-    m.piglin_admiring = 0;
+    assert!(!m.piglin_wants(leather, false, fits, true));
+    assert!(m.piglin_wants(gold, false, fits, false));
+    // После удара игрока и с целью не до золота.
     m.piglin_admiring_disabled = PIGLIN_ADMIRE_DISABLED_TICKS;
-    assert!(m.piglin_wants_item("minecraft:gold_ingot"));
+    assert!(m.piglin_wants(gold, false, fits, false));
     m.target = Some(7);
-    assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
-    let zombie = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
-    assert!(!zombie.piglin_wants_item("minecraft:gold_ingot"));
+    assert!(!m.piglin_wants(gold, false, fits, false));
 }
 
 #[test]
-fn evoker_fang_layout_line_and_rings() {
-    let line = evoker_fang_layout([0.0, 64.0, 0.0], [10.0, 64.0, 0.0]);
-    assert_eq!(line.len(), 5);
-    for (i, (pos, warmup)) in line.iter().enumerate() {
-        let d = 1.25 * (i as f64 + 1.0);
-        assert!((pos[0] - d).abs() < 1e-9);
-        assert!((pos[2]).abs() < 1e-9);
-        assert_eq!(*warmup, 20 + i as u16 * 2);
+fn evoker_fangs_line_and_rings() {
+    use goals::evoker_fangs;
+    let line = evoker_fangs([0.0, 64.0, 0.0], [10.0, 64.0, 0.0]);
+    assert_eq!(line.len(), 16);
+    for (i, fang) in line.iter().enumerate() {
+        assert!((fang.x - 1.25 * (i as f64 + 1.0)).abs() < 1e-3);
+        assert!(fang.z.abs() < 1e-3);
+        assert_eq!(fang.warmup, i as u16);
     }
-    let ring = evoker_fang_layout([0.0, 64.0, 0.0], [1.0, 64.0, 0.0]);
+    let ring = evoker_fangs([0.0, 64.0, 0.0], [1.0, 64.0, 0.0]);
     assert_eq!(ring.len(), 13);
-    for (pos, warmup) in ring.iter().take(5) {
-        let r = (pos[0] * pos[0] + pos[2] * pos[2]).sqrt();
-        assert!((r - 1.5).abs() < 1e-9);
-        assert_eq!(*warmup, 20);
-    }
-    for (pos, warmup) in ring.iter().skip(5) {
-        let r = (pos[0] * pos[0] + pos[2] * pos[2]).sqrt();
-        assert!((r - 2.5).abs() < 1e-9);
-        assert_eq!(*warmup, 30);
+    for (i, fang) in ring.iter().enumerate() {
+        let (r, warmup) = if i < 5 { (1.5, 0) } else { (2.5, 3) };
+        assert!((fang.x.hypot(fang.z) - r).abs() < 1e-3);
+        assert_eq!(fang.warmup, warmup);
     }
 }
 
@@ -879,6 +909,8 @@ fn armadillo_fears_undead_and_peeks() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -912,15 +944,6 @@ fn armadillo_fears_undead_and_peeks() {
         m.out
     );
     assert!(m.armadillo_next_peek >= 50);
-}
-
-#[test]
-fn breeze_pose_matches_vanilla_slide_conditions() {
-    // `Slide.checkExtraStartConditions`: на земле и не в воде.
-    assert_eq!(breeze_pose(false, false, false), POSE_LONG_JUMPING);
-    assert_eq!(breeze_pose(true, false, false), POSE_SLIDING);
-    assert_eq!(breeze_pose(true, true, false), POSE_STANDING);
-    assert_eq!(breeze_pose(true, false, true), POSE_STANDING);
 }
 
 #[test]
@@ -1187,6 +1210,8 @@ fn dragon_senses<'a>(
 ) -> Senses<'a> {
     Senses {
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         nautilus_targets: &[],
         level: &crate::PLAIN_LEVEL,
         team: None,
@@ -1486,6 +1511,10 @@ fn slime_player_touch_hits_every_overlapping_player() {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
         },
         Prey {
             kind: crate::PreyKind::Player,
@@ -1494,6 +1523,10 @@ fn slime_player_touch_hits_every_overlapping_player() {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
         },
     ];
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -1504,6 +1537,8 @@ fn slime_player_touch_hits_every_overlapping_player() {
         team: None,
         players: &prey,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -1563,6 +1598,8 @@ fn walk_speed_matches_vanilla() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1762,6 +1799,8 @@ fn wall_stops_and_jumps() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1815,6 +1854,8 @@ fn panics_away_from_attacker() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1859,6 +1900,8 @@ fn dies_and_despawns() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1902,6 +1945,8 @@ fn follows_food() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &food,
@@ -2088,6 +2133,10 @@ fn zombie_run(
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let players = prey;
     // 0.05: выбор цели (< 0.1) проходит, прогулка (< 1/120) — нет.
@@ -2098,6 +2147,8 @@ fn zombie_run(
         team: None,
         players: &players,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2164,6 +2215,10 @@ fn zombie_walks_around_wall() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let players = prey;
     let mut rnd = || 0.05;
@@ -2173,6 +2228,8 @@ fn zombie_walks_around_wall() {
         team: None,
         players: &players,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2275,6 +2332,10 @@ fn zombie_leaves_fence_pen_like_vanilla() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let players = prey;
     let mut rnd = || 0.05;
@@ -2284,6 +2345,8 @@ fn zombie_leaves_fence_pen_like_vanilla() {
         team: None,
         players: &players,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2414,6 +2477,10 @@ fn zombie_forgets_unseen_target() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let visible = std::cell::Cell::new(true);
     let sight = |_: [f64; 3], _: [f64; 3]| visible.get();
@@ -2424,6 +2491,8 @@ fn zombie_forgets_unseen_target() {
         team: None,
         players: &prey,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2472,6 +2541,10 @@ fn zombie_targets_attacker_and_alerts() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     };
     for (prey, want) in [(vec![player], Some(7)), (vec![], None)] {
         let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
@@ -2483,6 +2556,8 @@ fn zombie_targets_attacker_and_alerts() {
             team: None,
             players: &[player],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &prey,
             tempters: &[],
@@ -2530,6 +2605,8 @@ fn monsters_do_not_panic_and_babies_stay_babies() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -2875,6 +2952,10 @@ fn blaze_charge_and_volley_follow_vanilla_steps() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
         kind: PreyKind::Player,
     };
     let prey = [target];
@@ -2886,6 +2967,8 @@ fn blaze_charge_and_volley_follow_vanilla_steps() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2951,6 +3034,10 @@ fn ghast_is_a_flying_nether_monster() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
         kind: PreyKind::Player,
     }];
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -2961,6 +3048,8 @@ fn ghast_is_a_flying_nether_monster() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -3100,6 +3189,8 @@ fn happy_ghast_keeps_near_home() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3169,6 +3260,8 @@ fn ghastling_follows_a_friendly_adult() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -3223,6 +3316,10 @@ fn shulker_attack_timing_range_peaceful_and_peek() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
         kind: PreyKind::Player,
     }];
     // ShulkerAttackGoal не проверяет прямую видимость перед выстрелом.
@@ -3234,6 +3331,8 @@ fn shulker_attack_timing_range_peaceful_and_peek() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -3295,6 +3394,8 @@ fn shulker_attack_timing_range_peaceful_and_peek() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut peek_rnd,
         prey: &[],
         tempters: &[],
@@ -3389,6 +3490,7 @@ fn piglin_admire_timer_barters_and_hurt_disables_admiring() {
     let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
     m.on_ground = true;
     m.piglin_admiring = 2;
+    m.set_item(1, Some(Stack::new(1, 1)));
     let mut rnd = || 0.5;
     let mut s = Senses {
         nautilus_targets: &[],
@@ -3396,6 +3498,8 @@ fn piglin_admire_timer_barters_and_hurt_disables_admiring() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3417,8 +3521,25 @@ fn piglin_admire_timer_barters_and_hurt_disables_admiring() {
     assert!(m.out.iter().any(|o| matches!(o, Out::PiglinBarter)));
 
     let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
+    m.set_item(1, Some(Stack::new(1, 1)));
     let _ = hurt(&mut m, 1.0, Source::at([0.0, 64.0, 0.0], Some(7)), 0.0);
+    let foe = [Prey {
+        kind: PreyKind::Player,
+        uuid: 7,
+        pos: [3.0, 64.0, 0.5],
+        swimming: false,
+        gold: true,
+        sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: Body::PLAYER,
+    }];
+    s.players = &foe;
+    tick(&mut m, &w, &mut s);
     assert_eq!(m.piglin_admiring_disabled, PIGLIN_ADMIRE_DISABLED_TICKS);
+    assert!(m.out.iter().any(|o| matches!(o, Out::PiglinLetGo)));
+    s.players = &[];
     // Без удара счётчик остаётся 0, а не уходит в минус.
     let mut fresh = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
     tick(&mut fresh, &w, &mut s);
@@ -3711,6 +3832,8 @@ fn axolotl_dries_out_after_air_runs_out() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3750,6 +3873,8 @@ fn axolotl_stays_still_while_playing_dead() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3793,6 +3918,10 @@ fn pufferfish_puffs_and_stings_nearby_player() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let mut rnd = || 0.5;
     let mut s = Senses {
@@ -3801,6 +3930,8 @@ fn pufferfish_puffs_and_stings_nearby_player() {
         team: None,
         players: &prey,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3859,6 +3990,8 @@ fn bee_collects_nectar_at_flower() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3900,6 +4033,8 @@ fn bee_returns_and_enters_hive() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3939,6 +4074,8 @@ fn bee_dies_after_sting() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3979,6 +4116,8 @@ fn dolphin_swims_to_item_target() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -4018,6 +4157,10 @@ fn dolphin_grace_only_for_swimming_player() {
         swimming: true,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let walker = [Prey {
         kind: crate::PreyKind::Other,
@@ -4026,6 +4169,10 @@ fn dolphin_grace_only_for_swimming_player() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let mut rnd = || 0.5;
     let mut s = Senses {
@@ -4034,6 +4181,8 @@ fn dolphin_grace_only_for_swimming_player() {
         team: None,
         players: &swimmer,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -4059,6 +4208,8 @@ fn dolphin_grace_only_for_swimming_player() {
         team: None,
         players: &walker,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -4279,6 +4430,10 @@ fn monster_run_armed(
         swimming: false,
         gold,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let mut s = Senses {
         nautilus_targets: &[],
@@ -4286,6 +4441,8 @@ fn monster_run_armed(
         team: None,
         players: &prey,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: rnd,
         prey: &prey,
         tempters: &[],
@@ -4365,6 +4522,8 @@ fn creeper_deflates_and_powered_doubles() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -4640,6 +4799,10 @@ fn spider_leaps_at_target() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let mut rnd = || 0.0;
     let mut s = Senses {
@@ -4648,6 +4811,8 @@ fn spider_leaps_at_target() {
         team: None,
         players: &prey,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -4738,6 +4903,8 @@ fn cod_swims_along_water_path() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -4809,6 +4976,8 @@ fn phantom_move_control_flies_to_target() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -4979,6 +5148,10 @@ fn bee_stings_target_and_anger_expires() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let mut rnd = || 0.5;
     let mut s = Senses {
@@ -4987,6 +5160,8 @@ fn bee_stings_target_and_anger_expires() {
         team: None,
         players: &prey,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -5184,6 +5359,8 @@ fn strider_settles_on_lava_surface() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -5250,6 +5427,8 @@ fn sniffer_digs_after_cooldown() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -5345,6 +5524,10 @@ fn skeleton_trap_triggers_near_a_player_and_becomes_persistent() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let mut rnd = || 0.0;
     let mut s = Senses {
@@ -5353,6 +5536,8 @@ fn skeleton_trap_triggers_near_a_player_and_becomes_persistent() {
         team: None,
         players: &players,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -5638,6 +5823,10 @@ fn frostbite_throws_from_afar_and_strikes_slowly() {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
         }];
         let mut rnd = lcg(4);
         let mut s = Senses {
@@ -5646,6 +5835,8 @@ fn frostbite_throws_from_afar_and_strikes_slowly() {
             team: None,
             players: &prey,
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &prey,
             tempters: &[],
@@ -5737,6 +5928,10 @@ fn level_run(m: &mut Mob, level: &LevelView, at: [f64; 3], ticks: usize) -> Vec<
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let mut rnd = lcg(11);
     let mut s = Senses {
@@ -5745,6 +5940,8 @@ fn level_run(m: &mut Mob, level: &LevelView, at: [f64; 3], ticks: usize) -> Vec<
         team: None,
         players: &prey,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         // Голем ищет в добыче только монстров.
         prey: if m.species == Species::IronGolem {
@@ -5939,6 +6136,10 @@ fn sea_run(
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
         })
         .into_iter()
         .collect();
@@ -5949,6 +6150,8 @@ fn sea_run(
         team: None,
         players: &prey,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -6056,6 +6259,10 @@ fn end_run(
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
         })
         .into_iter()
         .collect();
@@ -6279,6 +6486,8 @@ fn pool(species: Species, seed: u64) -> (f64, f64, f64) {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],

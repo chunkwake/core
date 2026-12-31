@@ -1,6 +1,7 @@
 //! Удар моба по игроку и касания.
 
 use super::*;
+use crate::play::session::MELEE;
 
 #[own_unit]
 impl PlayPlan {
@@ -288,7 +289,20 @@ impl PlayPlan {
                 mob_pitch("minecraft:entity.warden.attack_impact", false),
             );
         }
-        let difficulty = self.difficulty().id();
+        let after = self.aftermath(species, attacker.as_u128());
+        self.mob_strike_with(species, attacker, target, from, attack, after);
+    }
+
+    /// То же с готовыми последствиями: копьё отбрасывает по-своему.
+    pub(super) fn mob_strike_with(
+        &self,
+        species: Species,
+        attacker: Uuid,
+        target: Uuid,
+        from: [f64; 3],
+        attack: f32,
+        after: Option<Aftermath>,
+    ) {
         // `Mob.doHurtTarget`: чары оружия (`EnchantmentHelper.modifyDamage`).
         let attack = attack + self.mob_weapon_bonus(attacker.as_u128(), target.as_u128());
         // `Player.hurtServer`: сложность меняет урон только игроку.
@@ -330,11 +344,9 @@ impl PlayPlan {
         }
         let player = {
             let players = self.hub.players.lock().unwrap();
-            players
-                .get(&target)
-                .map(|p| (p.entity_id, p.pos, p.on_ground))
+            players.get(&target).map(|p| (p.pos, p.on_ground))
         };
-        let Some((entity, pos, on_ground)) = player else {
+        let Some((pos, on_ground)) = player else {
             // Не игрок: моб или житель. Урон и анимация — как у обычного удара.
             let mob_hit = {
                 let mut mobs = self.sim().mobs.lock().unwrap();
@@ -369,6 +381,9 @@ impl PlayPlan {
                         "minecraft:entity_damage"
                     },
                 );
+                if let Some(after) = &after {
+                    self.finish_blow(after, id, from);
+                }
                 return;
             }
             let villager = self
@@ -379,8 +394,11 @@ impl PlayPlan {
                 .iter()
                 .find(|(_, v)| v.uuid == target && v.health > 0.0)
                 .map(|(&id, _)| id);
-            if let Some(id) = villager {
-                self.hurt_villager_by_mob(id, damage, attacker, species, from);
+            if let Some(id) = villager
+                && self.hurt_villager_by_mob(id, damage, attacker, species, from)
+                && let Some(after) = &after
+            {
+                self.finish_blow(after, id, from);
             }
             return;
         };
@@ -418,92 +436,13 @@ impl PlayPlan {
             l.last_hurt_by = Some(attacker.as_u128());
             l.last_hurt_by_at = self.game_time.load(Ordering::Relaxed);
         }
-        // `WitherSkeleton.doHurtTarget`: иссушение на 10 секунд.
-        if species == Species::WitherSkeleton
-            && let Some(id) = self.survival.effects.get("minecraft:wither").copied()
-        {
-            let _ = self.push_control(
+        if let Some(after) = &after {
+            self.finish_player_blow(after, target, from);
+        }
+        if let Some(vel) = self.player_fling(target, after.as_ref(), from, pos, on_ground) {
+            self.push_control(
                 target,
-                Control::Effect {
-                    effect: crate::survival::Effect::plain(id, 0, 200),
-                    force: false,
-                    command: false,
-                },
-            );
-        }
-        // `Husk.doHurtTarget`: голод на 140 тиков.
-        if species == Species::Husk
-            && let Some(id) = self.survival.effects.get("minecraft:hunger").copied()
-        {
-            let _ = self.push_control(
-                target,
-                Control::Effect {
-                    effect: crate::survival::Effect::plain(id, 0, 140),
-                    force: false,
-                    command: false,
-                },
-            );
-        }
-        // `Frostbite.doHurtTarget`: заморозка на 60 тиков.
-        if species == Species::Frostbite
-            && let Some(id) = self.survival.effects.get("minecraft:freezing").copied()
-        {
-            let _ = self.push_control(
-                target,
-                Control::Effect {
-                    effect: crate::survival::Effect::plain(id, 0, 60),
-                    force: false,
-                    command: false,
-                },
-            );
-        }
-        // `CaveSpider.doHurtTarget`: яд 7 с на обычной, 15 с на сложной.
-        if species == Species::CaveSpider {
-            let duration = match difficulty {
-                2 => 140,
-                3 => 300,
-                _ => 0,
-            };
-            if duration > 0
-                && let Some(id) = self.survival.effects.get("minecraft:poison").copied()
-            {
-                let _ = self.push_control(
-                    target,
-                    Control::Effect {
-                        effect: crate::survival::Effect::plain(id, 0, duration),
-                        force: false,
-                        command: false,
-                    },
-                );
-            }
-        }
-        // `MagmaCube.doHurtTarget`: поджигает цель на 5 секунд.
-        if species == Species::MagmaCube {
-            let _ = self.push_control(target, Control::Ignite(5));
-        }
-        // `AbstractCubeMob.dealDamage`: звук удара после прошедшего урона.
-        if species.is_cube() {
-            let pitch = (rand::random::<f32>() - rand::random::<f32>()) * 0.2 + 1.0;
-            let sound = if species == Species::Slime {
-                "minecraft:entity.slime.attack"
-            } else {
-                "minecraft:entity.magma_cube.squish"
-            };
-            self.play_sound(None, sound, crate::sounds::HOSTILE, from, 1.0, pitch);
-        }
-        let d = [from[0] - pos[0], from[2] - pos[2]];
-        let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
-        if len > 1e-4 {
-            let power = mb::KNOCKBACK
-                * (1.0 - self.player_attribute(target, "minecraft:knockback_resistance"));
-            let vel = [
-                -d[0] / len * power,
-                if on_ground { power.min(0.4) } else { 0.0 },
-                -d[1] / len * power,
-            ];
-            self.hub.send(
-                None,
-                play::set_entity_motion(self.ids.set_entity_motion, entity, vel),
+                Control::AfterShot(MELEE, Box::new(Control::Velocity(vel))),
             );
         }
     }

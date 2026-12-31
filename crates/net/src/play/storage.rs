@@ -842,7 +842,7 @@ impl PlayPlan {
                 Tag::List([0.0, fall, 0.0].map(Tag::Double).to_vec()),
             ),
             ("foodTickTimer", Tag::Int(x.food_timer as i32)),
-            ("Score", Tag::Int(live.xp.total)),
+            ("Score", Tag::Int(live.xp.score)),
             (
                 "Brain",
                 Tag::Compound(Compound::from([(
@@ -890,6 +890,7 @@ impl PlayPlan {
         save.raid_omen_position = self.raid_omen_pos.lock().unwrap().get(&uuid).copied();
         let tracker = self.warden_trackers.lock().unwrap().get(&uuid).copied();
         save.warden_tracker = tracker.unwrap_or_default().save();
+        save.shoulders = self.saved_shoulders(uuid);
         save.seen_credits = self.seen_credits.lock().unwrap().contains(&uuid);
         save.bukkit_values = self
             .bukkit_values

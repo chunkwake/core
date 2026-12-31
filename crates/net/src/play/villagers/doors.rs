@@ -134,7 +134,7 @@ impl PlayPlan {
     }
 
     /// `DoorBlock.setOpen`: обе половины двери со звуком.
-    pub(super) fn set_door_open(&self, pos: [i32; 3], open: bool) {
+    pub(in crate::play) fn set_door_open(&self, pos: [i32; 3], open: bool) {
         let Some(state) = self.block(pos) else {
             return;
         };

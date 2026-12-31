@@ -35,6 +35,9 @@ pub(super) enum Flow {
 
 pub(super) type Handled = Result<Flow, NetError>;
 
+/// Вместо номера снаряда в `Control::AfterShot`: ранил удар, а не снаряд.
+pub(super) const MELEE: i32 = i32::MIN;
+
 /// Состояние сессии между пакетами и тиками. Живёт в задаче игрока, без замков.
 pub(super) struct Session {
     pub(super) login: Login,
@@ -62,11 +65,11 @@ pub(super) struct Session {
     /// он не догнал `teleport_id`, движения клиента — из старой точки
     /// (а после портала — из старого мира) и отбрасываются, как у ванили.
     pub(super) acked_teleport: i32,
+    /// Paper `lastPosX/Y/Z`, `lastYaw/Pitch`: место последнего `PlayerMoveEvent`.
+    pub(super) event_pose: movement::EventPose,
     /// `player.getDeltaMovement().lengthSqr()` для проверки «moved too
     /// quickly»: квадрат скорости, которую задал сервер (взрыв, заряд
     /// ветра), с затуханием по тикам. Своё движение клиента сюда не входит.
-    /// Paper `lastPosX/Y/Z`, `lastYaw/Pitch`: место последнего `PlayerMoveEvent`.
-    pub(super) event_pose: movement::EventPose,
     pub(super) impulse2: f64,
     /// `chatSpamThrottler` (`TickThrottler(20, 200)`): +20 за сообщение или
     /// команду, −1 за тик; на 200 не-оператора выкидывает `disconnect.spam`.
@@ -294,8 +297,11 @@ impl PlayPlan {
         if let Some(model) = self.own_model(uuid) {
             conn.send(&model).await?;
         }
+        if let Some(parrots) = self.shoulder_packet(uuid, me.entity_id) {
+            conn.send(&parrots).await?;
+        }
         self.send_health(conn, &state.vitals).await?;
-        self.send_xp(conn, &state.xp).await?;
+        self.send_xp(conn, me.entity_id, &state.xp).await?;
         let mut motion = 0u8;
         for e in &state.vitals.effects {
             conn.send(&chunkwake_protocol::inventory::update_mob_effect(
@@ -327,13 +333,13 @@ impl PlayPlan {
             last_void: None,
             teleport_id: 1,
             acked_teleport: 0,
+            event_pose: Default::default(),
             impulse2: 0.0,
             chat_spam: 0,
             packet_rate: PacketRate::default(),
             client_dim,
             eating: None,
             chewed: 0,
-            event_pose: Default::default(),
             wounded_by: None,
             drawing: None,
             spyglass: None,
@@ -418,11 +424,6 @@ impl PlayPlan {
         others: &[EntityRef],
         state: &mut PlayerState,
     ) -> Result<(), NetError> {
-        let uuid = me.entry.uuid;
-        // Keep-alive: шлём раз в 15 с, ответ ждём не дольше 30 с.
-        let mut ticker = tokio::time::interval(KEEP_ALIVE_INTERVAL);
-        ticker.tick().await;
-    ) -> Result<(), NetError> {
         let mut sess = match self.open_session(conn, me, others, state).await {
             Ok(sess) => sess,
             Err(e) => {
@@ -483,6 +484,11 @@ impl PlayPlan {
         me: &Online,
         state: &mut PlayerState,
         sess: &mut Session,
+    ) -> Result<(), NetError> {
+        let uuid = me.entry.uuid;
+        // Keep-alive: шлём раз в 15 с, ответ ждём не дольше 30 с.
+        let mut ticker = tokio::time::interval(KEEP_ALIVE_INTERVAL);
+        ticker.tick().await;
         let mut food_ticker = tokio::time::interval(TICK);
         food_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {

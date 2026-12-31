@@ -1,25 +1,35 @@
 //! Визер (`WitherBoss`): босс-бар `entity.minecraft.wither`, полёт и черепа.
 //!
-//! Босс-бар видят игроки в 48 блоках, прогресс — `health / 300`; при смерти
+//! Босс-бар видят игроки, которым виден визер, прогресс — доля здоровья; при смерти
 //! визера бар снимается. Череп (`minecraft:wither_skull`) летит со скоростью
 //! 0.4 без гравитации, при попадании в блок/сущность взрывается (сила 1,
 //! `mobGriefing`) и наносит 8 урона прямой цели.
 
 use super::dragon::Sweep;
 use super::*;
-use crate::mobs::dist2;
 use std::collections::HashSet;
 
-/// `WitherBoss` — максимальное здоровье.
-const WITHER_HEALTH: f32 = 300.0;
-/// `EnderDragon` — максимальное здоровье.
-const DRAGON_HEALTH: f32 = 200.0;
-/// Дальность, на которой виден босс-бар.
-const BAR_RANGE: f64 = 48.0;
+/// `EntityTypes.WITHER.clientTrackingRange(10)`: бар видит тот, кому виден визер.
+const BAR_RANGE: f64 = 160.0;
+
+/// Имя на полосе: своё у босса или перевод `key`.
+pub(super) fn bar_name(custom: Option<&str>, key: &str) -> serde_json::Value {
+    match custom {
+        Some(name) => {
+            serde_json::from_str(name).unwrap_or_else(|_| serde_json::Value::String(name.into()))
+        }
+        None => serde_json::json!({ "translate": key }),
+    }
+}
+
+/// Визер для полосы: UUID, место, доля здоровья и своё имя.
+type Boss = (u128, [f64; 3], f32, Option<String>);
+
 pub(crate) struct WitherBar {
     bar: Uuid,
     players: HashSet<Uuid>,
     progress: f32,
+    name: Option<String>,
 }
 
 #[own_unit]
@@ -27,7 +37,6 @@ impl PlayPlan {
     /// Тик боссов: босс-бары визера и дракона, черепа визера.
     pub(super) fn tick_bosses(&self) {
         self.tick_wither_bars();
-        self.tick_dragon_bars();
         self.tick_boss_walls();
     }
 
@@ -45,7 +54,7 @@ impl PlayPlan {
         for (&id, e) in self.sim().mobs.lock().unwrap().iter_mut() {
             let m = &mut e.mob;
             if m.species == Species::EnderDragon && m.death_time > 0 {
-                dying.push((id, m.pos, m.death_time, m.silent));
+                dying.push((m.uuid, m.pos, m.death_time, m.silent));
             }
             if !matches!(m.species, Species::Wither | Species::EnderDragon) || !m.alive() || m.no_ai
             {
@@ -89,8 +98,8 @@ impl PlayPlan {
         for (id, uuid, at, silent) in withers {
             self.wither_break_around(id, uuid, at, silent);
         }
-        for (_, pos, time, silent) in dying {
-            self.dragon_throes(pos, time as i32, silent);
+        for (uuid, pos, time, silent) in dying {
+            self.dragon_throes(uuid, pos, time as i32, silent);
         }
         for (id, sweep) in dragons {
             if sweep.calm {
@@ -218,144 +227,96 @@ impl PlayPlan {
         in_wall
     }
 
-    /// Общий список живых боссов нужного вида.
-    fn boss_list(&self, species: crate::mobs::Species) -> Vec<(u128, [f64; 3], f32)> {
-        self.sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| e.mob.species == species && e.mob.alive())
-            .map(|e| {
-                let m = &e.mob;
-                // Пока визер неуязвим, полоса показывает, сколько ещё ждать.
-                let shown = if m.wither_invul > 0 {
-                    let left = m.wither_invul as f32 / crate::mobs::WITHER_SPAWN_TICKS as f32;
-                    m.max_health() * (1.0 - left)
-                } else {
-                    m.health
-                };
-                (m.uuid, m.pos, shown)
-            })
-            .collect()
-    }
-
-    /// `ServerBossEvent`: ADD/UPDATE_PROGRESS/REMOVE по игрокам в радиусе.
-    fn tick_boss_bars(
-        &self,
-        bars: &Mutex<FastMap<u128, WitherBar>>,
-        mobs: &[(u128, [f64; 3], f32)],
-        max_health: f32,
-        color: i32,
-        name: &str,
-        range: f64,
-    ) {
+    /// `ServerBossEvent` визера: ADD/UPDATE/REMOVE по игрокам, которым он виден.
+    fn tick_wither_bars(&self) {
+        let bosses: Vec<Boss> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.values()
+                .map(|e| &e.mob)
+                .filter(|m| m.species == crate::mobs::Species::Wither && m.alive())
+                .map(|m| {
+                    // Пока визер неуязвим, полоса показывает, сколько ещё ждать.
+                    let shown = if m.wither_invul > 0 {
+                        1.0 - m.wither_invul as f32 / crate::mobs::WITHER_SPAWN_TICKS as f32
+                    } else {
+                        m.health / m.max_health()
+                    };
+                    let name = m.custom_name.clone();
+                    (m.uuid, m.pos, shown.clamp(0.0, 1.0), name)
+                })
+                .collect()
+        };
+        let mut bars = self.sim().wither_bars.lock().unwrap();
+        if bosses.is_empty() && bars.is_empty() {
+            return;
+        }
+        let view = f64::from(self.view_radius.load(Ordering::Relaxed) * 16);
+        let range = BAR_RANGE.min(view);
         let dim = self.active_dim();
         let players: Vec<(Uuid, [f64; 3])> = self
             .live
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, l)| l.dimension == dim && l.health > 0.0)
+            .filter(|(_, l)| l.dimension == dim)
             .map(|(&uuid, l)| (uuid, l.pos))
             .collect();
+        let id = self.ids.boss_event;
+        let key = "entity.minecraft.wither";
         let mut packets: Vec<(Uuid, Vec<u8>)> = Vec::new();
-        let mut bars = bars.lock().unwrap();
-        for (uuid, pos, health) in mobs {
+        for (uuid, pos, progress, name) in &bosses {
             let bar = bars.entry(*uuid).or_insert_with(|| WitherBar {
                 bar: Uuid::from_u128(*uuid ^ 0x424f_5353_0000_0000_0000_0000_0000_0000),
                 players: HashSet::new(),
-                progress: -1.0,
+                progress: *progress,
+                name: name.clone(),
             });
-            let progress = (health / max_health).clamp(0.0, 1.0);
             let near: HashSet<Uuid> = players
                 .iter()
-                .filter(|(_, p)| dist2(*p, *pos) <= range * range)
+                .filter(|(_, p)| (p[0] - pos[0]).hypot(p[2] - pos[2]) <= range)
                 .map(|(u, _)| *u)
                 .collect();
-            let lost: Vec<Uuid> = bar.players.difference(&near).copied().collect();
-            for player in lost {
-                bar.players.remove(&player);
-                packets.push((
-                    player,
-                    chunkwake_protocol::play::boss_event_remove(self.ids.boss_event, bar.bar),
-                ));
+            let renamed = bar.name != *name;
+            let moved = (progress - bar.progress).abs() > 0.001;
+            if renamed {
+                bar.name.clone_from(name);
             }
-            for player in near {
-                if bar.players.insert(player) {
-                    packets.push((
-                        player,
-                        chunkwake_protocol::play::boss_event_add(
-                            self.ids.boss_event,
-                            bar.bar,
-                            &serde_json::json!({"translate": name}),
-                            progress,
-                            color,
-                            0,
-                            // `WitherBoss`: `setDarkenScreen(true)`.
-                            1,
-                        ),
-                    ));
+            if moved {
+                bar.progress = *progress;
+            }
+            let title = bar_name(name.as_deref(), key);
+            for &player in bar.players.difference(&near) {
+                packets.push((player, play::boss_event_remove(id, bar.bar)));
+            }
+            for &player in &near {
+                if !bar.players.contains(&player) {
+                    // `setDarkenScreen(true)`, фиолетовая.
+                    let add = play::boss_event_add(id, bar.bar, &title, *progress, 5, 0, 1);
+                    packets.push((player, add));
+                    continue;
+                }
+                if moved {
+                    packets.push((player, play::boss_event_progress(id, bar.bar, *progress)));
+                }
+                if renamed {
+                    packets.push((player, play::boss_event_name(id, bar.bar, &title)));
                 }
             }
-            if (progress - bar.progress).abs() > 0.001 {
-                bar.progress = progress;
-                for player in &bar.players {
-                    packets.push((
-                        *player,
-                        chunkwake_protocol::play::boss_event_progress(
-                            self.ids.boss_event,
-                            bar.bar,
-                            progress,
-                        ),
-                    ));
-                }
-            }
+            bar.players = near;
         }
-        let alive: HashSet<u128> = mobs.iter().map(|w| w.0).collect();
-        let gone: Vec<u128> = bars
-            .keys()
-            .filter(|u| !alive.contains(u))
-            .copied()
-            .collect();
-        for uuid in gone {
-            if let Some(bar) = bars.remove(&uuid) {
-                for player in bar.players {
-                    packets.push((
-                        player,
-                        chunkwake_protocol::play::boss_event_remove(self.ids.boss_event, bar.bar),
-                    ));
+        bars.retain(|uuid, bar| {
+            let alive = bosses.iter().any(|b| b.0 == *uuid);
+            if !alive {
+                for &player in &bar.players {
+                    packets.push((player, play::boss_event_remove(id, bar.bar)));
                 }
             }
-        }
+            alive
+        });
         drop(bars);
         for (player, packet) in packets {
             self.send_to(player, packet);
         }
-    }
-
-    fn tick_wither_bars(&self) {
-        let mobs = self.boss_list(crate::mobs::Species::Wither);
-        self.tick_boss_bars(
-            &self.sim().wither_bars,
-            &mobs,
-            WITHER_HEALTH,
-            5,
-            "entity.minecraft.wither",
-            BAR_RANGE,
-        );
-    }
-
-    fn tick_dragon_bars(&self) {
-        let mobs = self.boss_list(crate::mobs::Species::EnderDragon);
-        self.tick_boss_bars(
-            &self.sim().dragon_bars,
-            &mobs,
-            DRAGON_HEALTH,
-            0,
-            "entity.minecraft.ender_dragon",
-            128.0,
-        );
     }
 
     /// `WitherBoss.performRangedAttack(head, target)`: в середину цели; средняя

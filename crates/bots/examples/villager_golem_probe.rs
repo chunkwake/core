@@ -89,7 +89,7 @@ impl Probe {
 
     async fn check(&mut self, predicate: &str) -> bool {
         self.chat.clear();
-        self.cmd(&format!("execute if {predicate} run say YES"))
+        self.cmd(&format!("execute if {predicate} run tellraw @s \"YES\""))
             .await;
         self.chat.contains("YES")
     }

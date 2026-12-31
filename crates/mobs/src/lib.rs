@@ -22,6 +22,7 @@ use path::{MoveControl, Navigation};
 mod tests;
 
 mod anger;
+mod camel;
 mod damage;
 mod dragon;
 mod effects;

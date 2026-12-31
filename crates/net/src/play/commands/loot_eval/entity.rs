@@ -14,6 +14,8 @@ pub(super) enum Relation {
     Vehicle,
     Passengers,
     Target,
+    /// На кого смотрит игрок (`PlayerPredicate.lookingAt`).
+    Gaze,
 }
 
 /// То, что есть только у игрока.
@@ -23,7 +25,14 @@ pub(super) struct PlayerFacts {
     pub food: i32,
     pub saturation: f32,
     pub gamemode: u8,
+    /// Биты `Input` последнего `player_input`.
+    pub input: u8,
 }
+
+/// `InputPredicate`: клавиши по порядку битов `Input`.
+const KEYS: [&str; 7] = [
+    "forward", "backward", "left", "right", "jump", "sneak", "sprint",
+];
 
 /// Снимок сущности `this`.
 #[derive(Default, Clone)]
@@ -190,6 +199,14 @@ pub(super) fn check(predicate: &Value) -> Result<(), EvalError> {
                             object(v)?;
                         }
                         "gamemode" => {}
+                        "looking_at" => check(v)?,
+                        "input" => {
+                            for (key, want) in object(v)? {
+                                if !KEYS.contains(&key.as_str()) || !want.is_boolean() {
+                                    return Err(unsupported(key));
+                                }
+                            }
+                        }
                         "stats" => {
                             v.as_array().ok_or(EvalError::Syntax)?;
                         }
@@ -550,7 +567,7 @@ fn any(
 fn player(
     world: &dyn World,
     view: &View,
-    _origin: [f64; 3],
+    origin: [f64; 3],
     map: &Map<String, Value>,
 ) -> Result<bool, EvalError> {
     let Some(facts) = &view.player else {
@@ -595,6 +612,11 @@ fn player(
                 }
                 all
             }
+            "looking_at" => any(world, view, Relation::Gaze, origin, value)?,
+            "input" => object(value)?.iter().all(|(key, want)| {
+                let bit = KEYS.iter().position(|k| k == key);
+                want.as_bool() == bit.map(|b| facts.input >> b & 1 != 0)
+            }),
             "recipes" => object(value)?.iter().all(|(id, want)| {
                 want.as_bool() == Some(world.has_recipe(view, &args::resource_name(id)))
             }),

@@ -693,8 +693,8 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         eye_height: 0.5,
         max_health: 10.0,
         speed: 0.3,
-        panic_speed: 1.25,
-        tempt_speed: 1.0,
+        panic_speed: 1.5,
+        tempt_speed: 0.6,
         ..base(
             "minecraft:cat",
             "minecraft:entity.cat",
@@ -1216,7 +1216,7 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         speed: 0.25,
         follow_range: 20.0,
         attack_damage: 6.0,
-        panic_speed: 1.25,
+        panic_speed: 2.0,
         ..base(
             "minecraft:polar_bear",
             "minecraft:entity.polar_bear",
@@ -1230,8 +1230,9 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         eye_height: 0.26,
         max_health: 12.0,
         speed: 0.14,
-        panic_speed: 1.25,
-        tempt_speed: 1.0,
+        panic_speed: 2.0,
+        tempt_speed: 1.25,
+        follow_parent_speed: 1.25,
         ..base(
             "minecraft:armadillo",
             "minecraft:entity.armadillo",
@@ -1333,9 +1334,8 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         speed: 0.1,
         follow_range: 16.0,
         safe_fall: 3.0,
-        panic_speed: 1.0,
-        tempt_speed: 1.0,
-        follow_parent_speed: 1.25,
+        panic_speed: 2.0,
+        tempt_speed: 1.25,
         ..base(
             "minecraft:sniffer",
             "minecraft:entity.sniffer",
@@ -1414,9 +1414,9 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         follow_range: 16.0,
         step_height: 1.5,
         safe_fall: 6.0,
-        panic_speed: 1.6,
-        tempt_speed: 1.25,
-        follow_parent_speed: 1.0,
+        panic_speed: 4.0,
+        tempt_speed: 2.5,
+        follow_parent_speed: 2.5,
         ..base(
             "minecraft:camel",
             "minecraft:entity.camel",
@@ -1432,8 +1432,9 @@ pub(super) const BUILTIN: [SpeciesInfo; 91] = [
         follow_range: 16.0,
         step_height: 1.5,
         safe_fall: 6.0,
-        panic_speed: 1.6,
-        tempt_speed: 1.25,
+        panic_speed: 4.0,
+        tempt_speed: 2.5,
+        follow_parent_speed: 2.5,
         ..base(
             "minecraft:camel_husk",
             "minecraft:entity.camel_husk",
@@ -1813,6 +1814,32 @@ impl Species {
 
     pub fn is_monster(self) -> bool {
         self.category() == Category::Monster
+    }
+
+    /// Наследник `Monster`, а не просто категория «монстры».
+    pub fn is_monster_class(self) -> bool {
+        use Species::*;
+        self.is_monster()
+            && !self.is_cube()
+            && !matches!(
+                self,
+                Ghast
+                    | Phantom
+                    | EnderDragon
+                    | Hoglin
+                    | Shulker
+                    | ZombieHorse
+                    | CamelHusk
+                    | ZombieNautilus
+            )
+    }
+
+    /// Скелеты, что стреляют из лука (`AbstractSkeleton`, кроме иссушителя).
+    pub fn is_bow_skeleton(self) -> bool {
+        matches!(
+            self,
+            Species::Skeleton | Species::Stray | Species::Bogged | Species::Parched
+        )
     }
 
     /// `Mob.canBeLeashed` (`!(this instanceof Enemy)`) и переопределения:

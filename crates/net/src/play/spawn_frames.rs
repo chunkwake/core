@@ -90,8 +90,9 @@ impl PlayPlan {
             e.pose,
         );
         // Кадр со стрелами в теле свой у каждого момента: мимо запаса.
-        let intercept =
-            self.hooks().is_some_and(|h| h.packet_events()) || self.bodies.stuck_in(e.entity_id);
+        let intercept = self.hooks().is_some_and(|h| h.packet_events())
+            || self.bodies.stuck_in(e.entity_id)
+            || self.shoulders.lock().unwrap().contains_key(&e.uuid);
         let gear = self
             .hub
             .players
@@ -152,6 +153,7 @@ impl PlayPlan {
             ));
         }
         packets.extend(self.body_spawn(e.entity_id));
+        packets.extend(self.shoulder_packet(e.uuid, e.entity_id));
         let mut out = Vec::new();
         for packet in &packets {
             if intercept {

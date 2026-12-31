@@ -678,8 +678,16 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
             );
             c.insert("ignited".into(), Tag::Byte(i8::from(m.ignited)));
         }
-        Species::Vex if m.limited_life > 0 => {
-            c.insert("life_ticks".into(), Tag::Int(m.limited_life));
+        Species::Vex => {
+            if m.limited_life > 0 {
+                c.insert("life_ticks".into(), Tag::Int(m.limited_life));
+            }
+            if let Some(at) = m.bound_origin {
+                c.insert("bound_pos".into(), Tag::IntArray(at.to_vec()));
+            }
+            if let Some(owner) = m.owner {
+                c.insert("owner".into(), Tag::IntArray(uuid_ints(owner)));
+            }
         }
         Species::Dolphin => {
             c.insert("GotFish".into(), Tag::Byte(i8::from(m.got_fish)));
@@ -729,6 +737,14 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
             }
             if m.species == Species::Piglin && m.piglin_cannot_hunt {
                 c.insert("CannotHunt".into(), Tag::Byte(1));
+            }
+            if m.species == Species::Piglin {
+                // `InventoryCarrier.writeInventoryToTag`.
+                let bag = m.chest_items.iter().flatten().filter_map(|&s| {
+                    let name = item_names.get(s.item as usize)?;
+                    crate::stack_nbt::to_nbt(s, name).map(Tag::Compound)
+                });
+                c.insert("Inventory".into(), Tag::List(bag.collect()));
             }
             if m.species == Species::Hoglin && m.hoglin_cannot_be_hunted {
                 c.insert("CannotBeHunted".into(), Tag::Byte(1));
@@ -1188,6 +1204,14 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     }
     if species == Species::Vex {
         m.limited_life = int("life_ticks").map_or(0, |v| v.max(1));
+        m.bound_origin = match c.get("bound_pos") {
+            Some(Tag::IntArray(at)) => at[..].try_into().ok(),
+            _ => None,
+        };
+        m.owner = match c.get("owner") {
+            Some(Tag::IntArray(u)) => ints_uuid(u),
+            _ => None,
+        };
     }
     m.moistness = int("Moistness").unwrap_or(2400);
     m.got_fish = int("GotFish").is_some_and(|v| v != 0);
@@ -1226,6 +1250,14 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         m.immune_to_zombification = byte("IsImmuneToZombification").is_some_and(|b| b != 0);
         if species == Species::Piglin {
             m.piglin_cannot_hunt = byte("CannotHunt").is_some_and(|b| b != 0);
+            if let Some(Tag::List(list)) = c.get("Inventory") {
+                let stacks = list.iter().filter_map(|t| {
+                    crate::stack_nbt::from_nbt(t.as_compound()?, |n| items.get(n).copied())
+                });
+                for (slot, stack) in m.chest_items[..8].iter_mut().zip(stacks) {
+                    *slot = Some(stack);
+                }
+            }
         }
         if species == Species::Hoglin {
             m.hoglin_cannot_be_hunted = byte("CannotBeHunted").is_some_and(|b| b != 0);
@@ -1445,7 +1477,7 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     m.left_handed = byte("LeftHanded").is_some_and(|b| b != 0);
     match species {
         Species::Rabbit => {
-            m.rabbit_variant = mb::rabbit_variant_from_id(int("RabbitType").unwrap_or(0));
+            m.set_rabbit_variant(mb::rabbit_variant_from_id(int("RabbitType").unwrap_or(0)));
         }
         Species::Axolotl => {
             m.axolotl_variant = int("Variant").map_or(0, |v| v.clamp(0, 4) as u8);

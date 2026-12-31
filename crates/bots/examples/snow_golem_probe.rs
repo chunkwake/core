@@ -23,7 +23,7 @@ fn flatten(v: &serde_json::Value) -> String {
         return s.to_owned();
     }
     if let Some(s) = v.get("text").and_then(serde_json::Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(serde_json::Value::as_array) {
@@ -149,7 +149,7 @@ async fn main() {
     p.pump(700).await;
     p.chat.clear();
     p.cmd(&format!(
-        "execute if block {X} {Y} {Z} minecraft:snow run say TRAIL_OK"
+        "execute if block {X} {Y} {Z} minecraft:snow run tellraw @s \"TRAIL_OK\""
     ))
     .await;
     assert!(
@@ -160,8 +160,10 @@ async fn main() {
     println!("snow trail ok");
 
     p.chat.clear();
-    p.cmd("execute if entity @e[type=minecraft:snow_golem,distance=..8] run say COLD_OK")
-        .await;
+    p.cmd(
+        "execute if entity @e[type=minecraft:snow_golem,distance=..8] run tellraw @s \"COLD_OK\"",
+    )
+    .await;
     assert!(
         p.chat.contains("COLD_OK"),
         "снежный голем замёрз/исчез в снежном биоме: {:?}",
@@ -186,7 +188,7 @@ async fn main() {
     .await;
     p.pump(2500).await;
     p.chat.clear();
-    p.cmd("execute unless entity @e[type=minecraft:snow_golem,distance=..8] run say MELT_OK")
+    p.cmd("execute unless entity @e[type=minecraft:snow_golem,distance=..8] run tellraw @s \"MELT_OK\"")
         .await;
     assert!(
         p.chat.contains("MELT_OK"),

@@ -41,7 +41,7 @@ fn wander(m: &mut Mob, water: bool) {
 fn flee(m: &mut Mob, w: &World, s: &Senses) {
     let Some(from) = m
         .last_hurt_by
-        .and_then(|(by, _)| s.prey.iter().find(|p| p.uuid == by))
+        .and_then(|(by, _)| s.victim(by))
         .map(|p| p.pos)
     else {
         return;

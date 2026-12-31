@@ -1155,21 +1155,7 @@ fn station_id(type_name: &str, items: &HashMap<String, i32>) -> i32 {
     item_of(name, items).unwrap_or(0)
 }
 
-fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect(&path, out);
-        } else if path.extension().is_some_and(|e| e == "json") {
-            out.push(path);
-        }
-    }
-}
-
-/// Прочитать все рецепты из `data/minecraft/recipe` (кроме brewing).
+/// Прочитать все рецепты из `data/<ns>/recipe` (кроме brewing).
 pub fn load(
     data_dir: &Path,
     items: &HashMap<String, i32>,
@@ -1178,37 +1164,21 @@ pub fn load(
     trim_patterns: &HashMap<String, i32>,
     components: &HashMap<String, i32>,
 ) -> RecipeBookData {
-    let root = data_dir.join("data/minecraft/recipe");
-    let mut paths = Vec::new();
-    collect(&root, &mut paths);
-    paths.retain(|p| {
-        !p.strip_prefix(&root).is_ok_and(|r| {
-            r.components()
-                .next()
-                .is_some_and(|c| c.as_os_str() == "brewing")
-        })
-    });
-    paths.sort();
+    let paths = chunkwake_data::entries::files(data_dir, "recipe").into_iter();
+    let paths = paths.filter(|(id, _)| !id.starts_with("minecraft:brewing/"));
     let mut entries: Vec<RecipeEntry> = Vec::new();
     // Номера отображений идут подряд только у рецептов книги.
     let mut next_display = 0;
     let mut groups: HashMap<String, i32> = HashMap::new();
     let mut stone_index = 0usize;
     let dye_component = components.get("minecraft:dye").copied().unwrap_or(0);
-    for path in paths {
+    for (id, path) in paths {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
             continue;
         };
-        let rel = path
-            .strip_prefix(&root)
-            .unwrap_or(&path)
-            .with_extension("")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let id = format!("minecraft:{rel}");
         let type_name = json
             .get("type")
             .and_then(|t| t.as_str())

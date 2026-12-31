@@ -58,7 +58,7 @@ impl Probe {
     async fn is_sculk(&mut self, pos: [i32; 3]) -> bool {
         self.chat.clear();
         self.cmd(&format!(
-            "execute if block {} {} {} minecraft:sculk run say SCULK_YES",
+            "execute if block {} {} {} minecraft:sculk run tellraw @s \"SCULK_YES\"",
             pos[0], pos[1], pos[2]
         ))
         .await;

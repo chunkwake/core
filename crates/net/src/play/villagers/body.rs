@@ -181,8 +181,61 @@ impl Body {
 
 #[own_unit]
 impl Villager {
-    /// `Villager.getDefaultDimensions`: детёныш жителя 0.49×0.98.
+    /// База атрибута: `Villager.createAttributes` даёт скорость 0,5, торговцу
+    /// остаётся `Mob` — 0,7.
+    pub(in crate::play) fn attr_base(&self, name: &str) -> f64 {
+        match name {
+            "minecraft:movement_speed" if self.trader == TraderKind::Villager => 0.5,
+            "minecraft:movement_speed" => 0.7,
+            "minecraft:follow_range" => 16.0,
+            _ => crate::attributes::bounds(name).map_or(0.0, |b| b.base),
+        }
+    }
+
+    /// `LivingEntity.getAttributeValue`.
+    pub(in crate::play) fn attr(&self, name: &str) -> f64 {
+        let base = self.attr_base(name);
+        self.attrs.as_ref().map_or(base, |a| a.value(name, base))
+    }
+
+    pub(in crate::play) fn max_health(&self) -> f32 {
+        match &self.attrs {
+            None => MAX_HEALTH,
+            Some(a) => a.value("minecraft:max_health", f64::from(MAX_HEALTH)) as f32,
+        }
+    }
+
+    /// Правит атрибут; здоровье не остаётся выше нового максимума.
+    pub(in crate::play) fn edit_attr(
+        &mut self,
+        name: &str,
+        change: impl FnOnce(&mut crate::attributes::AttrState),
+    ) {
+        self.attrs.get_or_insert_default().edit(name, change);
+        self.health = self.health.min(self.max_health());
+    }
+
+    fn scale(&self) -> f64 {
+        match &self.attrs {
+            None => 1.0,
+            Some(a) => a.value("minecraft:scale", 1.0),
+        }
+    }
+
+    /// `LivingEntity.getDimensions`: размер вида, умноженный на `scale`.
     pub(in crate::play) fn size(&self) -> (f64, f64) {
+        let (w, h) = self.own_size();
+        // Поза сна свой размер не меняет.
+        let scale = if self.sleeping.is_some() {
+            1.0
+        } else {
+            self.scale()
+        };
+        (w * scale, h * scale)
+    }
+
+    /// `Villager.getDefaultDimensions`: детёныш жителя 0.49×0.98.
+    fn own_size(&self) -> (f64, f64) {
         if self.sleeping.is_some() {
             // `LivingEntity.SLEEPING_DIMENSIONS`.
             (f64::from(0.2f32), f64::from(0.2f32))
@@ -194,6 +247,14 @@ impl Villager {
     }
 
     pub(crate) fn eye_height(&self) -> f64 {
+        if self.sleeping.is_some() {
+            self.own_eye_height()
+        } else {
+            self.own_eye_height() * self.scale()
+        }
+    }
+
+    fn own_eye_height(&self) -> f64 {
         if self.sleeping.is_some() {
             f64::from(0.2f32)
         } else if self.age < 0 {
@@ -340,8 +401,8 @@ impl PlayPlan {
         let kinds = self.effect_kinds();
         let due = mb::tick_effect_list(&mut v.effects, kinds);
         let meta = self.ids.set_entity_data;
-        if due.heal > 0.0 && v.health < MAX_HEALTH {
-            v.health = (v.health + due.heal).min(MAX_HEALTH);
+        if due.heal > 0.0 && v.health < v.max_health() {
+            v.health = (v.health + due.heal).min(v.max_health());
             self.hub.send_about(
                 id,
                 play::mob_data(meta, id, Some(v.health), None, None, None),

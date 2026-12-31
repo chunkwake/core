@@ -403,6 +403,11 @@ pub(super) fn crossbow_tick(g: &mut RangedCrossbow, m: &mut Mob, c: &mut Ctx) {
         m.nav.stop();
     }
     m.look_ctl.set(p.eye(), 30.0, 30.0);
+    // `BackUpIfTooClose`: пиглин пятится от цели ближе пяти блоков.
+    if m.species == Species::Piglin && see && d2 < 25.0 {
+        m.move_ctl.strafe(-0.75, 0.0);
+        m.yaw = m.head_yaw;
+    }
     match g.state {
         0 => {
             if !approach {
@@ -466,8 +471,35 @@ pub(super) fn melee_tick(g: &mut Melee, m: &mut Mob, c: &mut Ctx) {
         g.next_attack = (g.next_attack - 1).max(0);
         // `checkAndPerformAttack`.
         if g.next_attack <= 0 && crate::in_reach(m, &p) && c.sees(m, &p) {
-            g.next_attack = g.interval;
+            // `MeleeAttack.create`: детёныши хоглинов бьют чаще.
+            g.next_attack = match m.species {
+                Species::Hoglin | Species::Zoglin if m.is_baby() => 15,
+                _ => g.interval,
+            };
             m.strike = Some(p.uuid);
+            m.struck = Some(p.uuid);
+            m.bear_standing = false;
+            panda_bites(m);
+        } else if m.species == Species::PolarBear {
+            // `PolarBearMeleeAttackGoal`: рядом с целью встаёт на дыбы.
+            let near = p.body.width + 3.0;
+            if dist2(m.pos, p.pos) < near * near {
+                if g.next_attack <= 0 {
+                    m.bear_standing = false;
+                    g.next_attack = g.interval;
+                }
+                if g.next_attack <= 10 {
+                    m.bear_standing = true;
+                    if m.bear_growl == 0 {
+                        m.bear_growl = 40;
+                        m.out
+                            .push(Out::Sound("minecraft:entity.polar_bear.warning", 1.0));
+                    }
+                }
+            } else {
+                g.next_attack = g.interval;
+                m.bear_standing = false;
+            }
         }
     }
     if g.zombie {

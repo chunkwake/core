@@ -28,8 +28,6 @@ pub(crate) struct DimSim {
     pub(super) shriekers: Mutex<FastMap<[i32; 3], i32>>,
     /// Сломанные посреди крика: место, состояние и уровень.
     pub(super) shriek_replies: Mutex<Vec<([i32; 3], u32, i32)>>,
-    /// Босс-бары дракона Края (`EnderDragon.bossEvent`).
-    pub(super) dragon_bars: Mutex<FastMap<u128, wither::WitherBar>>,
     /// Индекс предметов по чанкам: `(cx, cz)` → ID предметов в нём.
     ///
     /// Подбор игроком и всасывание воронкой раньше сканировали **все**

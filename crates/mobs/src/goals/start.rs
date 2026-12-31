@@ -5,22 +5,47 @@ use super::*;
 pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
     match g {
         Goal::Aqua(a) => a.start(m, c),
+        Goal::Errand(e) => e.start(m, c),
+        Goal::Fox(f) => f.start(m, c),
+        Goal::Panda(p) => p.start(m, c),
+        Goal::Visit(v) => v.start(m, c),
+        Goal::Breeze(_) | Goal::Roam(_) | Goal::Muse(_) | Goal::PiglinLife(_) => {}
+        Goal::Retreat => m.nav.stop(),
+        Goal::Shun { to, speed } => {
+            let (to, speed) = (*to, *speed);
+            move_to(m, c, to, 0, speed);
+        }
+        Goal::Covet(_) => {
+            m.nav.stop();
+            m.mood.covets = true;
+        }
+        Goal::Spell(s) => s.start(m),
+        Goal::Lob(_) => {}
+        Goal::HeadHome { to } => {
+            let to = *to;
+            move_to(m, c, to, 1, 1.0);
+        }
+        Goal::PushDoor { door } => m.out.push(Out::SwingDoor {
+            at: *door,
+            open: true,
+        }),
+        Goal::Spear(g) => g.start(m),
         Goal::Spellcast => m.nav.stop(),
         Goal::Panic { speed, to } => {
             let (speed, to) = (*speed, *to);
+            m.panic_end = m.tick_count + 100 + c.next_int(21) as u32;
             move_to(m, c, to, 1, speed);
         }
         // `LlamaFollowCaravanGoal.joinCaravan` уже случился в `canUse`.
         Goal::LlamaCaravan { dist_check, .. } => *dist_check = 0,
-        Goal::FollowParent { recalc, .. } => *recalc = 0,
-        Goal::FollowOwner {
-            recalc,
-            teleport_cooldown,
-            ..
-        } => {
+        Goal::FollowParent { recalc, .. } => {
+            if m.species == Species::Fox {
+                fox::fox_clear(m);
+            }
             *recalc = 0;
-            *teleport_cooldown = 0;
         }
+        // Путь прокладывает `tick`, а до него цель не должна отпасть.
+        Goal::FollowOwner { recalc, .. } => *recalc = 0,
         Goal::DefendVillage { foe, tg } => {
             m.target = *foe;
             tg.unseen = 0;
@@ -51,10 +76,9 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::GolemStroll { speed, to }
         | Goal::FlyingStroll { speed, to } => {
             let (mut speed, to) = (*speed, *to);
-            // `FrogAi`: плавает на 0.75; `AxolotlAi`: на суше ползёт на 0.15.
+            // `FrogAi`: плавает на 0.75.
             match m.species {
                 Species::Frog if crate::in_water(m, c.w) => speed = 0.75,
-                Species::Axolotl if !crate::in_water(m, c.w) => speed = f64::from(0.15f32),
                 _ => {}
             }
             move_to(m, c, to, 1, speed);
@@ -158,10 +182,12 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
         }
         Goal::Melee(g) => {
+            m.set_fox_flag(crate::FOX_INTERESTED, false);
             let path = g.path.take();
             let water = crate::in_water(m, c.w);
             let walk = crate::walker(m, c.w, c.s.difficulty, water);
-            m.nav.move_to(c.w, &walk, path, g.speed);
+            let speed = ashore_speed(m, water, g.speed);
+            m.nav.move_to(c.w, &walk, path, speed);
             m.aggressive = true;
             g.recalc = 0;
             g.next_attack = 0;
@@ -262,14 +288,6 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             let d = [c.next_int(1025) - 512, dy, c.next_int(1025) - 512];
             m.turtle_travel = Some(std::array::from_fn(|i| at[i] + d[i]));
         }
-        Goal::PandaIdle { action, .. } => {
-            m.nav.stop();
-            match *action {
-                1 => m.set_panda_flag(crate::PANDA_SITTING, true),
-                2 => m.set_panda_flag(crate::PANDA_ON_BACK, true),
-                _ => m.set_panda_flag(crate::PANDA_ROLLING, true),
-            }
-        }
         // `Panda.sneeze(true)`: флаг и сброс счётчика.
         Goal::PandaSneeze => {
             m.set_panda_flag(crate::PANDA_SNEEZING, true);
@@ -305,7 +323,7 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::AllayPickup { to, .. } => {
             let to = *to;
-            move_to(m, c, to, 1, 1.0);
+            move_to(m, c, to, 1, ALLAY_RETRIEVE);
         }
         Goal::HurtBy {
             alert,

@@ -19,8 +19,7 @@ impl Mob {
 /// Источник урона (`DamageSource`): откуда и кто.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Source {
-    /// Точка источника: отбрасывание от неё. Урон с точкой (удар, стрела,
-    /// взрыв) пугает животных (`#panic_causes`), урон среды без точки — нет.
+    /// Точка источника: отбрасывание от неё.
     pub from: Option<[f64; 3]>,
     /// Обидчик (`lastHurtByMob`) — UUID игрока: его берёт целью `HurtByTargetGoal`.
     pub attacker: Option<u128>,
@@ -58,6 +57,39 @@ pub fn is_strike(kind: &str) -> bool {
             | "fireball"
             | "wither_skull"
     )
+}
+
+/// Пугает ли урон животных: `#panic_environmental_causes`, а с `foes` — весь
+/// `#panic_causes`.
+pub(crate) fn scares(kind: &str, foes: bool) -> bool {
+    match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+        "cactus" | "freeze" | "hot_floor" | "sulfur_cube_hot" | "in_fire" | "lava"
+        | "lightning_bolt" | "on_fire" => true,
+        "arrow"
+        | "dragon_breath"
+        | "explosion"
+        | "fireball"
+        | "fireworks"
+        | "indirect_magic"
+        | "magic"
+        | "mob_attack"
+        | "mob_projectile"
+        | "player_explosion"
+        | "sonic_boom"
+        | "sting"
+        | "thrown"
+        | "trident"
+        | "unattributed_fireball"
+        | "wind_charge"
+        | "wither"
+        | "wither_skull"
+        | "player_attack"
+        | "spear"
+        | "mace_smash"
+        | "sweep"
+        | "poison" => foes,
+        _ => false,
+    }
 }
 
 /// Принятый урон, о котором плагины ещё не знают: `EntityDamageEvent` уходит
@@ -247,6 +279,8 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     if !m.alive() {
         return None;
     }
+    // `Panda.hurtServer`: вскакивает от любого удара.
+    m.set_panda_flag(PANDA_SITTING, false);
     // `Entity.isInvulnerableToBase` (`#bypasses_invulnerability`) и страж,
     // наполовину ушедший в землю.
     if (m.immune || m.warden_burrowed())
@@ -478,7 +512,7 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     }
     // `Camel.actuallyHurt` → `standUpInstantly`.
     if m.species.is_camel() && dealt > 0.0 {
-        m.camel_last_pose_tick = m.camel_last_pose_tick.max(0);
+        m.camel_stand_now();
     }
     // `Squid.hurtServer` отвечает «ударили», только если есть обидчик:
     // от падения и лавы `GlowSquid` не гаснет.
@@ -504,9 +538,6 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
         {
             m.nautilus_angry_at = Some(a);
             m.nautilus_anger_ttl = 400;
-        }
-        if m.species == Species::Piglin && dealt > 0.0 {
-            m.piglin_admiring_disabled = PIGLIN_ADMIRE_DISABLED_TICKS;
         }
         // `Zombie.hurtServer`: на сложной сложности зомби может позвать
         // подкрепление; саму проверку уровня делает обработчик `Out`.

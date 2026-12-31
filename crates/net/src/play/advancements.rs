@@ -258,10 +258,22 @@ pub struct AdvancementDef {
     /// `rewards`: очки опыта и рецепты для книги.
     pub experience: i32,
     pub recipes: Vec<String>,
+    /// `rewards.loot` и `rewards.function`: в ванили пусты, нужны датапакам.
+    pub loot: Vec<String>,
+    pub function: Option<String>,
     /// `sends_telemetry_event`.
     pub telemetry: bool,
     pub x: f32,
     pub y: f32,
+}
+
+/// Полное имя: к своему достижению добавляется `minecraft:`.
+pub(super) fn full(id: &str) -> String {
+    if id.contains(':') {
+        id.to_owned()
+    } else {
+        format!("minecraft:{id}")
+    }
 }
 
 fn short(id: &str) -> &str {
@@ -1367,33 +1379,18 @@ pub(super) fn parse_advancement(id: &str, json: &serde_json::Value) -> Option<Ad
             .pointer("/rewards/recipes")
             .map(json_string_list)
             .unwrap_or_default(),
+        loot: json
+            .pointer("/rewards/loot")
+            .map(json_string_list)
+            .unwrap_or_default(),
+        function: json
+            .pointer("/rewards/function")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
         telemetry: json["sends_telemetry_event"] == true,
         x: 0.0,
         y: 0.0,
     })
-}
-
-fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, serde_json::Value)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            walk(root, &path, out);
-        } else if path.extension().is_some_and(|e| e == "json")
-            && let Ok(bytes) = std::fs::read(&path)
-            && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes)
-        {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .with_extension("")
-                .to_string_lossy()
-                .replace('\\', "/");
-            out.push((rel, json));
-        }
-    }
 }
 
 /// Прочитать все достижения из `data/minecraft/advancement`.
@@ -1464,9 +1461,14 @@ impl std::ops::Deref for Advancements {
 }
 
 pub fn load_advancements(data_dir: &Path) -> Vec<AdvancementDef> {
-    let mut raw = Vec::new();
-    let root = data_dir.join("data/minecraft/advancement");
-    walk(&root, &root, &mut raw);
+    // Свои достижения зовутся без `minecraft:`, чужие — с пространством имён.
+    let files = chunkwake_data::entries::files(data_dir, "advancement").into_iter();
+    let mut raw: Vec<(String, serde_json::Value)> = files
+        .filter_map(|(id, path)| {
+            let json = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+            Some((short(&id).to_owned(), json))
+        })
+        .collect();
     raw.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out: Vec<AdvancementDef> = raw
         .iter()
@@ -1519,7 +1521,7 @@ impl PlayPlan {
                     "color": color,
                 })
             }
-            None => serde_json::json!({"text": format!("minecraft:{id}")}),
+            None => serde_json::json!({"text": full(id)}),
         }
     }
 
@@ -2498,7 +2500,7 @@ impl PlayPlan {
         // parent: optional identifier.
         w.bool(def.parent.is_some());
         if let Some(parent) = &def.parent {
-            w.string(&format!("minecraft:{parent}"));
+            w.string(&full(parent));
         }
         // display: optional.
         w.bool(def.display.is_some());
@@ -2548,19 +2550,19 @@ impl PlayPlan {
         w.var_int(added.len() as i32);
         for &index in added {
             let def = &defs[index as usize];
-            w.string(&format!("minecraft:{}", def.id));
+            w.string(&full(&def.id));
             self.adv_body(&mut w, def);
             w.f32(def.x).f32(def.y);
         }
         w.var_int(removed.len() as i32);
         for &index in removed {
-            w.string(&format!("minecraft:{}", defs[index as usize].id));
+            w.string(&full(&defs[index as usize].id));
         }
         w.var_int(changed.len() as i32);
         for &index in changed {
             let def = &defs[index as usize];
             let held = progress.get(&def.id);
-            w.string(&format!("minecraft:{}", def.id));
+            w.string(&full(&def.id));
             w.var_int(def.criteria.len() as i32);
             for criterion in &def.criteria {
                 // `CriterionProgress`: время пишется только у полученного.

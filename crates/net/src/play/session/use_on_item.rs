@@ -30,6 +30,10 @@ impl PlayPlan {
             && let Some(held) = state.inv.slots[slot]
             && (sess.login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
             && self.item_name(held.item) == "minecraft:end_crystal"
+            && !self.box_occupied(
+                [u.pos[0], u.pos[1] + 1, u.pos[2]].map(f64::from),
+                [u.pos[0] + 1, u.pos[1] + 3, u.pos[2] + 1].map(f64::from),
+            )
         {
             let above = [u.pos[0], u.pos[1] + 1, u.pos[2]];
             if self.spawn_end_crystal(above).is_some() {

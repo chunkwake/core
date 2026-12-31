@@ -450,6 +450,7 @@ impl PlayPlan {
             return Ok(());
         }
         self.wake_player(me.entry.uuid);
+        self.release_shoulders(me.entry.uuid);
         let mut amount = amount.max(0.0);
         // `LivingEntity.hurt`: щит блокирует часть урона до брони и эффектов.
         let blocked = self

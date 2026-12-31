@@ -15,11 +15,9 @@ pub(super) fn drowned_ok(m: &Mob, c: &Ctx, p: &Prey) -> bool {
 /// `Drowned.wantsToSwim`: ищет берег или гонится за целью в воде.
 pub(crate) fn wants_to_swim(m: &Mob, s: &Senses, w: &World) -> bool {
     m.seeks_land
-        || m.target
-            .and_then(|t| s.prey.iter().find(|p| p.uuid == t))
-            .is_some_and(|p| {
-                (w.water)([p.pos[0], p.pos[1] + 0.1, p.pos[2]].map(|v| v.floor() as i32))
-            })
+        || m.target.and_then(|t| s.victim(t)).is_some_and(|p| {
+            (w.water)([p.pos[0], p.pos[1] + 0.1, p.pos[2]].map(|v| v.floor() as i32))
+        })
 }
 
 /// `DrownedGoToWaterGoal.getWaterPos`.

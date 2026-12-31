@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Версия формата. Меняется вместе с любым полем образа.
-const SCHEMA: u32 = 20;
+const SCHEMA: u32 = 21;
 const MAGIC: u32 = 0x434B_424F; // "CKBO"
 const FILE: &str = "boot.v13.bin";
 
@@ -632,6 +632,13 @@ fn w_recipes(w: &mut W, r: &Recipes) {
         w_ingredient(w, &recipe.ingredient);
         w.i32(recipe.result.0);
         w.i32(recipe.result.1);
+    }
+    let mut parts: Vec<_> = r.components().iter().collect();
+    parts.sort();
+    w.u32(parts.len() as u32);
+    for (id, json) in parts {
+        w.str(id);
+        w.str(json);
     }
 }
 
@@ -1369,7 +1376,11 @@ fn r_recipes(r: &mut R<'_>) -> Result<Recipes, DataError> {
             result: (r.i32()?, r.i32()?),
         });
     }
-    Ok(Recipes::from_parts(list, cooking, campfire, stonecutting))
+    let mut components = HashMap::new();
+    for _ in 0..r.count()? {
+        components.insert(r.str()?, r.str()?);
+    }
+    Ok(Recipes::from_parts(list, cooking, campfire, stonecutting).with_components(components))
 }
 
 fn r_level_value(r: &mut R<'_>) -> Result<LevelValue, DataError> {

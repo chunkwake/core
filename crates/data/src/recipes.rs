@@ -110,22 +110,8 @@ pub fn load_brewing(
     items: &HashMap<String, i32>,
     potions: &HashMap<String, i32>,
 ) -> Result<BrewingData, DataError> {
-    let dir = root.join("data/minecraft/recipe/brewing");
-    let mut paths: Vec<_> = std::fs::read_dir(&dir)
-        .map_err(|e| DataError::Io(format!("read {}: {e}", dir.display())))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .collect();
-    paths.sort();
     let mut out = BrewingData::default();
-    for path in paths {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| DataError::Io(format!("read {}: {e}", path.display())))?;
-        let json: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| DataError::Format {
-                file: path.display().to_string(),
-                msg: e.to_string(),
-            })?;
+    for (id, json) in recipe_files(root, &[":brewing\"", "\"brewing\""]) {
         let name = |path: &str| json.pointer(path).and_then(|v| v.as_str());
         let parsed = (|| {
             Some((
@@ -141,10 +127,8 @@ pub fn load_brewing(
             ))
         })();
         let Some((key, result)) = parsed else {
-            return Err(DataError::Format {
-                file: path.display().to_string(),
-                msg: "unknown item or potion in brewing recipe".into(),
-            });
+            tracing::warn!("recipe {id}: unknown item or potion in brewing recipe");
+            continue;
         };
         out.recipes.insert(key, result);
     }
@@ -179,30 +163,13 @@ pub fn load_smithing(
         items,
         memo: HashMap::new(),
     };
-    let dir = root.join("data/minecraft/recipe");
-    let mut paths: Vec<_> = std::fs::read_dir(&dir)
-        .map_err(|e| DataError::Io(format!("read {}: {e}", dir.display())))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    paths.sort();
     let mut out = SmithingData::default();
-    for path in paths {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| DataError::Io(format!("read {}: {e}", path.display())))?;
-        if !text.contains("minecraft:smithing_") {
-            continue;
-        }
-        let json: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| DataError::Format {
-                file: path.display().to_string(),
-                msg: e.to_string(),
-            })?;
+    for (id, json) in recipe_files(root, &["smithing_"]) {
         let kind = match json["type"].as_str() {
-            Some("minecraft:smithing_transform") => {
+            Some("minecraft:smithing_transform" | "smithing_transform") => {
                 result(&json, items).map(|r| SmithingKind::Transform(r.0))
             }
-            Some("minecraft:smithing_trim") => json["pattern"]
+            Some("minecraft:smithing_trim" | "smithing_trim") => json["pattern"]
                 .as_str()
                 .and_then(|n| registries.network_id("trim_pattern", n).ok())
                 .map(SmithingKind::Trim),
@@ -215,10 +182,7 @@ pub fn load_smithing(
         let template = json.get("template").and_then(|v| tags.ingredient(v));
         let addition = json.get("addition").and_then(|v| tags.ingredient(v));
         out.recipes.push(Smithing {
-            id: format!(
-                "minecraft:{}",
-                path.file_stem().and_then(|s| s.to_str()).unwrap_or("")
-            ),
+            id,
             template,
             base,
             addition,
@@ -259,6 +223,8 @@ pub struct Recipes {
     campfire_at: HashMap<i32, usize>,
     stonecutting: Vec<Stonecutting>,
     stonecutting_at: HashMap<i32, Vec<usize>>,
+    /// `result` с компонентами по id рецепта (подозрительное рагу, датапаки).
+    components: HashMap<String, String>,
 }
 
 fn stonecutting_at(list: &[Stonecutting]) -> HashMap<i32, Vec<usize>> {
@@ -307,7 +273,22 @@ impl Recipes {
             cooking,
             campfire,
             stonecutting,
+            components: HashMap::new(),
         }
+    }
+
+    pub fn with_components(mut self, components: HashMap<String, String>) -> Self {
+        self.components = components;
+        self
+    }
+
+    pub fn components(&self) -> &HashMap<String, String> {
+        &self.components
+    }
+
+    /// JSON результата, если у него есть компоненты.
+    pub fn result_json(&self, id: &str) -> Option<&str> {
+        self.components.get(id).map(String::as_str)
     }
 
     /// Части для образа запуска.
@@ -575,16 +556,29 @@ fn parse(json: &serde_json::Value, tags: &mut ItemTags, id: &str) -> Option<Reci
     }
 }
 
-/// Все рецепты верстака из `data/minecraft/recipe`; остальные типы пропускаются.
+/// Файлы рецептов всех пространств имён, где встречается один из `marks`.
+/// Нечитаемый файл пака пропускается, как в ванили.
+fn recipe_files(root: &Path, marks: &[&str]) -> Vec<(String, serde_json::Value)> {
+    let files = crate::entries::files(root, "recipe").into_iter();
+    files
+        .filter_map(|(id, path)| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            if !marks.iter().any(|m| text.contains(m)) {
+                return None;
+            }
+            match serde_json::from_str(&text) {
+                Ok(json) => Some((id, json)),
+                Err(e) => {
+                    tracing::warn!("recipe {id}: {e}");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Рецепты верстака, печей, костра и камнереза; остальные типы пропускаются.
 pub fn load_recipes(root: &Path, items: &HashMap<String, i32>) -> Result<Recipes, DataError> {
-    let dir = root.join("data/minecraft/recipe");
-    let entries = std::fs::read_dir(&dir)
-        .map_err(|e| DataError::Io(format!("read {}: {e}", dir.display())))?;
-    let mut paths: Vec<_> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    paths.sort();
     let mut tags = ItemTags {
         root,
         items,
@@ -594,34 +588,40 @@ pub fn load_recipes(root: &Path, items: &HashMap<String, i32>) -> Result<Recipes
     let mut cooking_list = Vec::new();
     let mut campfire_list = Vec::new();
     let mut stonecutting_list = Vec::new();
-    for path in paths {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| DataError::Io(format!("read {}: {e}", path.display())))?;
-        let crafting = text.contains("\"minecraft:crafting_sha")
-            || text.contains("\"minecraft:crafting_decorated_pot\"");
+    let mut components = HashMap::new();
+    let marks = [
+        "crafting_shape",
+        "crafting_decorated_pot",
+        "smelting",
+        "blasting",
+        "smoking",
+        "campfire_cooking",
+        "stonecutting",
+    ];
+    for (recipe_id, mut json) in recipe_files(root, &marks) {
+        let Some(kind) = json["type"].as_str().map(with_namespace) else {
+            continue;
+        };
+        json["type"] = kind.clone().into();
+        let kind = kind.trim_start_matches("minecraft:");
+        let crafting = matches!(
+            kind,
+            "crafting_shaped" | "crafting_shapeless" | "crafting_decorated_pot"
+        );
         let cooking = ["smelting", "blasting", "smoking"]
             .iter()
-            .position(|t| text.contains(&format!("\"minecraft:{t}\"")));
-        let campfire = text.contains("\"minecraft:campfire_cooking\"");
-        let stonecutting = text.contains("\"minecraft:stonecutting\"");
+            .position(|t| *t == kind);
+        let campfire = kind == "campfire_cooking";
+        let stonecutting = kind == "stonecutting";
         if !crafting && cooking.is_none() && !campfire && !stonecutting {
             continue;
         }
-        let json: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| DataError::Format {
-                file: path.display().to_string(),
-                msg: e.to_string(),
-            })?;
-        let recipe_id = format!(
-            "minecraft:{}",
-            path.file_stem().and_then(|s| s.to_str()).unwrap_or("")
-        );
+        if json["result"].get("components").is_some() {
+            components.insert(recipe_id.clone(), json["result"].to_string());
+        }
         if crafting {
             list.extend(parse(&json, &mut tags, &recipe_id));
         } else if let Some(kind) = cooking
-            && json["type"]
-                .as_str()
-                .is_some_and(|t| t.ends_with(["smelting", "blasting", "smoking"][kind]))
             && let (Some(ingredient), Some(result)) =
                 (tags.ingredient(&json["ingredient"]), result(&json, items))
         {
@@ -630,29 +630,23 @@ pub fn load_recipes(root: &Path, items: &HashMap<String, i32>) -> Result<Recipes
                 kind: kind as u8,
                 ingredient,
                 result,
-                time: json["cookingtime"].as_i64().unwrap_or(200) as i32,
+                time: json["cookingtime"]
+                    .as_i64()
+                    .unwrap_or([200, 100, 100][kind]) as i32,
                 experience: json["experience"].as_f64().unwrap_or(0.0) as f32,
             });
         } else if campfire
-            && json["type"]
-                .as_str()
-                .is_some_and(|t| t.ends_with("campfire_cooking"))
             && let (Some(ingredient), Some(result)) =
                 (tags.ingredient(&json["ingredient"]), result(&json, items))
         {
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("campfire");
             campfire_list.push(CampfireCook {
-                id: format!("minecraft:{stem}"),
+                id: recipe_id,
                 ingredient,
                 result,
-                time: json["cookingtime"].as_i64().unwrap_or(600) as i32,
+                time: json["cookingtime"].as_i64().unwrap_or(100) as i32,
                 experience: json["experience"].as_f64().unwrap_or(0.0) as f32,
             });
         } else if stonecutting
-            && json["type"] == "minecraft:stonecutting"
             && let (Some(ingredient), Some(result)) =
                 (tags.ingredient(&json["ingredient"]), result(&json, items))
         {
@@ -671,6 +665,7 @@ pub fn load_recipes(root: &Path, items: &HashMap<String, i32>) -> Result<Recipes
         cooking: cooking_list,
         campfire: campfire_list,
         stonecutting: stonecutting_list,
+        components,
     })
 }
 

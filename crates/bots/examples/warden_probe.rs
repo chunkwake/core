@@ -36,7 +36,7 @@ fn flatten(v: &serde_json::Value) -> String {
         return s.to_owned();
     }
     if let Some(s) = v.get("text").and_then(serde_json::Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let key = v.get("translate").and_then(serde_json::Value::as_str);
     let mut out = key.unwrap_or_default().to_owned();

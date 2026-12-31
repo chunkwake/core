@@ -645,7 +645,7 @@ impl PlayPlan {
         // Прыжок верхом: `handleStartJump` на нажатие и
         // `handleStopJump` на отпускание (у верблюда — DASH).
         if let Some(mount) = sess.in_horse {
-            self.nautilus_input(uuid, mount, input);
+            self.ride_input(uuid, mount, input);
             // `AbstractHorse.tickRidden`: без «вперёд» галоп сбивается.
             if input & 3 != 1 {
                 self.break_gallop(mount);
@@ -947,7 +947,7 @@ impl PlayPlan {
                 )
                 .await?;
             // Опыт после смерти выставлен в `die`.
-            self.send_xp(conn, &state.xp).await?;
+            self.send_xp(conn, me.entity_id, &state.xp).await?;
             sess.out.clear();
             self.refresh_visible(uuid, &sess.stream, &mut sess.visible, &mut sess.out);
             if !sess.out.is_empty() {

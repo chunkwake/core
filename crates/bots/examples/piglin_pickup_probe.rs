@@ -171,6 +171,17 @@ async fn main() {
     {
         p.pump(250).await;
     }
+    if !p.adv.contains_key(ADV) {
+        // Что видно в журнале сервера: где пиглин, где слиток.
+        for line in [
+            "data get entity @e[type=minecraft:piglin,limit=1]",
+            "data get entity @e[type=minecraft:item,limit=1]",
+            "data get entity @s Pos",
+        ] {
+            p.cmd(line).await;
+        }
+        p.pump(500).await;
+    }
     assert!(
         p.adv
             .get(ADV)

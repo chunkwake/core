@@ -1,4 +1,4 @@
-//! Лиса: дневной сон под укрытием (`FOX_SLEEPING`, флаг 16) и пробуждение.
+//! Лиса: дневной сон под укрытием (`FOX_SLEEPING`, флаг 32) и пробуждение.
 //!
 //! `fox_sleep_probe <addr> <packets.json>`
 use chunkwake_bots::{Client, Event, Ids};
@@ -90,7 +90,7 @@ impl Probe {
     async fn wait_sleep(&mut self, want: bool) -> bool {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
         loop {
-            if ((self.flags & 16) != 0) == want {
+            if ((self.flags & 32) != 0) == want {
                 return true;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -163,17 +163,27 @@ async fn main() {
             Z + 12
         ),
         format!(
-            "fill {} {} {} {} {} {} minecraft:stone",
+            "fill {} {} {} {} {} {} minecraft:stone hollow",
             X - 2,
-            Y + 2,
+            Y - 1,
             Z - 2,
             X + 8,
             Y + 2,
             Z + 2
         ),
+        // `Fox.hasShelter`: темнота годится только над травой.
+        format!(
+            "fill {} {} {} {} {} {} minecraft:grass_block",
+            X - 1,
+            Y - 1,
+            Z - 1,
+            X + 7,
+            Y - 1,
+            Z + 1
+        ),
         format!("tp @s {X}.5 {Y} {Z}.5 90 0"),
         format!(
-            "summon minecraft:fox {}.5 {Y} {Z}.5 {{NoAI:1b,PersistenceRequired:1b}}",
+            "summon minecraft:fox {}.5 {Y} {Z}.5 {{PersistenceRequired:1b}}",
             X + 3
         ),
     ] {

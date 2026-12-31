@@ -519,7 +519,7 @@ impl PlayPlan {
             ))
             .await?;
             self.send_health(conn, &state.vitals).await?;
-            self.send_xp(conn, &state.xp).await?;
+            self.send_xp(conn, me.entity_id, &state.xp).await?;
             for e in &state.vitals.effects {
                 conn.send(&chunkwake_protocol::inventory::update_mob_effect(
                     ids.update_mob_effect,
@@ -636,7 +636,7 @@ impl PlayPlan {
                     .await?;
                     let hurt = state.vitals.health + state.vitals.absorption < before;
                     if hurt {
-                        sess.wounded_by = blame.direct.map(|(id, _)| id);
+                        sess.wounded_by = blame.direct.map_or(Some(MELEE), |(id, _)| Some(id));
                     }
                     if let Some(sound) = blame.flight.and_then(|f| f.sound)
                         && let Some(at) = origin
@@ -1144,7 +1144,7 @@ impl PlayPlan {
             Control::Xp(change) => {
                 let old = state.xp.level;
                 if state.xp.apply(change) {
-                    self.send_xp(conn, &state.xp).await?;
+                    self.send_xp(conn, me.entity_id, &state.xp).await?;
                     self.xp_sounds(me.entry.uuid, old, &state.xp);
                     if let Some(w) = sess.window.as_mut().filter(|w| w.kind == Kind::Enchanting) {
                         self.refresh_enchant(conn, w, state.xp.seed, uuid).await?;

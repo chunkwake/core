@@ -1,0 +1,4 @@
+{
+  "criteria": {"gem": {"trigger": "minecraft:inventory_changed", "conditions": {"items": [{"items": "minecraft:sponge"}]}}},
+  "rewards": {"experience": 7, "loot": ["probe:gift"], "recipes": ["probe:gem"], "function": "probe:hello"}
+}

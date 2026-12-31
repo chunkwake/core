@@ -389,6 +389,8 @@ mod tests {
         Senses {
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: roll,
             prey: &[],
             tempters,

@@ -2418,14 +2418,15 @@ fn phantom_move_control(m: &mut Mob) {
 /// вертикальный ход `yya` по знаку `dy` и тангаж.
 fn fly_move_control(m: &mut Mob) {
     let wither = m.species == super::Species::Wither;
-    let base = if (wither || m.species == super::Species::HappyGhast) && !m.on_ground {
-        m.flying_speed()
-    } else {
+    let parrot = m.species == super::Species::Parrot;
+    let base = if m.on_ground {
         m.speed()
+    } else {
+        m.flying_speed()
     };
     if m.move_ctl.op != MoveOp::MoveTo {
-        if wither {
-            // `hoversInPlace` = false: без пути визер тяжелеет.
+        if wither || parrot {
+            // `hoversInPlace` = false: без пути визер и попугай тяжелеют.
             m.no_gravity = false;
         }
         m.yya = 0.0;
@@ -2451,10 +2452,10 @@ fn fly_move_control(m: &mut Mob) {
         let pitch = -(atan2(dy, horizontal.max(1.0e-6)) * 57.2957763671875) as f32;
         let turn = if m.species == super::Species::HappyGhast {
             180.0
-        } else if wither {
+        } else if wither || parrot {
             10.0
         } else {
-            90.0
+            20.0
         };
         m.pitch = rotlerp(m.pitch, pitch, turn);
         m.yya = if dy > 0.0 { speed } else { -speed };
@@ -2629,6 +2630,21 @@ fn turtle_move_control(m: &mut Mob, in_water: bool) {
 
 /// `MoveControl.tick`: поворот к точке, скорость и прыжок на ступень.
 pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
+    // `FoxMoveControl`: спящая, сидящая и застрявшая в снегу не ходит.
+    if m.species == super::Species::Fox
+        && m.fox_flag(super::FOX_SLEEPING | super::FOX_SITTING | super::FOX_FACEPLANTED)
+    {
+        return;
+    }
+    if m.species.is_camel() {
+        super::camel::before_move(m, w);
+        if m.camel_stays() {
+            // `Camel.travel`: лёжа и на полпути не идёт.
+            m.zza = 0.0;
+            m.xxa = 0.0;
+            return;
+        }
+    }
     if m.species == super::Species::Phantom {
         phantom_move_control(m);
         return;
@@ -2639,6 +2655,7 @@ pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
             | super::Species::Bee
             | super::Species::Allay
             | super::Species::HappyGhast
+            | super::Species::Parrot
             | super::Species::Wither
     ) {
         fly_move_control(m);

@@ -96,7 +96,8 @@ impl Probe {
 
     async fn say(&mut self, line: &str, marker: &str) -> bool {
         self.chat.clear();
-        self.cmd(&format!("{line} run say {marker}")).await;
+        self.cmd(&format!("{line} run tellraw @s \"{marker}\""))
+            .await;
         self.chat.contains(marker)
     }
 

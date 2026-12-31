@@ -28,7 +28,7 @@ fn flatten(v: &Value) -> String {
         return s.to_owned();
     }
     if let Some(s) = v.get("text").and_then(Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(Value::as_array) {
@@ -50,10 +50,10 @@ impl Probe {
     fn drain(&mut self) {
         for (id, body) in std::mem::take(&mut self.c.captured_by) {
             if id == self.cb_meta {
-                if body.windows(3).any(|w| w == [18, 27, 1]) {
+                if body.windows(3).any(|w| w == [18, 27, 2]) {
                     self.warm = true;
                 }
-                if self.warm && body.windows(3).any(|w| w == [18, 27, 2]) {
+                if self.warm && body.windows(3).any(|w| w == [18, 27, 0]) {
                     self.cold = true;
                 }
                 // OPTIONAL_UNSIGNED_INT: 19, сериализатор 19, id+1 != 0.
@@ -100,7 +100,7 @@ impl Probe {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             self.chat.clear();
-            self.cmd(&format!("execute {condition} run say {marker}"))
+            self.cmd(&format!("execute {condition} run tellraw @s \"{marker}\""))
                 .await;
             if self.chat.contains(marker) {
                 return true;

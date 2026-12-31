@@ -49,6 +49,20 @@ pub(crate) fn rotate_towards(from: f32, to: f32, max: f32) -> f32 {
 
 /// `LookControl.tick`. Тело (`yBodyRot`) у нас — это `yaw`.
 pub fn look_tick(m: &mut Mob) {
+    // `FoxLookControl`: спящая не вертит головой, а в засаде и в прыжке
+    // наклон тела не сбрасывается.
+    let mut poised = false;
+    if m.species == Species::Fox {
+        if m.fox_flag(crate::FOX_SLEEPING) {
+            return;
+        }
+        poised = m.fox_flag(
+            crate::FOX_POUNCING
+                | crate::FOX_CROUCHING
+                | crate::FOX_INTERESTED
+                | crate::FOX_FACEPLANTED,
+        );
+    }
     // `SmoothSwimmingLookControl`: на сколько голова отходит от тела.
     let swim_turn = match m.species {
         Species::Dolphin | Species::Tadpole | Species::Nautilus | Species::ZombieNautilus => {
@@ -58,7 +72,8 @@ pub fn look_tick(m: &mut Mob) {
         _ => None,
     };
     // `resetXRotOnTick`; `FrogLookControl` не трогает наклон, пока есть добыча.
-    if swim_turn.is_none() && !(m.species == Species::Frog && m.frog_tongue_target >= 0) {
+    if !poised && swim_turn.is_none() && !(m.species == Species::Frog && m.frog_tongue_target >= 0)
+    {
         m.pitch = 0.0;
     }
     let mut lc = m.look_ctl;

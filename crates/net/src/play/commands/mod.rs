@@ -46,7 +46,7 @@ pub mod ret;
 pub mod schedule;
 pub mod scoreboard;
 pub mod selector;
-mod selector_facts;
+pub(in crate::play) mod selector_facts;
 pub(in crate::play) use selector_facts::kind_height;
 pub(crate) mod nbt_text;
 pub use crate::{nbt_path, snbt};
@@ -60,7 +60,8 @@ pub mod waypoint;
 pub mod world;
 
 use crate::play::{PlayPlan, SurvivalData};
-use dispatch::{Call, Outcome, Source};
+pub(in crate::play) use dispatch::Source;
+use dispatch::{Call, Outcome};
 use selector::{Selector, Target};
 use state::ServerVars;
 use uuid::Uuid;

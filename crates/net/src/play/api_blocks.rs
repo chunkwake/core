@@ -258,7 +258,6 @@ impl PlayPlan {
             "killed" => {
                 if let Some(v) = f.get(1) {
                     self.dragon_fight.lock().unwrap().has_previously_killed = *v == "1";
-                    self.save_dragon_fight();
                 }
                 yes(self.dragon_fight.lock().unwrap().has_previously_killed)
             }
@@ -270,31 +269,74 @@ impl PlayPlan {
                 if self.api_end_portal().is_some() {
                     return "0".into();
                 }
-                let pos = self.exit_portal_pos();
-                self.end_podium(pos, f.get(1) == Some(&"1"));
+                self.spawn_exit_portal(f.get(1) == Some(&"1"));
                 "1".into()
             }
+            // `respawn [uuid…]`: свой список кристаллов портала не требует.
             "respawn" => {
-                self.try_respawn_dragon();
+                let list: Vec<u128> = f[1..]
+                    .iter()
+                    .filter_map(|u| Uuid::parse_str(u).ok())
+                    .map(|u| u.as_u128())
+                    .collect();
+                if list.is_empty() {
+                    self.try_respawn_dragon();
+                    return "1".into();
+                }
+                yes(self.respawn_dragon(list))
+            }
+            "dragon" => {
+                let id = self.dragon_fight.lock().unwrap().dragon;
+                id.map_or_else(String::new, |u| Uuid::from_u128(u).to_string())
+            }
+            // Стадия возрождения; с именем — перейти к ней (`setRespawnPhase`).
+            "phase" => {
+                let Some(name) = f.get(1) else {
+                    let stage = self.dragon_fight.lock().unwrap().stage;
+                    return stage.map_or("none", end_fight::Stage::name).into();
+                };
+                let going = self.dragon_fight.lock().unwrap().stage.is_some();
+                let next = end_fight::Stage::parse(name);
+                if !going || (next.is_none() && *name != "end") {
+                    return "0".into();
+                }
+                self.set_respawn_stage(next);
+                "1".into()
+            }
+            "reset" => {
+                self.reset_spike_crystals();
                 String::new()
+            }
+            "gateways" => self.dragon_fight.lock().unwrap().gateways.len().to_string(),
+            // `gateway [x y z]`: следующий по списку или в своей точке.
+            "gateway" => {
+                let at: Vec<i32> = f[1..].iter().filter_map(|v| v.parse().ok()).collect();
+                match <[i32; 3]>::try_from(at) {
+                    Ok(at) => self.spawn_gateway(at),
+                    Err(_) => return yes(self.spawn_next_gateway()),
+                }
+                "1".into()
+            }
+            "crystals" => {
+                let list: Vec<u128> = if f.get(1) == Some(&"respawn") {
+                    self.dragon_fight.lock().unwrap().respawn_crystals.clone()
+                } else {
+                    self.spike_crystals().iter().map(|c| c.1).collect()
+                };
+                let list: Vec<String> = list
+                    .iter()
+                    .map(|&u| Uuid::from_u128(u).to_string())
+                    .collect();
+                list.join(" ")
             }
             _ => String::new(),
         }
     }
 
-    /// Подиум на (0, 0): колонна бедрока над центром.
+    /// Выходной портал боя или уже стоящий в мире.
     fn api_end_portal(&self) -> Option<[i32; 3]> {
-        let pos = self.exit_portal_pos();
-        // Верх уже стоящего подиума — колонна; ищем её низ.
-        (self.min_y() + 1..=pos[1])
-            .rev()
-            .map(|y| [0, y, 0])
-            .find(|&at| {
-                let named = |p: [i32; 3], name: &str| {
-                    self.block(p).is_some_and(|s| self.state_name(s) == name)
-                };
-                named(at, "minecraft:bedrock") && named([3, at[1], 0], "minecraft:bedrock")
-            })
+        let known = self.dragon_fight.lock().unwrap().portal;
+        known.or_else(|| self.find_exit_portal())
     }
 
     /// `blk <операция>` о живой блок-сущности.

@@ -126,6 +126,11 @@ impl JavaRandom {
     }
 }
 
+/// `RandomSource.createThreadLocalInstance(seed).nextFloat()`.
+pub(crate) fn first_float(seed: i64) -> f32 {
+    JavaRandom::new(seed).next(24) as f32 / 16_777_216.0
+}
+
 /// Слизневый чанк: `WorldgenRandom.seedSlimeChunk(x, z, seed, 987234911)`
 /// и `nextInt(10) == 0`. Арифметика — как в байткоде: `int` до приведения.
 pub fn slime_chunk(cx: i32, cz: i32, seed: i64) -> bool {

@@ -149,7 +149,7 @@ impl PlayPlan {
                     let Some(v) = villagers.get_mut(&id).filter(|v| v.alive()) else {
                         return false;
                     };
-                    v.health = (v.health + amount(base)).min(MAX_HEALTH);
+                    v.health = (v.health + amount(base)).min(v.max_health());
                     v.health
                 };
                 let meta = self.ids.set_entity_data;

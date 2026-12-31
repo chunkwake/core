@@ -200,8 +200,10 @@ impl PlayPlan {
         };
         let exit = match name {
             "minecraft:end_gateway" => {
-                let Some(to) = self.gateway_allowed(&token, at, e.pos, self.gateway_exit(at))
-                else {
+                let Some(exit) = self.gateway_exit(at) else {
+                    return;
+                };
+                let Some(to) = self.gateway_allowed(&token, at, e.pos, exit) else {
                     return;
                 };
                 self.entity_portal_event(&token, "END_GATEWAY", (to, yaw, pitch, from), 0)

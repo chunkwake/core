@@ -1826,6 +1826,8 @@ pub struct PlayerSave {
     pub bukkit_values: Option<chunkwake_world::nbt::Compound>,
     /// `RootVehicle`: транспорт, ушедший с игроком при выходе (`Attach`, `Entity`).
     pub root_vehicle: Option<chunkwake_world::nbt::Compound>,
+    /// `ShoulderEntityLeft` и `ShoulderEntityRight`.
+    pub shoulders: [Option<chunkwake_world::nbt::Compound>; 2],
     /// `abilities`: скорости и полёт.
     pub abilities: Option<crate::abilities::Abilities>,
     /// `attributes`: базы и постоянные модификаторы игрока.
@@ -1910,6 +1912,7 @@ impl PlayerState {
             raid_omen_position: None,
             warden_tracker: [0; 3],
             bukkit_values: None,
+            shoulders: [None, None],
             root_vehicle: None,
             abilities: None,
             attributes: Vec::new(),

@@ -353,7 +353,7 @@ async fn main() {
     let tick = p.chat.clone();
     p.chat.clear();
     p.cmd(
-        "execute if entity @e[type=minecraft:cow] run say COWS_ALIVE",
+        "execute if entity @e[type=minecraft:cow] run tellraw @s \"COWS_ALIVE\"",
         800,
     )
     .await;

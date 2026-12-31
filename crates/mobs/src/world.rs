@@ -137,6 +137,8 @@ pub struct GroundItem {
     /// `SulfurCube.isSwallowableItem`: предмет входит в
     /// `#minecraft:sulfur_cube_swallowable`.
     pub swallowable: bool,
+    /// `#minecraft:piglin_loved`.
+    pub loved: bool,
 }
 
 /// `Fox.DefendTrustedTargetGoal`: доверенный игрок и его недавний обидчик.
@@ -145,6 +147,11 @@ pub struct TrustedHurt {
     pub trusted: u128,
     pub attacker: Prey,
     pub at: i64,
+    /// Наоборот: это доверенный ударил `attacker` (`getLastHurtMob`).
+    pub dealt: bool,
+    /// `attacker` — приручённый зверь или лошадь, и чей он.
+    pub tame: bool,
+    pub owner: Option<u128>,
 }
 
 pub struct Senses<'a> {
@@ -154,6 +161,12 @@ pub struct Senses<'a> {
     pub untouchable: &'a [u128],
     pub rand: &'a mut dyn FnMut() -> f64,
     pub prey: &'a [Prey],
+    /// Мобы и жители, которым кто-то мстит: сами они не добыча, но
+    /// `HurtByTargetGoal` берёт в цели любого обидчика.
+    pub grudges: &'a [Prey],
+    /// Все живые мобы и жители мира: на них смотрят разбойники и за ними
+    /// летают попугаи. Пуст, если таких мобов рядом нет.
+    pub crowd: &'a [Prey],
     /// `ActiveEffects`: эффект действия зелья на мобе.
     pub tempters: &'a [Temper],
     pub kin: &'a [Kin],
@@ -178,6 +191,17 @@ pub struct Senses<'a> {
     pub team: Option<TeamView<'a>>,
     /// Время, правила и деревня.
     pub level: &'a LevelView,
+}
+
+impl Senses<'_> {
+    /// Живая цель по uuid: добыча вида или обидчик.
+    pub fn victim(&self, uuid: u128) -> Option<Prey> {
+        self.prey
+            .iter()
+            .chain(self.grudges)
+            .find(|p| p.uuid == uuid)
+            .copied()
+    }
 }
 
 /// Снимок команды для `ShulkerDefenseAttackGoal`: имя моба в таблице команд —
@@ -215,6 +239,14 @@ pub enum PreyKind {
     Other,
     /// `Vindicator` Johnnny: любая живая цель.
     Any,
+    /// `AbstractPiglin` — враги скелета-иссушителя.
+    Piglin,
+    /// Детёныш черепахи на суше.
+    Turtle,
+    /// Волк — добыча кролика-убийцы.
+    Wolf,
+    /// Синяя овца в `Senses::crowd`: её перекрашивает эвокер.
+    BlueSheep,
     /// `ShulkerDefenseAttackGoal`: враждебный моб (`Enemy`), не из своей команды.
     Enemy,
 }
@@ -231,8 +263,48 @@ pub struct Prey {
     pub gold: bool,
     /// `Player.isSprinting`: спринт (броненосец пугается).
     pub sprinting: bool,
+    /// `Entity.isDiscrete`: крадётся, лиса такого не пугается.
+    pub sneaking: bool,
     /// Кто это: игрок, житель, железный голем или прочий моб.
     pub kind: PreyKind,
+    /// Вид моба; у игроков и жителей — `None`.
+    pub species: Option<Species>,
+    /// `LivingEntity.isBaby`.
+    pub baby: bool,
+    pub body: Body,
+}
+
+/// Размер цели (`EntityDimensions`): для взгляда, досягаемости и ударов.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    pub width: f64,
+    pub height: f64,
+    pub eye: f64,
+    /// Куда смотрит голова (`getYHeadRot`).
+    pub yaw: f32,
+}
+
+#[chunkwake_units::own_unit]
+impl Body {
+    pub const PLAYER: Self = Self {
+        width: PLAYER_SIZE.0,
+        height: PLAYER_SIZE.1,
+        eye: PLAYER_EYE,
+        yaw: 0.0,
+    };
+    pub const VILLAGER: Self = Self {
+        width: 0.6,
+        height: 1.95,
+        eye: 1.62,
+        yaw: 0.0,
+    };
+    /// `Villager.BABY_DIMENSIONS`.
+    pub const BABY_VILLAGER: Self = Self {
+        width: 0.49,
+        height: 0.98,
+        eye: 0.63,
+        yaw: 0.0,
+    };
 }
 
 /// Номер предмета `minecraft:crossbow` в реестре сервера (`-1` — неизвестен):
@@ -244,6 +316,46 @@ pub fn set_crossbow_item(id: Option<i32>) {
     CROSSBOW_ITEM.store(id.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// То же для `minecraft:bow`.
+static BOW_ITEM: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+pub fn set_bow_item(id: Option<i32>) {
+    BOW_ITEM.store(id.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `#minecraft:panda_eats_from_ground`.
+static PANDA_FOOD: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+
+pub fn set_panda_food(items: impl FnOnce() -> Vec<i32>) {
+    PANDA_FOOD.get_or_init(items);
+}
+
+/// Ест ли панда этот предмет с земли: бамбук или торт.
+pub fn panda_eats(item: i32) -> bool {
+    PANDA_FOOD.get().is_some_and(|f| f.contains(&item))
+}
+
+/// Предметы с `minecraft:kinetic_weapon` и `computeDamageUseDuration` каждого.
+static KINETIC: std::sync::OnceLock<Vec<(i32, i32)>> = std::sync::OnceLock::new();
+
+pub fn set_kinetic_items(items: impl FnOnce() -> Vec<(i32, i32)>) {
+    KINETIC.get_or_init(items);
+}
+
+/// Копьё в главной руке: сколько тиков его держат опущенным.
+pub fn kinetic_use(m: &Mob) -> Option<i32> {
+    let held = m.equipment[0]?.item;
+    let all = KINETIC.get()?;
+    all.iter().find(|(id, _)| *id == held).map(|(_, t)| *t)
+}
+
+/// `ProjectileUtil.getWeaponHoldingHand(mob, Items.BOW)`: лук хоть в одной
+/// руке. Пока номер лука неизвестен, стрелок считается с луком.
+pub fn holds_bow(m: &Mob) -> bool {
+    let id = BOW_ITEM.load(std::sync::atomic::Ordering::Relaxed);
+    id < 0 || m.equipment[..2].iter().flatten().any(|s| s.item == id)
+}
+
 /// `Mob.isHolding(Items.CROSSBOW)` (главная рука).
 pub fn holds_crossbow(m: &Mob) -> bool {
     let id = CROSSBOW_ITEM.load(std::sync::atomic::Ordering::Relaxed);
@@ -252,8 +364,49 @@ pub fn holds_crossbow(m: &Mob) -> bool {
 
 #[chunkwake_units::own_unit]
 impl Prey {
+    /// Моб как цель вида `kind`.
+    pub fn of(m: &Mob, kind: PreyKind) -> Self {
+        let (width, height) = m.size();
+        Self {
+            uuid: m.uuid,
+            pos: m.pos,
+            swimming: false,
+            gold: false,
+            sprinting: false,
+            sneaking: false,
+            kind,
+            species: Some(m.species),
+            baby: m.is_baby(),
+            body: Body {
+                width,
+                height,
+                eye: m.eye_height(),
+                yaw: m.head_yaw,
+            },
+        }
+    }
+
+    pub fn villager(uuid: u128, pos: [f64; 3], baby: bool, kind: PreyKind) -> Self {
+        Self {
+            uuid,
+            pos,
+            swimming: false,
+            gold: false,
+            sprinting: false,
+            sneaking: false,
+            kind,
+            species: None,
+            baby,
+            body: if baby {
+                Body::BABY_VILLAGER
+            } else {
+                Body::VILLAGER
+            },
+        }
+    }
+
     pub fn eye(&self) -> [f64; 3] {
-        [self.pos[0], self.pos[1] + PLAYER_EYE, self.pos[2]]
+        [self.pos[0], self.pos[1] + self.body.eye, self.pos[2]]
     }
 }
 
@@ -269,9 +422,9 @@ pub fn in_reach(m: &Mob, p: &Prey) -> bool {
     // Верхом рамка удара шириной не меньше скакуна.
     let w = m.steed.as_ref().map_or(own, |s| own.max(s.walker.width));
     let half = w / 2.0 + ATTACK_REACH;
-    let ph = PLAYER_SIZE.0 / 2.0;
+    let ph = p.body.width / 2.0;
     (m.pos[0] - p.pos[0]).abs() < half + ph
         && (m.pos[2] - p.pos[2]).abs() < half + ph
-        && m.pos[1] < p.pos[1] + PLAYER_SIZE.1
+        && m.pos[1] < p.pos[1] + p.body.height
         && p.pos[1] < m.pos[1] + h
 }

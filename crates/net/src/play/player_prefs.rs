@@ -212,6 +212,11 @@ impl PlayPlan {
         self.edit_prefs(uuid, |p| p.input = input);
     }
 
+    /// Клавиши игрока сейчас (`getLastClientInput`).
+    pub(super) fn input_of(&self, uuid: Uuid) -> u8 {
+        self.prefs.lock().unwrap().get(&uuid).map_or(0, |p| p.input)
+    }
+
     pub(super) fn has_own_time(p: &Prefs) -> bool {
         p.time.is_some()
     }

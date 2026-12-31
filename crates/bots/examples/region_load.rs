@@ -194,7 +194,7 @@ async fn main() {
                 bot.pump(600).await;
                 // Проверка, что мобы действительно появились (иначе замер
                 // молча измеряет пустой мир).
-                bot.command("execute if entity @e[type=minecraft:pig] run say PIGS_PRESENT")
+                bot.command("execute if entity @e[type=minecraft:pig] run tellraw @s \"PIGS_PRESENT\"")
                     .await;
                 bot.pump(400).await;
                 let echoed = std::mem::take(&mut bot.chat);

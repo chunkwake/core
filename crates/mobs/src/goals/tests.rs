@@ -36,6 +36,7 @@ fn species_priorities_match_register_goals() {
                         Goal::Stroll { .. } => "stroll",
                         Goal::LookAtPlayer { .. } => "look",
                         Goal::LookAround { .. } => "around",
+                        Goal::Muse(_) => "muse",
                         Goal::Melee(_) => "melee",
                         Goal::Swell { .. } => "swell",
                         Goal::RangedBow(_) => "bow",
@@ -52,6 +53,8 @@ fn species_priorities_match_register_goals() {
                             AvoidKind::Creaking => "avoid_creaking",
                             AvoidKind::Armadillo => "avoid_armadillo",
                             AvoidKind::Guardian => "avoid_guardian",
+                            AvoidKind::Llama => "avoid_llama",
+                            AvoidKind::Monster => "avoid_monster",
                         },
                         Goal::Spellcast => "spellcast",
                         Goal::NearestPrey { .. } => "nearest_prey",
@@ -62,7 +65,6 @@ fn species_priorities_match_register_goals() {
                         Goal::LongJump(_) => "long_jump",
                         Goal::Croak { .. } => "croak",
                         Goal::Shore(_) => "shore",
-                        Goal::PandaIdle { .. } => "panda_idle",
                         Goal::PandaSneeze => "panda_sneeze",
                         Goal::FrogTongue { .. } => "frog_tongue",
                         Goal::SnifferDig { .. } => "sniffer_dig",
@@ -91,6 +93,20 @@ fn species_priorities_match_register_goals() {
                         Goal::SulfurTempt { .. } => "sulfur_tempt",
                         Goal::SulfurSearch { .. } => "sulfur_search",
                         Goal::BreakDoor(_) => "break_door",
+                        Goal::FollowOwner { .. } => "follow_owner",
+                        Goal::ObtainBanner { .. } => "obtain_banner",
+                        Goal::RaidPathfind { .. } => "raid_path",
+                        Goal::RaidMoveVillage { .. } => "raid_village",
+                        Goal::RaidCelebration => "raid_celebration",
+                        Goal::Lob(_) => "lob",
+                        Goal::HeadHome { .. } => "head_home",
+                        Goal::PushDoor { .. } => "push_door",
+                        Goal::Spear(_) => "spear",
+                        Goal::Errand(ref e) => e.key(),
+                        Goal::Fox(ref f) => f.key(),
+                        Goal::Panda(ref p) => p.key(),
+                        Goal::Visit(ref v) => v.key(),
+                        Goal::Spell(ref s) => s.key(),
                         _ => "?",
                     },
                 )
@@ -154,18 +170,26 @@ fn species_priorities_match_register_goals() {
         pri(Species::Fox),
         [
             (0, "float"),
+            (0, "climb_on_top_of_powder_snow"),
+            (1, "fox_faceplant"),
             (2, "panic"),
             (3, "breed"),
             (4, "avoid_player"),
             (4, "avoid_wolf"),
             (4, "avoid_polar_bear"),
+            (5, "fox_stalk_prey"),
+            (6, "fox_pounce"),
+            (6, "fox_seek_shelter"),
             (7, "melee"),
+            (7, "fox_sleep"),
             (8, "follow"),
+            (9, "fox_stroll_through_village"),
             (10, "fox_eat_berries"),
             (10, "leap"),
             (11, "stroll"),
             (11, "fox_search_items"),
-            (12, "look")
+            (12, "look"),
+            (13, "fox_perch_and_search")
         ]
     );
     assert_eq!(
@@ -178,9 +202,7 @@ fn species_priorities_match_register_goals() {
             (2, "goat_ram"),
             (2, "long_jump"),
             (3, "follow"),
-            (4, "stroll"),
-            (5, "look"),
-            (6, "around")
+            (4, "muse")
         ]
     );
     assert_eq!(
@@ -191,10 +213,14 @@ fn species_priorities_match_register_goals() {
             (2, "breed"),
             (3, "melee"),
             (4, "tempt"),
-            (7, "panda_idle"),
+            (6, "avoid_player"),
+            (6, "avoid_monster"),
+            (7, "panda_sit"),
+            (8, "panda_lie_on_back"),
             (8, "panda_sneeze"),
             (9, "look"),
             (10, "around"),
+            (12, "panda_roll"),
             (13, "follow"),
             (14, "stroll")
         ]
@@ -210,7 +236,7 @@ fn species_priorities_match_register_goals() {
             (4, "shore"),
             (5, "croak"),
             (5, "stroll"),
-            (6, "around")
+            (6, "muse")
         ]
     );
     assert_eq!(
@@ -221,10 +247,7 @@ fn species_priorities_match_register_goals() {
             (1, "breed"),
             (2, "tempt"),
             (2, "sniffer_dig"),
-            (3, "follow"),
-            (4, "stroll"),
-            (5, "look"),
-            (6, "around")
+            (4, "muse")
         ]
     );
     assert_eq!(
@@ -237,7 +260,8 @@ fn species_priorities_match_register_goals() {
             (5, "follow"),
             (7, "stroll"),
             (8, "look"),
-            (8, "around")
+            (8, "around"),
+            (9, "look_at_player")
         ]
     );
     assert_eq!(
@@ -258,17 +282,17 @@ fn species_priorities_match_register_goals() {
         pri(Species::Allay),
         [
             (0, "float"),
+            (0, "panic"),
             (1, "allay_deliver"),
             (2, "allay_pickup"),
             (3, "allay_follow"),
             (4, "stroll"),
-            (5, "look"),
-            (6, "around")
+            (5, "muse")
         ]
     );
     assert_eq!(
         pri(Species::Tadpole),
-        [(1, "panic"), (3, "tempt"), (4, "stroll")]
+        [(1, "panic"), (3, "tempt"), (4, "stroll"), (6, "muse")]
     );
     assert_eq!(
         pri(Species::Camel),
@@ -278,9 +302,7 @@ fn species_priorities_match_register_goals() {
             (1, "breed"),
             (2, "tempt"),
             (5, "follow"),
-            (6, "stroll"),
-            (7, "look"),
-            (7, "around")
+            (5, "muse")
         ]
     );
     assert_eq!(
@@ -293,9 +315,9 @@ fn species_priorities_match_register_goals() {
             (4, "follow"),
             (5, "eat"),
             (6, "stroll"),
-            (7, "stand"),
             (7, "look"),
             (8, "around"),
+            (9, "stand"),
             (1, "crazy")
         ]
     );
@@ -308,9 +330,9 @@ fn species_priorities_match_register_goals() {
             (4, "follow"),
             (5, "eat"),
             (6, "stroll"),
-            (7, "stand"),
             (7, "look"),
             (8, "around"),
+            (9, "stand"),
             (1, "crazy")
         ]
     );
@@ -319,16 +341,16 @@ fn species_priorities_match_register_goals() {
         [
             (4, "follow"),
             (6, "stroll"),
-            (7, "stand"),
             (7, "look"),
-            (8, "around")
+            (8, "around"),
+            (9, "stand")
         ]
     );
     assert_eq!(
         pri(Species::Llama),
         [
             (0, "float"),
-            (1, "panic"),
+            (3, "panic"),
             (2, "llama_caravan"),
             (3, "llama_spit"),
             (4, "breed"),
@@ -344,7 +366,10 @@ fn species_priorities_match_register_goals() {
         pri(Species::Zombie),
         [
             (1, "break_door"),
+            (2, "spear"),
             (3, "melee"),
+            (4, "zombie_attack_turtle_egg"),
+            (6, "move_through_village"),
             (7, "stroll"),
             (8, "look"),
             (8, "around")
@@ -370,6 +395,7 @@ fn species_priorities_match_register_goals() {
             (3, "flee_sun"),
             (3, "avoid_wolf"),
             (4, "bow"),
+            (4, "melee"),
             (5, "stroll"),
             (6, "look"),
             (6, "around")
@@ -398,7 +424,7 @@ fn species_priorities_match_register_goals() {
     );
     assert_eq!(
         pri(Species::Blaze),
-        [(7, "stroll"), (8, "look"), (8, "around")]
+        [(5, "head_home"), (7, "stroll"), (8, "look"), (8, "around")]
     );
     assert_eq!(pri(Species::Ghast), [(5, "float_around")]);
     assert_eq!(
@@ -407,16 +433,28 @@ fn species_priorities_match_register_goals() {
     );
     assert_eq!(
         pri(Species::Guardian),
-        [(7, "stroll"), (8, "look"), (9, "around")]
+        [
+            (5, "head_home"),
+            (7, "stroll"),
+            (8, "look"),
+            (8, "look_at_player"),
+            (9, "around")
+        ]
     );
     assert_eq!(
         pri(Species::Silverfish),
-        [(1, "float"), (4, "melee"), (5, "merge")]
+        [
+            (1, "float"),
+            (1, "climb_on_top_of_powder_snow"),
+            (4, "melee"),
+            (5, "merge")
+        ]
     );
     assert_eq!(
         pri(Species::Endermite),
         [
             (1, "float"),
+            (1, "climb_on_top_of_powder_snow"),
             (2, "melee"),
             (3, "stroll"),
             (7, "look"),
@@ -569,7 +607,10 @@ fn hostile_mob_goals_match_vanilla() {
     );
     assert_eq!(
         kinds(Species::Piglin),
-        vec![(2, PreyKind::Player, true, false, 60)]
+        vec![
+            (2, PreyKind::Other, true, false, 60),
+            (3, PreyKind::Player, true, false, 60),
+        ]
     );
     assert_eq!(
         kinds(Species::Shulker),
@@ -580,7 +621,7 @@ fn hostile_mob_goals_match_vanilla() {
             .1
             .goals
             .iter()
-            .any(|g| g.priority == 3 && matches!(&g.goal, Goal::HuntHoglin { .. }))
+            .any(|g| g.priority == 4 && matches!(&g.goal, Goal::HuntHoglin { .. }))
     );
 }
 
@@ -611,8 +652,15 @@ fn fox_defends_trusted_player() {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
         },
         at: 42,
+        dealt: false,
+        tame: false,
+        owner: None,
     }];
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     for trusted_ok in [true, false] {
@@ -627,6 +675,8 @@ fn fox_defends_trusted_player() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -642,6 +692,7 @@ fn fox_defends_trusted_player() {
         };
         let mut c = Ctx { w: &w, s: &mut s };
         let mut g = Goal::DefendTrusted {
+            dealt: false,
             target: None,
             timestamp: 0,
             tg: TargetState::default(),
@@ -682,8 +733,15 @@ fn trader_llama_defends_its_wandering_trader() {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
         },
         at: 42,
+        dealt: false,
+        tame: false,
+        owner: None,
     }];
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut rnd = || 0.0;
@@ -693,6 +751,8 @@ fn trader_llama_defends_its_wandering_trader() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -789,6 +849,8 @@ fn llama_joins_a_caravan_tail_or_a_leashed_head() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -871,6 +933,8 @@ fn rabbit_raids_carrot_garden() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -932,6 +996,7 @@ fn fox_searches_for_items_with_empty_mouth() {
         pickup_delay: 0,
         ominous_banner: false,
         swallowable: false,
+        loved: false,
     }];
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     for occupied in [false, true] {
@@ -946,6 +1011,8 @@ fn fox_searches_for_items_with_empty_mouth() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -993,6 +1060,7 @@ fn allay_seeks_only_matching_item_while_holding() {
             pickup_delay: 0,
             ominous_banner: false,
             swallowable: false,
+            loved: false,
         },
         crate::GroundItem {
             id: 8,
@@ -1002,6 +1070,7 @@ fn allay_seeks_only_matching_item_while_holding() {
             pickup_delay: 0,
             ominous_banner: false,
             swallowable: false,
+            loved: false,
         },
     ];
     let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -1016,6 +1085,8 @@ fn allay_seeks_only_matching_item_while_holding() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -1050,7 +1121,8 @@ fn allay_seeks_only_matching_item_while_holding() {
     );
     assert!(!check(stack(64), true, false).0);
     assert!(!check(stack(1), false, false).0);
-    assert!(!check(stack(1), true, true).0);
+    // `AllayAi`: танец мозгу не мешает.
+    assert!(check(stack(1), true, true).0);
 }
 
 #[test]
@@ -1074,6 +1146,8 @@ fn allay_delivers_to_note_block_and_liked_player() {
         let mut rnd = || 0.5;
         let mut s = Senses {
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             nautilus_targets: &[],
             level: &crate::PLAIN_LEVEL,
             team: None,
@@ -1107,6 +1181,10 @@ fn allay_delivers_to_note_block_and_liked_player() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     };
 
     // `GoAndGiveItemsToTarget`: собранное сверх одного предмета летит
@@ -1151,7 +1229,7 @@ fn allay_delivers_to_note_block_and_liked_player() {
     m.equipment[0] = stack(3);
     m.allay_liked = Some(7);
     m.allay_dancing = true;
-    assert!(!run(&mut m, &[player]).0);
+    assert!(run(&mut m, &[player]).0);
     let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
     m.equipment[0] = stack(3);
     m.allay_liked = Some(7);
@@ -1196,6 +1274,8 @@ fn allay_follows_liked_player_beyond_sixteen_blocks() {
         let mut rnd = || 0.5;
         let mut s = Senses {
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             nautilus_targets: &[],
             level: &crate::PLAIN_LEVEL,
             team: None,
@@ -1224,6 +1304,10 @@ fn allay_follows_liked_player_beyond_sixteen_blocks() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     };
     let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
     m.allay_liked = Some(7);
@@ -1246,7 +1330,7 @@ fn allay_follows_liked_player_beyond_sixteen_blocks() {
     let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
     m.allay_liked = Some(7);
     m.allay_dancing = true;
-    assert!(!run(&mut m, &[player]).0, "dancing allay");
+    assert!(run(&mut m, &[player]).0, "dancing allay");
 
     let far = Prey {
         pos: [80.5, 64.0, 0.5],
@@ -1285,6 +1369,8 @@ fn horse_eating_grass_sets_the_horse_flag() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1333,6 +1419,8 @@ fn removed_goal_never_runs() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1422,6 +1510,8 @@ fn horse_random_stand_sets_and_clears_the_flag() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1482,6 +1572,8 @@ fn strider_lava_goal_finds_nearest_lava() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1541,6 +1633,8 @@ fn sniffer_skips_explored_dig_position() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -1601,6 +1695,10 @@ fn llama_spits_after_forty_ticks() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     };
     let mut m = Mob::new(Species::Llama, [0.5, 64.0, 0.5], 1);
     m.target = Some(7);
@@ -1613,6 +1711,8 @@ fn llama_spits_after_forty_ticks() {
         team: None,
         players: &[player],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1679,6 +1779,8 @@ fn turtle_goes_to_water_when_on_land() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1738,6 +1840,8 @@ fn turtle_goes_home_with_egg() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1789,6 +1893,8 @@ fn turtle_travels_only_in_water() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -1855,6 +1961,8 @@ fn fox_eats_sweet_berries_after_wait() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -1944,6 +2052,8 @@ fn fox_avoids_wild_wolf_but_not_tamed() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -1992,6 +2102,10 @@ fn guardian_targets_only_prey_outside_three_blocks() {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
             kind: PreyKind::Player,
         },
         Prey {
@@ -2000,6 +2114,10 @@ fn guardian_targets_only_prey_outside_three_blocks() {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
             kind: PreyKind::Other,
         },
     ];
@@ -2009,6 +2127,8 @@ fn guardian_targets_only_prey_outside_three_blocks() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2064,6 +2184,10 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
         kind: PreyKind::Enemy,
     };
     let foreign = Prey {
@@ -2072,6 +2196,10 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
         kind: PreyKind::Enemy,
     };
     let prey = [ally, foreign];
@@ -2100,6 +2228,8 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
         team: Some(team),
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2153,6 +2283,8 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2186,6 +2318,10 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
         kind: PreyKind::Player,
     }];
     let mut with_player = Senses {
@@ -2194,6 +2330,8 @@ fn shulker_defense_targets_only_foreign_enemies_on_team() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &player,
         tempters: &[],
@@ -2251,6 +2389,10 @@ fn ghast_targets_only_players_within_four_vertical_blocks() {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
             kind: PreyKind::Player,
         },
         Prey {
@@ -2259,6 +2401,10 @@ fn ghast_targets_only_players_within_four_vertical_blocks() {
             swimming: false,
             gold: false,
             sprinting: false,
+            sneaking: false,
+            species: None,
+            baby: false,
+            body: crate::Body::PLAYER,
             kind: PreyKind::Player,
         },
     ];
@@ -2268,6 +2414,8 @@ fn ghast_targets_only_players_within_four_vertical_blocks() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -2328,6 +2476,8 @@ fn sun_goals_skip_mobs_with_head_equipment() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -2401,6 +2551,8 @@ fn skeleton_avoids_all_wolves() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -2481,6 +2633,8 @@ fn creeper_avoids_cat_and_ocelot() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -2549,6 +2703,8 @@ fn break_door_goal_breaks_wooden_door_on_hard() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -2619,6 +2775,8 @@ fn tempt_goal_scare_matches_vanilla() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &tempters,
@@ -2735,7 +2893,7 @@ fn raider_hold_ground_goal_matches_vanilla() {
     }));
     let (vindicator, _) = for_species(Species::Vindicator);
     assert!(vindicator.goals.iter().any(|g| {
-        g.priority == 2
+        g.priority == 4
             && matches!(g.goal, Goal::HoldGround { radius_sqr } if (radius_sqr - 100.0).abs() < f64::EPSILON)
     }));
 
@@ -2746,6 +2904,10 @@ fn raider_hold_ground_goal_matches_vanilla() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     };
     let mut m = Mob::new(Species::Pillager, [0.5, 64.0, 0.5], 1);
     assert!(!hold_ground_eligible(&m, &[player]));
@@ -2794,6 +2956,8 @@ fn raider_hold_ground_goal_matches_vanilla() {
             team: None,
             players: &players,
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &players,
             tempters: &[],
@@ -2891,6 +3055,7 @@ fn raider_raid_goals_match_vanilla() {
             pickup_delay: 0,
             ominous_banner: false,
             swallowable: false,
+            loved: false,
         },
         crate::GroundItem {
             id: 8,
@@ -2900,6 +3065,7 @@ fn raider_raid_goals_match_vanilla() {
             pickup_delay: 0,
             ominous_banner: true,
             swallowable: false,
+            loved: false,
         },
     ];
     let homes = [[10, 64, 0], [11, 64, 0]];
@@ -2931,6 +3097,8 @@ fn raider_raid_goals_match_vanilla() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -3119,6 +3287,10 @@ fn cat_relax_and_stray_avoid_match_vanilla() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     };
     fn with_ctx(m: &mut Mob, player: Prey, run: impl FnOnce(&mut Mob, &mut Ctx)) {
         let shape = |_: [i32; 3]| crate::FULL;
@@ -3144,6 +3316,8 @@ fn cat_relax_and_stray_avoid_match_vanilla() {
             team: None,
             players: &players,
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &players,
             tempters: &[],
@@ -3283,6 +3457,8 @@ fn turtle_walk_value_prefers_water_and_sand() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3332,6 +3508,8 @@ fn silverfish_merge_goal_hides_in_adjacent_host_block() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3410,6 +3588,10 @@ fn phantom_target_scans_highest_player_on_cooldown() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     };
     let prey = [
         player(10, [10.5, 64.0, 0.5]),
@@ -3425,6 +3607,8 @@ fn phantom_target_scans_highest_player_on_cooldown() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -3471,6 +3655,8 @@ fn phantom_target_scans_highest_player_on_cooldown() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -3520,6 +3706,10 @@ fn phantom_swoops_hits_and_updates_anchor() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     };
     let prey = [player];
     let visible = |_: [f64; 3], _: [f64; 3]| true;
@@ -3530,6 +3720,8 @@ fn phantom_swoops_hits_and_updates_anchor() {
         team: None,
         players: &prey,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -3600,6 +3792,10 @@ fn phantom_sweep_is_scared_by_cat() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     };
     let prey = [player];
     let cat = Kin {
@@ -3627,6 +3823,8 @@ fn phantom_sweep_is_scared_by_cat() {
         team: None,
         players: &prey,
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &prey,
         tempters: &[],
@@ -3685,6 +3883,8 @@ fn phantom_circle_around_anchor_and_block_avoidance() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd,
         prey: &[],
         tempters: &[],
@@ -3732,6 +3932,8 @@ fn phantom_circle_around_anchor_and_block_avoidance() {
         team: None,
         players: &[],
         untouchable: &[],
+        grudges: &[],
+        crowd: &[],
         rand: &mut rnd2,
         prey: &[],
         tempters: &[],
@@ -3788,6 +3990,10 @@ fn golem_ignores_creative_attacker() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     }];
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     for (untouchable, attacks) in [(&[][..], true), (&[7][..], false)] {
@@ -3798,6 +4004,8 @@ fn golem_ignores_creative_attacker() {
             team: None,
             players: &players,
             untouchable,
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &[],
             tempters: &[],
@@ -3846,6 +4054,10 @@ fn hidden_villager_is_not_noticed_but_is_kept() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
         kind: PreyKind::Villager,
     }];
     let noticed = |clear: bool| {
@@ -3857,6 +4069,8 @@ fn hidden_villager_is_not_noticed_but_is_kept() {
             team: None,
             players: &[],
             untouchable: &[],
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: &prey,
             tempters: &[],
@@ -3909,6 +4123,10 @@ fn enderman_waits_freezes_dodges_and_chases() {
         swimming: false,
         gold: false,
         sprinting: false,
+        sneaking: false,
+        species: None,
+        baby: false,
+        body: crate::Body::PLAYER,
     };
     let sight = |_: [f64; 3], _: [f64; 3]| true;
     let mut rnd = || 0.5;
@@ -3920,6 +4138,8 @@ fn enderman_waits_freezes_dodges_and_chases() {
             team: None,
             players: &players,
             untouchable: if creative { &[7] } else { &[] },
+            grudges: &[],
+            crowd: &[],
             rand: &mut rnd,
             prey: if creative { &[] } else { &players },
             tempters: &[],

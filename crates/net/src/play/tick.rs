@@ -178,6 +178,7 @@ impl PlayPlan {
         self.tick_advancements();
         self.tick_crowds();
         self.tick_bodies();
+        self.tick_shoulders();
         lap(PH_MOVES, &mut watch);
         if let Some(h) = self.hooks() {
             h.tick(tick_started.elapsed().as_secs_f64() * 1000.0);

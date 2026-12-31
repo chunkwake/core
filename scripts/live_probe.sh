@@ -9,6 +9,7 @@
 # SERVER=exe, PROPS="ключ=значение …", CONSOLE="команда;команда" — в консоль после бота,
 # KEEP=1 — не стирать мир прошлого запуска (проверка сохранения),
 # EXTRA="c.jar" — в каталог extra: их грузит на ходу `PluginManager.loadPlugin`,
+# DATAPACK=каталог — датапак в мир до старта,
 # DURING="команда;…" — в консоль через DURING_AFTER секунд после захода бота.
 #
 # Всё, что сервер прислал ботам, после прогона читают классы самой игры
@@ -29,6 +30,9 @@ mkdir -p "$dir/plugins"
 LIVE_DIR=$(cygpath -m "$dir"); export LIVE_DIR
 [ -z "${plugins// /}" ] || cp $plugins "$dir/plugins/"
 if [ -n "${EXTRA:-}" ]; then mkdir -p "$dir/extra"; cp $EXTRA "$dir/extra/"; fi
+if [ -n "${DATAPACK:-}" ]; then
+  mkdir -p "$dir/world/datapacks"; cp -r "$DATAPACK" "$dir/world/datapacks/"
+fi
 # Работающий exe Windows не даёт перезаписать: запускаем копию, чтобы сборка
 # во время прогона не падала.
 cp "$server" "$dir/server.exe"; server=$dir/server.exe

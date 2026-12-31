@@ -1052,7 +1052,6 @@ mob_fields!(
     no_physics,
     bat_resting,
     bat_target,
-    polar_bear_guard,
     hive_wait,
     death_time,
     aggressive,

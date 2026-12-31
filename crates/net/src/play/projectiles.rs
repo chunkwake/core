@@ -1575,6 +1575,16 @@ impl PlayPlan {
                 self.arrow_stuck(id);
             }
             if let Some(owner) = owner {
+                let victim = self
+                    .sim()
+                    .villagers
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .map(|v| v.uuid);
+                if let Some(victim) = victim {
+                    self.note_hurt(Uuid::from_u128(owner), victim.as_u128());
+                }
                 self.advancement_player_hurt_entity(
                     Uuid::from_u128(owner),
                     trader.entity_name(),
@@ -1589,6 +1599,7 @@ impl PlayPlan {
             // захвата — `live` -> `sim.mobs`.
             let mut hurt_advancements: Vec<(Uuid, &'static str, &'static str, &'static str)> =
                 Vec::new();
+            let mut quarrels: Vec<(Uuid, u128)> = Vec::new();
             type ArrowKillAdv = (
                 Uuid,
                 &'static str,
@@ -1706,6 +1717,7 @@ impl PlayPlan {
                     }
                     let shooter = owner.filter(|o| shooters.contains(o));
                     if let (Some(owner), Some(victim)) = (shooter, victim) {
+                        quarrels.push((Uuid::from_u128(owner), entry.mob.uuid));
                         hurt_advancements.push((
                             Uuid::from_u128(owner),
                             victim.name(),
@@ -1764,6 +1776,9 @@ impl PlayPlan {
                 if !self.arrow_pierces(arrow) {
                     self.arrow_stuck(id);
                 }
+            }
+            for (owner, victim) in quarrels {
+                self.note_hurt(owner, victim);
             }
             for (owner, victim, direct, damage_type) in hurt_advancements {
                 self.advancement_player_hurt_entity(owner, victim, direct, damage_type);

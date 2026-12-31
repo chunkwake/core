@@ -194,6 +194,13 @@ impl PlayPlan {
         }
         c.insert("Age".into(), Tag::Int(v.age));
         c.insert("Health".into(), Tag::Float(v.health));
+        if let Some(attrs) = v.attrs.as_ref().filter(|a| !a.states.is_empty()) {
+            let states = attrs.states.iter();
+            let list = crate::attributes::to_nbt(
+                states.map(|(name, state)| (name.as_str(), v.attr_base(name), state)),
+            );
+            c.insert("attributes".into(), Tag::List(list));
+        }
         c.insert("FoodLevel".into(), Tag::Byte(v.food_level as i8));
         let inventory: Vec<Tag> = v
             .inventory
@@ -377,6 +384,7 @@ impl PlayPlan {
             interaction_target: None,
             last_gossip_time: 0,
             last_hurt_at: None,
+            attrs: None,
             last_hurt_entity: None,
             hurt_time: 0,
             hurt_by: false,
@@ -786,8 +794,14 @@ pub(super) fn apply_villager_nbt(
     if let Some(last) = c.get("LastGossipDecay").and_then(Tag::as_i64) {
         v.last_gossip_decay = last;
     }
+    if c.contains_key("attributes") {
+        let mut states = crate::attributes::from_nbt(c, |name| Some(v.attr_base(name)));
+        states.retain(|(_, s)| !s.is_empty());
+        v.attrs.get_or_insert_default().states = states;
+        v.health = v.health.min(v.max_health());
+    }
     if let Some(health) = c.get("Health").and_then(number) {
-        v.health = (health as f32).clamp(0.0, MAX_HEALTH);
+        v.health = (health as f32).clamp(0.0, v.max_health());
     }
     if c.contains_key("active_effects") {
         v.effects = crate::play::mobs::effects_from_nbt(c, effects);

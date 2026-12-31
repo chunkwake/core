@@ -324,6 +324,9 @@ impl WorldStorage {
         if let Err(e) = plan.save_clocks(self.format.data_version) {
             errors.push(format!("save world clocks: {e}"));
         }
+        if let Err(e) = plan.save_dragon_fight(self.format.data_version) {
+            errors.push(format!("save dragon fight: {e}"));
+        }
         if let Err(e) = plan.save_raids(self.format.data_version) {
             errors.push(format!("save raids: {e}"));
         }

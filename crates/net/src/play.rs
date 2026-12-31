@@ -170,6 +170,7 @@ mod session;
 mod shared;
 mod shelves;
 mod shots;
+mod shoulders;
 mod shrieker;
 mod signs;
 mod simulation;

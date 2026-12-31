@@ -1543,55 +1543,29 @@ pub fn load_block_loot_cached(root: &Path) -> Result<BlockLoot, DataError> {
     {
         return Ok(loot);
     }
-    let mut loot = BlockLoot::default();
-    let base = root.join("data/minecraft");
-    let mut files = Vec::new();
-    let tables = base.join("loot_table");
-    collect_json(&tables, &mut files);
-    for p in files.drain(..) {
+    // Нечитаемый файл пака пропускается, как в ванили.
+    let read = |kind: &str| -> HashMap<String, LazyJson> {
+        let files = crate::entries::files(root, kind).into_iter();
+        files
+            .filter_map(|(id, path)| match read_json(&path) {
+                Ok(json) => Some((id, json.into())),
+                Err(e) => {
+                    tracing::warn!("{kind} {id}: {e}");
+                    None
+                }
+            })
+            .collect()
+    };
+    let loot = BlockLoot {
         // Путь как он записан в моде и в `/loot`: `chests/village/...`,
         // `entities/zombie`, `blocks/stone`.
-        let stem = p.with_extension("");
-        let Ok(rel) = stem.strip_prefix(&tables) else {
-            continue;
-        };
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        loot.tables
-            .insert(format!("minecraft:{rel}"), read_json(&p)?.into());
-    }
-    let pred = base.join("predicate");
-    collect_json(&pred, &mut files);
-    for p in files {
-        if let Ok(rel) = p.with_extension("").strip_prefix(&pred) {
-            let id = rel.to_string_lossy().replace('\\', "/");
-            loot.predicates
-                .insert(format!("minecraft:{id}"), read_json(&p)?.into());
-        }
-    }
-    let trials = base.join("trial_spawner");
-    let mut files = Vec::new();
-    collect_json(&trials, &mut files);
-    for p in files {
-        if let Ok(rel) = p.with_extension("").strip_prefix(&trials) {
-            let id = rel.to_string_lossy().replace('\\', "/");
-            loot.trial_spawners
-                .insert(format!("minecraft:{id}"), read_json(&p)?.into());
-        }
-    }
+        tables: read("loot_table"),
+        predicates: read("predicate"),
+        trial_spawners: read("trial_spawner"),
+    };
     let text = serde_json::to_string(&loot).map_err(|e| DataError::Io(e.to_string()))?;
     write_derived(&path, &text)?;
     Ok(loot)
-}
-
-fn collect_json(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            collect_json(&p, out);
-        } else if p.extension().is_some_and(|x| x == "json") {
-            out.push(p);
-        }
-    }
 }
 
 /// Лут, разбираемый в фоне: сервер принимает игроков, не дожидаясь таблиц,

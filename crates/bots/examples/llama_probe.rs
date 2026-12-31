@@ -32,7 +32,7 @@ fn flatten(v: &Value) -> String {
         return s.to_owned();
     }
     if let Some(s) = v.get("text").and_then(Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(Value::as_array) {
@@ -183,7 +183,7 @@ impl Probe {
     async fn exists(&mut self, kind: &str) -> bool {
         self.chat.clear();
         self.cmd(&format!(
-            "execute if entity @e[type=minecraft:{kind},limit=1] run say ENTITY_YES"
+            "execute if entity @e[type=minecraft:{kind},limit=1] run tellraw @s \"ENTITY_YES\""
         ))
         .await;
         self.chat.contains("ENTITY_YES")

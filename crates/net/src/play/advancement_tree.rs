@@ -2,7 +2,7 @@
 //! (`AdvancementVisibilityEvaluator`), раскладка (`TreeNodePosition`) и
 //! отправка раз в тик (`PlayerAdvancements.flushDirty`).
 
-use super::advancements::{AdvancementCriterion, AdvancementDef, SlotCounts};
+use super::advancements::{AdvancementCriterion, AdvancementDef, SlotCounts, full};
 use super::*;
 
 /// Номер достижения и номер критерия в нём.
@@ -480,10 +480,10 @@ impl PlayPlan {
         self.mark_advancement(uuid, index, finished);
         if finished {
             // `AdvancementRewards.grant`.
-            if def.experience != 0 {
-                // Выдача идёт под чужими замками: опыт дождётся конца тика.
-                let mut queue = self.advancement_experience.lock().unwrap();
-                queue.push((uuid, def.experience));
+            if def.experience != 0 || !def.loot.is_empty() || def.function.is_some() {
+                // Выдача идёт под чужими замками: она дождётся конца тика.
+                let mut queue = self.advancement_rewards.lock().unwrap();
+                queue.push((uuid, index));
             }
             if !def.recipes.is_empty() {
                 self.recipe_give(uuid, &def.recipes);
@@ -542,12 +542,53 @@ impl PlayPlan {
         for uuid in fresh {
             self.advancement_run(uuid, "minecraft:tick", |_| true);
         }
-        let experience = std::mem::take(&mut *self.advancement_experience.lock().unwrap());
-        for (uuid, points) in experience {
-            let change = crate::xp::XpChange::Points(points);
-            self.push_control(uuid, crate::live::Control::Xp(change));
+        let rewards = std::mem::take(&mut *self.advancement_rewards.lock().unwrap());
+        for (uuid, index) in rewards {
+            self.grant_rewards(uuid, index);
         }
         self.flush_advancements();
+    }
+
+    /// `AdvancementRewards.grant`, кроме рецептов: их выдают сразу.
+    fn grant_rewards(&self, uuid: Uuid, index: u32) {
+        let Some(def) = self.survival.advancements.get(index as usize) else {
+            return;
+        };
+        if def.experience != 0 {
+            let change = crate::xp::XpChange::Points(def.experience);
+            self.push_control(uuid, crate::live::Control::Xp(change));
+        }
+        if def.loot.is_empty() && def.function.is_none() {
+            return;
+        }
+        let Some(player) = self.command_target(uuid) else {
+            return;
+        };
+        let _there = enter_dim(self.player_dim(uuid));
+        let cell = player.pos.map(|v| v.floor() as i32);
+        for table in &def.loot {
+            for stack in self.table_loot(&full(table), Some(cell), None, 0) {
+                self.give_item(
+                    uuid,
+                    stack.item,
+                    stack.count,
+                    stack.extra,
+                    stack.damage,
+                    true,
+                );
+            }
+        }
+        if let Some(function) = &def.function {
+            // Права гейм-мастера, без ответов в чат.
+            let source = commands::Source {
+                inform_admins: false,
+                ..commands::Source::player(uuid, player.name, 2)
+            };
+            let ctx = commands::Context::at(self, player.pos, player.yaw, player.pitch);
+            if let Err(error) = commands::function::run(&ctx, &source, function) {
+                tracing::warn!("advancement {}: {error}", def.id);
+            }
+        }
     }
 
     /// `ContainerListener.slotChanged`: игроки, у которых сменилась хоть одна
@@ -712,7 +753,7 @@ mod tests {
     fn def(id: &str, parent: Option<&str>, display: bool, hidden: bool) -> AdvancementDef {
         let mut json = serde_json::json!({"criteria": {"c": {"trigger": "minecraft:impossible"}}});
         if let Some(parent) = parent {
-            json["parent"] = format!("minecraft:{parent}").into();
+            json["parent"] = super::advancements::full(parent).into();
         }
         if display {
             json["display"] = serde_json::json!({

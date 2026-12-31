@@ -1159,13 +1159,7 @@ pub(super) fn walk_modifier(move_speed: f64, trader: TraderKind) -> f64 {
 /// `MoveControl` ставит и скорость, и ввод `zza` равными `атрибут × множитель`,
 /// поэтому ускорение — их произведение с `INPUT_FRICTION` 0.98; на земле с
 /// трением 0.6 от хода остаётся `0.6 × 0.91`.
-pub(super) fn walk_blocks(trader: TraderKind, modifier: f64) -> f64 {
-    // `MOVEMENT_SPEED`: у жителя 0.5, у странствующего торговца — 0.7 по умолчанию.
-    let attribute = if trader == TraderKind::Wandering {
-        0.7
-    } else {
-        0.5
-    };
+pub(super) fn walk_blocks(attribute: f64, modifier: f64) -> f64 {
     let speed = attribute * modifier;
     speed * speed * 0.98 / (1.0 - 0.6 * 0.91)
 }

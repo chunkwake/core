@@ -31,7 +31,7 @@ fn flatten(v: &Value) -> String {
         return s.to_owned();
     }
     if let Some(s) = v.get("text").and_then(Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(Value::as_array) {
@@ -146,8 +146,10 @@ impl Probe {
 
     async fn has_dye(&mut self) -> bool {
         self.chat.clear();
-        self.cmd("execute if items entity @s hotbar.0 minecraft:lime_dye run say DYE_YES")
-            .await;
+        self.cmd(
+            "execute if items entity @s hotbar.0 minecraft:lime_dye run tellraw @s \"DYE_YES\"",
+        )
+        .await;
         self.chat.contains("DYE_YES")
     }
 }

@@ -37,7 +37,7 @@ fn flatten(v: &serde_json::Value) -> String {
         return n.to_string();
     }
     if let Some(s) = v.get("text").and_then(serde_json::Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(serde_json::Value::as_array) {
@@ -54,6 +54,16 @@ impl Probe {
         let mut w = Writer::new();
         w.var_int(id);
         w
+    }
+
+    /// Условие `/execute` в Крае.
+    async fn holds(&mut self, condition: &str) -> bool {
+        self.chat.clear();
+        self.cmd(&format!(
+            "execute in minecraft:the_end {condition} run tellraw @s \"holds\""
+        ))
+        .await;
+        self.chat.contains("holds")
     }
 
     fn drain(&mut self) {
@@ -197,9 +207,8 @@ async fn main() {
         "effect clear @s".into(),
         // Площадка в Крае и сам игрок.
         // Сначала переходим в Край (загружает чанки), только потом правим блоки.
-        "execute in minecraft:the_end run tp @s 0.5 127 6.5 0 20".into(),
-        "execute in minecraft:the_end run fill -6 126 -6 6 126 6 minecraft:stone".into(),
-        "execute in minecraft:the_end run fill -6 127 -6 6 131 6 minecraft:air".into(),
+        "execute in minecraft:the_end run tp @s 24.5 127 24.5 0 20".into(),
+        "execute in minecraft:the_end run fill 20 126 20 28 126 28 minecraft:stone".into(),
         format!("advancement revoke @s only {ADV}"),
         "advancement grant @s only minecraft:end/kill_dragon".into(),
     ];
@@ -208,61 +217,113 @@ async fn main() {
     }
     p.pump(1500).await;
 
-    // Убиваем дракона: без этого возрождение не начинается.
-    p.cmd("execute in minecraft:the_end run kill @e[type=minecraft:ender_dragon]")
-        .await;
-    p.cmd("execute in minecraft:the_end run summon minecraft:ender_dragon 0.5 130 0.5 {NoAI:1b,Health:1.0f}")
-        .await;
-    p.pump(400).await;
-    p.dragon = None;
+    // Естественный дракон и неактивный портал (`scanState`).
+    for _ in 0..100 {
+        if p.holds("if entity @e[type=minecraft:ender_dragon]").await {
+            break;
+        }
+        p.pump(200).await;
+    }
+    let mut ring = None;
+    for y in 50..80 {
+        if p.holds(&format!(
+            "if block 3 {y} 0 minecraft:bedrock if block 0 {y} 3 minecraft:bedrock if block 1 {y} 0 minecraft:air"
+        ))
+        .await
+        {
+            ring = Some(y);
+        }
+    }
+    let y = ring.expect("нет неактивного портала");
+    println!("natural fight ok (portal y={y})");
+
+    // Смерть: портал, яйцо и первый шлюз.
     p.cmd("execute in minecraft:the_end run kill @e[type=minecraft:ender_dragon]")
         .await;
     p.pump(1200).await;
-    p.chat.clear();
-    p.cmd("execute in minecraft:the_end if entity @e[type=minecraft:ender_dragon] run data get entity @s")
-        .await;
-    assert!(!p.chat.contains("Health:"), "дракон не умер: {}", p.chat);
-    println!("dragon killed ok");
+    let active = format!("if block 1 {y} 0 minecraft:end_portal");
+    assert!(p.holds(&active).await, "портал не открылся");
+    let egg = format!("if block 0 {} 0 minecraft:dragon_egg", y + 4);
+    assert!(p.holds(&egg).await, "нет драконьего яйца");
+    let mut gateway = None;
+    for n in 0..20 {
+        let a = 2.0 * (-std::f64::consts::PI + std::f64::consts::PI / 20.0 * f64::from(n));
+        let at = [
+            (96.0 * a.cos()).floor() as i32,
+            (96.0 * a.sin()).floor() as i32,
+        ];
+        let block = format!("if block {} 75 {} minecraft:end_gateway", at[0], at[1]);
+        if p.holds(&block).await {
+            assert!(gateway.is_none(), "открылось больше одного шлюза");
+            gateway = Some(at);
+        }
+    }
+    let gateway = gateway.expect("шлюз не открылся");
+    println!("dragon death ok (gateway {gateway:?})");
 
-    // Четыре обсидиана по сторонам центра и кристаллы на них.
+    // Четыре кристалла на бедроке портала.
     p.cmd("execute in minecraft:the_end run item replace entity @s hotbar.0 with minecraft:end_crystal 4")
         .await;
     // Предыдущие пробы могли оставить выбранным другой слот.
     p.select(0).await;
+    p.dragon = None;
     for (x, z) in [(3, 0), (-3, 0), (0, 3), (0, -3)] {
         p.cmd(&format!(
-            "execute in minecraft:the_end run setblock {x} 127 {z} minecraft:obsidian"
-        ))
-        .await;
-        p.cmd(&format!(
-            "execute in minecraft:the_end run setblock {x} 128 {z} minecraft:air"
-        ))
-        .await;
-    }
-    p.pump(400).await;
-
-    for (x, z, yaw) in [(3, 0, -90.0), (-3, 0, 90.0), (0, 3, 0.0), (0, -3, 180.0)] {
-        let (px, pz) = match (x, z) {
-            (3, 0) => (6.5, 0.5),
-            (-3, 0) => (-5.5, 0.5),
-            (0, 3) => (0.5, 6.5),
-            _ => (0.5, -5.5),
-        };
-        p.cmd(&format!(
-            "execute in minecraft:the_end run tp @s {px} 127 {pz} {yaw} 20"
+            "execute in minecraft:the_end run tp @s {}.5 {} {}.5 0 20",
+            x * 2,
+            y + 1,
+            z * 2
         ))
         .await;
         p.pump(250).await;
-        p.use_on([x, 127, z]).await;
+        p.use_on([x, y, z]).await;
     }
-    // Анимация возрождения — 100 тиков.
-    p.pump(6000).await;
-
+    p.pump(1000).await;
+    assert!(
+        !p.holds(&active).await,
+        "портал не погас на время возрождения"
+    );
+    let aimed = "if entity @e[type=minecraft:end_crystal,nbt={beam_target:[I;0,128,0]}]";
+    assert!(p.holds(aimed).await, "лучи не направлены в небо");
+    assert!(p.dragon.is_none(), "дракон прилетел без возрождения");
+    // Стадии: 100 тиков, десять шипов по 40 и ещё 100.
+    let from = tokio::time::Instant::now();
+    while p.dragon.is_none() && from.elapsed() < Duration::from_secs(45) {
+        p.pump(250).await;
+    }
+    let took = from.elapsed().as_secs_f32();
     let dragon = p
         .dragon
         .expect("add_entity возрождённого дракона не пришёл");
+    assert!((24.0..36.0).contains(&took), "возрождение заняло {took} с");
+    p.pump(500).await;
     assert!(p.done(), "respawn_dragon не закрылся: {:?}", p.adv.get(ADV));
-    println!("respawned dragon entity {dragon}");
+    let left = "if entity @e[type=minecraft:end_crystal,x=0,y=60,z=0,distance=..12]";
+    assert!(!p.holds(left).await, "кристаллы портала не взорвались");
+    let beams = "if entity @e[type=minecraft:end_crystal,nbt={Invulnerable:1b}]";
+    assert!(
+        !p.holds(beams).await,
+        "кристаллы шипов остались неуязвимыми"
+    );
+    println!("respawned dragon entity {dragon} after {took:.1} s");
+
+    // Шлюз переносит на внешние острова и ставит там обратный.
+    p.cmd(&format!(
+        "execute in minecraft:the_end run tp @s {} 75 {}",
+        f64::from(gateway[0]) + 0.5,
+        f64::from(gateway[1]) + 0.5
+    ))
+    .await;
+    let mut out = false;
+    for _ in 0..40 {
+        p.pump(250).await;
+        out = !p.holds("if entity @a[x=0,y=75,z=0,distance=..600]").await;
+        if out {
+            break;
+        }
+    }
+    assert!(out, "шлюз не перенёс на внешние острова");
+    println!("gateway travel ok");
 
     // Возвращаем игрока в Верхний мир: иначе следующие пробы работают в Крае
     // (там нет небесного света и другая местность).

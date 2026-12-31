@@ -501,7 +501,7 @@ impl PlayPlan {
         match m.species {
             Species::Rabbit => {
                 if let Some(kind) = nbt.get("RabbitType").and_then(Tag::as_i64) {
-                    m.rabbit_variant = mb::rabbit_variant_from_id(kind as i32);
+                    m.set_rabbit_variant(mb::rabbit_variant_from_id(kind as i32));
                 }
             }
             Species::Axolotl => {

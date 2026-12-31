@@ -5334,7 +5334,7 @@ fn a_structure_without_a_set_can_be_placed() {
             "step":"surface_structures","use_expansion_hack":false}"##,
     )
     .unwrap();
-    let merged = chunkwake_server::datapack::merged_data_dir(&data, &world).unwrap();
+    let (merged, _) = chunkwake_server::datapack::merged_data_dir(&data, &world).unwrap();
     let boot = chunkwake_data::boot::load_or_build(&merged).unwrap();
     let props = Properties::parse("level-type=minecraft:flat").unwrap();
     let (plan, _storage) = build_play_plan(&merged, boot, &props, &world).unwrap();

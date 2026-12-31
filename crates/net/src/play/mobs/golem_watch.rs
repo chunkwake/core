@@ -14,6 +14,8 @@ const FOE_REPUTATION: i32 = -100;
 pub(in crate::play) struct Watch {
     /// Големы, замеченные прошлым тиком мобов.
     pub(super) golems: Vec<[f64; 3]>,
+    /// Ночью есть кому гулять по деревне: зомби, лисы.
+    pub(super) wanderers: bool,
     points_at: Option<i64>,
     level: Arc<LevelView>,
 }
@@ -26,11 +28,12 @@ impl PlayPlan {
         let plain = LevelView {
             now,
             universal_anger: self.rule_flag("universal_anger"),
+            thunder: self.weather().thunder,
             ..LevelView::default()
         };
         let (golems, stale, old) = {
             let watch = self.sim().golem_watch.lock().unwrap();
-            if watch.golems.is_empty() {
+            if watch.golems.is_empty() && !watch.wanderers {
                 return Arc::new(plain);
             }
             let stale = watch

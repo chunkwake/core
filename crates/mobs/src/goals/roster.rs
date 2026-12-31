@@ -42,6 +42,8 @@ fn registered(species: Species) -> (Selector, Selector) {
             },
         )
     };
+    let glance = |p, kind, range, chance| (p, Goal::Errand(Errand::look(kind, range, chance)));
+    let spell = |kind| Goal::Spell(Spell::new(kind));
     let around = |p| {
         (
             p,
@@ -101,93 +103,60 @@ fn registered(species: Species) -> (Selector, Selector) {
         list
     };
     match species {
-        // `Vex`: полёт и удар — в `vex_ai_step`; цели назначает он же.
-        Species::Vex => return (Selector::default(), Selector::default()),
-        // `Raider.registerGoals` (1/3/4/5) плюс заклинания эвокера.
-        Species::Evoker => {
-            return (
-                Selector::new(
-                    vec![
-                        (0, Goal::Float),
-                        (1, Goal::ObtainBanner { item: None }),
-                        (1, Goal::Spellcast),
-                        (
-                            2,
-                            Goal::AvoidPlayer {
-                                walk: 0.6,
-                                sprint: 1.0,
-                                range: 8.0,
-                                from: [0.0; 3],
-                                to: [0.0; 3],
-                            },
-                        ),
-                        (
-                            3,
-                            Goal::RaidPathfind {
-                                speed: 1.0,
-                                next_recruit: 0,
-                            },
-                        ),
-                        (
-                            3,
-                            Goal::AvoidKin {
-                                walk: 0.6,
-                                sprint: 1.0,
-                                range: 8.0,
-                                kind: AvoidKind::Creaking,
-                                from: [0.0; 3],
-                                to: [0.0; 3],
-                            },
-                        ),
-                        (4, patrol()),
-                        (
-                            4,
-                            Goal::RaidMoveVillage {
-                                speed: 1.05,
-                                poi: None,
-                                visited: Vec::new(),
-                                stuck: false,
-                            },
-                        ),
-                        (5, Goal::RaidCelebration),
-                        stroll_at(7, 0.5),
-                        look(8, 8.0),
-                        around(8),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
-                Selector::new(vec![
-                    hurt_by(1, true),
-                    of_kind(2, PreyKind::Player, true, false, 300),
-                    of_kind(3, PreyKind::Villager, false, false, 300),
-                    of_kind(3, PreyKind::IronGolem, false, false, 60),
-                ]),
-            );
-        }
-        // `Illusioner.registerGoals`: лук, зеркало и слепота, боится крикинга.
-        Species::Illusioner => {
+        // `Vex.registerGoals`; полёт — `vex_move_control`.
+        Species::Vex => {
+            let tg = TargetState::default();
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
-                    (1, Goal::ObtainBanner { item: None }),
+                    (4, Goal::Errand(Errand::VexCharge)),
+                    (8, Goal::Errand(Errand::VexHover)),
+                    glance(9, LookKind::Player, 3.0, 1.0),
+                    glance(10, LookKind::Mob, 8.0, 0.02),
+                ]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    (2, Goal::Errand(Errand::CopyOwner { tg })),
+                    nearest(3, false),
+                ]),
+            );
+        }
+        // `Evoker.registerGoals`.
+        Species::Evoker => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
                     (1, Goal::Spellcast),
                     (
-                        3,
-                        Goal::RaidPathfind {
-                            speed: 1.0,
-                            next_recruit: 0,
+                        2,
+                        Goal::AvoidPlayer {
+                            walk: 0.6,
+                            sprint: 1.0,
+                            range: 8.0,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
                         },
                     ),
                     (
                         3,
                         Goal::AvoidKin {
-                            walk: 1.0,
-                            sprint: 1.2,
+                            walk: 0.6,
+                            sprint: 1.0,
                             range: 8.0,
                             kind: AvoidKind::Creaking,
                             from: [0.0; 3],
                             to: [0.0; 3],
+                        },
+                    ),
+                    (4, spell(SpellKind::SummonVex)),
+                    (5, spell(SpellKind::Fangs)),
+                    (6, spell(SpellKind::Wololo)),
+                    (1, Goal::ObtainBanner { item: None }),
+                    (
+                        3,
+                        Goal::RaidPathfind {
+                            speed: 1.0,
+                            next_recruit: 0,
                         },
                     ),
                     (4, patrol()),
@@ -202,12 +171,80 @@ fn registered(species: Species) -> (Selector, Selector) {
                     ),
                     (5, Goal::RaidCelebration),
                     (
+                        8,
+                        Goal::Stroll {
+                            speed: 0.6,
+                            interval: 120,
+                            avoid_water: false,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    glance(9, LookKind::Player, 3.0, 1.0),
+                    glance(10, LookKind::Mob, 8.0, 0.02),
+                ]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    of_kind(2, PreyKind::Player, true, false, 300),
+                    of_kind(3, PreyKind::Villager, false, false, 300),
+                    of_kind(3, PreyKind::IronGolem, false, false, 60),
+                ]),
+            );
+        }
+        // `Illusioner.registerGoals`.
+        Species::Illusioner => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (1, Goal::Spellcast),
+                    (
+                        3,
+                        Goal::AvoidKin {
+                            walk: 1.0,
+                            sprint: 1.2,
+                            range: 8.0,
+                            kind: AvoidKind::Creaking,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (4, spell(SpellKind::Disappear)),
+                    (5, spell(SpellKind::Blindness)),
+                    (
                         6,
                         Goal::RangedBow(Box::new(RangedBow::with_interval(0.5, 20))),
                     ),
-                    stroll_at(8, 0.6),
-                    look(9, 3.0),
-                    around(10),
+                    (1, Goal::ObtainBanner { item: None }),
+                    (
+                        3,
+                        Goal::RaidPathfind {
+                            speed: 1.0,
+                            next_recruit: 0,
+                        },
+                    ),
+                    (4, patrol()),
+                    (
+                        4,
+                        Goal::RaidMoveVillage {
+                            speed: 1.05,
+                            poi: None,
+                            visited: Vec::new(),
+                            stuck: false,
+                        },
+                    ),
+                    (5, Goal::RaidCelebration),
+                    (
+                        8,
+                        Goal::Stroll {
+                            speed: 0.6,
+                            interval: 120,
+                            avoid_water: false,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    glance(9, LookKind::Player, 3.0, 1.0),
+                    glance(10, LookKind::Mob, 8.0, 0.02),
                 ]),
                 Selector::new(vec![
                     hurt_by(1, true),
@@ -217,51 +254,58 @@ fn registered(species: Species) -> (Selector, Selector) {
                 ]),
             );
         }
-        // `Vindicator`: ближний бой; топор без отдельной логики.
+        // `Vindicator.registerGoals`.
         Species::Vindicator => {
             return (
-                Selector::new(
-                    vec![
-                        (0, Goal::Float),
-                        (1, Goal::ObtainBanner { item: None }),
-                        (
-                            1,
-                            Goal::AvoidKin {
-                                walk: 1.0,
-                                sprint: 1.2,
-                                range: 8.0,
-                                kind: AvoidKind::Creaking,
-                                from: [0.0; 3],
-                                to: [0.0; 3],
-                            },
-                        ),
-                        (2, Goal::HoldGround { radius_sqr: 100.0 }),
-                        (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
-                        (
-                            3,
-                            Goal::RaidPathfind {
-                                speed: 1.0,
-                                next_recruit: 0,
-                            },
-                        ),
-                        (4, patrol()),
-                        (
-                            4,
-                            Goal::RaidMoveVillage {
-                                speed: 1.05,
-                                poi: None,
-                                visited: Vec::new(),
-                                stuck: false,
-                            },
-                        ),
-                        (5, Goal::RaidCelebration),
-                        stroll_at(7, 0.5),
-                        look(8, 8.0),
-                        around(8),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (
+                        1,
+                        Goal::AvoidKin {
+                            walk: 1.0,
+                            sprint: 1.2,
+                            range: 8.0,
+                            kind: AvoidKind::Creaking,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (2, Goal::BreakDoor(BreakDoor::new())),
+                    (3, Goal::PushDoor { door: [0; 3] }),
+                    (4, Goal::HoldGround { radius_sqr: 100.0 }),
+                    (5, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                    (1, Goal::ObtainBanner { item: None }),
+                    (
+                        3,
+                        Goal::RaidPathfind {
+                            speed: 1.0,
+                            next_recruit: 0,
+                        },
+                    ),
+                    (4, patrol()),
+                    (
+                        4,
+                        Goal::RaidMoveVillage {
+                            speed: 1.05,
+                            poi: None,
+                            visited: Vec::new(),
+                            stuck: false,
+                        },
+                    ),
+                    (5, Goal::RaidCelebration),
+                    (
+                        8,
+                        Goal::Stroll {
+                            speed: 0.6,
+                            interval: 120,
+                            avoid_water: false,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    glance(9, LookKind::Player, 3.0, 1.0),
+                    glance(10, LookKind::Mob, 8.0, 0.02),
+                ]),
                 Selector::new(vec![
                     hurt_by(1, true),
                     of_kind(2, PreyKind::Player, true, false, 60),
@@ -271,42 +315,37 @@ fn registered(species: Species) -> (Selector, Selector) {
                 ]),
             );
         }
-        // `Ravager`: `MeleeAttackGoal(1.0, true)`, ходит со скоростью 0.4;
-        // удар/стан/рёв делают его неподвижным.
+        // `Ravager.registerGoals`; удар, оглушение и рёв держат его на месте.
         Species::Ravager => {
             let mut melee = Melee::new(1.0, false);
             melee.follow = true;
             return (
-                Selector::new(
-                    vec![
-                        (1, Goal::Float),
-                        (1, Goal::ObtainBanner { item: None }),
-                        (3, Goal::Melee(Box::new(melee))),
-                        (
-                            3,
-                            Goal::RaidPathfind {
-                                speed: 1.0,
-                                next_recruit: 0,
-                            },
-                        ),
-                        (4, patrol()),
-                        (
-                            4,
-                            Goal::RaidMoveVillage {
-                                speed: 1.05,
-                                poi: None,
-                                visited: Vec::new(),
-                                stuck: false,
-                            },
-                        ),
-                        (5, Goal::RaidCelebration),
-                        stroll_at(7, 0.4),
-                        look(8, 8.0),
-                        around(8),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (4, Goal::Melee(Box::new(melee))),
+                    stroll_at(5, 0.4),
+                    look(6, 6.0),
+                    glance(10, LookKind::Mob, 8.0, 0.02),
+                    (1, Goal::ObtainBanner { item: None }),
+                    (
+                        3,
+                        Goal::RaidPathfind {
+                            speed: 1.0,
+                            next_recruit: 0,
+                        },
+                    ),
+                    (4, patrol()),
+                    (
+                        4,
+                        Goal::RaidMoveVillage {
+                            speed: 1.05,
+                            poi: None,
+                            visited: Vec::new(),
+                            stuck: false,
+                        },
+                    ),
+                    (5, Goal::RaidCelebration),
+                ]),
                 Selector::new(vec![
                     hurt_by(2, true),
                     of_kind(3, PreyKind::Player, true, false, 60),
@@ -315,11 +354,19 @@ fn registered(species: Species) -> (Selector, Selector) {
                 ]),
             );
         }
-        // `Shulker`: не ходит; смотрит на игрока, атака — в `shulker_ai_step`.
-        // Цели: обидчик (1), игрок (2), защита команды от чужих `Enemy` (3).
+        // `Shulker.registerGoals`: не ходит; атака — в `shulker_ai_step`.
+        // Цели: обидчик (1), игрок (2), чужие `Enemy` при своей команде (3).
         Species::Shulker => {
+            let look = Errand::Look {
+                kind: LookKind::Player,
+                range: 8.0,
+                chance: 0.02,
+                flat: true,
+                at: None,
+                time: 0,
+            };
             return (
-                Selector::new(vec![look(1, 8.0), around(8)]),
+                Selector::new(vec![(1, Goal::Errand(look)), around(8)]),
                 Selector::new(vec![
                     hurt_by(1, true),
                     nearest(2, false),
@@ -331,13 +378,15 @@ fn registered(species: Species) -> (Selector, Selector) {
         Species::Hoglin => {
             let mut attack = Melee::new(1.0, true);
             attack.follow = true;
+            attack.interval = 40;
             return (
                 Selector::new(vec![
-                    (1, Goal::Float),
+                    (1, shun()),
+                    (2, Goal::Retreat),
                     (
                         2,
                         Goal::Breed {
-                            speed: 1.0,
+                            speed: 0.6,
                             partner: None,
                             love_time: 0,
                         },
@@ -346,66 +395,77 @@ fn registered(species: Species) -> (Selector, Selector) {
                     (
                         4,
                         Goal::FollowParent {
-                            speed: 1.1,
+                            speed: 0.6,
                             parent: None,
                             recalc: 0,
                         },
                     ),
-                    stroll_at(5, 1.0),
+                    (5, Goal::Roam(Roam::new(0.4, (30, 60)))),
                     look(6, 8.0),
-                    around(6),
                 ]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    of_kind(2, PreyKind::Player, true, false, 60),
+                ]),
             );
         }
-        // `Zoglin`/`PiglinBrute`: ближний бой с игроком.
-        Species::Zoglin | Species::PiglinBrute => {
+        // `Zoglin.getActivities`: бросается на всех, кроме своих и криперов.
+        Species::Zoglin => {
+            let mut attack = Melee::new(1.0, true);
+            attack.follow = true;
+            attack.interval = 40;
+            return (
+                Selector::new(vec![
+                    (3, Goal::Melee(Box::new(attack))),
+                    (5, Goal::Roam(Roam::new(0.4, (30, 60)))),
+                    look(6, 8.0),
+                ]),
+                Selector::new(vec![
+                    hurt_by(1, false),
+                    of_kind(2, PreyKind::Any, true, false, 60),
+                ]),
+            );
+        }
+        // `PiglinBruteAi`: обидчик, игрок, затем скелет-иссушитель и иссушитель.
+        Species::PiglinBrute => {
             let mut attack = Melee::new(1.0, true);
             attack.follow = true;
             return (
                 Selector::new(vec![
-                    (1, Goal::Float),
                     (3, Goal::Melee(Box::new(attack))),
-                    stroll_at(5, 1.0),
+                    (5, Goal::Roam(Roam::new(0.6, (30, 60)))),
                     look(6, 8.0),
-                    around(6),
                 ]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    of_kind(2, PreyKind::Player, true, false, 60),
+                    of_kind(3, PreyKind::Other, true, false, 60),
+                ]),
             );
         }
-        // `Breeze`: прыжки, скольжение и ветряные заряды.
+        // `BreezeAi`: стреляет, прыгает и скользит; врукопашную не ходит.
         Species::Breeze => {
             return (
+                Selector::new(vec![(0, Goal::Float), (1, Goal::Breeze(Box::default()))]),
                 Selector::new(vec![
-                    (1, Goal::Float),
-                    (
-                        3,
-                        Goal::Leap {
-                            y: 0.6,
-                            target: None,
-                        },
-                    ),
-                    (4, Goal::Melee(Box::new(Melee::new(1.0, false)))),
-                    stroll_at(5, 1.0),
-                    look(6, 8.0),
-                    around(6),
+                    of_kind(1, PreyKind::Any, true, false, 100),
+                    hurt_by(2, false),
                 ]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
-        // `Creaking`: атакует, когда на него не смотрят.
+        // `CreakingAi`: гонится, пока на него не смотрят.
         Species::Creaking => {
             let mut attack = Melee::new(1.0, true);
             attack.follow = true;
+            attack.interval = 40;
             return (
                 Selector::new(vec![
-                    (1, Goal::Float),
+                    (0, Goal::Float),
                     (3, Goal::Melee(Box::new(attack))),
-                    stroll_at(5, 1.0),
+                    (5, Goal::Roam(Roam::new(0.3, (30, 60)))),
                     look(6, 8.0),
-                    around(6),
                 ]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![of_kind(2, PreyKind::Player, true, false, 1)]),
             );
         }
         // `AbstractHorse.registerGoals`: float/panic/breed/tempt/follow,
@@ -458,7 +518,6 @@ fn registered(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
-                    (7, Goal::RandomStand { time: 0 }),
                     (
                         7,
                         Goal::LookAtPlayer {
@@ -474,6 +533,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             time: 0,
                         },
                     ),
+                    (9, Goal::RandomStand { time: 0 }),
                 ]),
                 Selector::default(),
             );
@@ -519,7 +579,6 @@ fn registered(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
-                    (7, Goal::RandomStand { time: 0 }),
                     (
                         7,
                         Goal::LookAtPlayer {
@@ -535,6 +594,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             time: 0,
                         },
                     ),
+                    (9, Goal::RandomStand { time: 0 }),
                 ]),
                 Selector::default(),
             );
@@ -562,7 +622,6 @@ fn registered(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
-                    (7, Goal::RandomStand { time: 0 }),
                     (
                         7,
                         Goal::LookAtPlayer {
@@ -578,6 +637,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             time: 0,
                         },
                     ),
+                    (9, Goal::RandomStand { time: 0 }),
                 ]),
                 Selector::default(),
             );
@@ -610,7 +670,7 @@ fn registered(species: Species) -> (Selector, Selector) {
             target_goals.push((
                 2,
                 Goal::NearestPrey {
-                    interval: 0,
+                    interval: reduced(10),
                     // Торговая лама ищет зомби и разбойников только в прямой
                     // видимости (`mustSee = true`); унаследованный волк —
                     // без неё, но список добычи общий на вид.
@@ -618,42 +678,101 @@ fn registered(species: Species) -> (Selector, Selector) {
                     tg: TargetState::default(),
                 },
             ));
+            let mut goals = Selector::new(vec![
+                (0, Goal::Float),
+                (
+                    3,
+                    Goal::Panic {
+                        speed: 1.2,
+                        to: [0.0; 3],
+                    },
+                ),
+                (
+                    2,
+                    Goal::LlamaCaravan {
+                        speed: 2.1,
+                        dist_check: 0,
+                    },
+                ),
+                (
+                    3,
+                    Goal::LlamaSpit {
+                        attack_time: -1,
+                        see_time: 0,
+                    },
+                ),
+                (
+                    4,
+                    Goal::Breed {
+                        speed: 1.0,
+                        partner: None,
+                        love_time: 0,
+                    },
+                ),
+                (
+                    5,
+                    Goal::Tempt {
+                        speed: info.tempt_speed,
+                        calm_down: 0,
+                        player: None,
+                        can_scare: false,
+                        anchor: None,
+                    },
+                ),
+                (
+                    6,
+                    Goal::FollowParent {
+                        speed: info.follow_parent_speed,
+                        parent: None,
+                        recalc: 0,
+                    },
+                ),
+                (
+                    7,
+                    Goal::Stroll {
+                        speed: 0.7,
+                        interval: 120,
+                        avoid_water: true,
+                        swim: false,
+                        to: [0.0; 3],
+                    },
+                ),
+                (
+                    8,
+                    Goal::LookAtPlayer {
+                        range: 6.0,
+                        at: None,
+                        time: 0,
+                    },
+                ),
+                (
+                    9,
+                    Goal::LookAround {
+                        rel: [0.0; 2],
+                        time: 0,
+                    },
+                ),
+            ]);
+            if species == Species::TraderLlama {
+                let panic = Goal::Panic {
+                    speed: 2.0,
+                    to: [0.0; 3],
+                };
+                goals.goals.extend(Selector::new(vec![(1, panic)]).goals);
+            }
+            return (goals, Selector::new(target_goals));
+        }
+        // `Giant` не имеет целей ИИ — только стоит.
+        Species::Giant => return (Selector::default(), Selector::default()),
+        // `ZombieHorse.addBehaviourGoals`: только всплытие и приманка.
+        Species::ZombieHorse => {
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
                     (
-                        1,
-                        Goal::Panic {
-                            speed: info.panic_speed,
-                            to: [0.0; 3],
-                        },
-                    ),
-                    (
-                        2,
-                        Goal::LlamaCaravan {
-                            speed: 2.1,
-                            dist_check: 0,
-                        },
-                    ),
-                    (
                         3,
-                        Goal::LlamaSpit {
-                            attack_time: -1,
-                            see_time: 0,
-                        },
-                    ),
-                    (
-                        4,
-                        Goal::Breed {
-                            speed: 1.0,
-                            partner: None,
-                            love_time: 0,
-                        },
-                    ),
-                    (
-                        5,
                         Goal::Tempt {
-                            speed: info.tempt_speed,
+                            speed: 1.25,
                             calm_down: 0,
                             player: None,
                             can_scare: false,
@@ -661,52 +780,17 @@ fn registered(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     (
-                        6,
+                        4,
                         Goal::FollowParent {
-                            speed: info.follow_parent_speed,
+                            speed: 1.0,
                             parent: None,
                             recalc: 0,
                         },
                     ),
-                    (
-                        7,
-                        Goal::Stroll {
-                            speed: 0.7,
-                            interval: 120,
-                            avoid_water: true,
-                            swim: false,
-                            to: [0.0; 3],
-                        },
-                    ),
-                    (
-                        8,
-                        Goal::LookAtPlayer {
-                            range: 6.0,
-                            at: None,
-                            time: 0,
-                        },
-                    ),
-                    (
-                        9,
-                        Goal::LookAround {
-                            rel: [0.0; 2],
-                            time: 0,
-                        },
-                    ),
-                ]),
-                Selector::new(target_goals),
-            );
-        }
-        // `Giant` не имеет целей ИИ — только стоит.
-        Species::Giant => return (Selector::default(), Selector::default()),
-        // `ZombieHorse`: мирная лошадь без наездника.
-        Species::ZombieHorse => {
-            return (
-                Selector::new(vec![
-                    (1, Goal::Float),
-                    stroll_at(4, 1.0),
-                    look(6, 8.0),
-                    around(6),
+                    stroll_at(6, 0.7),
+                    look(7, 6.0),
+                    around(8),
+                    (9, Goal::RandomStand { time: 0 }),
                 ]),
                 Selector::default(),
             );
@@ -744,10 +828,8 @@ fn registered(species: Species) -> (Selector, Selector) {
                 Selector::new(
                     vec![
                         (1, Goal::Float),
-                        (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
-                        stroll_at(7, 0.5),
-                        look(8, 8.0),
-                        around(8),
+                        (3, Goal::Melee(Box::new(Melee::new(1.2, false)))),
+                        (7, muse(species)),
                     ]
                     .into_iter()
                     .collect(),
@@ -793,6 +875,8 @@ fn registered(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     (2, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                    // Из `Zombie.registerGoals`.
+                    (4, Goal::Visit(Box::new(Visit::eggs()))),
                     (
                         5,
                         Goal::DrownedToBeach {
@@ -829,7 +913,10 @@ fn registered(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (1, Goal::BreakDoor(BreakDoor::new())),
+                    (2, Goal::Spear(Box::default())),
                     (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                    (4, Goal::Visit(Box::new(Visit::eggs()))),
+                    (6, Goal::Visit(Box::new(Visit::points()))),
                     stroll_at(7, 1.0),
                     look(8, 8.0),
                     around(8),
@@ -912,8 +999,18 @@ fn registered(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     (5, Goal::RaidCelebration),
-                    stroll_at(8, 0.6),
-                    look(9, 15.0),
+                    (
+                        8,
+                        Goal::Stroll {
+                            speed: 0.6,
+                            interval: 120,
+                            avoid_water: false,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    glance(9, LookKind::Player, 15.0, 1.0),
+                    glance(10, LookKind::Mob, 15.0, 0.02),
                 ]),
                 Selector::new(vec![
                     hurt_by(1, true),
@@ -947,12 +1044,22 @@ fn registered(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
+                    // `reassessWeaponGoal`: с луком стреляет, без лука бьёт.
                     (4, Goal::RangedBow(Box::new(RangedBow::new(1.0)))),
+                    (
+                        4,
+                        Goal::Melee(Box::new(Melee::new(f64::from(1.2f32), false))),
+                    ),
                     stroll_at(5, 1.0),
                     look(6, 8.0),
                     around(6),
                 ]),
-                Selector::new(vec![hurt_by(1, false), nearest(2, false)]),
+                Selector::new(vec![
+                    hurt_by(1, false),
+                    of_kind(2, PreyKind::Player, true, false, 60),
+                    of_kind(3, PreyKind::IronGolem, true, false, 60),
+                    of_kind(3, PreyKind::Turtle, true, false, 60),
+                ]),
             );
         }
         // `Spider.registerGoals`: боится не свернувшегося броненосца,
@@ -1046,33 +1153,63 @@ fn registered(species: Species) -> (Selector, Selector) {
         // RandomStrollGoal(7), LookAtPlayer(8), RandomLookAround(8).
         Species::Blaze => {
             return (
-                Selector::new(vec![stroll_at(7, 1.0), look(8, 8.0), around(8)]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
-            );
-        }
-        // `WitherSkeleton`: ближний бой, цель — игрок.
-        Species::WitherSkeleton => {
-            return (
                 Selector::new(vec![
-                    (1, Goal::Float),
-                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
-                    stroll_at(5, 1.0),
-                    look(6, 8.0),
-                    around(6),
+                    (5, Goal::HeadHome { to: [0.0; 3] }),
+                    stroll_at(7, 1.0),
+                    look(8, 8.0),
+                    around(8),
                 ]),
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
-        // `ZombifiedPiglin`: нейтрален, пока его не ударят; без
-        // `NearestAttackableTargetGoal` по умолчанию.
-        Species::ZombifiedPiglin => {
+        // `WitherSkeleton`: цели скелета, но с мечом, и ненависть к пиглинам.
+        Species::WitherSkeleton => {
+            let attack = Melee::new(f64::from(1.2f32), false);
             return (
                 Selector::new(vec![
-                    (1, Goal::Float),
-                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                    (2, Goal::RestrictSun),
+                    (
+                        3,
+                        Goal::FleeSun {
+                            speed: 1.0,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::AvoidKin {
+                            walk: 1.0,
+                            sprint: 1.2,
+                            range: 6.0,
+                            kind: AvoidKind::WolfAll,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (4, Goal::Melee(Box::new(attack))),
                     stroll_at(5, 1.0),
                     look(6, 8.0),
                     around(6),
+                ]),
+                Selector::new(vec![
+                    hurt_by(1, false),
+                    of_kind(2, PreyKind::Player, true, false, 60),
+                    of_kind(3, PreyKind::Piglin, true, false, 60),
+                    of_kind(3, PreyKind::IronGolem, true, false, 60),
+                    of_kind(3, PreyKind::Turtle, true, false, 60),
+                ]),
+            );
+        }
+        // `ZombifiedPiglin.addBehaviourGoals` поверх `Zombie.registerGoals`.
+        Species::ZombifiedPiglin => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::Spear(Box::default())),
+                    (2, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                    (4, Goal::Visit(Box::new(Visit::eggs()))),
+                    stroll_at(7, 1.0),
+                    look(8, 8.0),
+                    around(8),
                 ]),
                 Selector::new(vec![
                     hurt_by(1, true),
@@ -1137,6 +1274,14 @@ fn registered(species: Species) -> (Selector, Selector) {
                             anchor: None,
                         },
                     ),
+                    (
+                        2,
+                        Goal::FollowParent {
+                            speed: f64::from(0.6f32),
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
                     (3, Goal::Shore(Shore::default())),
                     (
                         4,
@@ -1148,8 +1293,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
-                    look(6, 8.0),
-                    around(7),
+                    (6, muse(species)),
                 ]),
                 Selector::default(),
             );
@@ -1178,6 +1322,13 @@ fn registered(species: Species) -> (Selector, Selector) {
                     (
                         6,
                         Goal::Melee(Box::new(Melee::new(f64::from(1.2f32), true))),
+                    ),
+                    (
+                        8,
+                        Goal::Aqua(Aqua::Escort {
+                            recalc: 0,
+                            ahead: false,
+                        }),
                     ),
                     (
                         9,
@@ -1225,6 +1376,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
+                    (6, muse(species)),
                 ]),
                 Selector::default(),
             );
@@ -1320,14 +1472,11 @@ fn registered(species: Species) -> (Selector, Selector) {
             }
             return (Selector::new(goals), Selector::default());
         }
-        // Летучая мышь и пчела: движение отдельной строкой.
-        // `Guardian.registerGoals`: RandomStrollGoal(1.0, 80) на 7,
-        // GuardianAttackGoal(4) ведёт `guardian_ai_step`, взгляд на игрока
-        // (8) и RandomLookAround(9); цель — `NearestAttackableTargetGoal`
-        // по GuardianAttackSelector (без HurtByTargetGoal).
+        // `Guardian.registerGoals`: луч (4) ведёт `guardian_ai_step`.
         Species::Guardian | Species::ElderGuardian => {
             return (
                 Selector::new(vec![
+                    (5, Goal::HeadHome { to: [0.0; 3] }),
                     (
                         7,
                         Goal::Stroll {
@@ -1339,9 +1488,10 @@ fn registered(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     look(8, 8.0),
+                    glance(8, LookKind::Own, 12.0, 0.01),
                     around(9),
                 ]),
-                Selector::new(vec![nearest(2, false)]),
+                Selector::new(vec![nearest(1, false)]),
             );
         }
         // `Silverfish.registerGoals`: Float, MeleeAttackGoal(4),
@@ -1351,6 +1501,7 @@ fn registered(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
+                    (1, Goal::Errand(Errand::ClimbSnow)),
                     (4, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                     (
                         5,
@@ -1370,6 +1521,7 @@ fn registered(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
+                    (1, Goal::Errand(Errand::ClimbSnow)),
                     (2, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                     stroll_at(3, 1.0),
                     look(7, 8.0),
@@ -1419,19 +1571,24 @@ fn registered(species: Species) -> (Selector, Selector) {
         // хоглинов (кроме `CannotHunt`/`HUNTED_RECENTLY`); золото и бартер —
         // в `play/mobs.rs`.
         Species::Piglin => {
+            let mut attack = Melee::new(1.0, true);
+            attack.follow = true;
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
+                    (1, Goal::Covet(Covet::default())),
                     (2, Goal::RangedCrossbow(Box::new(RangedCrossbow::new(1.0)))),
-                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
-                    stroll_at(8, 0.6),
-                    look(9, 8.0),
+                    (3, Goal::Melee(Box::new(attack))),
+                    (4, Goal::Retreat),
+                    (5, shun()),
+                    (6, Goal::PiglinLife(Box::default())),
                 ]),
                 Selector::new(vec![
                     hurt_by(1, true),
-                    of_kind(2, PreyKind::Player, true, false, 60),
+                    of_kind(2, PreyKind::Other, true, false, 60),
+                    of_kind(3, PreyKind::Player, true, false, 60),
                     (
-                        3,
+                        4,
                         Goal::HuntHoglin {
                             tg: TargetState::default(),
                         },
@@ -1439,15 +1596,16 @@ fn registered(species: Species) -> (Selector, Selector) {
                 ]),
             );
         }
-        // `Witch.registerGoals`: `Float`, `RangedAttackGoal(1.0, 60, 10)`
-        // (бросок — в `play/mobs.rs`), прогулка 1.0, взгляд 8, цели — обидчик
-        // и ближайший игрок.
+        // `Witch.registerGoals`: питьё — в `play/mobs`.
         Species::Witch => {
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
-                    (1, Goal::ObtainBanner { item: None }),
+                    (2, Goal::Lob(Lob::new(1.0, 60, 10.0))),
                     stroll_at(2, 1.0),
+                    look(3, 8.0),
+                    around(3),
+                    (1, Goal::ObtainBanner { item: None }),
                     (
                         3,
                         Goal::RaidPathfind {
@@ -1455,8 +1613,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             next_recruit: 0,
                         },
                     ),
-                    look(3, 8.0),
-                    around(3),
+                    (4, patrol()),
                     (
                         4,
                         Goal::RaidMoveVillage {
@@ -1468,46 +1625,77 @@ fn registered(species: Species) -> (Selector, Selector) {
                     ),
                     (5, Goal::RaidCelebration),
                 ]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![
+                    hurt_by(1, false),
+                    (
+                        2,
+                        Goal::Errand(Errand::HealRaider {
+                            tg: TargetState::default(),
+                        }),
+                    ),
+                    nearest(3, false),
+                ]),
             );
         }
-        // `Wolf.registerGoals`: Float, MeleeAttackGoal(1.0, true),
-        // FollowOwnerGoal(1.0, 10, 2), прогулка 1.0, взгляд 8; цели —
-        // защита владельца, HurtBy, охота (у не приручённых) и размножение.
+        // `Wolf.registerGoals`. Месть за хозяина (`OwnerHurtBy`, `OwnerHurt`)
+        // ведёт `DefendTrusted`.
         Species::Wolf => {
             let mut attack = Melee::new(1.0, false);
             attack.follow = true;
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
-                    (3, Goal::Melee(Box::new(attack))),
                     (
-                        5,
-                        Goal::FollowOwner {
-                            speed: 1.0,
-                            recalc: 0,
-                            teleport_cooldown: 0,
+                        1,
+                        Goal::Panic {
+                            speed: 1.5,
+                            to: [0.0; 3],
                         },
                     ),
                     (
+                        3,
+                        Goal::AvoidKin {
+                            walk: 1.5,
+                            sprint: 1.5,
+                            range: 24.0,
+                            kind: AvoidKind::Llama,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::Leap {
+                            y: f64::from(0.4f32),
+                            target: None,
+                        },
+                    ),
+                    (5, Goal::Melee(Box::new(attack))),
+                    (
                         6,
+                        Goal::FollowOwner {
+                            speed: 1.0,
+                            start: 10.0,
+                            stop: 2.0,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        7,
                         Goal::Breed {
                             speed: 1.0,
                             partner: None,
                             love_time: 0,
                         },
                     ),
-                    (
-                        7,
-                        Goal::Tempt {
-                            speed: info.tempt_speed,
-                            calm_down: 0,
-                            player: None,
-                            can_scare: false,
-                            anchor: None,
-                        },
-                    ),
                     stroll_at(8, 1.0),
+                    (
+                        9,
+                        Goal::Errand(Errand::Beg {
+                            player: None,
+                            time: 0,
+                        }),
+                    ),
                     look(10, 8.0),
                     around(10),
                 ]),
@@ -1515,6 +1703,16 @@ fn registered(species: Species) -> (Selector, Selector) {
                     (
                         1,
                         Goal::DefendTrusted {
+                            dealt: false,
+                            target: None,
+                            timestamp: 0,
+                            tg: TargetState::default(),
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::DefendTrusted {
+                            dealt: true,
                             target: None,
                             timestamp: 0,
                             tg: TargetState::default(),
@@ -1530,25 +1728,20 @@ fn registered(species: Species) -> (Selector, Selector) {
                             tg: TargetState::default(),
                         },
                     ),
-                    (
-                        7,
-                        Goal::NearestOfKind {
-                            kind: PreyKind::Skeleton,
-                            interval: reduced(10),
-                            see: false,
-                            day_neutral: false,
-                            tg: TargetState::default(),
-                        },
-                    ),
+                    of_kind(7, PreyKind::Skeleton, false, false, 60),
                     reset_anger(8, true),
                 ]),
             );
         }
-        // `SnowGolem.registerGoals`: снежки, прогулка, взгляд; цели — `Enemy`
-        // (в `Senses::prey` переданы враждебные мобы).
+        // `SnowGolem.registerGoals`; цели — `Enemy`.
         Species::SnowGolem => {
             return (
-                Selector::new(vec![stroll_at(2, 1.0), look(3, 6.0), around(4)]),
+                Selector::new(vec![
+                    (1, Goal::Lob(Lob::new(1.25, 20, 10.0))),
+                    stroll_at(2, 1.0),
+                    look(3, 6.0),
+                    around(4),
+                ]),
                 Selector::new(vec![(
                     1,
                     Goal::NearestPrey {
@@ -1627,7 +1820,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     stroll_at(5, 1.0),
-                    look(6, 6.0),
+                    (6, muse(species)),
                 ]),
                 Selector::default(),
             );
@@ -1700,9 +1893,41 @@ fn registered(species: Species) -> (Selector, Selector) {
         }
         // Не `Mob`: целей нет.
         Species::Mannequin => return Default::default(),
-        Species::EnderDragon | Species::EndCrystal | Species::Parrot => {
+        Species::EnderDragon | Species::EndCrystal => return Default::default(),
+        // `Parrot.registerGoals`.
+        Species::Parrot => {
             return (
-                Selector::new(vec![stroll_at(5, 1.0), look(6, 8.0), around(8)]),
+                Selector::new(vec![
+                    (
+                        0,
+                        Goal::Panic {
+                            speed: 1.25,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (0, Goal::Float),
+                    look(1, 8.0),
+                    (
+                        2,
+                        Goal::FollowOwner {
+                            speed: 1.0,
+                            start: 5.0,
+                            stop: 1.0,
+                            recalc: 0,
+                        },
+                    ),
+                    (2, Goal::Errand(Errand::Wander { to: [0.0; 3] })),
+                    (3, Goal::Errand(Errand::Shoulder)),
+                    (
+                        3,
+                        Goal::Errand(Errand::FollowMob {
+                            stop: 3.0,
+                            area: 7.0,
+                            leader: None,
+                            recalc: 0,
+                        }),
+                    ),
+                ]),
                 Selector::default(),
             );
         }
@@ -1795,6 +2020,8 @@ fn registered(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
+                    (0, Goal::Errand(Errand::ClimbSnow)),
+                    (1, Goal::Fox(FoxGoal::Faceplant { left: 0 })),
                     (
                         2,
                         Goal::Panic {
@@ -1842,7 +2069,22 @@ fn registered(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
+                    (5, Goal::Fox(FoxGoal::Stalk)),
+                    (6, Goal::Fox(FoxGoal::Pounce)),
+                    (
+                        6,
+                        Goal::Fox(FoxGoal::Shelter {
+                            wait: reduced(100),
+                            to: [0.0; 3],
+                        }),
+                    ),
                     (7, Goal::Melee(Box::new(melee))),
+                    (
+                        7,
+                        Goal::Fox(FoxGoal::Sleep {
+                            wait: rand::random::<u32>() as i32 & 63,
+                        }),
+                    ),
                     (
                         8,
                         Goal::FollowParent {
@@ -1851,6 +2093,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             recalc: 0,
                         },
                     ),
+                    (9, Goal::Visit(Box::new(Visit::Stroll { to: [0; 3] }))),
                     (
                         10,
                         Goal::FoxEatBerries {
@@ -1887,24 +2130,27 @@ fn registered(species: Species) -> (Selector, Selector) {
                             time: 0,
                         },
                     ),
+                    (
+                        13,
+                        Goal::Fox(FoxGoal::Perch {
+                            rel: [0.0; 2],
+                            time: 0,
+                            looks: 0,
+                        }),
+                    ),
                 ]),
                 Selector::new(vec![
                     (
                         3,
                         Goal::DefendTrusted {
+                            dealt: false,
                             target: None,
                             timestamp: 0,
                             tg: TargetState::default(),
                         },
                     ),
-                    (
-                        4,
-                        Goal::NearestPrey {
-                            interval: reduced(10),
-                            see: false,
-                            tg: TargetState::default(),
-                        },
-                    ),
+                    (4, Goal::Fox(FoxGoal::hunt(true))),
+                    (6, Goal::Fox(FoxGoal::hunt(false))),
                 ]),
             );
         }
@@ -1958,37 +2204,13 @@ fn registered(species: Species) -> (Selector, Selector) {
                             recalc: 0,
                         },
                     ),
-                    (
-                        4,
-                        Goal::Stroll {
-                            speed: 1.0,
-                            interval: 120,
-                            avoid_water: true,
-                            swim: false,
-                            to: [0.0; 3],
-                        },
-                    ),
-                    (
-                        5,
-                        Goal::LookAtPlayer {
-                            range: 6.0,
-                            at: None,
-                            time: 0,
-                        },
-                    ),
-                    (
-                        6,
-                        Goal::LookAround {
-                            rel: [0.0; 2],
-                            time: 0,
-                        },
-                    ),
+                    (4, muse(species)),
                 ]),
                 Selector::default(),
             );
         }
         // `Panda.registerGoals`: паника 2.0, размножение 1.0, атака 1.2,
-        // приманка бамбуком 1.0, редкие позы (сидит/лежит/катается), взгляд 6,
+        // приманка бамбуком 1.0, сидит/лежит/кувыркается, взгляд 6,
         // родитель 1.25, прогулка 1.0; цель — только обидчик.
         Species::Panda => {
             let mut melee = Melee::new(1.2, false);
@@ -2022,7 +2244,29 @@ fn registered(species: Species) -> (Selector, Selector) {
                             anchor: None,
                         },
                     ),
-                    (7, Goal::PandaIdle { action: 0, time: 0 }),
+                    (
+                        6,
+                        Goal::AvoidPlayer {
+                            walk: 2.0,
+                            sprint: 2.0,
+                            range: 8.0,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        6,
+                        Goal::AvoidKin {
+                            walk: 2.0,
+                            sprint: 2.0,
+                            range: 4.0,
+                            kind: AvoidKind::Monster,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (7, Goal::Panda(PandaGoal::Sit { wait: 0 })),
+                    (8, Goal::Panda(PandaGoal::Lie { wait: 0 })),
                     (8, Goal::PandaSneeze),
                     (
                         9,
@@ -2039,6 +2283,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             time: 0,
                         },
                     ),
+                    (12, Goal::Panda(PandaGoal::Roll)),
                     (
                         13,
                         Goal::FollowParent {
@@ -2115,13 +2360,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
-                    (
-                        6,
-                        Goal::LookAround {
-                            rel: [0.0; 2],
-                            time: 0,
-                        },
-                    ),
+                    (6, muse(species)),
                 ]),
                 Selector::default(),
             );
@@ -2167,39 +2406,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             target: None,
                         },
                     ),
-                    (
-                        3,
-                        Goal::FollowParent {
-                            speed: info.follow_parent_speed,
-                            parent: None,
-                            recalc: 0,
-                        },
-                    ),
-                    (
-                        4,
-                        Goal::Stroll {
-                            speed: 1.0,
-                            interval: 120,
-                            avoid_water: true,
-                            swim: false,
-                            to: [0.0; 3],
-                        },
-                    ),
-                    (
-                        5,
-                        Goal::LookAtPlayer {
-                            range: 6.0,
-                            at: None,
-                            time: 0,
-                        },
-                    ),
-                    (
-                        6,
-                        Goal::LookAround {
-                            rel: [0.0; 2],
-                            time: 0,
-                        },
-                    ),
+                    (4, muse(species)),
                 ]),
                 Selector::default(),
             );
@@ -2268,6 +2475,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             time: 0,
                         },
                     ),
+                    glance(9, LookKind::Own, 8.0, 0.02),
                 ]),
                 Selector::default(),
             );
@@ -2352,6 +2560,13 @@ fn registered(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
+                    (
+                        0,
+                        Goal::Panic {
+                            speed: 2.5,
+                            to: [0.0; 3],
+                        },
+                    ),
                     (1, Goal::AllayDeliver { to: [0.0; 3] }),
                     (
                         2,
@@ -2371,21 +2586,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
-                    (
-                        5,
-                        Goal::LookAtPlayer {
-                            range: 8.0,
-                            at: None,
-                            time: 0,
-                        },
-                    ),
-                    (
-                        6,
-                        Goal::LookAround {
-                            rel: [0.0; 2],
-                            time: 0,
-                        },
-                    ),
+                    (5, muse(species)),
                 ]),
                 Selector::default(),
             );
@@ -2429,51 +2630,224 @@ fn registered(species: Species) -> (Selector, Selector) {
                             recalc: 0,
                         },
                     ),
-                    (
-                        6,
-                        Goal::Stroll {
-                            speed: 1.0,
-                            interval: 60,
-                            avoid_water: true,
-                            swim: false,
-                            to: [0.0; 3],
-                        },
-                    ),
-                    (
-                        7,
-                        Goal::LookAtPlayer {
-                            range: 8.0,
-                            at: None,
-                            time: 0,
-                        },
-                    ),
-                    (
-                        7,
-                        Goal::LookAround {
-                            rel: [0.0; 2],
-                            time: 0,
-                        },
-                    ),
+                    (5, muse(species)),
                 ]),
                 Selector::default(),
             );
         }
-        // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
-        // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
+        // `PolarBear.registerGoals`.
         Species::PolarBear => {
+            let mut attack = Melee::new(1.25, false);
+            attack.follow = true;
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
-                    (2, Goal::Melee(Box::new(Melee::new(1.0, false)))),
-                    stroll_at(6, 0.7),
-                    look(7, 6.0),
-                    around(8),
+                    (1, Goal::Melee(Box::new(attack))),
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: 2.0,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::FollowParent {
+                            speed: 1.25,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 120,
+                            avoid_water: false,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    look(6, 6.0),
+                    around(7),
                 ]),
                 Selector::new(vec![
                     hurt_by(1, true),
+                    (
+                        2,
+                        Goal::Errand(Errand::GuardCub {
+                            tg: TargetState::default(),
+                        }),
+                    ),
                     angry_player(3),
+                    (
+                        4,
+                        Goal::NearestPrey {
+                            interval: reduced(10),
+                            see: true,
+                            tg: TargetState::default(),
+                        },
+                    ),
                     reset_anger(5, false),
                 ]),
+            );
+        }
+        // `Cat.registerGoals`; сидеть по приказу — в `server_ai_step`.
+        Species::Cat => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: 1.5,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (3, Goal::CatRelax),
+                    (
+                        4,
+                        Goal::Tempt {
+                            speed: 0.6,
+                            calm_down: 0,
+                            player: None,
+                            can_scare: true,
+                            anchor: None,
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::AvoidPlayer {
+                            walk: 0.8,
+                            sprint: 1.33,
+                            range: 16.0,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (5, Goal::CatLieOnBlock),
+                    (
+                        6,
+                        Goal::FollowOwner {
+                            speed: 1.0,
+                            start: 10.0,
+                            stop: 5.0,
+                            recalc: 0,
+                        },
+                    ),
+                    (7, Goal::CatSitOnBlock),
+                    (
+                        8,
+                        Goal::Leap {
+                            y: f64::from(0.3f32),
+                            target: None,
+                        },
+                    ),
+                    (
+                        9,
+                        Goal::OcelotAttack {
+                            target: None,
+                            attack_time: 0,
+                        },
+                    ),
+                    (
+                        10,
+                        Goal::Breed {
+                            speed: 0.8,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    stroll_at(11, 0.8),
+                    look(12, 10.0),
+                ]),
+                Selector::new(vec![(
+                    1,
+                    Goal::NearestPrey {
+                        interval: reduced(10),
+                        see: false,
+                        tg: TargetState::default(),
+                    },
+                )]),
+            );
+        }
+        // `Rabbit.registerGoals`; кролик-убийца — [`killer_rabbit`].
+        Species::Rabbit => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    (1, Goal::Errand(Errand::ClimbSnow)),
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: 2.2,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::Breed {
+                            speed: 0.8,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::Tempt {
+                            speed: 1.0,
+                            calm_down: 0,
+                            player: None,
+                            can_scare: false,
+                            anchor: None,
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::AvoidPlayer {
+                            walk: 2.2,
+                            sprint: 2.2,
+                            range: 8.0,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::AvoidKin {
+                            walk: 2.2,
+                            sprint: 2.2,
+                            range: 10.0,
+                            kind: AvoidKind::WolfAll,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::AvoidKin {
+                            walk: 2.2,
+                            sprint: 2.2,
+                            range: 4.0,
+                            kind: AvoidKind::Monster,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::RabbitRaidGarden {
+                            target: None,
+                            next_start: 0,
+                            try_ticks: 0,
+                            max_stay: 0,
+                            can_raid: false,
+                        },
+                    ),
+                    stroll_at(6, 0.6),
+                    look(11, 10.0),
+                ]),
+                Selector::default(),
             );
         }
         _ => {}
@@ -2482,8 +2856,7 @@ fn registered(species: Species) -> (Selector, Selector) {
     // `EatBlockGoal` на 5, прогулка и взгляд сдвинуты на единицу.
     let sheep = species == Species::Sheep;
     let pig = u8::from(species == Species::Pig);
-    let rabbit = species == Species::Rabbit;
-    let shift = u8::from(sheep) + pig + u8::from(rabbit);
+    let shift = u8::from(sheep) + pig;
     let mut goals = vec![
         (0, Goal::Float),
         (
@@ -2507,8 +2880,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                 speed: info.tempt_speed,
                 calm_down: 0,
                 player: None,
-                // `CatTemptGoal`: `canScare = true` (до выбора конкретного игрока).
-                can_scare: species == Species::Cat,
+                can_scare: false,
                 anchor: None,
             },
         ),
@@ -2521,42 +2893,72 @@ fn registered(species: Species) -> (Selector, Selector) {
             },
         ),
     ];
-    if species == Species::Cat {
-        // `CatRelaxOnOwnerGoal` (3), `CatAvoidEntityGoal` для неприрученных
-        // (4), `CatLieOnBlockGoal` (5) и `CatSitOnBlockGoal` (7).
-        goals.push((3, Goal::CatRelax));
-        goals.push((
-            4,
-            Goal::AvoidPlayer {
-                walk: 0.8,
-                sprint: 1.33,
-                range: 16.0,
-                from: [0.0; 3],
-                to: [0.0; 3],
-            },
-        ));
-        goals.push((5, Goal::CatLieOnBlock));
-        goals.push((7, Goal::CatSitOnBlock));
-    }
     if sheep {
         goals.push((5, Goal::EatBlock { tick: 0 }));
     }
-    if rabbit {
-        goals.push((
-            5,
-            Goal::RabbitRaidGarden {
-                target: None,
-                next_start: 0,
-                try_ticks: 0,
-                max_stay: 0,
-                can_raid: false,
-            },
-        ));
+    if species == Species::Armadillo {
+        goals.push((5, muse(species)));
+        return (Selector::new(goals), Selector::default());
     }
     goals.push(stroll_at(5 + shift, 1.0));
     goals.push(look(6 + shift, 6.0));
     goals.push(around(7 + shift));
     (Selector::new(goals), Selector::default())
+}
+
+/// Чем мобы с «мозгом» заняты без дела (`initIdleActivity`).
+fn muse(species: Species) -> Goal {
+    let shares = |stroll, follow, gaze, sit, rest| Shares {
+        stroll,
+        follow,
+        gaze,
+        sit,
+        rest,
+    };
+    let base = Habits {
+        speed: 1.0,
+        shares: Shares::default(),
+        idle: (30, 60),
+        glance: Some((30, 60)),
+        around: false,
+        patient: false,
+    };
+    Goal::Muse(Box::new(Muse::new(match species {
+        Species::Armadillo => Habits {
+            shares: shares(1, 1, 0, 0, 1),
+            around: true,
+            patient: true,
+            ..base
+        },
+        Species::Camel | Species::CamelHusk => Habits {
+            speed: 2.0,
+            shares: shares(1, 1, 0, 1, 1),
+            around: true,
+            patient: true,
+            ..base
+        },
+        Species::Goat => Habits {
+            shares: shares(2, 2, 0, 0, 1),
+            ..base
+        },
+        Species::Sniffer => Habits {
+            shares: shares(1, 2, 1, 0, 2),
+            idle: (5, 20),
+            glance: None,
+            ..base
+        },
+        Species::Warden => Habits {
+            speed: 0.5,
+            shares: shares(2, 0, 0, 0, 1),
+            glance: None,
+            ..base
+        },
+        Species::CopperGolem => Habits {
+            glance: Some((40, 80)),
+            ..base
+        },
+        _ => base,
+    })))
 }
 
 /// `NearestAttackableTargetGoal<Player>` с `isAngryAt`.
@@ -2568,4 +2970,41 @@ fn angry_player(priority: u8) -> (u8, Goal) {
 fn reset_anger(priority: u8, alert: bool) -> (u8, Goal) {
     let timestamp = 0;
     (priority, Goal::ResetAnger { alert, timestamp })
+}
+
+/// `Rabbit.setVariant(EVIL)`: кролик-убийца нападает на игроков и волков.
+pub fn killer_rabbit() -> (Selector, Selector) {
+    let (mut goals, _) = for_species(Species::Rabbit);
+    let mut attack = Melee::new(1.4, false);
+    attack.follow = true;
+    let more = Selector::new(vec![(4, Goal::Melee(Box::new(attack)))]);
+    goals.goals.extend(more.goals);
+    let of_kind = |kind| {
+        let goal = Goal::NearestOfKind {
+            kind,
+            interval: reduced(10),
+            see: true,
+            day_neutral: false,
+            tg: TargetState::default(),
+        };
+        (2, goal)
+    };
+    let revenge = Goal::HurtBy {
+        alert: true,
+        timestamp: 0,
+        tg: TargetState::default(),
+    };
+    let targets = vec![
+        (1, revenge),
+        of_kind(PreyKind::Player),
+        of_kind(PreyKind::Wolf),
+    ];
+    (goals, Selector::new(targets))
+}
+
+fn shun() -> Goal {
+    Goal::Shun {
+        to: [0.0; 3],
+        speed: 1.0,
+    }
 }

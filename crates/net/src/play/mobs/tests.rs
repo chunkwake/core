@@ -918,7 +918,7 @@ fn fox_variant_flags_and_trust_are_synced() {
         MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
         vec![
             (18, play::Meta::Int(1)),
-            (19, play::Meta::Byte(18)),
+            (19, play::Meta::Byte(36)),
             (20, play::Meta::OptUuid(Some(7))),
         ]
     );

@@ -16,6 +16,8 @@ pub struct LevelView {
     pub now: i64,
     /// `GameRules.UNIVERSAL_ANGER`.
     pub universal_anger: bool,
+    /// `Level.isThundering`.
+    pub thunder: bool,
     /// Секции с занятыми точками деревни (`PoiManager.isVillageCenter`).
     pub village_sections: Vec<[i32; 3]>,
     /// Занятые точки интереса.
@@ -37,6 +39,7 @@ pub struct VillagerView {
 pub static PLAIN_LEVEL: LevelView = LevelView {
     now: 0,
     universal_anger: false,
+    thunder: false,
     village_sections: Vec::new(),
     village_points: Vec::new(),
     villagers: Vec::new(),
@@ -132,7 +135,7 @@ pub(crate) fn update_anger(m: &mut Mob, s: &mut Senses) {
     let player = |u: u128| s.players.iter().any(|p| p.uuid == u);
     let safe = |u: u128| s.untouchable.contains(&u) || (player(u) && s.difficulty == 0);
     let before = m.angry_at;
-    let alive = |u: u128| s.prey.iter().any(|p| p.uuid == u) || player(u);
+    let alive = |u: u128| s.victim(u).is_some() || player(u);
     let target = m.target.filter(|&t| alive(t) && !safe(t));
     if let Some(t) = target {
         m.angry_at = Some(t);
@@ -143,6 +146,25 @@ pub(crate) fn update_anger(m: &mut Mob, s: &mut Senses) {
         m.stop_being_angry();
     }
     m.stamp_anger(s.level.now);
+}
+
+/// `HurtByTargetGoal.alertOthers`: слышит ли `other` зов обиженного вида
+/// `caller` с хозяином `owner`.
+pub fn heeds_alert(caller: Species, owner: Option<u128>, other: &Mob) -> bool {
+    // `getEntitiesOfClass(Zombie.class)` берёт и наследников, кроме
+    // зомбифицированного пиглина.
+    let kin = other.species == caller
+        || caller == Species::Zombie
+            && matches!(
+                other.species,
+                Species::Husk | Species::Drowned | Species::Frostbite | Species::ZombieVillager
+            );
+    kin && match caller {
+        Species::PolarBear | Species::Piglin => !other.is_baby(),
+        Species::Panda => other.panda_variant() == crate::PANDA_AGGRESSIVE,
+        Species::Wolf => other.owner == owner,
+        _ => true,
+    }
 }
 
 #[cfg(test)]

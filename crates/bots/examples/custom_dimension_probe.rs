@@ -24,7 +24,7 @@ fn flatten(v: &Value) -> String {
         return n.to_string();
     }
     if let Some(s) = v.get("text").and_then(Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(Value::as_array) {
@@ -123,7 +123,7 @@ async fn main() {
         .await;
     let noise_feedback = p.chat.clone();
     p.chat.clear();
-    p.cmd("execute in probe:test if block 0 64 0 minecraft:gold_block run say DIM_OK")
+    p.cmd("execute in probe:test if block 0 64 0 minecraft:gold_block run tellraw @s \"DIM_OK\"")
         .await;
     assert!(
         p.chat.contains("DIM_OK"),
@@ -136,8 +136,10 @@ async fn main() {
         .await;
     let flat_feedback = p.chat.clone();
     p.chat.clear();
-    p.cmd("execute in probe:flat if block 0 60 0 minecraft:diamond_block run say FLAT_OK")
-        .await;
+    p.cmd(
+        "execute in probe:flat if block 0 60 0 minecraft:diamond_block run tellraw @s \"FLAT_OK\"",
+    )
+    .await;
     assert!(
         p.chat.contains("FLAT_OK"),
         "плоское измерение probe:flat не приняло setblock: setblock={flat_feedback:?}, chat={:?}",

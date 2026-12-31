@@ -250,28 +250,30 @@ async fn serve(dir: &Path) -> Result<(), String> {
     // данных нет, остаётся прежний путь: кэш, а без него генератор из jar.
     let cache_root = props.generated_path(dir);
     let data_dir = vanilla_data(&props, &version, dir, &cache_root)?;
-    // `worldgen/*` и data-driven реестры из `<world>/datapacks` накладываются
-    // на встроенные данные; без паков возвращается исходный каталог.
+    // Датапаки из `<world>/datapacks` накладываются на встроенные данные; без
+    // паков возвращается исходный каталог.
     let world_dir = dir.join(&props.level_name);
-    let gen_data_dir = match chunkwake_server::datapack::merged_data_dir(&data_dir, &world_dir) {
-        Ok(path) => path,
-        Err(error) => {
-            // Как ваниль: сломанный пак не мешает запуску.
-            tracing::warn!("datapacks: {error}; using built-in data");
-            data_dir.clone()
-        }
-    };
+    let (mut gen_data_dir, mut changed_vanilla) =
+        match chunkwake_server::datapack::merged_data_dir(&data_dir, &world_dir) {
+            Ok(merged) => merged,
+            Err(error) => {
+                // Как ваниль: сломанный пак не мешает запуску.
+                tracing::warn!("datapacks: {error}; using built-in data");
+                (data_dir.clone(), false)
+            }
+        };
     // Paper: `bootstrap` плагинов и `RegistryEvents` — до загрузки реестров.
     // Без плагинов с `bootstrapper` JVM, как раньше, поднимается после мира.
     let mut early_plugins = None;
-    let mut changed_vanilla = false;
-    let mut gen_data_dir = gen_data_dir;
     if plugins::has_bootstrapper(&dir.join("plugins"))
         && let Some(booted) = boot_plugins(dir, &props, &gen_data_dir, true).await
     {
         if let Some(entries) = &booted.registry_entries {
             match chunkwake_server::datapack::plugin_entries(&gen_data_dir, &world_dir, entries) {
-                Ok((path, changed)) => (gen_data_dir, changed_vanilla) = (path, changed),
+                Ok((path, changed)) => {
+                    gen_data_dir = path;
+                    changed_vanilla |= changed;
+                }
                 Err(error) => tracing::warn!("registry events: {error}"),
             }
         }

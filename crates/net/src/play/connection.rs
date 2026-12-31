@@ -131,6 +131,13 @@ impl PlayPlan {
         if let Some(c) = loaded.as_ref().and_then(|s| s.bukkit_values.clone()) {
             self.bukkit_values.lock().unwrap().insert(player.uuid, c);
         }
+        self.load_shoulders(
+            player.uuid,
+            loaded
+                .as_ref()
+                .map(|s| s.shoulders.clone())
+                .unwrap_or_default(),
+        );
         self.load_attributes(
             player.uuid,
             loaded.as_ref().map_or(&[][..], |s| s.attributes.as_slice()),
@@ -369,6 +376,7 @@ impl PlayPlan {
         // Немедленно запрашиваем автосохранение, оставляя снимок до подтверждения записи.
         self.snapshot(uuid, &state);
         self.root_vehicles.lock().unwrap().remove(&uuid);
+        self.shoulders.lock().unwrap().remove(&uuid);
         self.forget_prefs(uuid);
         if let Some(source) = self.players_source.get() {
             source.schedule_save();

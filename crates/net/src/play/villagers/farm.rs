@@ -109,7 +109,12 @@ impl PlayPlan {
             let (dx, dz) = (center[0] - v.pos[0], center[2] - v.pos[2]);
             if dx * dx + dz * dz < ARRIVED * ARRIVED {
                 let at = [center[0], v.pos[1], center[2]];
-                return self.walk_step_direct(v, at, walk_blocks(v.trader, 0.5), 0.1);
+                return self.walk_step_direct(
+                    v,
+                    at,
+                    walk_blocks(v.attr("minecraft:movement_speed"), 0.5),
+                    0.1,
+                );
             }
             // `WalkTarget(aboveFarmlandPos/cropPos, 0.5, 1)`.
             return self.walk_step(v, [center[0], v.pos[1], center[2]], 0.5);

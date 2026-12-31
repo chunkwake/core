@@ -21,23 +21,22 @@ struct Probe {
     chat: String,
 }
 
-fn flatten(v: &Value) -> String {
-    if let Some(s) = v.as_str() {
-        return s.to_owned();
+fn flatten(v: &serde_json::Value) -> String {
+    let mut out = match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    if let Some(s) = v.get("text").and_then(|t| t.as_str()) {
+        out.push_str(s);
     }
-    if let Some(n) = v.as_i64() {
-        return n.to_string();
-    }
-    if let Some(s) = v.get("text").and_then(Value::as_str) {
-        return s.to_owned();
-    }
-    let mut out = String::new();
-    if let Some(args) = v.get("with").and_then(Value::as_array) {
-        for arg in args {
-            out.push_str(&flatten(arg));
-            out.push(' ');
+    for list in ["with", "extra"] {
+        for part in v.get(list).and_then(|l| l.as_array()).into_iter().flatten() {
+            out.push_str(&flatten(part));
         }
     }
+    // Чат раскладывает NBT по кускам с пробелами.
+    out.retain(|ch| ch != ' ');
     out
 }
 

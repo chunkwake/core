@@ -38,9 +38,17 @@ impl Ctx<'_, '_, '_, '_, '_> {
         self.s
             .prey
             .iter()
+            .chain(self.s.grudges)
             .chain(self.s.trusted_hurts.iter().map(|h| &h.attacker))
             .find(|p| p.uuid == uuid && !self.s.untouchable.contains(&uuid))
             .copied()
+    }
+
+    /// Любой живой рядом: игрок, сосед, добыча или обидчик.
+    pub(super) fn anyone(&self, uuid: u128) -> Option<Prey> {
+        self.player(uuid)
+            .or_else(|| self.s.crowd.iter().find(|p| p.uuid == uuid).copied())
+            .or_else(|| self.s.victim(uuid))
     }
 
     pub(super) fn kin(&self, id: i32) -> Option<Kin> {
@@ -60,9 +68,42 @@ impl Ctx<'_, '_, '_, '_, '_> {
     }
 }
 
+/// `lookForWater`: ближайшая вода по шагам не дальше `reach` блоков, если
+/// клетка моба свободна.
+pub(crate) fn near_water(m: &Mob, w: &World, reach: i32) -> Option<[f64; 3]> {
+    let b = m.pos.map(|v| v.floor() as i32);
+    if !(w.shape)(b).is_empty() {
+        return None;
+    }
+    let mut best: Option<(i32, [i32; 3])> = None;
+    for y in -1..=1i32 {
+        for x in -reach..=reach {
+            for z in -reach..=reach {
+                let p = [b[0] + x, b[1] + y, b[2] + z];
+                let d = x.abs() + y.abs() + z.abs();
+                if best.is_none_or(|(far, _)| d < far) && (w.water)(p) {
+                    best = Some((d, p));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p.map(f64::from))
+}
+
+/// `AxolotlAi`: на суше аксолотль ползёт на 0.15, что бы ни делал; к паре
+/// (`AnimalMakeLove`) — всегда на 0.2.
+pub(super) fn ashore_speed(m: &Mob, water: bool, speed: f64) -> f64 {
+    if m.species == Species::Axolotl && !water && speed > 0.2 {
+        f64::from(0.15f32)
+    } else {
+        speed
+    }
+}
+
 /// `navigation.moveTo(x, y, z | entity, reach, speed)`.
 pub fn move_to(m: &mut Mob, c: &mut Ctx, to: [f64; 3], reach: i32, speed: f64) -> bool {
     let water = crate::in_water(m, c.w);
+    let speed = ashore_speed(m, water, speed);
     let walk = crate::walker(m, c.w, c.s.difficulty, water);
     let found = m.nav.path_to(c.w, &walk, to, reach, m.follow_range());
     m.nav.move_to(c.w, &walk, found, speed)
@@ -92,9 +133,42 @@ pub(super) fn door_open(w: &World, p: [i32; 3]) -> bool {
     path::cell(w, p).kind == path::PathType::DoorOpen
 }
 
+/// `BreakDoorGoal.validDifficulties`: зомби ломают двери на сложной,
+/// поборник — ещё и на нормальной.
+pub(super) fn door_difficulty(species: Species, difficulty: u8) -> bool {
+    difficulty == 3 || species == Species::Vindicator && difficulty == 2
+}
+
+/// `DoorInteractGoal.canUse`: деревянная дверь на пути или перед мобом,
+/// открытая или нет.
+pub(super) fn door_ahead(m: &Mob, w: &World) -> Option<[i32; 3]> {
+    if !m.horizontal_collision {
+        return None;
+    }
+    let wooden = |p| wooden_door_closed(w, p) || door_open(w, p);
+    let path = m.nav.path.as_ref().filter(|p| !p.is_done())?;
+    let nodes = path.nodes.iter().take(path.next + 2);
+    let above = |n: [i32; 3]| [n[0], n[1] + 1, n[2]];
+    nodes
+        .map(|n| above(n.0))
+        .filter(|&d| door_flat_dist2(m.pos, d) <= 2.25)
+        .chain([above(m.pos.map(|v| v.floor() as i32))])
+        .find(|&d| wooden(d))
+}
+
 /// `BreakDoorGoal.canUse`/`DoorInteractGoal.canUse`.
-pub(super) fn break_door_can_use(g: &mut BreakDoor, m: &Mob, c: &Ctx) -> bool {
-    if !m.can_break_doors || c.s.difficulty != 3 || !c.s.mob_griefing || !m.horizontal_collision {
+pub(super) fn break_door_can_use(g: &mut BreakDoor, m: &Mob, c: &mut Ctx) -> bool {
+    // `VindicatorBreakDoorGoal`: только в набеге и не на каждой проверке.
+    let allowed = if m.species == Species::Vindicator {
+        m.raider_raid_active && c.next_int(reduced(10)) == 0
+    } else {
+        m.can_break_doors
+    };
+    if !allowed
+        || !door_difficulty(m.species, c.s.difficulty)
+        || !c.s.mob_griefing
+        || !m.horizontal_collision
+    {
         return false;
     }
     let Some(path) = m.nav.path.as_ref().filter(|p| !p.is_done()) else {
@@ -280,12 +354,37 @@ pub(super) fn random_dir(c: &mut Ctx, h: i32, v: i32) -> [i32; 3] {
 }
 
 /// `RandomPos.generateRandomPosTowardDirection` без дома: `BlockPos.containing`.
-pub(super) fn toward(m: &Mob, d: [i32; 3]) -> [i32; 3] {
-    [
-        (f64::from(d[0]) + m.pos[0]).floor() as i32,
-        (f64::from(d[1]) + m.pos[1]).floor() as i32,
-        (f64::from(d[2]) + m.pos[2]).floor() as i32,
-    ]
+///
+/// `reach` — размах поиска: у моба с домом точку сдвигает к дому.
+pub(super) fn toward(m: &Mob, c: &mut Ctx, reach: f64, d: [i32; 3]) -> [i32; 3] {
+    let mut to: [f64; 3] = std::array::from_fn(|i| f64::from(d[i]) + m.pos[i]);
+    if let Some((home, _)) = m.home.filter(|_| reach > 1.0) {
+        for i in [0, 2] {
+            let shift = c.next_double() * reach / 2.0;
+            to[i] += if m.pos[i] > f64::from(home[i]) {
+                -shift
+            } else {
+                shift
+            };
+        }
+    }
+    to.map(|v| v.floor() as i32)
+}
+
+/// `GoalUtils.mobRestricted` и `isRestricted`: моб, который дома или рядом с
+/// ним, точек вне дома не берёт.
+fn strays(m: &Mob, reach: f64, p: [i32; 3]) -> bool {
+    m.home.is_some_and(|(home, radius)| {
+        let far = f64::from(radius) + reach + 1.0;
+        dist2(home.map(|v| f64::from(v) + 0.5), m.pos) < far * far
+            && !m.within_home(p.map(|v| f64::from(v) + 0.5))
+    })
+}
+
+/// Проверки `DefaultRandomPos` для точки `d` от моба.
+fn default_spot(m: &Mob, c: &mut Ctx, reach: f64, d: [i32; 3]) -> Option<[i32; 3]> {
+    let p = toward(m, c, reach, d);
+    (!outside(c, p) && !strays(m, reach, p) && stable(m, c, p) && !has_malus(m, c, p)).then_some(p)
 }
 
 /// `GoalUtils.isOutsideLimits`.
@@ -354,8 +453,7 @@ pub(crate) fn generate(
 pub fn default_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32) -> Option<[f64; 3]> {
     generate(m, c, |m, c| {
         let d = random_dir(c, h, v);
-        let p = toward(m, d);
-        (!outside(c, p) && stable(m, c, p) && !has_malus(m, c, p)).then_some(p)
+        default_spot(m, c, f64::from(h), d)
     })
 }
 
@@ -375,8 +473,12 @@ pub(super) fn pos_away(m: &Mob, c: &mut Ctx, h: i32, v: i32, from: [f64; 3]) -> 
             return None;
         }
         let y = c.next_int(2 * v + 1) - v;
-        let p = toward(m, [dx.floor() as i32, y, dz.floor() as i32]);
-        (!outside(c, p) && stable(m, c, p) && !has_malus(m, c, p)).then_some(p)
+        default_spot(
+            m,
+            c,
+            f64::from(h),
+            [dx.floor() as i32, y, dz.floor() as i32],
+        )
     })
 }
 
@@ -392,8 +494,8 @@ pub(crate) fn pos_towards(
 ) -> Option<[f64; 3]> {
     let dir = [towards[0] - m.pos[0], towards[2] - m.pos[2]];
     generate(m, c, |m, c| {
-        let p = toward(m, dir_within(c, h, v, dir, max_xz_radians_from_dir)?);
-        (!outside(c, p) && stable(m, c, p) && !has_malus(m, c, p)).then_some(p)
+        let d = dir_within(c, h, v, dir, max_xz_radians_from_dir)?;
+        default_spot(m, c, f64::from(h), d)
     })
 }
 
@@ -409,7 +511,7 @@ pub(super) fn land_towards(
     let dir = [towards[0] - m.pos[0], towards[2] - m.pos[2]];
     generate(m, c, |m, c| {
         let d = dir_within(c, h, v, dir, std::f64::consts::FRAC_PI_2)?;
-        land_cell(m, c, toward(m, d))
+        land_cell(m, c, f64::from(h), d)
     })
 }
 
@@ -420,7 +522,7 @@ pub(super) fn fly_pos(m: &Mob, c: &mut Ctx) -> Option<[f64; 3]> {
     let dir = [f64::from(view.sin()), f64::from(view.cos())];
     let hover = generate(m, c, |m, c| {
         let d = dir_within(c, 8, 7, dir, std::f64::consts::FRAC_PI_2)?;
-        let mut p = toward(m, d);
+        let mut p = toward(m, c, 8.0, d);
         // `FlyingPathNavigation.isStableDestination`: сам блок — опора.
         if outside(c, p) || !crate::full_block((c.w.shape)(p)) {
             return None;
@@ -456,8 +558,9 @@ fn dir_within(c: &mut Ctx, h: i32, v: i32, dir: [f64; 2], spread: f64) -> Option
 }
 
 /// `LandRandomPos.movePosUpOutOfSolid` вместе с проверками точки.
-fn land_cell(m: &Mob, c: &Ctx, mut p: [i32; 3]) -> Option<[i32; 3]> {
-    if outside(c, p) || !stable(m, c, p) {
+pub(super) fn land_cell(m: &Mob, c: &mut Ctx, reach: f64, d: [i32; 3]) -> Option<[i32; 3]> {
+    let mut p = toward(m, c, reach, d);
+    if outside(c, p) || strays(m, reach, p) || !stable(m, c, p) {
         return None;
     }
     let max = c.w.min_y + 383;
@@ -471,7 +574,7 @@ fn land_cell(m: &Mob, c: &Ctx, mut p: [i32; 3]) -> Option<[i32; 3]> {
 pub fn land_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32) -> Option<[f64; 3]> {
     generate(m, c, |m, c| {
         let d = random_dir(c, h, v);
-        land_cell(m, c, toward(m, d))
+        land_cell(m, c, f64::from(h), d)
     })
 }
 

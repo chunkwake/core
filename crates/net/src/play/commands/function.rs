@@ -245,7 +245,11 @@ pub(super) fn unknown_function(plan: &PlayPlan, name: &str) -> Option<(&'static 
 }
 
 /// Выполнить функцию или тег без аргументов макроса; ответа нет.
-pub(super) fn run(ctx: &super::Context<'_>, source: &Source, name: &str) -> Result<(), String> {
+pub(in crate::play) fn run(
+    ctx: &super::Context<'_>,
+    source: &Source,
+    name: &str,
+) -> Result<(), String> {
     for id in members(ctx.plan, name)? {
         run_file(ctx, source, &id, None)?;
     }

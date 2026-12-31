@@ -9,6 +9,8 @@ pub enum Aqua {
     School { wait: Option<i32>, recalc: i32 },
     /// `Dolphin.DolphinSwimWithPlayerGoal`.
     SwimWithPlayer { player: Option<u128> },
+    /// `FollowPlayerRiddenEntityGoal`: `ahead` — уже плывёт впереди.
+    Escort { recalc: i32, ahead: bool },
     /// `DolphinJumpGoal(10)`.
     Jump { breached: bool },
     /// `BreathAirGoal`.
@@ -37,7 +39,11 @@ pub(super) fn follows(leader: Option<i32>, c: &Ctx) -> bool {
 
 /// `Entity.getMotionDirection` по повороту.
 fn heading(m: &Mob) -> [i32; 2] {
-    match ((f64::from(m.yaw) / 90.0 + 0.5).floor() as i32) & 3 {
+    facing(m.yaw)
+}
+
+fn facing(yaw: f32) -> [i32; 2] {
+    match ((f64::from(yaw) / 90.0 + 0.5).floor() as i32) & 3 {
         0 => [0, 1],
         1 => [-1, 0],
         2 => [0, -1],
@@ -108,6 +114,7 @@ impl Aqua {
                     (c.w.water)(p(0)) && clear(p(1)) && clear(p(2))
                 })
             }
+            Aqua::Escort { .. } => m.escort.is_some(),
             Aqua::BreathAir => m.air < 140,
             Aqua::Treasure { .. } => m.got_fish && m.air >= 100,
         }
@@ -130,6 +137,7 @@ impl Aqua {
                     || !crate::in_water(m, c.w))
                     && !m.on_ground
             }
+            Aqua::Escort { .. } => m.escort.is_some(),
             Aqua::BreathAir => m.air < 140,
             // Место сокровища приходит от сервера в следующий тик.
             Aqua::Treasure { stuck } => {
@@ -143,6 +151,7 @@ impl Aqua {
 
     pub(super) fn start(&mut self, m: &mut Mob, c: &mut Ctx) {
         match self {
+            Aqua::Escort { recalc, ahead } => (*recalc, *ahead) = (0, false),
             Aqua::School { recalc, .. } => *recalc = 0,
             Aqua::SwimWithPlayer { player } => {
                 if let Some(target) = *player {
@@ -181,6 +190,7 @@ impl Aqua {
                 *player = None;
                 m.nav.stop();
             }
+            Aqua::Escort { .. } => m.escort = None,
             Aqua::Jump { .. } => m.pitch = 0.0,
             Aqua::BreathAir => {}
             Aqua::Treasure { stuck } => {
@@ -214,6 +224,35 @@ impl Aqua {
                 }
                 if p.swimming && c.next_int(6) == 0 {
                     m.out.push(Out::DolphinGrace { target: p.uuid });
+                }
+            }
+            Aqua::Escort { recalc, ahead } => {
+                let Some((_, at, yaw)) = m.escort else {
+                    return;
+                };
+                let push = if *ahead { 0.01f32 } else { 0.015 };
+                crate::sulfur::move_relative(m, f64::from(push), m.zza);
+                let (w, h) = m.size();
+                let step = crate::physics::collide_move(m.pos, w / 2.0, h, m.vel, false, 0.0, c.w);
+                m.pos = std::array::from_fn(|i| m.pos[i] + step[i]);
+                *recalc -= 1;
+                if *recalc > 0 {
+                    return;
+                }
+                *recalc = reduced(10);
+                let way = facing(yaw);
+                let side = if *ahead { 10 } else { -1 };
+                let cell = at.map(|v| v.floor() as i32);
+                let to = [
+                    cell[0] + way[0] * side,
+                    cell[1] - 1,
+                    cell[2] + way[1] * side,
+                ];
+                move_to(m, c, to.map(f64::from), 1, 1.0);
+                let far = dist2(m.pos, at);
+                if !*ahead && far < 16.0 || *ahead && far > 144.0 {
+                    *recalc = 0;
+                    *ahead = !*ahead;
                 }
             }
             Aqua::Jump { breached } => {

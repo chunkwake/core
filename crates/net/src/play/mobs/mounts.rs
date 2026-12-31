@@ -195,6 +195,7 @@ impl PlayPlan {
             }
             e.seat_player((uuid, entity_id));
             e.mob.ridden = true;
+            e.mob.rider_forward = false;
             if e.mob.species.is_nautilus() {
                 e.mob.nav.stop();
                 e.mob.nautilus_input = 0;
@@ -433,7 +434,8 @@ impl PlayPlan {
             if !e.mob.species.is_camel() || !e.mob.horse_saddle {
                 return;
             }
-            let sitting = e.mob.camel_last_pose_tick < 0;
+            // `Camel.canJump`: лёжа и вставая не бросается.
+            let sitting = e.mob.camel_stays();
             if !crate::mobs::camel_dash_ready(sitting, e.mob.camel_dash_cooldown) {
                 return;
             }

@@ -35,7 +35,7 @@ fn flatten(v: &serde_json::Value) -> String {
         return v.to_string();
     }
     if let Some(s) = v.get("text").and_then(serde_json::Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(serde_json::Value::as_array) {
@@ -307,7 +307,7 @@ async fn main() {
     p.pump(1200).await;
     p.chat.clear();
     p.cmd(&format!(
-        "execute if block {} {} {} minecraft:air run say WITHER_BOOM",
+        "execute if block {} {} {} minecraft:air run tellraw @s \"WITHER_BOOM\"",
         block[0], block[1], block[2]
     ))
     .await;

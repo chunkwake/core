@@ -448,6 +448,15 @@ pub(crate) fn grow_into(
     )
 }
 
+/// Новый шип Края на возрождении дракона.
+pub(crate) fn raise_spike(plan: &PlayPlan, spike: &feature::end::Spike) {
+    let mut level = BufLevel::new(plan);
+    match feature::end::raise_spike(&mut palette_for(plan), &mut level, spike) {
+        Ok(()) => level.commit(),
+        Err(error) => tracing::warn!("end spike: {error}"),
+    }
+}
+
 /// Дерево в загруженном мире: `write` ставит его, иначе ответ — список
 /// состояний. `None` — не выросло.
 pub(crate) fn grow_feature(

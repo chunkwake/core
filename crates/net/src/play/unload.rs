@@ -58,12 +58,14 @@ impl PlayPlan {
             .dims
             .get(&dim)
             .map(|s| s.sim.forced.lock().unwrap().clone());
+        let arena = self.fight_holds(dim);
         move |c: (i32, i32)| {
             centers
                 .iter()
                 .any(|o| (c.0 - o.0).abs() <= r && (c.1 - o.1).abs() <= r)
                 || simulated.as_ref().is_some_and(|s| s.contains(&c))
                 || forced.as_ref().is_some_and(|s| s.contains(&c))
+                || (arena && c.0.abs().max(c.1.abs()) <= end_fight::ARENA)
         }
     }
 

@@ -38,6 +38,7 @@ impl PlayPlan {
         // оставляла в карте запись навсегда.
         self.love_cause.lock().unwrap().remove(&id);
         let m = &e.mob;
+        self.piglins_rejoice(m.uuid, m.species == Species::Hoglin, m.pos);
         let killer = self.kill_credit(e);
         let killer_damage = match e.killer {
             Some(_) => e.killer_damage,
@@ -201,6 +202,10 @@ impl PlayPlan {
         {
             drops.push(Stack::new(chest, 1));
             // `AbstractHorse.dropEquipment`: всё содержимое инвентаря.
+            drops.extend(m.chest_items.iter().flatten().copied());
+        }
+        // `Piglin.dropCustomDeathLoot`: инвентарь.
+        if m.species == Species::Piglin {
             drops.extend(m.chest_items.iter().flatten().copied());
         }
         // `AbstractHorse.dropEquipment`: седло и броня лежат в инвентаре

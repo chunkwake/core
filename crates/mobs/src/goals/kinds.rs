@@ -33,19 +33,28 @@ pub enum Out {
     /// `ResetUniversalAngerTargetGoal`: сородичи тоже забывают цель.
     ResetAnger,
     /// `FollowFlockLeaderGoal`: рыбы, вставшие за вожаком (`-1` — пусто).
-    JoinSchool { leader: i32, joined: [i32; 8] },
+    JoinSchool {
+        leader: i32,
+        joined: [i32; 8],
+    },
     /// `AbstractSchoolingFish.stopFollowing`.
-    LeaveSchool { leader: i32 },
+    LeaveSchool {
+        leader: i32,
+    },
     /// `DolphinSwimToTreasureGoal.start`: где ближайшее сокровище.
     DolphinTreasure,
     /// Событие сущности 38: искры дельфина.
     DolphinSparkle,
     /// `DragonStrafePlayerPhase`: выстрел драконьим шаром.
-    DragonFireball { target: u128 },
+    DragonFireball {
+        target: u128,
+    },
     /// `Bat` сорвалась с потолка (`levelEvent 1025`).
     BatTakeoff,
     /// `Shulker.hitByShulkerBullet` после телепорта: шанс копии в `at`.
-    ShulkerSplit { at: [f64; 3] },
+    ShulkerSplit {
+        at: [f64; 3],
+    },
     /// `BreedGoal.breed` с партнёром (id сущности).
     Breed(i32),
     /// `EatBlockGoal.start`: событие сущности 10 (анимация).
@@ -55,7 +64,10 @@ pub enum Out {
     /// `BreakDoorGoal.tick`: удар по двери (`levelEvent 1019`) и взмах.
     DoorHit([i32; 3]),
     /// `BreakDoorGoal.tick`: прогресс ломания (`destroyBlockProgress`), -1 — сброс.
-    DoorBreakProgress { pos: [i32; 3], progress: i32 },
+    DoorBreakProgress {
+        pos: [i32; 3],
+        progress: i32,
+    },
     /// `BreakDoorGoal.tick`: дверь сломана (`removeBlock` и события).
     DoorBroken([i32; 3]),
     /// `HurtByTargetGoal.alertOthers`: позвать своих на обидчика.
@@ -65,46 +77,66 @@ pub enum Out {
     /// `Creeper.explodeCreeper`: взрыв этой мощности, моб исчез.
     Explode(f32),
     /// `AbstractSkeleton.performRangedAttack`: стрела в игрока с силой лука.
-    Shoot { target: u128, power: f32 },
+    Shoot {
+        target: u128,
+        power: f32,
+    },
     /// `CrossbowAttackMob.performCrossbowAttack`: болт из арбалета в цель.
-    ShootCrossbow { target: u128 },
+    ShootCrossbow {
+        target: u128,
+    },
     /// `CrossbowItem.onUseTick`: тетива натягивается.
     Crossbow(CrossbowPull),
     /// `Llama.performRangedAttack`: плевок `LlamaSpit` в цель.
-    LlamaSpit { target: u128 },
+    LlamaSpit {
+        target: u128,
+    },
     /// `Llama.joinCaravan`: связать хвост головы с этой ламой.
-    LlamaJoinCaravan { head: i32 },
+    LlamaJoinCaravan {
+        head: i32,
+    },
     /// `Llama.leaveCaravan`: снять хвост у головы.
-    LlamaLeaveCaravan { head: i32 },
+    LlamaLeaveCaravan {
+        head: i32,
+    },
     /// `Zombie.hurtServer`: зомби зовёт подкрепление на сложной сложности.
-    Reinforce { attacker: u128 },
+    Reinforce {
+        attacker: u128,
+    },
     /// `Mob.aiStep`: подобрать предмет-сущность (`item` — id сущности).
-    Pickup { item: i32 },
+    Pickup {
+        item: i32,
+    },
     /// `LongDistancePatrolGoal.tick`: лидер передал спутникам точку пути.
     PatrolTarget([i32; 3]),
     /// `Raider.HoldGroundAttackGoal.shoutTargeting`: союзники в 8 блоках
     /// получают цель (и флаг агрессии при остановке).
-    RaiderShout { target: u128, attacking: bool },
+    RaiderShout {
+        target: u128,
+        attacking: bool,
+    },
     /// `HoldGroundAttackGoal.tick`: случайный ambient-звук разбойника.
     RaiderAmbient,
     /// `BlazeAttackGoal`: малый огненный шар в цель.
-    BlazeFireball { target: u128 },
+    BlazeFireball {
+        target: u128,
+    },
     /// `Ghast.GhastShootFireballGoal`: звук `entity.ghast.warn` (1015).
     GhastWarn,
     /// `Ghast.GhastShootFireballGoal`: большой огненный шар в цель.
-    GhastFireball { target: u128 },
+    GhastFireball {
+        target: u128,
+    },
     /// `Shulker.ShulkerAttackGoal`: снаряд с левитацией в цель.
-    ShulkerBullet { target: u128 },
+    ShulkerBullet {
+        target: u128,
+    },
     /// `Breeze.Shoot`: ветряной заряд в цель.
-    BreezeWindCharge { target: u128 },
+    BreezeWindCharge {
+        target: u128,
+    },
     /// `BreezeAi.SlideToTargetSink.start`: звук `entity.breeze.slide`.
     BreezeSlide,
-    /// `Breeze.tick`: частицы блока под ногами (`count` — 1, 20 в слайде).
-    BreezeGroundParticles(i32),
-    /// `Breeze.emitJumpTrailParticles`: 3 частицы блока по скорости прыжка.
-    BreezeJumpTrail,
-    /// `Breeze.playWhirlSound`: `entity.breeze.whirl` раз в 1..=80 тиков.
-    BreezeWhirl,
     /// `Phantom.PhantomAttackStrategyGoal.tick`: звук `entity.phantom.swoop`.
     PhantomSwoop,
     /// `Phantom.PhantomSweepAttackGoal.tick`: укус (`levelEvent 1039`).
@@ -120,11 +152,18 @@ pub enum Out {
     /// `AgeableMob.aiStep`: зелёная искра накормленного детёныша.
     GrowSparkle([f64; 3]),
     /// `AgeableMob.makeAgeLockedParticle`: частица заморозки/возобновления роста.
-    AgeLockParticle { locked: bool, pos: [f64; 3] },
+    AgeLockParticle {
+        locked: bool,
+        pos: [f64; 3],
+    },
     /// `ArmadilloBallUp.tick`: `ServerLevel.broadcastEntityEvent(64)`.
     ArmadilloPeek,
     /// `Panda`: счётчик чихания стал 1 — звук `entity.panda.pre_sneeze`.
     PandaPreSneeze,
+    /// Панда доела или уронила то, что держала в лапах.
+    PandaPaw {
+        drop: Option<chunkwake_protocol::inventory::Stack>,
+    },
     /// `Panda.afterSneeze`: частица, звук, прыжки соседних панд, дроп слизи.
     PandaSneeze,
     /// `Goat.dropHorn`: таран блока из `#minecraft:snaps_goat_horn`.
@@ -135,9 +174,13 @@ pub enum Out {
     AllayThrow([f64; 3]),
     /// `Silverfish.SilverfishMergeWithStoneGoal.start`: спрятаться в соседний
     /// блок-хозяин (заменить на `infested_*`, событие 20 и удалить моба).
-    SilverfishMerge { pos: [i32; 3] },
+    SilverfishMerge {
+        pos: [i32; 3],
+    },
     /// `GoatAi`: звук подготовки/удара тарана.
     Sound(&'static str, f32),
+    /// `Camel.sitDown`/`standUp`: звук `sit` или `stand`.
+    CamelPose(&'static str),
     /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.
     FrogTongue(Option<u128>),
     /// `ShootTongue`: выстрел языком — звук и рывок добычи к лягушке.
@@ -159,19 +202,31 @@ pub enum Out {
     /// `SkeletonTrapGoal`: молния и скелет-всадник.
     SkeletonTrap,
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
-    GuardianTarget { target: Option<u128> },
+    GuardianTarget {
+        target: Option<u128>,
+    },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
-    GuardianBeam { target: u128 },
+    GuardianBeam {
+        target: u128,
+    },
     /// `WitherBoss.performRangedAttack(head, target)`: череп в цель.
-    ShootSkull { head: u8, target: u128 },
+    ShootSkull {
+        head: u8,
+        target: u128,
+    },
     /// Синий череп скучающей боковой головы — в случайную точку.
-    WitherSpit { head: u8, to: [f64; 3] },
+    WitherSpit {
+        head: u8,
+        to: [f64; 3],
+    },
     /// `DragonSittingFlamingPhase.end`: облако дыхания исчезает.
     DragonBreathEnd(i32),
     /// EnderDragon sitting-flaming: облако в заданной точке.
     DragonBreathAt([f64; 3]),
     /// Слизень прыгнул (`jump`) или шлёпнулся на землю: звук `jump`/`squish`.
-    CubeSound { jump: bool },
+    CubeSound {
+        jump: bool,
+    },
     /// `Pufferfish.playerTouch`: урон `1 + puff` и яд на `60 × puff` тиков.
     PufferSting {
         target: u128,
@@ -179,21 +234,36 @@ pub enum Out {
         poison: i32,
     },
     /// `Guardian.hurtServer`: шипы, 2 урона ударившему.
-    Thorns { target: u128 },
+    Thorns {
+        target: u128,
+    },
     /// `Squid.spawnInk`: облако чернил раненого спрута.
     Ink,
     /// `Creaking.hurtServer`: удар ушёл в сердце, `by` — кто бил.
-    CreakingStruck { by: Option<u128> },
+    CreakingStruck {
+        by: Option<u128>,
+    },
     /// `Pufferfish.tick`: звук раздувания (`true`) или сдувания.
-    PufferSound { blow_up: bool },
+    PufferSound {
+        blow_up: bool,
+    },
     /// `DolphinSwimWithPlayerGoal`: игроку рядом с дельфином — Dolphin's Grace.
-    DolphinGrace { target: u128 },
+    DolphinGrace {
+        target: u128,
+    },
     /// `Rabbit.RaidGardenGoal`: съесть стадию моркови (`age - 1` или воздух).
-    RabbitRaid { pos: [i32; 3], age: Option<u8> },
+    RabbitRaid {
+        pos: [i32; 3],
+        age: Option<u8>,
+    },
     /// `Fox.DefendTrustedTargetGoal.start`: звук `entity.fox.aggro`.
     FoxAggro,
     /// `Fox.FoxEatBerriesGoal.tick`: звук `entity.fox.sniff` на пути к кусту.
     FoxSniff,
+    /// `RemoveBlockGoal.tick`: крошки яйца, треск и исчезновение.
+    EggCrumbs([i32; 3]),
+    EggCrack([i32; 3]),
+    EggGone([i32; 3]),
     /// `Fox.FoxEatBerriesGoal`: сорвать ягоды (куст/лиана), `count` — сколько
     /// выпадет, `mouth` — лиса сначала берёт одну ягоду в пасть.
     FoxEatBerries {
@@ -204,31 +274,73 @@ pub enum Out {
     },
     /// `PiglinAi.stopHoldingOffHandItem`: бартер по истечении любования.
     PiglinBarter,
+    /// То же без бартера: пиглина ударили, пока он любовался.
+    PiglinLetGo,
+    /// `broadcastRetreat`: взрослые сородичи рядом бегут от этого же врага.
+    Rout(u128),
+    /// `DoorBlock.setOpen`.
+    SwingDoor {
+        at: [i32; 3],
+        open: bool,
+    },
+    /// `KineticWeapon.damageEntities`: копьё держат `used` тиков.
+    Stab {
+        used: i32,
+    },
+    /// Сменил занятие: `getSoundForCurrentActivity`.
+    Voice,
     /// `PiglinAi.broadcastAngerTarget`: соседние взрослые пиглины тоже
     /// начинают охоту на хоглина.
-    PiglinHunt { target: u128 },
+    PiglinHunt {
+        target: u128,
+    },
     /// `SnowGolem.performRangedAttack`: снежок в цель.
-    Snowball { target: u128 },
+    Snowball {
+        target: u128,
+    },
     /// `RangedZombie.performRangedAttack`: ледяной шар в цель.
-    IceBall { target: u128 },
+    IceBall {
+        target: u128,
+    },
     /// `Drowned.performRangedAttack`: трезубец в цель.
-    ThrowTrident { target: u128 },
+    ThrowTrident {
+        target: u128,
+    },
     /// `Evoker.EvokerAttackSpellGoal`: клык в точке с задержкой warmup.
-    EvokerFang { pos: [f64; 3], warmup: u16 },
+    EvokerFang {
+        fang: Fang,
+        low: f64,
+        high: f64,
+    },
     /// `Evoker.EvokerWololoSpellGoal`: синяя овца становится красной.
-    EvokerWololo { target: u128 },
+    EvokerWololo {
+        target: u128,
+    },
     /// `Illusioner.IllusionerMirrorSpellGoal`: невидимость на 1200 тиков.
     IllusionerMirror,
     /// `Illusioner.IllusionerBlindnessSpellGoal`: слепота 400 тиков на цель.
-    IllusionerBlindness { target: u128 },
-    /// `Witch.performRangedAttack`: splash-зелье в цель.
-    WitchThrow { target: u128, potion: &'static str },
+    IllusionerBlindness {
+        target: u128,
+    },
     /// `Ravager.post_tick`: `StunTick` истёк — звук рёва и `RoarTick = 20`.
     RavagerRoarStart,
     /// `Ravager.post_tick`: `RoarTick == 10` — урон и отбрасывание в 4 блоках.
     RavagerRoar,
-    /// `Ravager.stunEffect`: частица `ENTITY_EFFECT` у головы.
-    RavagerStunParticle,
+    /// Звук самого моба с обычной громкостью.
+    Say(&'static str),
+    /// `Evoker.EvokerSummonSpellGoal`: досаждатель и срок его жизни.
+    SummonVex {
+        at: [i32; 3],
+        life: i32,
+    },
+    /// `Witch.performRangedAttack`.
+    WitchAttack {
+        target: u128,
+    },
+    /// `LandOnOwnersShoulderGoal`: сесть хозяину на плечо.
+    Shoulder {
+        owner: u128,
+    },
     /// `CatRelaxOnOwnerGoal.stop`: утренний подарок после полного сна владельца.
     CatMorningGift,
     /// `PathfindToRaidGoal.tick`: позвать соседних разбойников в текущую волну.
@@ -238,7 +350,9 @@ pub enum Out {
     /// `Raider.pickUpItem`: поднять знамя капитана рейда (`item` — id предмета).
     RaidBannerPickup(i32),
     /// `ChargeAttack.start`: звук боевого рывка наутилуса.
-    NautilusChargeSound { species: Species },
+    NautilusChargeSound {
+        species: Species,
+    },
     /// `ChargeAttack.dealDamageToTarget`/`dealKnockBack`.
     NautilusChargeHit {
         attacker: u128,
@@ -253,11 +367,17 @@ pub enum Out {
     /// `SulfurCube.primeTime`: звук `tnt.primed` и событие `prime_fuse`.
     SulfurPrime,
     /// `SulfurCube.tickFuse`: взрыв и удаление куба.
-    SulfurExplode { power: f32, fire: bool },
+    SulfurExplode {
+        power: f32,
+        fire: bool,
+    },
     /// Звуки архетипа серного куба: 0 — `absorb`/`eject`/`eat` и т. п.
     SulfurSound(u8),
     /// Контактный урон архетипа: `index` в `mob.sulfur.contact_damage`.
-    SulfurContact { target: u128, index: u8 },
+    SulfurContact {
+        target: u128,
+        index: u8,
+    },
 }
 
 /// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
@@ -319,6 +439,16 @@ pub struct CellInfo {
     pub air: bool,
     /// `BlockState.isRedstoneConductor` (только для летучей мыши).
     pub conductor: bool,
+    /// Листва или бревно (`Parrot.ParrotWanderGoal`).
+    pub perch: bool,
+    /// Слой снега (`Blocks.SNOW`): в него лиса ныряет мордой.
+    pub snow: bool,
+    /// `BlockState.canBeReplaced`: над чем лиса может прыгнуть.
+    pub replaceable: bool,
+    /// Черепашьи яйца.
+    pub turtle_egg: bool,
+    /// Бамбук (`Panda.PandaBreedGoal.canFindBamboo`).
+    pub bamboo: bool,
 }
 
 impl Default for CellInfo {
@@ -339,6 +469,11 @@ impl Default for CellInfo {
             sea_level: 63,
             air: false,
             conductor: false,
+            perch: false,
+            snow: false,
+            replaceable: true,
+            turtle_egg: false,
+            bamboo: false,
         }
     }
 }
@@ -362,11 +497,51 @@ pub enum AvoidKind {
     Armadillo,
     /// `Dolphin`: `AvoidEntityGoal<Guardian>`.
     Guardian,
+    /// `Wolf.WolfAvoidEntityGoal<Llama>`: дикий волк перед сильной ламой.
+    Llama,
+    /// `Rabbit`, встревоженная `Panda`: любой `Monster`.
+    Monster,
 }
 
 /// Цель и её состояние.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Goal {
+    /// Редкие цели отдельных видов ([`Errand`]).
+    Errand(Errand),
+    /// Повадки лисы ([`FoxGoal`]).
+    Fox(FoxGoal),
+    /// Черепашьи яйца и точки деревни ([`Visit`]).
+    Visit(Box<Visit>),
+    /// `BreezeAi` целиком.
+    Breeze(Box<Breeze>),
+    /// Праздная ходьба мобов с «мозгом» ([`Roam`]).
+    Roam(Roam),
+    /// Праздность мирных мобов с «мозгом» ([`Muse`]).
+    Muse(Box<Muse>),
+    /// `Activity.AVOID` пиглина и хоглина.
+    Retreat,
+    /// `SetWalkTargetAwayFrom`: от отпугивающего блока и от пиглинов.
+    Shun {
+        to: [f64; 3],
+        speed: f64,
+    },
+    /// `GoToWantedItem`: пиглин идёт к золоту на земле.
+    Covet(Covet),
+    PiglinLife(Box<PiglinLife>),
+    /// Заклинание эвокера или иллюзиониста ([`Spell`]).
+    Spell(Spell),
+    /// `RangedAttackGoal` ведьмы и снежного голема ([`Lob`]).
+    Lob(Lob),
+    /// `MoveTowardsRestrictionGoal`: ушёл дальше дома — назад.
+    HeadHome {
+        to: [f64; 3],
+    },
+    /// `RaiderOpenDoorGoal`: поборник в набеге толкает дверь.
+    PushDoor {
+        door: [i32; 3],
+    },
+    /// `SpearUseGoal`: таран копьём.
+    Spear(Box<Spear>),
     /// Стая рыб и дельфин ([`Aqua`]).
     Aqua(Aqua),
     /// `FloatGoal`.
@@ -375,7 +550,10 @@ pub enum Goal {
     /// и смотрит на цель (`MOVE | LOOK`).
     Spellcast,
     /// `PanicGoal`.
-    Panic { speed: f64, to: [f64; 3] },
+    Panic {
+        speed: f64,
+        to: [f64; 3],
+    },
     /// `BreedGoal`.
     Breed {
         speed: f64,
@@ -397,12 +575,13 @@ pub enum Goal {
         parent: Option<i32>,
         recalc: i32,
     },
-    /// `FollowOwnerGoal`: идёт за владельцем (start=10, stop=2) и
-    /// телепортируется при расстоянии больше 12.
+    /// `FollowOwnerGoal(speed, start, stop)`: дальше 12 блоков от хозяина
+    /// переносится к нему.
     FollowOwner {
         speed: f64,
+        start: f64,
+        stop: f64,
         recalc: i32,
-        teleport_cooldown: i32,
     },
     /// `RandomStrollGoal` / `WaterAvoidingRandomStrollGoal` (`avoid_water`) /
     /// `RandomSwimmingGoal` (`swim`).
@@ -420,15 +599,29 @@ pub enum Goal {
         to: [f64; 3],
     },
     /// `RunAroundLikeCrazyGoal`: дикая лошадь мечется под седоком.
-    RunCrazy { speed: f64, to: [f64; 3] },
+    RunCrazy {
+        speed: f64,
+        to: [f64; 3],
+    },
     /// `MoveBackToVillageGoal`.
-    MoveBackToVillage { speed: f64, to: [f64; 3] },
+    MoveBackToVillage {
+        speed: f64,
+        to: [f64; 3],
+    },
     /// `GolemRandomStrollInVillageGoal`.
-    GolemStroll { speed: f64, to: [f64; 3] },
+    GolemStroll {
+        speed: f64,
+        to: [f64; 3],
+    },
     /// `DefendVillageTargetGoal`: `foe` — `potentialTarget`, не забывается.
-    DefendVillage { foe: Option<u128>, tg: TargetState },
+    DefendVillage {
+        foe: Option<u128>,
+        tg: TargetState,
+    },
     /// `NearestAttackableTargetGoal<Player>(10, true, false, isAngryAt)`.
-    AngryPlayer { tg: TargetState },
+    AngryPlayer {
+        tg: TargetState,
+    },
     /// `Enderman.EndermanLookForPlayerGoal`: пойманный взгляд 5 тиков ждёт,
     /// потом игрок становится целью.
     EndermanLook {
@@ -439,13 +632,21 @@ pub enum Goal {
     /// `Enderman.EndermanFreezeWhenLookedAt`.
     EndermanFreeze,
     /// `Enderman.EndermanLeaveBlockGoal` и `EndermanTakeBlockGoal`.
-    EndermanHands { leave: bool },
+    EndermanHands {
+        leave: bool,
+    },
     /// `ResetUniversalAngerTargetGoal`.
-    ResetAnger { alert: bool, timestamp: u32 },
+    ResetAnger {
+        alert: bool,
+        timestamp: u32,
+    },
     /// `Silverfish.SilverfishMergeWithStoneGoal`: при удачном броске и
     /// подходящем соседнем блоке прячется в него (`pos`), иначе ведёт себя
     /// как `RandomStrollGoal` с интервалом 10.
-    SilverfishMerge { pos: Option<[i32; 3]>, to: [f64; 3] },
+    SilverfishMerge {
+        pos: Option<[i32; 3]>,
+        to: [f64; 3],
+    },
     /// `LookAtPlayerGoal(Player, range)`.
     LookAtPlayer {
         range: f64,
@@ -453,11 +654,18 @@ pub enum Goal {
         time: i32,
     },
     /// `RandomLookAroundGoal`.
-    LookAround { rel: [f64; 2], time: i32 },
+    LookAround {
+        rel: [f64; 2],
+        time: i32,
+    },
     /// `EatBlockGoal`.
-    EatBlock { tick: i32 },
+    EatBlock {
+        tick: i32,
+    },
     /// `RandomStandGoal`: приручённая лошадь без седла встаёт на дыбы.
-    RandomStand { time: i32 },
+    RandomStand {
+        time: i32,
+    },
     /// `Fox.FoxEatBerriesGoal` (`MoveToBlockGoal`): идёт к кусту ягод,
     /// ждёт 40 тиков и срывает их.
     FoxEatBerries {
@@ -469,7 +677,9 @@ pub enum Goal {
     },
     /// `Fox.FoxSearchForItemsGoal`: идёт к ближайшему предмету в 8 блоках,
     /// пока пасть пуста.
-    FoxSearchForItems { target: Option<i32> },
+    FoxSearchForItems {
+        target: Option<i32>,
+    },
     /// `Rabbit.RaidGardenGoal` (`MoveToBlockGoal`): идёт к моркови `age=7`,
     /// откусывает одну стадию роста и ставит паузу 40 тиков.
     RabbitRaidGarden {
@@ -498,17 +708,30 @@ pub enum Goal {
         tg: TargetState,
     },
     /// `SwellGoal` крипера.
-    Swell { target: Option<u128> },
+    Swell {
+        target: Option<u128>,
+    },
     /// `RangedBowAttackGoal`.
     RangedBow(Box<RangedBow>),
     /// `Llama`/`RangedAttackGoal`: плевок раз в 40 тиков с дистанции до 20.
-    LlamaSpit { attack_time: i32, see_time: i32 },
+    LlamaSpit {
+        attack_time: i32,
+        see_time: i32,
+    },
     /// `RangedAttackGoal(1.0, 40, 20)` визера.
-    WitherSkulls { attack_time: i32, see_time: i32 },
+    WitherSkulls {
+        attack_time: i32,
+        see_time: i32,
+    },
     /// `DrownedGoToWaterGoal`.
-    DrownedToWater { to: [f64; 3] },
+    DrownedToWater {
+        to: [f64; 3],
+    },
     /// `DrownedTridentAttackGoal`.
-    DrownedTrident { attack_time: i32, see_time: i32 },
+    DrownedTrident {
+        attack_time: i32,
+        see_time: i32,
+    },
     /// `DrownedGoToBeachGoal` (`MoveToBlockGoal`).
     DrownedToBeach {
         block: [i32; 3],
@@ -517,15 +740,25 @@ pub enum Goal {
         max_stay: i32,
     },
     /// `DrownedSwimUpGoal`.
-    DrownedSwimUp { stuck: bool },
+    DrownedSwimUp {
+        stuck: bool,
+    },
     /// `WitherDoNothingGoal`: пока визер неуязвим, остальные цели стоят.
     WitherCharge,
     /// `WaterAvoidingRandomFlyingGoal`.
-    FlyingStroll { speed: f64, to: [f64; 3] },
+    FlyingStroll {
+        speed: f64,
+        to: [f64; 3],
+    },
     /// `RangedZombie.RangedZombieRangedAttackGoal`: бросок предмета из руки.
-    ZombieThrow { attack_time: i32 },
+    ZombieThrow {
+        attack_time: i32,
+    },
     /// `LlamaFollowCaravanGoal`: непривязанная лама идёт за караваном.
-    LlamaCaravan { speed: f64, dist_check: i32 },
+    LlamaCaravan {
+        speed: f64,
+        dist_check: i32,
+    },
     /// `RangedCrossbowAttackGoal`.
     RangedCrossbow(Box<RangedCrossbow>),
     /// `Cat.CatRelaxOnOwnerGoal`: прирученная кошка отдыхает у спящего
@@ -537,7 +770,9 @@ pub enum Goal {
     CatLieOnBlock,
     /// `Raider.HoldGroundAttackGoal`: вне рейда в патруле не подходит к цели
     /// ближе `sqrt(radius_sqr)`, зовёт союзников в 8 блоках.
-    HoldGround { radius_sqr: f64 },
+    HoldGround {
+        radius_sqr: f64,
+    },
     /// `Robber`... `PatrollingMonster.LongDistancePatrolGoal`: скорость спутника,
     /// скорость лидера и `cooldownUntil` (по `tick_count` моба).
     Patrol {
@@ -546,10 +781,15 @@ pub enum Goal {
         cooldown_until: u32,
     },
     /// `Raider.ObtainRaidLeaderBannerGoal`: идёт к выпавшему знамени капитана.
-    ObtainBanner { item: Option<i32> },
+    ObtainBanner {
+        item: Option<i32>,
+    },
     /// `PathfindToRaidGoal`: вне деревни идёт к центру активного рейда и
     /// каждые 20 тиков зовёт соседних разбойников.
-    RaidPathfind { speed: f64, next_recruit: u32 },
+    RaidPathfind {
+        speed: f64,
+        next_recruit: u32,
+    },
     /// `Raider.RaiderMoveThroughVillageGoal`: во время рейда обходит дома.
     RaidMoveVillage {
         speed: f64,
@@ -562,7 +802,10 @@ pub enum Goal {
     /// `RestrictSunGoal`: путь обрезается у неба.
     RestrictSun,
     /// `FleeSunGoal`.
-    FleeSun { speed: f64, to: [f64; 3] },
+    FleeSun {
+        speed: f64,
+        to: [f64; 3],
+    },
     /// `AvoidEntityGoal<Player>`: оцелот и лиса убегают от игрока.
     AvoidPlayer {
         walk: f64,
@@ -599,9 +842,13 @@ pub enum Goal {
         tg: TargetState,
     },
     /// `StartHuntingHoglin`: взрослый пиглин начинает охоту на хоглина.
-    HuntHoglin { tg: TargetState },
+    HuntHoglin {
+        tg: TargetState,
+    },
     /// `Fox.DefendTrustedTargetGoal`: атакует обидчика доверенного игрока.
     DefendTrusted {
+        /// `OwnerHurtTargetGoal`: бить того, кого ударил хозяин.
+        dealt: bool,
         target: Option<u128>,
         timestamp: i64,
         tg: TargetState,
@@ -628,19 +875,30 @@ pub enum Goal {
     /// `Activity.LONG_JUMP` козы и лягушки.
     LongJump(Box<LongJump>),
     /// `Croak`: лягушка раздувает мешки 60 тиков.
-    Croak { left: i32 },
+    Croak {
+        left: i32,
+    },
     /// Лягушка ищет сушу, аксолотль — воду.
     Shore(Shore),
     /// `StriderGoToLavaGoal`: идёт к ближайшей лаве, пока не окажется в ней.
-    StriderLava { target: Option<[i32; 3]> },
+    StriderLava {
+        target: Option<[i32; 3]>,
+    },
     /// `Allay`: летит к предмету того же вида, что держит.
-    AllayPickup { target: Option<i32>, to: [f64; 3] },
+    AllayPickup {
+        target: Option<i32>,
+        to: [f64; 3],
+    },
     /// `AllayAi.GoAndGiveItemsToTarget`: нести собранное к игроку/блоку нот.
-    AllayDeliver { to: [f64; 3] },
+    AllayDeliver {
+        to: [f64; 3],
+    },
     /// `AllayAi.StayCloseToTarget`: держаться в 16 блоках от `LikedPlayer`.
-    AllayFollow { to: [f64; 3] },
-    /// `Panda`: сидеть, лежать на спине или кататься.
-    PandaIdle { action: u8, time: i32 },
+    AllayFollow {
+        to: [f64; 3],
+    },
+    /// Повадки панды ([`PandaGoal`]).
+    Panda(PandaGoal),
     /// `Panda.PandaSneezeGoal`: младенец чихает.
     PandaSneeze,
     /// `Frog`: язык по мелкому слизню/магмовому кубу.
@@ -662,7 +920,10 @@ pub enum Goal {
         target: Option<[i32; 3]>,
     },
     /// `Turtle.TurtleLayEggGoal`: вернуться домой и отложить яйцо.
-    TurtleLayEgg { time: i32, cooldown: i32 },
+    TurtleLayEgg {
+        time: i32,
+        cooldown: i32,
+    },
     /// `Turtle.TurtleGoToWaterGoal`: детёныш/не несущая яйцо черепаха идёт к воде.
     TurtleGoWater {
         target: Option<[i32; 3]>,
@@ -670,17 +931,30 @@ pub enum Goal {
         tries: i32,
     },
     /// `Turtle.TurtleGoHomeGoal`: возвращение к `home_pos`.
-    TurtleGoHome { stuck: bool, tries: i32 },
+    TurtleGoHome {
+        stuck: bool,
+        tries: i32,
+    },
     /// `Turtle.TurtleTravelGoal`: дальнее плавание без яйца.
-    TurtleTravel { stuck: bool },
+    TurtleTravel {
+        stuck: bool,
+    },
     /// `LeapAtTargetGoal`.
-    Leap { y: f64, target: Option<u128> },
+    Leap {
+        y: f64,
+        target: Option<u128>,
+    },
     /// `CubeMobFloatGoal`: всплывать прыжками.
     CubeFloat,
     /// `CubeMobAttackGoal`: смотреть на цель и прыгать к ней, пока не устал.
-    CubeAttack { tired: i32 },
+    CubeAttack {
+        tired: i32,
+    },
     /// `CubeMobRandomDirectionGoal`: новое направление раз в 40–100 тиков.
-    CubeRandomDir { chosen: f32, next: i32 },
+    CubeRandomDir {
+        chosen: f32,
+        next: i32,
+    },
     /// `CubeMobKeepOnJumpingGoal`: прыгать дальше.
     CubeKeepJumping,
     /// `SulfurCube.SulfurCubeTemptGoal`: взрослый идёт за проглатываемым
@@ -690,13 +964,20 @@ pub enum Goal {
         player: Option<Temper>,
     },
     /// `SulfurCube.SulfurCubeSearchForItemsGoal`: идёт к предмету в 8 блоках.
-    SulfurSearch { target: Option<i32> },
+    SulfurSearch {
+        target: Option<i32>,
+    },
     /// `Phantom.PhantomAttackStrategyGoal`: фазы CIRCLE/SWOOP, якорь и
     /// обратный отсчёт до пикирования (в полных проходах селектора).
-    PhantomAttackStrategy { next_sweep: i32 },
+    PhantomAttackStrategy {
+        next_sweep: i32,
+    },
     /// `Phantom.PhantomSweepAttackGoal`: пикирование на цель, проверка кошек
     /// в 16 блоках (`cat_search_tick` — `tickCount` следующей проверки).
-    PhantomSweepAttack { cat_search_tick: u32, scared: bool },
+    PhantomSweepAttack {
+        cat_search_tick: u32,
+        scared: bool,
+    },
     /// `Phantom.PhantomCircleAroundAnchorGoal`: кружение вокруг якоря.
     PhantomCircleAroundAnchor {
         angle: f32,
@@ -706,10 +987,15 @@ pub enum Goal {
     },
     /// `Phantom.PhantomAttackPlayerTargetGoal`: поиск ближайшего по высоте
     /// бессонного игрока в области `inflate(16, 64, 16)`.
-    PhantomTarget { next_scan: i32, found: Option<u128> },
+    PhantomTarget {
+        next_scan: i32,
+        found: Option<u128>,
+    },
     /// `Ghast.RandomFloatAroundGoal`: лететь в случайную точку, от которой
     /// до какого-нибудь блока меньше `blocks` (0 — неважно).
-    FloatAround { blocks: i32 },
+    FloatAround {
+        blocks: i32,
+    },
     /// `TemptGoal.ForNonPathfinders` счастливого гаста.
     GhastTempt {
         calm_down: i32,
@@ -726,6 +1012,18 @@ impl Goal {
             Goal::Spellcast | Goal::GhastTempt { .. } => MOVE | LOOK,
             Goal::Panic { .. } | Goal::Stroll { .. } | Goal::SilverfishMerge { .. } => MOVE,
             Goal::Aqua(a) => a.flags(),
+            Goal::Errand(e) => e.flags(),
+            Goal::Fox(f) => f.flags(),
+            Goal::Panda(p) => p.flags(),
+            Goal::Visit(v) => v.flags(),
+            Goal::Breeze(_) => MOVE | LOOK,
+            Goal::Roam(_) | Goal::Retreat | Goal::Shun { .. } => MOVE,
+            Goal::Covet(_) | Goal::PiglinLife(_) => MOVE | LOOK,
+            Goal::Muse(g) => g.flags(),
+            Goal::Spell(_) => 0,
+            Goal::Lob(_) | Goal::Spear(_) => MOVE | LOOK,
+            Goal::HeadHome { .. } => MOVE,
+            Goal::PushDoor { .. } => 0,
             Goal::Breed { .. } | Goal::Tempt { .. } | Goal::Melee(_) => MOVE | LOOK,
             Goal::FollowParent { .. } => 0,
             Goal::FollowOwner { .. } => MOVE | LOOK,
@@ -773,7 +1071,6 @@ impl Goal {
             | Goal::GoatRam { .. }
             | Goal::LongJump(_)
             | Goal::Croak { .. }
-            | Goal::PandaIdle { .. }
             | Goal::FrogTongue { .. }
             | Goal::SnifferDig { .. }
             | Goal::TurtleLayEgg { .. } => MOVE | LOOK,
@@ -804,12 +1101,31 @@ impl Goal {
     /// `Goal.isInterruptable`: прыжок дельфина и путь за воздухом не бросают.
     pub fn interruptable(&self) -> bool {
         !matches!(self, Goal::Aqua(a) if !a.interruptable())
+            && !matches!(
+                self,
+                Goal::Fox(FoxGoal::Pounce) | Goal::Panda(PandaGoal::Roll)
+            )
     }
 
     pub fn every_tick(&self) -> bool {
+        if let Goal::Errand(e) = self {
+            return e.every_tick();
+        }
+        if let Goal::Fox(f) = self {
+            return f.every_tick();
+        }
+        if let Goal::Visit(v) = self {
+            return v.every_tick();
+        }
         matches!(
             self,
             Goal::Float
+                | Goal::Breeze(_)
+                | Goal::Roam(_)
+                | Goal::Muse(_)
+                | Goal::Retreat
+                | Goal::Covet(_)
+                | Goal::PiglinLife(_)
                 | Goal::LookAround { .. }
                 | Goal::Melee(_)
                 | Goal::OcelotAttack { .. }
@@ -820,7 +1136,6 @@ impl Goal {
                 | Goal::AllayDeliver { .. }
                 | Goal::AllayFollow { .. }
                 | Goal::RandomStand { .. }
-                | Goal::PandaIdle { .. }
                 | Goal::PandaSneeze
                 | Goal::FrogTongue { .. }
                 | Goal::SnifferDig { .. }
@@ -842,7 +1157,7 @@ impl Goal {
                 | Goal::CubeFloat
                 | Goal::CubeAttack { .. }
                 | Goal::BreakDoor(_)
-                | Goal::Spellcast
+                | Goal::Lob(_)
         )
     }
 }

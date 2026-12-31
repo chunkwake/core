@@ -390,7 +390,7 @@ impl PlayPlan {
             Dye([f64; 3]),
             Name,
             Ignite([f64; 3], bool),
-            Admire([f64; 3], bool),
+            Admire,
             Tame(bool, Species),
             Sit,
             FeedCat(String, [f64; 3]),
@@ -416,8 +416,9 @@ impl PlayPlan {
             Brush([f64; 3]),
             /// `Ocelot.mobInteract`: рыба до доверия (1/3) и частицы.
             OcelotTame(bool, [f64; 3]),
-            /// `Panda.mobInteract`: бамбук усаживает и запускает еду.
-            PandaEat([f64; 3]),
+            /// `Panda.mobInteract`: бамбук усаживает и запускает еду; прежнее
+            /// из лап падает.
+            PandaEat([f64; 3], Option<Stack>),
             /// `Panda.mobInteract`: встать со спины.
             PandaStand,
             /// `Allay.mobInteract`: взять предмет в руку.
@@ -596,10 +597,13 @@ impl PlayPlan {
                 m.allay_liked = Some(uuid.as_u128());
                 m.allay_note_block = None;
                 Act::AllayGive(m.pos)
+            } else if m.species == Species::Panda && m.panda_scared {
+                return None;
             } else if m.species == Species::Panda && m.panda_flag(crate::mobs::PANDA_ON_BACK) {
                 m.set_panda_flag(crate::mobs::PANDA_ON_BACK, false);
                 Act::PandaStand
             } else if m.species == Species::Panda && m.species.is_food(&name) {
+                m.panda_got_bamboo |= m.target.is_some();
                 if m.is_baby() {
                     m.age = feed_baby(m.age);
                     m.fed();
@@ -611,9 +615,10 @@ impl PlayPlan {
                 } else if !m.panda_flag(crate::mobs::PANDA_SITTING)
                     && !self.standing_in_water(m.pos)
                 {
-                    m.set_panda_flag(crate::mobs::PANDA_SITTING, true);
-                    m.panda_eat = 40;
-                    Act::PandaEat(m.pos)
+                    m.panda_sit();
+                    m.panda_eat = 1;
+                    let one = Stack { count: 1, ..stack };
+                    Act::PandaEat(m.pos, m.equipment[0].replace(one))
                 } else {
                     return None;
                 }
@@ -1072,8 +1077,7 @@ impl PlayPlan {
                 m.piglin_admiring = crate::mobs::PIGLIN_ADMIRE_TICKS;
                 m.set_item(1, Some(Stack { count: 1, ..stack }));
                 m.nav.stop();
-                m.target = None;
-                Act::Admire(m.pos, !m.no_ai)
+                Act::Admire
             } else if m.species.is_nautilus()
                 && m.tamed
                 && !m.is_baby()
@@ -1120,7 +1124,7 @@ impl PlayPlan {
         }
         let served = match &act {
             Act::Love(_)
-            | Act::PandaEat(_)
+            | Act::PandaEat(..)
             | Act::Cure
             | Act::Shear(..)
             | Act::Wax(_)
@@ -1172,17 +1176,17 @@ impl PlayPlan {
                     self.refresh_mob(target);
                 }
             }
-            Act::PandaEat(pos) => {
+            Act::PandaEat(pos, old) => {
                 if !creative {
                     inv.consume_at(slot);
+                    if let Some(old) = old {
+                        self.drop_item(pos, [0.0, 0.2, 0.0], old, items::BLOCK_DELAY);
+                    }
                 }
-                self.play_sound(
-                    None,
-                    "minecraft:entity.panda.eat",
-                    crate::sounds::NEUTRAL,
-                    pos,
-                    1.0,
-                    1.0,
+                let held = Some(Stack { count: 1, ..stack });
+                self.hub.send_about(
+                    target,
+                    play::set_equipment(self.ids.set_equipment, target, &[(0, held)]),
                 );
                 self.refresh_mob_meta(target);
             }
@@ -1668,15 +1672,9 @@ impl PlayPlan {
                 }
                 self.refresh_mob(target);
             }
-            Act::Admire(pos, thinks) => {
+            Act::Admire => {
                 if !creative {
                     inv.consume_at(slot);
-                }
-                // `PiglinAi.updateActivity`: звук при смене занятия.
-                if thinks {
-                    let sound = "minecraft:entity.piglin.admiring_item";
-                    let pitch = super::meta::mob_pitch(sound, false);
-                    self.play_sound(None, sound, crate::sounds::HOSTILE, pos, 1.0, pitch);
                 }
                 if let Some(gold) = self
                     .sim()

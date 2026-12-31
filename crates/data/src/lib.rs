@@ -8,6 +8,7 @@
 pub mod boot;
 pub mod bundle;
 pub mod enchanting;
+pub mod entries;
 pub mod packets;
 pub mod recipes;
 pub mod registries;

@@ -5,10 +5,35 @@ use super::*;
 pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
         Goal::Aqua(a) => a.can_continue(m, c),
+        Goal::Errand(e) => e.can_continue(m, c),
+        Goal::Fox(f) => f.can_continue(m, c),
+        Goal::Panda(p) => p.can_continue(m, c),
+        Goal::Visit(v) => v.can_continue(m, c),
+        Goal::Breeze(_) => true,
+        Goal::Roam(_) => m.target.is_none(),
+        Goal::Muse(g) => g.may(m),
+        Goal::Retreat => nether::may_retreat(m, c),
+        Goal::Shun { .. } => !m.nav.is_done(),
+        Goal::Covet(g) => g.can_continue(m, c),
+        Goal::PiglinLife(_) => m.target.is_none(),
+        Goal::Spell(s) => s.can_continue(m, c),
+        Goal::Lob(l) => l.can_continue(m, c),
+        Goal::HeadHome { .. } => !m.nav.is_done(),
+        // `closeDoor = false`: дверь отпускают сразу.
+        Goal::PushDoor { .. } => false,
+        Goal::Spear(g) => g.can_continue(m, c),
         Goal::Spellcast => m.spell_cast > 0,
         Goal::FloatAround { .. } => false,
         Goal::GhastTempt { .. } => can_use(g, m, c),
-        Goal::Panic { .. } | Goal::Stroll { .. } => !m.nav.is_done(),
+        // `AnimalPanic`: 100–120 тиков, точку за точкой.
+        Goal::Panic { .. } if brained(m.species) => m.tick_count <= m.panic_end,
+        Goal::Panic { .. } => {
+            if m.panda_flag(crate::PANDA_SITTING) {
+                m.nav.stop();
+            }
+            !m.nav.is_done()
+        }
+        Goal::Stroll { .. } => !m.nav.is_done(),
         Goal::DrownedToWater { .. } => !m.nav.is_done(),
         Goal::DrownedTrident { .. } => {
             let alive = m.target.is_some_and(|t| target_prey(m, c, t).is_some());
@@ -89,15 +114,23 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             m.age < 0
                 && parent.and_then(|id| c.kin(id)).is_some_and(|k| {
                     let d = dist2(m.pos, k.pos);
-                    (9.0..=256.0).contains(&d)
+                    // `BabyFollowAdult`: подходит на четыре блока.
+                    if brained(m.species) {
+                        (16.0..289.0).contains(&d)
+                    } else {
+                        (9.0..=256.0).contains(&d)
+                    }
                 })
         }
-        Goal::FollowOwner { .. } => {
+        Goal::FollowOwner { stop, .. } => {
             m.tamed
                 && !m.sitting
+                && !m.passenger
+                && m.leash.is_none()
+                && !m.nav.is_done()
                 && m.owner
                     .and_then(|o| c.player(o))
-                    .is_some_and(|p| dist2(m.pos, p.pos) > 4.0)
+                    .is_some_and(|p| dist2(m.pos, p.pos) > *stop * *stop)
         }
         Goal::LookAtPlayer { range, at, time } => {
             if m.species == Species::CopperGolem && m.transport_active() {
@@ -149,7 +182,6 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 .is_some_and(|p| drowned_ok(m, c, &p))
                 && (g.follow || !m.nav.is_done())
         }
-        Goal::PandaIdle { time, .. } => *time > 0 && m.target.is_none(),
         Goal::PandaSneeze => false,
         Goal::FrogTongue {
             target, time, left, ..
@@ -166,6 +198,10 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             !m.nav.is_done() && !*stuck && !m.turtle_going_home && m.love == 0 && !m.turtle_has_egg
         }
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
+        Goal::HurtBy { .. } if panda_calmed(m) => {
+            m.target = None;
+            false
+        }
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::NearestPrey { see, tg, .. } => target_continue(tg, *see, m, c),
         Goal::NearestOfKind { see, tg, .. } => target_continue(tg, *see, m, c),
@@ -205,8 +241,10 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             m.equipment[0].is_some_and(|s| s.count < 64)
                 && target.is_some_and(|id| c.s.items.iter().any(|g| g.id == id))
         }
-        Goal::AllayDeliver { .. } | Goal::AllayFollow { .. } => can_use(g, m, c),
-        Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
+        Goal::AllayDeliver { .. } => can_use(g, m, c),
+        // `StayCloseToTarget(closeEnough 4)`: летит, пока не подойдёт.
+        Goal::AllayFollow { .. } => allay_target(m, c).is_some_and(|to| !allay_close(m, to)),
+        Goal::RangedBow(_) => (m.target.is_some() || !m.nav.is_done()) && crate::holds_bow(m),
         Goal::LlamaSpit { .. } => m.target.is_some(),
         Goal::ZombieThrow { .. } => zombie_throws(m, c, true),
         Goal::RangedCrossbow(_) => m.target.is_some() && crate::holds_crossbow(m),
@@ -258,11 +296,12 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 return false;
             };
             // `BreakDoorGoal.canContinueToUse`: 240 тиков, дверь ещё закрыта,
-            // моб рядом, сложность всё ещё сложная.
+            // моб рядом, сложность всё ещё подходит, а набег идёт.
             g.break_time <= 240
                 && !door_open(c.w, door)
                 && door_close(m.pos, door)
-                && c.s.difficulty == 3
+                && door_difficulty(m.species, c.s.difficulty)
+                && (m.species != Species::Vindicator || m.raider_raid_active)
         }
         // `TemptGoal.canContinueToUse`: при `canScare` игрок в 6 блоках не
         // должен сдвинуться больше 0.1 или повернуть больше 5°; иначе цель

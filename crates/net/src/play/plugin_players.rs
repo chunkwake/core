@@ -73,6 +73,7 @@ impl PlayPlan {
                 dimension: Dimension::Overworld,
                 last_hurt_by: None,
                 last_hurt_by_at: 0,
+                last_hurt: None,
                 extra: Default::default(),
             },
         );
@@ -311,12 +312,14 @@ impl PlayPlan {
     pub(super) fn publish_live(&self, uuid: Uuid, st: &PlayerState, game_mode: u8) {
         let (pos, yaw, pitch) = self.player_at(uuid).unwrap_or(([0.0; 3], 0.0, 0.0));
         let v = &st.vitals;
-        let (last_hurt_by, last_hurt_by_at) = self
+        let (last_hurt_by, last_hurt_by_at, last_hurt) = self
             .live
             .lock()
             .unwrap()
             .get(&uuid)
-            .map_or((None, 0), |l| (l.last_hurt_by, l.last_hurt_by_at));
+            .map_or((None, 0, None), |l| {
+                (l.last_hurt_by, l.last_hurt_by_at, l.last_hurt)
+            });
         let mut live = Live {
             health: v.health,
             food: v.food,
@@ -335,6 +338,7 @@ impl PlayPlan {
             dimension: self.player_dim(uuid),
             last_hurt_by,
             last_hurt_by_at,
+            last_hurt,
             extra: self.live_extra(uuid, st),
         };
         {

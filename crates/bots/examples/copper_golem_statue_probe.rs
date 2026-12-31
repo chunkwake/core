@@ -31,7 +31,7 @@ fn flatten(v: &Value) -> String {
         return s.to_owned();
     }
     if let Some(s) = v.get("text").and_then(Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(Value::as_array) {
@@ -223,7 +223,7 @@ async fn main() {
     // Подтверждение серверной командой: на месте голема реально стоит статуя.
     p.chat.clear();
     p.cmd(&format!(
-        "execute if block {} {} {} minecraft:oxidized_copper_golem_statue run say STATUE_OK",
+        "execute if block {} {} {} minecraft:oxidized_copper_golem_statue run tellraw @s \"STATUE_OK\"",
         at[0], at[1], at[2]
     ))
     .await;

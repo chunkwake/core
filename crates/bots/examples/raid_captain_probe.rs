@@ -376,6 +376,13 @@ async fn main() {
         }
         p.pump(200).await;
     }
+    if !banner.contains("banner_patterns") {
+        p.chat.clear();
+        p.cmd("execute as @e[type=minecraft:item,nbt={Item:{id:\"minecraft:white_banner\"}}] run data get entity @s")
+            .await;
+        p.pump(500).await;
+        banner = p.chat.clone();
+    }
     assert!(
         banner.contains("banner_patterns"),
         "в NBT выпавшего знамени нет banner_patterns: {banner}"
@@ -401,11 +408,11 @@ async fn main() {
             && banner.contains("black"),
         "в NBT знамени нет ожидаемых цветов: {banner}"
     );
-    let layers = banner.matches("pattern:").count();
+    let layers = banner.replace(" :", ":").matches("pattern:").count();
     assert_eq!(layers, 8, "слоёв знамени не 8: {banner}");
     println!("raid captain banner ok (entity {leader}, {layers} layers, NBT names)");
 
-    // Ведьма лечит раненого разбойника: HP 3 → 7 от splash healing.
+    // `NearestHealableRaiderTargetGoal.canUse`: вне рейда ведьма разбойника не лечит.
     p.witch_pillager = None;
     let known: std::collections::HashSet<i32> = p.pillagers.keys().copied().collect();
     let px = format!("{}.5", X + 4);
@@ -427,18 +434,9 @@ async fn main() {
     .await;
     for _ in 0..40 {
         p.pump(150).await;
-        if p.witch_throw && p.witch_health >= 6.0 {
-            break;
-        }
     }
-    assert!(p.witch_throw, "ведьма не бросила зелье лечения");
-    assert!(
-        p.witch_health >= 6.0,
-        "пиллагер не вылечен: HP {} (id {:?}, pillagers {:?})",
-        p.witch_health,
-        p.witch_pillager,
-        p.pillagers
-    );
-    println!("witch heal ok (pillager HP {})", p.witch_health);
+    assert!(!p.witch_throw, "ведьма вне рейда бросила зелье лечения");
+    assert_eq!(p.witch_health, 3.0, "разбойника вне рейда вылечили");
+    println!("witch leaves the pillager alone outside a raid ok");
     println!("raid_captain_probe: ok");
 }

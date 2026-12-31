@@ -776,7 +776,7 @@ impl PlayPlan {
     }
 
     /// `isCollisionShapeFullBlock`: все шесть граней полные.
-    fn full_cube(&self, state: u32) -> bool {
+    pub(super) fn full_cube(&self, state: u32) -> bool {
         (0..6).all(|d| self.survival.placement.sturdy(state, d))
     }
 

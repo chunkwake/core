@@ -29,7 +29,7 @@ fn flatten(v: &Value) -> String {
         return s.to_owned();
     }
     if let Some(s) = v.get("text").and_then(Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(Value::as_array) {
@@ -58,11 +58,11 @@ impl Probe {
                 if self.snow && body.windows(3).any(|w| w == [18, 1, 0]) {
                     self.red = true;
                 }
-                // `DATA_FLAGS_ID`: 19, BYTE (0): 2|16 = 18, затем 16.
-                if body.windows(3).any(|w| w == [19, 0, 19]) {
+                // `DATA_FLAGS_ID`: 19, BYTE (0): 1|4|32 = 37, затем 1|32 = 33.
+                if body.windows(3).any(|w| w == [19, 0, 37]) {
                     self.sleeping_crouching = true;
                 }
-                if body.windows(3).any(|w| w == [19, 0, 17]) {
+                if body.windows(3).any(|w| w == [19, 0, 33]) {
                     self.sleeping_only = true;
                 }
             } else if id == self.cb_chat {
@@ -102,7 +102,7 @@ impl Probe {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             self.chat.clear();
-            self.cmd(&format!("execute {condition} run say {marker}"))
+            self.cmd(&format!("execute {condition} run tellraw @s \"{marker}\""))
                 .await;
             if self.chat.contains(marker) {
                 return true;
@@ -172,7 +172,7 @@ async fn main() {
         ),
         format!("tp @s {X}.5 {Y} {Z}.5 90 0"),
         format!(
-            "summon minecraft:fox {}.5 {Y} {Z}.5 {{PersistenceRequired:1b,Type:\"snow\",Sitting:1b,Crouching:1b,Sleeping:1b}}",
+            "summon minecraft:fox {}.5 {Y} {Z}.5 {{NoAI:1b,PersistenceRequired:1b,Type:\"snow\",Sitting:1b,Crouching:1b,Sleeping:1b}}",
             X + 3
         ),
     ] {

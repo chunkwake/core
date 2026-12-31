@@ -50,6 +50,18 @@ fn registry_kind(kind: &str) -> &str {
 }
 
 /// Токен немобовой сущности (`Ctx.entity`).
+/// Дело заклинания: отменённое событие его снимает.
+fn is_spell(o: &Out) -> bool {
+    matches!(
+        o,
+        Out::EvokerFang { .. }
+            | Out::SummonVex { .. }
+            | Out::EvokerWololo { .. }
+            | Out::IllusionerMirror
+            | Out::IllusionerBlindness { .. }
+    )
+}
+
 #[own_unit]
 impl PlayPlan {
     /// `PlayerLaunchProjectileEvent` придержанному снаряду: `None` — отменён
@@ -880,7 +892,6 @@ impl PlayPlan {
         &self,
         watch: Watch,
         outs: &mut Vec<(i32, Out)>,
-        summons: &mut Vec<[f64; 3]>,
         blocks: &mut Vec<([i32; 3], u32)>,
     ) -> Vec<i32> {
         self.lift_vetoes(&watch.vetoed);
@@ -973,27 +984,14 @@ impl PlayPlan {
                     resync.insert(id);
                 }
             }
-            if old.spell != 0
-                && new.spell == 0
+            // `SpellcasterUseSpellGoal.tick`: событие перед самим заклинанием.
+            let spell = if new.spell == 0 { old.spell } else { new.spell };
+            if outs.iter().any(|(i, o)| *i == id && is_spell(o))
                 && self.entity_cancelled(Event::EntitySpellCast, || {
-                    format!("{token} {}", SPELLS[usize::from(old.spell).min(5)])
+                    format!("{token} {}", SPELLS[usize::from(spell).min(5)])
                 })
             {
-                outs.retain(|(i, o)| {
-                    *i != id
-                        || !matches!(
-                            o,
-                            Out::EvokerFang { .. }
-                                | Out::EvokerWololo { .. }
-                                | Out::IllusionerMirror
-                                | Out::IllusionerBlindness { .. }
-                        )
-                });
-                if old.spell == 1 {
-                    summons.retain(|p| {
-                        (0..3).map(|i| (p[i] - new.pos[i]).powi(2)).sum::<f64>() > 16.0
-                    });
-                }
+                outs.retain(|(i, o)| *i != id || !is_spell(o));
             }
             if old.species == Species::EnderDragon && old.phase != new.phase {
                 let name = |p: u8| PHASES[usize::from(p).min(10)];
@@ -1245,7 +1243,6 @@ impl PlayPlan {
             // Подписчик только на дверь не выставляет бит общего события.
             Out::DoorBroken(_) => Event::EntityBreakDoor,
             _ if block_change.is_some() => Event::EntityChangeBlock,
-            Out::WitchThrow { .. } => Event::WitchThrowPotion,
             Out::SkeletonTrap => Event::SkeletonHorseTrap,
             _ => return true,
         };
@@ -1266,15 +1263,6 @@ impl PlayPlan {
             return !self.entity_cancelled(kind, || format!("{token} {}\n{data}", block_xyz(at)));
         }
         match out {
-            Out::WitchThrow {
-                target: victim,
-                potion,
-            } => {
-                let victim = self.token_of(*victim);
-                !self.entity_cancelled(Event::WitchThrowPotion, || {
-                    format!("{token} {victim} {potion}")
-                })
-            }
             Out::SkeletonTrap => {
                 let near: Vec<String> = self
                     .hub
@@ -2070,6 +2058,7 @@ impl Dropper {
                 | Out::TurtleGrow
                 | Out::CatMorningGift
                 | Out::PandaSneeze
+                | Out::PandaPaw { drop: Some(_) }
                 | Out::AllayThrow(_)
         );
         Dropper(DROPPER.with(|d| d.replace(if drops { id } else { -1 })))

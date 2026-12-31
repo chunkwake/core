@@ -1,0 +1,5 @@
+{
+  "type": "minecraft:advancement_reward",
+  "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:diamond",
+    "modifier": [{"type": "minecraft:set_count", "count": 3}]}]}]
+}

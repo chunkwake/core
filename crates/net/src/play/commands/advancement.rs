@@ -68,7 +68,7 @@ pub(super) fn advancement(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                     raw,
                     true,
                     "advancement.advancementNotFound",
-                    vec![json!(format!("minecraft:{name}"))],
+                    vec![json!(crate::play::advancements::full(&name))],
                 );
             }
             let ids = match mode {

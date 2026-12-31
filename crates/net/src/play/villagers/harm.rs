@@ -157,7 +157,10 @@ impl PlayPlan {
             v.health = (v.health - dealt.max(0.0)).max(0.0);
             if let Some(from) = from {
                 let (dx, dz) = (from[0] - v.pos[0], from[2] - v.pos[2]);
-                v.body.knock(0.4, dx, dz);
+                let power = 0.4 * (1.0 - v.attr("minecraft:knockback_resistance"));
+                if power > 0.0 {
+                    v.body.knock(power, dx, dz);
+                }
             }
             // `LivingEntity.hurt`: `hurtTime = hurtDuration` (10 тиков) и
             // `lastDamageStamp = gameTime` (для `HurtBySensor`, окно 40).

@@ -71,7 +71,7 @@ impl Probe {
     async fn say_if_block(&mut self, pos: [i32; 3], block: &str, word: &str) -> bool {
         self.chat.clear();
         self.send_cmd(&format!(
-            "execute if block {} {} {} minecraft:{block} run say {word}",
+            "execute if block {} {} {} minecraft:{block} run tellraw @s \"{word}\"",
             pos[0], pos[1], pos[2]
         ))
         .await;
@@ -96,7 +96,7 @@ fn flatten(v: &serde_json::Value) -> String {
         return s.to_owned();
     }
     if let Some(s) = v.get("text").and_then(serde_json::Value::as_str) {
-        return s.to_owned();
+        return chunkwake_bots::with_extra(s, v, flatten);
     }
     let mut out = String::new();
     if let Some(args) = v.get("with").and_then(serde_json::Value::as_array) {

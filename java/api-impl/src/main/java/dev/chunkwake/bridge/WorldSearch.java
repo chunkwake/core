@@ -250,7 +250,7 @@ interface WorldSearch {
         private String ask(String line) { return WorldImpl.request(world, "wq dragon " + line).trim(); }
 
         public org.bukkit.entity.EnderDragon getEnderDragon() {
-            return world.getEntitiesByClass(org.bukkit.entity.EnderDragon.class).stream().findFirst().orElse(null);
+            return find(ask("dragon"), org.bukkit.entity.EnderDragon.class).stream().findFirst().orElse(null);
         }
 
         public Location getEndPortalLocation() {
@@ -266,5 +266,49 @@ interface WorldSearch {
         public boolean hasBeenPreviouslyKilled() { return ask("killed").equals("1"); }
         public void setPreviouslyKilled(boolean killed) { ask("killed " + (killed ? "1" : "0")); }
         public void initiateRespawn() { ask("respawn"); }
+
+        public boolean initiateRespawn(java.util.Collection<org.bukkit.entity.EnderCrystal> crystals) {
+            if (crystals == null || crystals.isEmpty()) return false;
+            StringBuilder line = new StringBuilder("respawn");
+            for (org.bukkit.entity.EnderCrystal crystal : crystals) line.append(' ').append(crystal.getUniqueId());
+            return ask(line.toString()).equals("1");
+        }
+
+        public org.bukkit.boss.DragonBattle.RespawnPhase getRespawnPhase() {
+            return org.bukkit.boss.DragonBattle.RespawnPhase.valueOf(ask("phase").toUpperCase(java.util.Locale.ROOT));
+        }
+
+        public boolean setRespawnPhase(org.bukkit.boss.DragonBattle.RespawnPhase phase) {
+            if (phase == null || phase == org.bukkit.boss.DragonBattle.RespawnPhase.NONE) {
+                throw new IllegalArgumentException("Invalid respawn phase provided: " + phase);
+            }
+            return ask("phase " + phase.name().toLowerCase(java.util.Locale.ROOT)).equals("1");
+        }
+
+        public void resetCrystals() { ask("reset"); }
+        public int getGatewayCount() { return 20 - Integer.parseInt(ask("gateways")); }
+        public boolean spawnNewGateway() { return ask("gateway").equals("1"); }
+
+        public void spawnNewGateway(io.papermc.paper.math.Position at) {
+            ask("gateway " + at.blockX() + " " + at.blockY() + " " + at.blockZ());
+        }
+
+        public List<org.bukkit.entity.EnderCrystal> getRespawnCrystals() {
+            return find(ask("crystals respawn"), org.bukkit.entity.EnderCrystal.class);
+        }
+
+        public List<org.bukkit.entity.EnderCrystal> getHealingCrystals() {
+            return find(ask("crystals"), org.bukkit.entity.EnderCrystal.class);
+        }
+
+        private <T extends org.bukkit.entity.Entity> List<T> find(String ids, Class<T> type) {
+            List<T> out = new java.util.ArrayList<>();
+            for (String id : ids.split(" ")) {
+                if (id.isEmpty()) continue;
+                org.bukkit.entity.Entity e = org.bukkit.Bukkit.getEntity(java.util.UUID.fromString(id));
+                if (type.isInstance(e)) out.add(type.cast(e));
+            }
+            return out;
+        }
     }
 }

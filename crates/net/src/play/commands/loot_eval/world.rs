@@ -62,6 +62,7 @@ impl PlayPlan {
                 .is_some_and(|n| n == "minecraft:water")
         };
         if target.game_mode.is_some() {
+            let input = self.input_of(target.uuid);
             let live = self.live.lock().unwrap().get(&target.uuid).map(|l| {
                 (
                     PlayerFacts {
@@ -69,6 +70,7 @@ impl PlayPlan {
                         food: l.food,
                         saturation: l.saturation,
                         gamemode: l.game_mode,
+                        input,
                     },
                     l.selected,
                     [l.sneaking, l.sprinting, l.extra.gliding, l.extra.on_ground],
@@ -223,7 +225,11 @@ impl World for Server<'_, '_> {
         let others = match relation {
             Relation::Vehicle => self.plan.vehicle_of(uuid).into_iter().collect(),
             Relation::Passengers => self.plan.passengers_of(uuid),
-            // Цель есть только у мобов; взгляд игрока лучом не считается.
+            Relation::Gaze => {
+                let seen = self.plan.looking_at_entity(uuid);
+                seen.map(|s| Uuid::from_u128(s.1)).into_iter().collect()
+            }
+            // Цель есть только у мобов.
             Relation::Target => {
                 let id = self.plan.command_target(uuid).map(|t| t.entity_id);
                 id.and_then(|id| self.plan.sim().mobs.lock().unwrap().get(&id)?.mob.target)

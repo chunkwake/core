@@ -360,7 +360,7 @@ impl Probe {
     async fn block_is(&mut self, pos: [i32; 3], predicate: &str) -> bool {
         self.chat.clear();
         self.cmd(&format!(
-            "execute if block {} {} {} {predicate} run say BLOCK_YES",
+            "execute if block {} {} {} {predicate} run tellraw @s \"BLOCK_YES\"",
             pos[0], pos[1], pos[2]
         ))
         .await;
@@ -880,7 +880,7 @@ async fn main() {
         if !harvested {
             p.chat.clear();
             p.cmd(&format!(
-                "execute if entity @e[type=minecraft:item,x={},y={},z={},distance=..3] run say CROP_DROP",
+                "execute if entity @e[type=minecraft:item,x={},y={},z={},distance=..3] run tellraw @s \"CROP_DROP\"",
                 w1[0], w1[1], w1[2]
             ))
             .await;
@@ -1086,7 +1086,7 @@ async fn main() {
     ))
     .await;
     p.chat.clear();
-    p.cmd("execute if entity @e[type=minecraft:zombie] run say ZOMBIE_YES")
+    p.cmd("execute if entity @e[type=minecraft:zombie] run tellraw @s \"ZOMBIE_YES\"")
         .await;
     assert!(
         p.chat.contains("ZOMBIE_YES"),
@@ -1955,7 +1955,7 @@ async fn main() {
         }
         p.chat.clear();
         p.cmd(&format!(
-            "execute if entity @e[type=minecraft:item,x={px},y={Y},z={pz},distance=..6] run say GIFT_YES"
+            "execute if entity @e[type=minecraft:item,x={px},y={Y},z={pz},distance=..6] run tellraw @s \"GIFT_YES\""
         ))
         .await;
         // Подарок падает к ногам: чаще всего герой уже подобрал его.

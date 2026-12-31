@@ -301,7 +301,7 @@ async fn main() {
     let test_ok = Probe::be_for(&packets, p.be_data, test_pos)
         .is_some_and(|nbt| contains(&nbt, b"accept") && contains(&nbt, b"probe message"));
     let mode_cmd = p
-        .cmd("execute if block 10 70 8 minecraft:test_block[mode=accept] run say PROBE_TEST_MODE")
+        .cmd("execute if block 10 70 8 minecraft:test_block[mode=accept] run tellraw @s \"PROBE_TEST_MODE\"")
         .await;
     let test_mode = p.transcript(&mode_cmd, "PROBE_TEST_MODE");
     let opened = p.use_block(test_pos).await;
@@ -335,7 +335,7 @@ async fn main() {
     let packets = p.pump(600).await;
     let loaded = p.transcript(&packets, "structure_block.load_success");
     let restored = p
-        .cmd("execute if block 12 70 8 minecraft:stone run say PROBE_STONE_BACK")
+        .cmd("execute if block 12 70 8 minecraft:stone run tellraw @s \"PROBE_STONE_BACK\"")
         .await;
     let restored = p.transcript(&restored, "PROBE_STONE_BACK");
     let mismatch = p.structure_packet(st_pos, 2, 1, "minecraft:probe", [3, 3, 3]);
@@ -407,12 +407,12 @@ async fn main() {
         let at = [pos[0], 70, pos[2] - 1];
         let line = if keep {
             format!(
-                "execute if block {} 70 {} minecraft:jigsaw run say PROBE_KEEP_TRUE",
+                "execute if block {} 70 {} minecraft:jigsaw run tellraw @s \"PROBE_KEEP_TRUE\"",
                 at[0], at[2]
             )
         } else {
             format!(
-                "execute unless block {} 70 {} minecraft:jigsaw run say PROBE_KEEP_FALSE",
+                "execute unless block {} 70 {} minecraft:jigsaw run tellraw @s \"PROBE_KEEP_FALSE\"",
                 at[0], at[2]
             )
         };

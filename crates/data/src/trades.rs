@@ -126,15 +126,16 @@ pub fn load(root: &Path) -> Result<Trades, DataError> {
         enchant_tags,
     };
     // Сделки.
-    for (path, json) in walk_json(&root.join("data/minecraft/villager_trade"))? {
-        let id = format!("minecraft:{path}");
+    for (id, json) in read_all(root, "villager_trade") {
         if let Some(def) = parse_trade(&json, &trades.enchant_tags, &potion_tags) {
             trades.defs.insert(id, def);
         }
     }
     // Наборы уровней.
     let tags = load_tags(root, "villager_trade");
-    for (path, json) in walk_json(&root.join("data/minecraft/trade_set"))? {
+    for (id, json) in read_all(root, "trade_set") {
+        // Свои наборы зовутся без пространства имён, чужие — с ним.
+        let path = id.strip_prefix("minecraft:").unwrap_or(&id).to_owned();
         let amount = json.get("amount").and_then(Value::as_i64).unwrap_or(1) as i32;
         let allow_duplicates = json
             .get("allow_duplicates")
@@ -399,12 +400,8 @@ fn trade_item(value: &Value) -> Option<TradeItem> {
 }
 
 fn load_tags(root: &Path, registry: &str) -> HashMap<String, Vec<String>> {
-    let Ok(files) = walk_json(&root.join("data/minecraft/tags").join(registry)) else {
-        return HashMap::new();
-    };
-    let raw: HashMap<String, Value> = files
+    let raw: HashMap<String, Value> = read_all(root, &format!("tags/{registry}"))
         .into_iter()
-        .map(|(path, json)| (format!("minecraft:{path}"), json))
         .collect();
     let mut out = HashMap::new();
     for id in raw.keys() {
@@ -447,36 +444,18 @@ fn resolve_tag(key: &str, raw: &HashMap<String, Value>, seen: &mut HashSet<Strin
     out
 }
 
-fn walk_json(dir: &Path) -> Result<Vec<(String, Value)>, DataError> {
-    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Value)>) -> Result<(), DataError> {
-        let entries = match std::fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(DataError::Io(format!("read {}: {e}", dir.display()))),
-        };
-        for entry in entries {
-            let path = entry
-                .map_err(|e| DataError::Io(format!("read {}: {e}", dir.display())))?
-                .path();
-            if path.is_dir() {
-                walk(base, &path, out)?;
-            } else if path.extension().is_some_and(|e| e == "json") {
-                let rel = path.strip_prefix(base).unwrap().with_extension("");
-                let id: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| DataError::Io(format!("read {}: {e}", path.display())))?;
-                let json: Value = serde_json::from_str(&text).map_err(|e| DataError::Format {
-                    file: path.display().to_string(),
-                    msg: e.to_string(),
-                })?;
-                out.push((id.join("/"), json));
+/// Записи реестра всех пространств имён; нечитаемый файл пропускается.
+fn read_all(root: &Path, kind: &str) -> Vec<(String, Value)> {
+    let files = crate::entries::files(root, kind).into_iter();
+    files
+        .filter_map(|(id, path)| match crate::world::read_json(&path) {
+            Ok(json) => Some((id, json)),
+            Err(e) => {
+                tracing::warn!("{kind} {id}: {e}");
+                None
             }
-        }
-        Ok(())
-    }
-    let mut out = Vec::new();
-    walk(dir, dir, &mut out)?;
-    Ok(out)
+        })
+        .collect()
 }
 
 #[cfg(test)]

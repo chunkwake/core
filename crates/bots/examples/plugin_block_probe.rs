@@ -106,7 +106,7 @@ async fn main() {
 
     // Плагин записал лестницу в onEnable, до нашего входа; вход запускает
     // генерацию чанков и `light_ring`, которые раньше затирали правку.
-    p.cmd("execute if block 50 100 0 minecraft:oak_stairs run say STAIRS_OK")
+    p.cmd("execute if block 50 100 0 minecraft:oak_stairs run tellraw @s \"STAIRS_OK\"")
         .await;
     let stairs = p.chat.contains("STAIRS_OK");
     println!("block after join: stairs={stairs}");
@@ -114,7 +114,7 @@ async fn main() {
     // Повторная проверка: чанк уже загружен, свет пересчитан.
     p.pump(3000).await;
     p.chat.clear();
-    p.cmd("execute if block 50 100 0 minecraft:oak_stairs run say STAIRS_OK_2")
+    p.cmd("execute if block 50 100 0 minecraft:oak_stairs run tellraw @s \"STAIRS_OK_2\"")
         .await;
     let again = p.chat.contains("STAIRS_OK_2");
     println!("block after relight: stairs={again}");

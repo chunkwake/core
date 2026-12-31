@@ -5,13 +5,14 @@ use super::redstone_signals::{command_block_signal, creaking_heart_signal, shelf
 use super::storage::acknowledge_player_save;
 use super::{
     CHEST_SINGLE, CUSTOM_FIRST, CUSTOM_PER_ENV, ChestState, ClientLoading, DimSpec, Dimension,
-    DynamicEnvironment, DynamicFactoryFn, DynamicGen, DynamicSpec, DynamicWorldOptions,
-    DynamicWorldType, FastMap, GameModeChange, LOAD_GATED_PACKETS, apply_inventory_open_reply,
-    block_entity_data_nbt, brush_progress, bump_container_revisions, chiseled_shelf_slot,
-    chunks_around, container_entity, container_revision_of, container_size, create_dynamic_world,
-    derived_seed, dominant_axis, dragon_fight_nbt, dynamic_world_args, end_crystal_positions,
-    entity_uuid, game_mode_change, generated_block_entity, in_view, lectern_page_request,
-    parse_dragon_fight, poi_kind_changed, shelf_slot, update_container_viewers, within_pick_range,
+    DragonFight, DynamicEnvironment, DynamicFactoryFn, DynamicGen, DynamicSpec,
+    DynamicWorldOptions, DynamicWorldType, FastMap, GameModeChange, LOAD_GATED_PACKETS, Stage,
+    apply_inventory_open_reply, block_entity_data_nbt, brush_progress, bump_container_revisions,
+    chiseled_shelf_slot, chunks_around, container_entity, container_revision_of, container_size,
+    create_dynamic_world, derived_seed, dominant_axis, dragon_fight_nbt, dynamic_world_args,
+    end_crystal_positions, entity_uuid, game_mode_change, gateway_place, generated_block_entity,
+    in_view, lectern_page_request, parse_dragon_fight, poi_kind_changed, shelf_slot,
+    update_container_viewers, within_pick_range,
 };
 use crate::survival::PlayerState;
 use chunkwake_protocol::inventory::Stack;
@@ -85,15 +86,49 @@ fn brush_progress_reaches_dusted_three_and_completes_tenth_hit() {
     assert_eq!(brush_progress(9), (10, 3, true));
 }
 
-/// `EnderDragonFight` в `level.dat`: `started`/`killed`/`hasPreviouslyKilled`.
+/// `EnderDragonFight.CODEC`: стадия, кристаллы, портал и шлюзы переживают запись.
 #[test]
 fn dragon_fight_state_roundtrips() {
-    let c = dragon_fight_nbt(true, false, true);
-    assert_eq!(parse_dragon_fight(&c), (true, false, true));
-    let c = dragon_fight_nbt(false, true, false);
-    assert_eq!(parse_dragon_fight(&c), (false, true, false));
-    // Пустой compound — бой ещё не начинался.
-    assert_eq!(parse_dragon_fight(&Compound::new()), (false, false, false));
+    let mut f = DragonFight {
+        scan: false,
+        killed: true,
+        has_previously_killed: true,
+        stage: Some(Stage::Pillars),
+        stage_time: 77,
+        dragon: Some(u128::MAX - 5),
+        portal: Some([0, 61, 0]),
+        gateways: vec![4, 0, 19],
+        respawn_crystals: vec![1, 1 << 100],
+        ..DragonFight::default()
+    };
+    let check = |f: &DragonFight| {
+        let back = parse_dragon_fight(&dragon_fight_nbt(f));
+        assert_eq!((back.scan, back.killed), (f.scan, f.killed));
+        assert_eq!(back.has_previously_killed, f.has_previously_killed);
+        assert_eq!((back.stage, back.stage_time), (f.stage, f.stage_time));
+        assert_eq!((back.dragon, back.portal), (f.dragon, f.portal));
+        assert_eq!(back.gateways, f.gateways);
+        assert_eq!(back.respawn_crystals, f.respawn_crystals);
+    };
+    check(&f);
+    f.stage = None;
+    f.dragon = None;
+    f.killed = false;
+    check(&f);
+    // Пустой compound — мир ещё не осмотрен.
+    assert!(parse_dragon_fight(&Compound::new()).scan);
+}
+
+/// `EnderDragonFight`: двадцать шлюзов по кольцу радиуса 96, порядок от сида.
+#[test]
+fn end_gateways_ring_the_island() {
+    let mut order = chunkwake_worldgen::feature::end::gateway_order(1);
+    assert_ne!(order, (0..20).collect::<Vec<_>>());
+    order.sort_unstable();
+    assert_eq!(order, (0..20).collect::<Vec<_>>());
+    assert_eq!(gateway_place(0), [96, 75, 0]);
+    // `sin(-PI)` чуть меньше нуля, `Mth.floor` даёт -1.
+    assert_eq!(gateway_place(10), [-96, 75, -1]);
 }
 
 #[test]
@@ -1147,6 +1182,7 @@ fn cached_state_matches_full_render() {
         sprinting: false,
         last_hurt_by: None,
         last_hurt_by_at: 0,
+        last_hurt: None,
         extra: Default::default(),
     };
     // Отпечаток меняется ровно тогда, когда меняется вывод.

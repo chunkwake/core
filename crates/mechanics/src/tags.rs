@@ -4,11 +4,13 @@ use chunkwake_data::world::{TagMap, TagSet};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// Теги `data/minecraft/tags/<folder>`, вместе с вложенными папками и `#тегами`.
+/// Теги `data/<ns>/tags/<folder>`, вместе с вложенными папками и `#тегами`.
 pub fn load_registry_tags(data_dir: &std::path::Path, folder: &str) -> TagMap {
-    let dir = data_dir.join("data/minecraft/tags").join(folder);
-    let mut raw: HashMap<String, Vec<String>> = HashMap::new();
-    collect_tag_files(&dir, "", &mut raw);
+    let raw: HashMap<String, Vec<String>> =
+        chunkwake_data::entries::files(data_dir, &format!("tags/{folder}"))
+            .into_iter()
+            .filter_map(|(id, path)| Some((id, tag_values(&path)?)))
+            .collect();
     let mut out = TagMap::new();
     let mut pool: TagSet = TagSet::new();
     for name in raw.keys() {
@@ -29,59 +31,17 @@ pub fn intern_tag(pool: &mut TagSet, text: String) -> Arc<str> {
     arc
 }
 
-pub fn collect_tag_files(
-    dir: &std::path::Path,
-    prefix: &str,
-    raw: &mut HashMap<String, Vec<String>>,
-) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let name_os = entry.file_name();
-            let Some(name) = name_os.to_str() else {
-                continue;
-            };
-            let next = if prefix.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            collect_tag_files(&path, &next, raw);
-            continue;
-        }
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let id = if prefix.is_empty() {
-            format!("minecraft:{stem}")
-        } else {
-            format!("minecraft:{prefix}/{stem}")
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-            continue;
-        };
-        let values = value["values"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-                entry
-                    .as_str()
-                    .or_else(|| entry.get("id").and_then(|id| id.as_str()))
-                    .map(str::to_owned)
-            })
-            .collect();
-        raw.insert(id, values);
-    }
+fn tag_values(path: &std::path::Path) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let entries = value["values"].as_array().into_iter().flatten();
+    let ids = entries.filter_map(|entry| {
+        entry
+            .as_str()
+            .or_else(|| entry.get("id").and_then(|id| id.as_str()))
+            .map(str::to_owned)
+    });
+    Some(ids.collect())
 }
 
 pub fn expand_tag(

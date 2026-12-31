@@ -112,7 +112,8 @@ impl Probe {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
         loop {
             self.chat.clear();
-            self.cmd(&format!("{line} run say {marker}")).await;
+            self.cmd(&format!("{line} run tellraw @s \"{marker}\""))
+                .await;
             if self.chat.contains(marker) {
                 return true;
             }

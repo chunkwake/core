@@ -65,17 +65,17 @@ pub const FOX_SNOW: u8 = 1;
 /// `Fox` flags (`DATA_FLAGS_ID`).
 pub const FOX_SITTING: u8 = 1;
 
-pub const FOX_CROUCHING: u8 = 2;
+pub const FOX_CROUCHING: u8 = 4;
 
-pub const FOX_INTERESTED: u8 = 4;
+pub const FOX_INTERESTED: u8 = 8;
 
-pub const FOX_POUNCING: u8 = 8;
+pub const FOX_POUNCING: u8 = 16;
 
-pub const FOX_SLEEPING: u8 = 16;
+pub const FOX_SLEEPING: u8 = 32;
 
-pub const FOX_FACEPLANTED: u8 = 32;
+pub const FOX_FACEPLANTED: u8 = 64;
 
-pub const FOX_DEFENDING: u8 = 64;
+pub const FOX_DEFENDING: u8 = 128;
 
 pub fn fox_variant_name(variant: u8) -> &'static str {
     if variant == FOX_SNOW { "snow" } else { "red" }

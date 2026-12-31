@@ -737,7 +737,7 @@ impl Section {
         }
     }
 
-    fn non_air(&self) -> usize {
+    pub fn non_air(&self) -> usize {
         self.non_air as usize
     }
 
@@ -1046,11 +1046,15 @@ pub enum Mark {
     Portal,
     /// Есть скалк-сенсор или скалк-крикун.
     Sculk,
+    /// Есть черепашьи яйца.
+    TurtleEgg,
+    /// Есть блоки, отпугивающие пиглинов или хоглинов.
+    Repellent,
 }
 
 /// Маски секций по [`Mark`]; ноль — ещё не посчитано или блок сменился.
 #[derive(Debug, Default)]
-pub struct SectionMarks([std::sync::atomic::AtomicU64; 2], Packed, TickingCells);
+pub struct SectionMarks([std::sync::atomic::AtomicU64; 4], Packed, TickingCells);
 
 /// Секции с тикающими клетками и сколько их там
 /// ([`ChunkColumn::ticking_cells`]).

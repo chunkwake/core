@@ -189,6 +189,25 @@ pub fn spikes_for_seed(seed: i64) -> Vec<Spike> {
         .collect()
 }
 
+/// Порядок шлюзов `EnderDragonFight.init`: числа 0..20, перемешанные сидом мира.
+pub fn gateway_order(seed: i64) -> Vec<i32> {
+    let mut r = Legacy::new(seed);
+    let mut order: Vec<i32> = (0..20).collect();
+    for i in (2..=order.len()).rev() {
+        let j = r.next_int_bound(i as i32) as usize;
+        order.swap(i - 1, j);
+    }
+    order
+}
+
+/// `EndSpikeFeature.place` для одного шипа (возрождение дракона); кристалл
+/// ставит сервер.
+pub fn raise_spike(pal: &mut Palette, level: &mut dyn Level, s: &Spike) -> Result<(), String> {
+    let blocks = Blocks::load(pal)?;
+    spike(pal, &blocks, level, &mut Worldgen::new(0), s);
+    Ok(())
+}
+
 /// `end_spike`: свой список шипов или шипы мира.
 #[derive(Clone, Debug)]
 pub(crate) struct Spikes {
