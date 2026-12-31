@@ -154,6 +154,12 @@ impl PlayPlan {
                 let src = crate::mobs::Source::at(pos, owner.map(|o| o.as_u128()))
                     .kind("minecraft:indirect_magic");
                 self.hurt_mob_by(id, 1.0, src);
+                // `Enderman.hurtServer`: от зелья уходит и раненым, и целым.
+                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id)
+                    && e.mob.species == Species::Enderman
+                {
+                    e.mob.enderman_flee(64, "INDIRECT");
+                }
             }
         }
         for token in &wet.extinguish {
@@ -355,8 +361,10 @@ impl PlayPlan {
             })
         {
             edit(&|m| {
+                m.enderman_spared = Some(player);
                 if m.target == Some(player) {
                     m.target = None;
+                    m.angry_at = None;
                 }
             });
             resync = true;

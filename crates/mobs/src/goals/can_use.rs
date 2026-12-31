@@ -494,6 +494,24 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .map(|p| p.uuid);
             tg.target_mob.is_some()
         }
+        Goal::EndermanLook { pending, .. } => {
+            let range = m.follow_range();
+            *pending =
+                c.s.players
+                    .iter()
+                    .filter(|p| enrages(m, c, p.uuid) && target_prey(m, c, p.uuid).is_some())
+                    .filter(|p| combat_ok(m, c, p, range))
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+                    .map(|p| p.uuid);
+            pending.is_some()
+        }
+        Goal::EndermanFreeze => frozen_by(m, c).is_some(),
+        Goal::EndermanHands { leave } => {
+            let turns = if *leave { 2000 } else { 20 };
+            m.carried_block.is_some() == *leave
+                && c.s.mob_griefing
+                && c.next_int(reduced(turns)) == 0
+        }
         Goal::ResetAnger { timestamp, .. } => {
             c.s.level.universal_anger
                 && m.last_hurt_by

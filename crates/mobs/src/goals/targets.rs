@@ -14,6 +14,43 @@ pub(super) fn combat_ok(m: &Mob, c: &Ctx, p: &Prey, range: f64) -> bool {
     dist2(p.pos, m.pos) <= range.max(2.0) * range.max(2.0) && c.sees(m, p)
 }
 
+/// `EndermanLookForPlayerGoal.isAngerInducing`: игрок смотрит в глаза или на
+/// него уже злятся.
+pub(super) fn enrages(m: &Mob, c: &Ctx, uuid: u128) -> bool {
+    m.enderman_watched.contains(&uuid) || angry_at(m, c, uuid)
+}
+
+/// `EndermanFreezeWhenLookedAt.canUse`: цель ближе 16 блоков смотрит в глаза.
+pub(super) fn frozen_by(m: &Mob, c: &Ctx) -> Option<Prey> {
+    let p = c.player(m.target?)?;
+    (dist2(p.pos, m.pos) <= 256.0 && m.enderman_watched.contains(&p.uuid)).then_some(p)
+}
+
+/// `EndermanLookForPlayerGoal.tick` с целью: от взгляда вплотную моб
+/// отскакивает, далёкую цель догоняет телепортом.
+pub(super) fn enderman_chase(m: &mut Mob, p: &Prey) {
+    if m.passenger {
+        return;
+    }
+    let far = dist2(p.pos, m.pos);
+    if m.enderman_watched.contains(&p.uuid) {
+        if far < 16.0 {
+            m.enderman_flee(1, "STARE");
+        }
+        m.enderman_chase = 0;
+    } else if far > 256.0 {
+        m.enderman_chase += 1;
+        if m.enderman_chase > reduced(30) {
+            let eye = p.eye();
+            let from = [m.pos[0], m.pos[1] + m.size().1 / 2.0, m.pos[2]];
+            let d: [f64; 3] = std::array::from_fn(|i| from[i] - eye[i]);
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            m.enderman_flee(1, "");
+            m.enderman_toward = Some(d.map(|v| v / len));
+        }
+    }
+}
+
 /// `Shulker.ShulkerNearestAttackGoal.getTargetSearchArea` и
 /// `ShulkerDefenseAttackGoal.getTargetSearchArea`: коробка поиска вытянута
 /// вдоль оси крепления, а поперёк неё — не дальше 4 блоков.

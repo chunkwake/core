@@ -37,6 +37,20 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         Goal::DefendVillage { tg, .. } => target_continue(tg, false, m, c),
         Goal::AngryPlayer { tg } => target_continue(tg, true, m, c),
+        Goal::EndermanLook { pending, tg, .. } => {
+            if let Some(uuid) = *pending {
+                let seen = c.player(uuid).filter(|_| enrages(m, c, uuid));
+                if let Some(p) = &seen {
+                    look_at(m, p, 10.0, 10.0);
+                }
+                return seen.is_some();
+            }
+            // Дальность и стены уже не важны: погоню сбивает только смерть цели.
+            tg.target_mob
+                .is_some_and(|uuid| target_prey(m, c, uuid).is_some())
+                || target_continue(tg, false, m, c)
+        }
+        Goal::EndermanFreeze | Goal::EndermanHands { .. } => can_use(g, m, c),
         Goal::ResetAnger { .. } => false,
         Goal::SilverfishMerge { pos, .. } => pos.is_none() && !m.nav.is_done(),
         // `LlamaFollowCaravanGoal.canContinueToUse`: голова жива, цепочка

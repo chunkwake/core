@@ -270,6 +270,19 @@ pub struct Mob {
     pub enderman_teleport: bool,
     /// Сколько раз пытаться (`repeatedlyTryToTeleport` для снаряда — 64).
     pub enderman_teleport_attempts: u8,
+    /// `teleportTowards`: направление от цели к мобу; `None` — случайное место.
+    pub enderman_toward: Option<[f64; 3]>,
+    /// `EndermanLookForPlayerGoal.teleportTime`.
+    pub enderman_chase: i32,
+    /// Кто сейчас смотрит в глаза (`isBeingStaredBy`); обновляется до целей.
+    pub enderman_watched: Vec<u128>,
+    /// Игрок, чей взгляд плагин простил (`EndermanAttackPlayerEvent`), пока он
+    /// не отвернётся.
+    pub enderman_spared: Option<u128>,
+    /// `DATA_STARED_AT`.
+    pub enderman_stared: bool,
+    /// Цель взять или поставить блок сработала: мир меняет вызывающий код.
+    pub enderman_hands: bool,
     /// `Enderman.DATA_CARRY_STATE`: ID состояния несомого блока.
     pub carried_block: Option<i32>,
     /// `Ghast.GhastShootFireballGoal.chargeTime`: −40 после выстрела,
@@ -947,6 +960,12 @@ impl Mob {
             enderman_target_since: (0, None),
             enderman_teleport: false,
             enderman_teleport_attempts: 0,
+            enderman_toward: None,
+            enderman_chase: 0,
+            enderman_watched: Vec::new(),
+            enderman_spared: None,
+            enderman_stared: false,
+            enderman_hands: false,
             carried_block: None,
             ghast_charge: 0,
             ghast_charging: false,
@@ -1283,7 +1302,8 @@ impl Mob {
 
     /// Скорость с поправкой детёныша зомби (`Zombie.SPEED_MODIFIER_BABY`: +50 % базы).
     pub fn speed(&self) -> f64 {
-        self.attr("minecraft:movement_speed", self.base_speed()) * self.effect_speed
+        (self.attr("minecraft:movement_speed", self.base_speed()) + self.attack_rush())
+            * self.effect_speed
     }
 
     pub(super) fn base_speed(&self) -> f64 {
@@ -2235,6 +2255,7 @@ impl Mob {
             let since = if self.target.is_some() {
                 self.tick_count
             } else {
+                self.enderman_stared = false;
                 0
             };
             self.enderman_target_since = (since, self.target);
@@ -2334,6 +2355,10 @@ impl Mob {
                 "ambient" => "minecraft:entity.turtle.ambient_land".to_owned(),
                 _ => format!("{}.{kind}", self.species.sound()),
             };
+        }
+        // `Enderman.getAmbientSound`: с целью (`isCreepy`) кричит.
+        if self.species == Species::Enderman && kind == "ambient" && self.target.is_some() {
+            return "minecraft:entity.enderman.scream".to_owned();
         }
         // `Warden.getAmbientSound`: звук зависит от `AngerLevel`; в рыке
         // ambient не подаётся (`getAmbientSound() == null`).

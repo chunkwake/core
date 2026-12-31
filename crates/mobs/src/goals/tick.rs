@@ -628,6 +628,28 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 m.jump = true;
             }
         }
+        Goal::EndermanLook { pending, aggro, tg } => {
+            if m.target.is_none() {
+                tg.target_mob = None;
+            }
+            if pending.is_some() {
+                *aggro -= 1;
+                if *aggro <= 0 {
+                    tg.target_mob = pending.take();
+                    tg.unseen = 0;
+                    m.target = tg.target_mob;
+                    m.enderman_stare = m.target;
+                }
+            } else if let Some(p) = tg.target_mob.and_then(|t| c.player(t)) {
+                enderman_chase(m, &p);
+            }
+        }
+        Goal::EndermanFreeze => {
+            if let Some(p) = m.target.and_then(|t| c.player(t)) {
+                m.look_ctl.look([p.pos[0], p.eye()[1], p.pos[2]]);
+            }
+        }
+        Goal::EndermanHands { .. } => m.enderman_hands = true,
         Goal::CatRelax => cat_relax_tick(m, c),
         Goal::CatSitOnBlock => cat_sit_tick(m, c),
         Goal::CatLieOnBlock => cat_lie_tick(m, c),

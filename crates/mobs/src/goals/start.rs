@@ -29,6 +29,14 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.target = tg.target_mob;
             tg.unseen = 0;
         }
+        Goal::EndermanLook { aggro, tg, .. } => {
+            *aggro = reduced(5);
+            tg.unseen = 0;
+            m.enderman_chase = 0;
+            m.enderman_stared = true;
+        }
+        Goal::EndermanFreeze => m.nav.stop(),
+        Goal::EndermanHands { .. } => {}
         Goal::ResetAnger { alert, timestamp } => {
             *timestamp = m.last_hurt_by.map_or(0, |(_, at)| at);
             m.forget_and_stay_angry(c.next_double());

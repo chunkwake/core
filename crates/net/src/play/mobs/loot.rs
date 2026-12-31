@@ -189,6 +189,9 @@ impl PlayPlan {
             }
             drops.push(stack);
         }
+        if drops_on {
+            drops.extend(self.enderman_block_loot(m));
+        }
         // `AbstractChestedHorse.dropEquipment`: сундук выпадает вместе с ослом/мулом.
         if matches!(
             m.species,

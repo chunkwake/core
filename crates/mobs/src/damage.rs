@@ -281,16 +281,19 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     // `Enderman.hurtServer`: снаряд не ранит, а запускает телепорт.
     let enderman = (m.species == Species::Enderman).then(|| {
         enderman_hit(
-            src.projectile,
+            src.projectile && !m.passenger,
             src.attacker.is_some(),
             rand::random::<u32>() % 10,
         )
     });
     if enderman == Some(EndermanHit::Deflect) {
-        m.enderman_teleport = true;
-        m.enderman_teleport_attempts = 64; // `repeatedlyTryToTeleport`
-        m.enderman_escape = "INDIRECT";
+        m.enderman_flee(64, "INDIRECT"); // `repeatedlyTryToTeleport`
         return None;
+    }
+    // Удар мог и не пройти: `teleport` зовут после `super.hurtServer` всегда.
+    if enderman == Some(EndermanHit::Teleport) {
+        let drowns = src.kind == "minecraft:drown";
+        m.enderman_flee(1, if drowns { "DROWN" } else { "CRITICAL_HIT" });
     }
     // `Armadillo.hurtServer`: в шаре урон `(amount − 1) / 2`.
     if m.species == Species::Armadillo && m.armadillo_state != ARMADILLO_IDLE {
@@ -443,15 +446,6 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
                 m.pose = POSE_STANDING;
             }
         }
-    }
-    if enderman == Some(EndermanHit::Teleport) && dealt > 0.0 {
-        m.enderman_teleport = true;
-        m.enderman_teleport_attempts = 1;
-        m.enderman_escape = if src.kind == "minecraft:drown" {
-            "DROWN"
-        } else {
-            "CRITICAL_HIT"
-        };
     }
     // `Shulker.hurtServer`: ниже половины здоровья 1/4 ударов переносит моба.
     if m.species == Species::Shulker

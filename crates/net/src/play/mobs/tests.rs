@@ -2797,3 +2797,19 @@ fn spawn_reasons_use_bukkit_names() {
         assert_eq!(bukkit_reason(species, ours), theirs, "{species:?} {ours}");
     }
 }
+
+/// `Enderman.DATA_CREEPY` (17) и `DATA_STARED_AT` (18): крик — на смену 17,
+/// поэтому 18 уходит раньше.
+#[test]
+fn enderman_mood_metadata_is_synced() {
+    let mut m = Mob::new(Species::Enderman, [0.5, 64.0, 0.5], 1);
+    let calm = MobMeta::of(&m);
+    m.target = Some(7);
+    m.enderman_stared = true;
+    let angry = MobMeta::of(&m);
+    assert_eq!(
+        angry.fields(Species::Enderman, Some(calm)),
+        [(18, play::Meta::Bool(true)), (17, play::Meta::Bool(true))]
+    );
+    assert_eq!(angry.fields(Species::Enderman, Some(angry)), []);
+}

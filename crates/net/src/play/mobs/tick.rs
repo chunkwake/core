@@ -1288,6 +1288,22 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
+            // `Enderman`: игроки и эндермиты.
+            let enderman_prey: Vec<mb::Prey> = if mobs
+                .values()
+                .any(|e| e.mob.alive() && e.mob.species == Species::Enderman)
+            {
+                let mut list = prey.clone();
+                list.extend(targets(|s| s == Species::Endermite, false).into_iter().map(
+                    |mut p| {
+                        p.kind = crate::mobs::PreyKind::Endermite;
+                        p
+                    },
+                ));
+                list
+            } else {
+                Vec::new()
+            };
             // `VindicatorJohnnyAttackGoal`: любая живая цель.
             // `AdultSensorAnyType` детёныша гаста видит и жителей.
             let ghast_prey: Vec<mb::Prey> = if happy.is_empty() {
@@ -1817,92 +1833,39 @@ impl PlayPlan {
                             {
                                 vibrations.push((e.mob.pos, "minecraft:flap"));
                             }
-                            if species == Species::Enderman && e.mob.alive() {
-                                let cell = info(e.mob.pos.map(|v| v.floor() as i32));
-                                let roll = rand::random();
-                                e.mob.enderman_teleport |= e.mob.enderman_shuns_sun(
-                                    darken < 4,
-                                    cell.brightness,
-                                    cell.sky,
-                                    roll,
-                                );
-                            }
-                            if e.mob.enderman_teleport {
-                                e.mob.enderman_teleport = false;
-                                let from = e.mob.pos;
-                                let attempts = e.mob.enderman_teleport_attempts.max(1);
-                                e.mob.enderman_teleport_attempts = 0;
-                                let forbidden = self
-                                    .survival
-                                    .block_tags
-                                    .get("minecraft:enderman_does_not_teleport_to");
-                                let boxes = |q: [i32; 3]| self.shape_at(w.block(q), q);
-                                let liquid = |q: [i32; 3]| {
-                                    w.block(q).is_some_and(|s| {
-                                        crate::fluids::state_fluid(&self.survival.placement, s)
-                                            .is_some()
-                                    })
-                                };
-                                let (width, height) = e.mob.size();
-                                let half = width / 2.0;
-                                // `teleport(x, y, z)` + `randomTeleport`: вниз до
-                                // опоры, место для рамки и никакой жидкости.
-                                let spot = (0..attempts).find_map(|_| {
-                                    let x = from[0] + (rand::random::<f64>() - 0.5) * 64.0;
-                                    let z = from[2] + (rand::random::<f64>() - 0.5) * 64.0;
-                                    let y = from[1]
-                                        + f64::from((rand::random::<u32>() % 64) as i32 - 32);
-                                    let (bx, bz) = (x.floor() as i32, z.floor() as i32);
-                                    let mut by = y.floor() as i32;
-                                    w.block([bx, by, bz])?;
-                                    while by > min_y && boxes([bx, by, bz]).is_empty() {
-                                        by -= 1;
-                                    }
-                                    let floor = [bx, by, bz];
-                                    let banned = liquid(floor)
-                                        || w.block(floor).is_none_or(|s| {
-                                            forbidden
-                                                .is_some_and(|t| t.contains(self.state_name(s)))
-                                        });
-                                    if by <= min_y || banned {
-                                        return None;
-                                    }
-                                    let feet = f64::from(by + 1);
-                                    let lo = [x - half, feet, z - half];
-                                    let hi = [x + half, feet + height, z + half];
-                                    let cells = |i: usize| {
-                                        lo[i].floor() as i32..=(hi[i] - 1.0e-7).floor() as i32
-                                    };
-                                    let free = cells(0).all(|cx| {
-                                        cells(2).all(|cz| {
-                                            cells(1).all(|cy| {
-                                                let q = [cx, cy, cz];
-                                                !liquid(q)
-                                                    && boxes(q).iter().all(|b| {
-                                                        (0..3).any(|i| {
-                                                            let c = f64::from(q[i]);
-                                                            c + b[i] >= hi[i]
-                                                                || c + b[i + 3] <= lo[i]
-                                                        })
-                                                    })
-                                            })
-                                        })
-                                    });
-                                    free.then_some([x, feet, z])
-                                });
-                                if let Some(pos) = spot {
-                                    e.mob.pos = pos;
-                                    e.mob.vel = [0.0; 3];
-                                    e.mob.on_ground = true;
-                                    sounds.push((
-                                        "minecraft:entity.enderman.teleport".to_owned(),
-                                        from,
-                                        1.0,
-                                        false,
-                                        crate::sounds::HOSTILE,
-                                    ));
+                            if species == Species::Enderman {
+                                let at = e.mob.pos;
+                                if let Some(from) = self.enderman_teleport(&mut e.mob, w) {
+                                    let to = e.mob.pos;
+                                    packets.extend(self.enderman_trail(id, from, to, e.mob.silent));
                                     vibrations.push((from, "minecraft:teleport"));
+                                    if !e.mob.silent {
+                                        for place in [from, to] {
+                                            sounds.push((
+                                                "minecraft:entity.enderman.teleport".to_owned(),
+                                                place,
+                                                1.0,
+                                                false,
+                                                crate::sounds::HOSTILE,
+                                            ));
+                                        }
+                                    }
                                 }
+                                if e.mob.alive() {
+                                    self.enderman_watch(&mut e.mob, &lookers, w);
+                                    let cell = info(at.map(|v| v.floor() as i32));
+                                    let roll = rand::random();
+                                    if e.mob.enderman_shuns_sun(
+                                        darken < 4,
+                                        cell.brightness,
+                                        cell.sky,
+                                        roll,
+                                    ) {
+                                        e.mob.enderman_flee(1, "RUNAWAY");
+                                    }
+                                }
+                                enderman_blocks
+                                    .extend(self.enderman_hands(&mut e.mob, &watchers, w));
                             }
                             // `Shulker.teleportSomewhere`: 5 попыток в кубе
                             // ±8, пустая клетка и твёрдая опора с любой стороны.
@@ -1985,33 +1948,6 @@ impl PlayPlan {
                                     }
                                 }
                             }
-                            if species == Species::Enderman
-                                && e.mob.alive()
-                                && e.mob.target.is_none()
-                            {
-                                let eye = [e.mob.pos[0], e.mob.pos[1] + 2.55, e.mob.pos[2]];
-                                for &(uuid, feet, yaw, pitch, pumpkin) in &lookers {
-                                    if pumpkin {
-                                        continue;
-                                    }
-                                    let from = [feet[0], feet[1] + mb::PLAYER_EYE, feet[2]];
-                                    let to = [eye[0] - from[0], eye[1] - from[1], eye[2] - from[2]];
-                                    let distance =
-                                        (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
-                                    if distance < 1e-6 || distance > 16.0 {
-                                        continue;
-                                    }
-                                    let look =
-                                        crate::arrows::aim(f64::from(yaw), f64::from(pitch), 0.0);
-                                    let dot = (look[0] * to[0] + look[1] * to[1] + look[2] * to[2])
-                                        / distance;
-                                    if dot > 1.0 - 0.025 / distance {
-                                        e.mob.target = Some(uuid);
-                                        e.mob.enderman_stare = Some(uuid);
-                                        break;
-                                    }
-                                }
-                            }
                             if species == Species::Creaking {
                                 let eye = [
                                     e.mob.pos[0],
@@ -2039,12 +1975,6 @@ impl PlayPlan {
                                         dot > 1.0 - 0.1 / distance
                                     });
                             }
-                            if species == Species::Enderman && e.mob.in_water && e.mob.alive() {
-                                e.mob.health = (e.mob.health - 1.0).max(0.0);
-                                if e.mob.health <= 0.0 {
-                                    e.mob.death_time = 1;
-                                }
-                            }
                             // `ElderGuardian.customServerAiStep`: раз в 1200
                             // тиков игроки в 50 блоках получают усталость III.
                             if species == Species::ElderGuardian
@@ -2055,59 +1985,6 @@ impl PlayPlan {
                                 for p in &watchers {
                                     if mb::dist2(p.pos, e.mob.pos) <= 2500.0 {
                                         elder_curses.push(Uuid::from_u128(p.uuid));
-                                    }
-                                }
-                            }
-                            if species == Species::Enderman
-                                && e.mob.alive()
-                                && e.mob.ticks.is_multiple_of(20)
-                            {
-                                let holdable =
-                                    self.survival.block_tags.get("minecraft:enderman_holdable");
-                                let air = |p: [i32; 3]| {
-                                    w.block(p)
-                                        .is_some_and(|s| self.state_name(s).ends_with(":air"))
-                                };
-                                if let Some(state) = e.mob.carried_block {
-                                    if rand::random::<f32>() < 0.15 {
-                                        let p = [
-                                            e.mob.pos[0].floor() as i32
-                                                + rand::random::<i32>().rem_euclid(3)
-                                                - 1,
-                                            e.mob.pos[1].floor() as i32
-                                                + rand::random::<i32>().rem_euclid(2),
-                                            e.mob.pos[2].floor() as i32
-                                                + rand::random::<i32>().rem_euclid(3)
-                                                - 1,
-                                        ];
-                                        let floor = [p[0], p[1] - 1, p[2]];
-                                        if air(p)
-                                            && w.block(floor).is_some_and(|s| {
-                                                self.survival.placement.sturdy(s, 1)
-                                            })
-                                        {
-                                            e.mob.carried_block = None;
-                                            enderman_blocks.push((p, state as u32));
-                                        }
-                                    }
-                                } else {
-                                    let p = [
-                                        e.mob.pos[0].floor() as i32
-                                            + rand::random::<i32>().rem_euclid(3)
-                                            - 1,
-                                        e.mob.pos[1].floor() as i32
-                                            + rand::random::<i32>().rem_euclid(2),
-                                        e.mob.pos[2].floor() as i32
-                                            + rand::random::<i32>().rem_euclid(3)
-                                            - 1,
-                                    ];
-                                    if let Some(state) = w.block(p)
-                                        && holdable
-                                            .is_some_and(|tag| tag.contains(self.state_name(state)))
-                                        && air([p[0], p[1] + 1, p[2]])
-                                    {
-                                        e.mob.carried_block = Some(state as i32);
-                                        enderman_blocks.push((p, AIR));
                                     }
                                 }
                             }
@@ -2230,6 +2107,8 @@ impl PlayPlan {
                                     &hostile_prey[..]
                                 } else if species == Species::Piglin {
                                     &piglin_prey[..]
+                                } else if species == Species::Enderman {
+                                    &enderman_prey[..]
                                 } else if matches!(
                                     species,
                                     Species::Guardian | Species::ElderGuardian

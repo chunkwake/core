@@ -1081,20 +1081,30 @@ fn registered(species: Species) -> (Selector, Selector) {
                 ]),
             );
         }
-        // `Enderman`: нейтрален, пока его не ударят; провокация взглядом
-        // игрока обрабатывается в `play` (`enderman`-логика).
+        // `Enderman.registerGoals`; кто смотрит в глаза, говорит `play`.
         Species::Enderman => {
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
-                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
-                    stroll_at(5, 1.0),
-                    look(6, 8.0),
-                    around(6),
+                    (1, Goal::EndermanFreeze),
+                    (2, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                    stroll_at(7, 1.0),
+                    look(8, 8.0),
+                    around(8),
+                    (10, Goal::EndermanHands { leave: true }),
+                    (11, Goal::EndermanHands { leave: false }),
                 ]),
                 Selector::new(vec![
+                    (
+                        1,
+                        Goal::EndermanLook {
+                            pending: None,
+                            aggro: 0,
+                            tg: TargetState::default(),
+                        },
+                    ),
                     hurt_by(2, false),
-                    angry_player(1),
+                    of_kind(3, PreyKind::Endermite, true, false, 60),
                     reset_anger(4, false),
                 ]),
             );

@@ -429,6 +429,17 @@ pub enum Goal {
     DefendVillage { foe: Option<u128>, tg: TargetState },
     /// `NearestAttackableTargetGoal<Player>(10, true, false, isAngryAt)`.
     AngryPlayer { tg: TargetState },
+    /// `Enderman.EndermanLookForPlayerGoal`: пойманный взгляд 5 тиков ждёт,
+    /// потом игрок становится целью.
+    EndermanLook {
+        pending: Option<u128>,
+        aggro: i32,
+        tg: TargetState,
+    },
+    /// `Enderman.EndermanFreezeWhenLookedAt`.
+    EndermanFreeze,
+    /// `Enderman.EndermanLeaveBlockGoal` и `EndermanTakeBlockGoal`.
+    EndermanHands { leave: bool },
     /// `ResetUniversalAngerTargetGoal`.
     ResetAnger { alert: bool, timestamp: u32 },
     /// `Silverfish.SilverfishMergeWithStoneGoal`: при удачном броске и
@@ -735,8 +746,10 @@ impl Goal {
             | Goal::TraderDefend { .. }
             | Goal::DefendVillage { .. }
             | Goal::AngryPlayer { .. }
+            | Goal::EndermanLook { .. }
             | Goal::PhantomTarget { .. } => TARGET,
-            Goal::ResetAnger { .. } => 0,
+            Goal::EndermanFreeze => MOVE | JUMP,
+            Goal::ResetAnger { .. } | Goal::EndermanHands { .. } => 0,
             Goal::MoveTowardsTarget { .. }
             | Goal::MoveBackToVillage { .. }
             | Goal::RunCrazy { .. }

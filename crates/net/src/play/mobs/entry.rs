@@ -620,6 +620,8 @@ pub(super) struct MobMeta {
     pub(super) owner: Option<u128>,
     /// `Enderman.DATA_CARRY_STATE`.
     pub(super) carried_block: Option<i32>,
+    /// `Enderman.DATA_CREEPY` и `DATA_STARED_AT`: рот открыт и крик от взгляда.
+    pub(super) enderman_mood: (bool, bool),
     /// `Ghast.DATA_IS_CHARGING`.
     pub(super) ghast_charging: bool,
     /// `HappyGhast.IS_LEASH_HOLDER` и `STAYS_STILL`.
@@ -773,6 +775,7 @@ impl Default for MobMeta {
             tame_flags: 0,
             owner: None,
             carried_block: None,
+            enderman_mood: (false, false),
             ghast_charging: false,
             ghast_holds: false,
             ghast_still: false,
@@ -888,6 +891,7 @@ impl MobMeta {
             tame_flags: u8::from(m.sitting) | (u8::from(m.tamed) << 2),
             owner: m.owner,
             carried_block: m.carried_block,
+            enderman_mood: (m.target.is_some(), m.enderman_stared),
             ghast_charging: m.ghast_charging,
             ghast_holds: m.is_quad_leash_holder(),
             ghast_still: m.stays_still(),
@@ -1278,8 +1282,19 @@ impl MobMeta {
                 }
             }
             // `Enderman.DATA_CARRY_STATE`: 16 после полей `Mob`.
-            Species::Enderman if old.is_none_or(|m| m.carried_block != self.carried_block) => {
-                out.push((16, Meta::OptBlockState(self.carried_block)));
+            // `DATA_STARED_AT` (18) идёт до 17: клиент кричит на смену 17.
+            Species::Enderman => {
+                if old.is_none_or(|m| m.carried_block != self.carried_block) {
+                    out.push((16, Meta::OptBlockState(self.carried_block)));
+                }
+                let (creepy, stared) = self.enderman_mood;
+                let was = old.map(|m| m.enderman_mood);
+                if was.is_none_or(|w| w.1 != stared) {
+                    out.push((18, Meta::Bool(stared)));
+                }
+                if was.is_none_or(|w| w.0 != creepy) {
+                    out.push((17, Meta::Bool(creepy)));
+                }
             }
             Species::Bat if old.is_none_or(|m| m.bat_resting != self.bat_resting) => {
                 out.push((16, Meta::Byte(u8::from(self.bat_resting))));

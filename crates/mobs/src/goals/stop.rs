@@ -65,6 +65,13 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.target = None;
             tg.target_mob = None;
         }
+        Goal::EndermanLook { pending, tg, .. } => {
+            *pending = None;
+            m.target = None;
+            m.enderman_stared = false;
+            tg.target_mob = None;
+        }
+        Goal::EndermanFreeze | Goal::EndermanHands { .. } => {}
         Goal::DefendTrusted { tg, .. } => {
             m.target = None;
             tg.target_mob = None;

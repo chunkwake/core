@@ -208,6 +208,8 @@ pub enum PreyKind {
     Hoglin,
     /// `AbstractSkeleton` — добыча волка.
     Skeleton,
+    /// Эндермит — добыча эндермена.
+    Endermite,
     /// Аксолотль — добыча утопленника.
     Axolotl,
     Other,

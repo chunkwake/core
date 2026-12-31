@@ -3887,3 +3887,97 @@ fn hidden_villager_is_not_noticed_but_is_kept() {
     assert_eq!(noticed(true), (true, true));
     assert_eq!(noticed(false), (false, true));
 }
+
+/// `EndermanLookForPlayerGoal`: пойманный взгляд ждёт 5 тиков, потом игрок —
+/// цель; под взглядом моб стоит, вплотную отскакивает, вдали прыгает к цели.
+#[test]
+fn enderman_waits_freezes_dodges_and_chases() {
+    let shape = |_: [i32; 3]| crate::FULL;
+    let water = |_: [i32; 3]| false;
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: None,
+        surface: None,
+        min_y: -64,
+    };
+    let player = |z: f64| Prey {
+        kind: crate::PreyKind::Player,
+        uuid: 7,
+        pos: [0.5, 64.0, z],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    };
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut rnd = || 0.5;
+    let mut run = |g: &mut Goal, m: &mut Mob, z: f64, creative: bool, f: &mut Step| {
+        let players = [player(z)];
+        let mut s = Senses {
+            nautilus_targets: &[],
+            level: &crate::PLAIN_LEVEL,
+            team: None,
+            players: &players,
+            untouchable: if creative { &[7] } else { &[] },
+            rand: &mut rnd,
+            prey: if creative { &[] } else { &players },
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: false,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        f(g, m, &mut Ctx { w: &w, s: &mut s })
+    };
+    let mut m = Mob::new(Species::Enderman, [0.5, 64.0, 0.5], 1);
+    let mut hunt = Goal::EndermanLook {
+        pending: None,
+        aggro: 0,
+        tg: TargetState::default(),
+    };
+    assert!(
+        !run(&mut hunt, &mut m, 10.0, false, &mut can_use),
+        "не смотрит"
+    );
+    m.enderman_watched = vec![7];
+    assert!(!run(&mut hunt, &mut m, 10.0, true, &mut can_use), "креатив");
+    assert!(run(&mut hunt, &mut m, 10.0, false, &mut can_use));
+    run(&mut hunt, &mut m, 10.0, false, &mut |g, m, c| {
+        start(g, m, c);
+        tick(g, m, c);
+        tick(g, m, c);
+        assert!(m.enderman_stared && m.target.is_none());
+        tick(g, m, c);
+        m.target == Some(7)
+    });
+    assert_eq!(m.target, Some(7));
+    // Замирает только ближе 16 блоков и только под взглядом.
+    let mut freeze = Goal::EndermanFreeze;
+    assert!(run(&mut freeze, &mut m, 10.0, false, &mut can_use));
+    assert!(!run(&mut freeze, &mut m, 20.0, false, &mut can_use));
+    let mut step = |g: &mut Goal, m: &mut Mob, c: &mut Ctx| {
+        assert!(can_continue(g, m, c));
+        tick(g, m, c);
+        m.enderman_teleport
+    };
+    assert!(!run(&mut hunt, &mut m, 10.0, false, &mut step));
+    assert!(run(&mut hunt, &mut m, 3.0, false, &mut step));
+    assert_eq!(m.enderman_escape, "STARE");
+    m.enderman_teleport = false;
+    // Отвернулся и ушёл далеко: через 30 тиков рывок к нему.
+    m.enderman_watched.clear();
+    assert!(!run(&mut freeze, &mut m, 10.0, false, &mut can_use));
+    for _ in 0..15 {
+        assert!(!run(&mut hunt, &mut m, 60.0, false, &mut step));
+    }
+    assert!(run(&mut hunt, &mut m, 60.0, false, &mut step));
+    assert!(m.enderman_toward.is_some_and(|d| d[2] < -0.9));
+}
+
+type Step<'a> = dyn FnMut(&mut Goal, &mut Mob, &mut Ctx) -> bool + 'a;
