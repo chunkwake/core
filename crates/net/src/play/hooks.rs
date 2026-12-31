@@ -13,7 +13,9 @@ pub(crate) fn block_on_reply(rx: oneshot::Receiver<String>, timeout: Duration) -
 pub trait PluginHooks: Send + Sync {
     /// Вход игрока; сообщение о входе рассылают плагины.
     fn join(&self, uuid: Uuid, name: &str);
-    fn quit(&self, uuid: Uuid);
+    /// Выход игрока. Ответ приходит, когда `PlayerQuitEvent` отработал:
+    /// сохранять игрока раньше нельзя. `None` — ждать нечего.
+    fn quit(&self, uuid: Uuid) -> Option<oneshot::Receiver<()>>;
     /// Ломка блока с опытом `exp`; `None` — слушателей нет, ждать нечего.
     /// Ответ: 1 — отменено, иначе `опыт << 2`, бит 2 — без дропа.
     fn block_break(&self, uuid: Uuid, pos: [i32; 3], exp: i32) -> Option<oneshot::Receiver<i32>>;

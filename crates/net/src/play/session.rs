@@ -65,6 +65,8 @@ pub(super) struct Session {
     /// `player.getDeltaMovement().lengthSqr()` для проверки «moved too
     /// quickly»: квадрат скорости, которую задал сервер (взрыв, заряд
     /// ветра), с затуханием по тикам. Своё движение клиента сюда не входит.
+    /// Paper `lastPosX/Y/Z`, `lastYaw/Pitch`: место последнего `PlayerMoveEvent`.
+    pub(super) event_pose: movement::EventPose,
     pub(super) impulse2: f64,
     /// `chatSpamThrottler` (`TickThrottler(20, 200)`): +20 за сообщение или
     /// команду, −1 за тик; на 200 не-оператора выкидывает `disconnect.spam`.
@@ -331,6 +333,7 @@ impl PlayPlan {
             client_dim,
             eating: None,
             chewed: 0,
+            event_pose: Default::default(),
             wounded_by: None,
             drawing: None,
             spyglass: None,
@@ -416,10 +419,70 @@ impl PlayPlan {
         state: &mut PlayerState,
     ) -> Result<(), NetError> {
         let uuid = me.entry.uuid;
-        let sess = &mut self.open_session(conn, me, others, state).await?;
         // Keep-alive: шлём раз в 15 с, ответ ждём не дольше 30 с.
         let mut ticker = tokio::time::interval(KEEP_ALIVE_INTERVAL);
         ticker.tick().await;
+    ) -> Result<(), NetError> {
+        let mut sess = match self.open_session(conn, me, others, state).await {
+            Ok(sess) => sess,
+            Err(e) => {
+                self.plugins_quit(me.entry.uuid).await;
+                return Err(e);
+            }
+        };
+        let result = self
+            .session_loop(conn, &mut rx, &mut controls, me, state, &mut sess)
+            .await;
+        self.farewell(conn, &mut controls, me, state, &mut sess)
+            .await;
+        result
+    }
+
+    /// `PlayerQuitEvent` и ожидание его обработчиков.
+    async fn plugins_quit(&self, uuid: Uuid) {
+        let Some(done) = self.hooks().and_then(|h| h.quit(uuid)) else {
+            return;
+        };
+        if tokio::time::timeout(QUIT_TIMEOUT, done).await.is_err() {
+            tracing::warn!("plugins did not finish PlayerQuitEvent in {QUIT_TIMEOUT:?}");
+        }
+    }
+
+    /// `PlayerList.remove` в Paper: сначала `PlayerQuitEvent`, потом запись
+    /// игрока. Всё, что плагины сделали с вышедшим (телепорт, режим, вещи),
+    /// попадает в сохранение; клиенту при этом ничего не идёт.
+    async fn farewell(
+        &self,
+        conn: &mut Connection,
+        controls: &mut tokio::sync::mpsc::UnboundedReceiver<Control>,
+        me: &Online,
+        state: &mut PlayerState,
+        sess: &mut Session,
+    ) {
+        let uuid = me.entry.uuid;
+        // Хвост буфера (например, причина кика) — до события.
+        let _ = conn.flush().await;
+        self.release_viewer(uuid);
+        self.wake_player(uuid);
+        self.wake_now(uuid);
+        self.plugins_quit(uuid).await;
+        conn.mute(true);
+        while let Ok(c) = controls.try_recv() {
+            if let Err(e) = self.on_control(conn, me, state, sess, c).await {
+                tracing::debug!(?e, "control of a leaving player");
+            }
+        }
+        conn.mute(false);
+    }
+
+    async fn session_loop(
+        &self,
+        conn: &mut Connection,
+        rx: &mut broadcast::Receiver<Broadcast>,
+        controls: &mut tokio::sync::mpsc::UnboundedReceiver<Control>,
+        me: &Online,
+        state: &mut PlayerState,
+        sess: &mut Session,
         let mut food_ticker = tokio::time::interval(TICK);
         food_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -444,7 +507,7 @@ impl PlayPlan {
                 Some(c) = controls.recv() => self.on_control(conn, me, state, sess, c).await?,
                 _ = food_ticker.tick() => { self.on_tick(conn, me, state, sess).await?; Flow::Done }
                 event = rx.recv() => match event {
-                    Ok(first) => { self.on_broadcast(conn, uuid, sess, first, &mut rx).await?; Flow::Done }
+                    Ok(first) => { self.on_broadcast(conn, uuid, sess, first, rx).await?; Flow::Done }
                     // Часть рассылок потеряна: что именно, не узнать, поэтому
                     // клиент получит мир вокруг себя заново.
                     Err(broadcast::error::RecvError::Lagged(_)) => { sess.lagged = true; Flow::Done }

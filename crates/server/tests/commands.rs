@@ -7752,7 +7752,9 @@ struct BusyPlugins {
 
 impl chunkwake_net::play::PluginHooks for BusyPlugins {
     fn join(&self, _: chunkwake_net::Uuid, _: &str) {}
-    fn quit(&self, _: chunkwake_net::Uuid) {}
+    fn quit(&self, _: chunkwake_net::Uuid) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        None
+    }
     fn block_break(
         &self,
         _: chunkwake_net::Uuid,

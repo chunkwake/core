@@ -39,6 +39,9 @@ final class LimboCheck implements Listener {
     private final Consumer<String> out;
     private final World limbo;
     private final Set<UUID> held = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Location> homes = new ConcurrentHashMap<>();
+    /** Кто вышел прямо из комнаты: выход вернул его домой с вещью в руке. */
+    private final Set<UUID> left = ConcurrentHashMap.newKeySet();
 
     LimboCheck(Plugin plugin, Consumer<String> out) {
         this.plugin = plugin;
@@ -59,6 +62,16 @@ final class LimboCheck implements Listener {
         trees();
         loot();
         asyncChunks();
+        // Отменённый шаг не уводит дальше порога события (1/16 блока).
+        plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
+            for (Player player : plugin.getServer().getOnlinePlayers()) {
+                Location at = player.getLocation();
+                if (held.contains(player.getUniqueId()) && at.getWorld().equals(limbo)
+                        && Math.max(Math.abs(at.getX() - 0.5), Math.abs(at.getZ() - 0.5)) > 0.57) {
+                    out.accept("limbo hold failed " + at);
+                }
+            }
+        }, 1, 1);
     }
 
     /** Правила, время и погода комнаты не трогают основной мир, а повторный вход в неё — их самих. */
@@ -222,11 +235,23 @@ final class LimboCheck implements Listener {
     public void onJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
         Location home = player.getLocation();
+        if (left.remove(player.getUniqueId())) {
+            var item = player.getInventory().getItem(0);
+            boolean kept = home.getWorld().equals(homes.get(player.getUniqueId()).getWorld())
+                    && home.distance(homes.get(player.getUniqueId())) < 3
+                    && player.getGameMode() == GameMode.SURVIVAL
+                    && item != null && item.getType() == Material.DIAMOND && item.getAmount() == 5;
+            out.accept("limbo after quit " + (kept ? "ok " : "failed ") + home + " " + player.getGameMode() + " " + item);
+        }
+        homes.put(player.getUniqueId(), home);
         held.add(player.getUniqueId());
         player.setGameMode(GameMode.ADVENTURE);
         out.accept("limbo enter " + player.teleport(new Location(limbo, 0.5, FLOOR + 1, 0.5)) + " from " + home);
         var scheduler = plugin.getServer().getScheduler();
         scheduler.runTaskLaterAsynchronously(plugin, () -> scheduler.runTask(plugin, () -> {
+            if (!player.isOnline()) {
+                return;
+            }
             out.accept("limbo known " + (player.getWorld().equals(limbo) ? "ok " : "failed ")
                     + player.getLocation());
             held.remove(player.getUniqueId());
@@ -243,9 +268,28 @@ final class LimboCheck implements Listener {
         }), 100);
     }
 
+    /** Вышел, не дождавшись: место, режим и вещи обязаны попасть в сохранение. */
+    @EventHandler
+    public void onQuit(org.bukkit.event.player.PlayerQuitEvent event) {
+        Player player = event.getPlayer();
+        if (!held.remove(player.getUniqueId())) {
+            return;
+        }
+        left.add(player.getUniqueId());
+        player.setGameMode(GameMode.SURVIVAL);
+        player.getInventory().setItem(0, new org.bukkit.inventory.ItemStack(Material.DIAMOND, 5));
+        out.accept("limbo quit " + player.teleport(homes.get(player.getUniqueId())) + " now "
+                + player.getWorld().getName());
+    }
+
+    /** Стоять можно, перейти в соседний блок — нет. */
     @EventHandler
     public void onMove(PlayerMoveEvent event) {
-        if (held.contains(event.getPlayer().getUniqueId())) {
+        Location from = event.getFrom();
+        Location to = event.getTo();
+        boolean sameBlock = from.getBlockX() == to.getBlockX() && from.getBlockY() == to.getBlockY()
+                && from.getBlockZ() == to.getBlockZ();
+        if (!sameBlock && held.contains(event.getPlayer().getUniqueId())) {
             event.setCancelled(true);
         }
     }

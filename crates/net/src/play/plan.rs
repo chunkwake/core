@@ -8,6 +8,12 @@ pub(super) const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Сколько ждать ответа плагинов на отменяемое событие; дольше — не отменено.
 pub(super) const PLUGIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// Ответа `PlayerMoveEvent` ждём дольше: пока плагины молчат, игрок в Paper
+/// никуда не идёт. Не дождались — шаг отменён.
+pub(super) const MOVE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Сколько ждать обработчики `PlayerQuitEvent` до сохранения игрока (меньше,
+/// чем повторный вход ждёт прежнюю сессию в `evict_session`).
+pub(super) const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// `World.save()` / `/save-all flush`: блокирующий сейв, который ставит сервер.
 pub type SaveHook = dyn Fn(&PlayPlan) -> Result<usize, String> + Send + Sync;

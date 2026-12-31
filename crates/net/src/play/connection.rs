@@ -329,11 +329,9 @@ impl PlayPlan {
                 self.session(conn, rx, controls, &me, &others, &mut state),
             )
             .await;
-        // Хвост буфера (например, причина кика) — до закрытия.
-        let _ = conn.flush().await;
-        self.release_viewer(uuid);
         self.forget_prepared(uuid);
-        self.wake_player(uuid);
+        // Команда плагина могла снова уложить или открыть блок.
+        self.release_viewer(uuid);
         self.wake_now(uuid);
         self.controls.lock().unwrap().remove(&uuid);
         self.idle.lock().unwrap().remove(&uuid);
@@ -419,16 +417,16 @@ impl PlayPlan {
             None,
             play::player_info_remove(ids.player_info_remove, &[uuid]),
         );
-        match self.hooks() {
-            Some(h) => h.quit(uuid),
-            None => self.hub.send(
+        // С плагинами о выходе уже сказал `PlayerQuitEvent` (`farewell`).
+        if self.hooks().is_none() {
+            self.hub.send(
                 None,
                 play::system_chat(
                     ids.system_chat,
                     &format!("{} left the game", me.entry.name),
                     false,
                 ),
-            ),
+            );
         }
         result
     }

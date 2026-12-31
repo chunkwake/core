@@ -804,6 +804,8 @@ pub struct Connection {
     inbox: VecDeque<Vec<u8>>,
     /// Место игрока на сервере: занято, пока жива сессия (`max-players`, статус).
     online: Option<OnlineGuard>,
+    /// Игрок уже вышел: пакеты никуда не идут, ошибок записи нет.
+    muted: bool,
 }
 
 /// Место незавершённого входа для одного IP; освобождается при завершении
@@ -916,7 +918,14 @@ impl Connection {
             tap: None,
             inbox: VecDeque::new(),
             online: None,
+            muted: false,
         }
+    }
+
+    /// Заглушить запись: команды плагинов вышедшему игроку меняют только его
+    /// состояние. Снимается, если соединение живёт дальше (настройка).
+    pub(crate) fn mute(&mut self, muted: bool) {
+        self.muted = muted;
     }
 
     /// Дальше пакеты соединения идут через переводчик (сессия `id`).
@@ -1109,7 +1118,7 @@ impl Connection {
     /// тут же скопировать в буфер соединения (под шифрование), значило
     /// платить двумя копиями вместо одной.
     pub async fn send_frames(&mut self, frames: &[u8]) -> Result<(), NetError> {
-        if frames.is_empty() {
+        if frames.is_empty() || self.muted {
             return Ok(());
         }
         if self.routed() {
@@ -1133,6 +1142,9 @@ impl Connection {
     /// Пишет кадр, который уже лежит готовым у отправителя: буфер соединения
     /// освобождается до копирования, чтобы не держать две копии пачки.
     pub async fn send_owned_frames(&mut self, mut frame: Vec<u8>) -> Result<(), NetError> {
+        if self.muted {
+            return Ok(());
+        }
         if self.routed() {
             self.send_frames_translated(&frame)?;
             return self.flush().await;
@@ -1152,6 +1164,9 @@ impl Connection {
     /// Кадр в буфер; уходит при `flush` (конец итерации сессии, чтение ответа)
     /// или при переполнении — один syscall на пачку, а не на пакет.
     pub async fn send(&mut self, packet: &[u8]) -> Result<(), NetError> {
+        if self.muted {
+            return Ok(());
+        }
         if self.routed() {
             self.translate(translate::Dir::Clientbound, Some(packet))?;
         } else {
@@ -1172,6 +1187,9 @@ impl Connection {
     /// уже зашифрованными — поток разъезжался, сервер молча переставал
     /// разбирать команды.
     pub async fn flush(&mut self) -> Result<(), NetError> {
+        if self.muted {
+            return Ok(());
+        }
         if self.routed() {
             // Что переводчик отправил сам (по таймеру) — с этой же записью.
             self.translate(translate::Dir::Clientbound, None)?;

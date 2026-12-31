@@ -6,6 +6,38 @@ use super::*;
 /// `Player.STANDING_DIMENSIONS`: ширина тела.
 const PLAYER_WIDTH: f64 = 0.6;
 
+type Pose = ([f64; 3], f32, f32);
+
+/// Paper `lastPosX/Y/Z`, `lastYaw`, `lastPitch`: где игрок был при последнем
+/// принятом `PlayerMoveEvent`. Мелкие шаги копятся от этого места, и по
+/// сантиметру плагин не обойти.
+#[derive(Default)]
+pub(in crate::play) struct EventPose(Option<(i32, Pose)>);
+
+#[own_unit]
+impl EventPose {
+    /// Место прошлого события; после телепорта (новый `teleport_id`) — `here`.
+    fn last(&mut self, teleport_id: i32, here: Pose) -> Pose {
+        match self.0 {
+            Some((id, pose)) if id == teleport_id => pose,
+            _ => {
+                self.0 = Some((teleport_id, here));
+                here
+            }
+        }
+    }
+
+    fn set(&mut self, teleport_id: i32, pose: Pose) {
+        self.0 = Some((teleport_id, pose));
+    }
+}
+
+/// Порог Paper: сдвиг больше 1/16 блока или суммарный поворот больше 10°.
+fn moved_enough(from: Pose, to: Pose) -> bool {
+    let d2: f64 = (0..3).map(|i| (to.0[i] - from.0[i]).powi(2)).sum();
+    d2 > 1.0 / 256.0 || (to.1 - from.1).abs() + (to.2 - from.2).abs() > 10.0
+}
+
 #[own_unit]
 impl PlayPlan {
     /// `ServerGamePacketListenerImpl.handleMovePlayer`.
@@ -166,25 +198,31 @@ impl PlayPlan {
                 return Ok(Flow::Done);
             }
         }
-        // `PlayerMoveEvent` (как Paper: сдвиг > 1/16 блока или поворот > 10°).
-        if let Some((from, fyaw, fpitch)) = self.player_at(uuid)
+        // `PlayerMoveEvent` (как Paper: сдвиг > 1/16 блока или поворот > 10°
+        // от места прошлого события, а не от прошлого пакета).
+        if let Some(here) = self.player_at(uuid)
             && self.hooks().is_some_and(|h| h.listens(Event::Move))
         {
-            let to = m.pos.unwrap_or(from);
-            let (tyaw, tpitch) = m.rot.unwrap_or((fyaw, fpitch));
-            let d2: f64 = (0..3).map(|i| (to[i] - from[i]).powi(2)).sum();
-            if d2 > 1.0 / 256.0 || (tyaw - fyaw).abs() > 10.0 || (tpitch - fpitch).abs() > 10.0 {
+            let last = sess.event_pose.last(sess.teleport_id, here);
+            let (from, fyaw, fpitch) = last;
+            let to = m.pos.unwrap_or(here.0);
+            let (tyaw, tpitch) = m.rot.unwrap_or((here.1, here.2));
+            if moved_enough(last, (to, tyaw, tpitch)) {
                 let reply = self
-                    .plugin_event(Event::Move, uuid, || {
+                    .player_move_event(uuid, || {
                         format!(
                             "{} {} {} {fyaw} {fpitch} {} {} {} {tyaw} {tpitch}",
                             from[0], from[1], from[2], to[0], to[1], to[2]
                         )
                     })
-                    .await
-                    .unwrap_or_default();
+                    .await;
+                // Paper `justTeleported`: обработчик перенёс игрока сам, шаг
+                // от прежнего места уже ничего не значит.
+                if self.shift_pending(uuid) {
+                    return Ok(Flow::Done);
+                }
                 let target = match reply.trim() {
-                    "c" => Some((from, fyaw, fpitch)),
+                    "c" => Some(last),
                     r => event_pose(r),
                 };
                 if let Some((pos, yaw, pitch)) = target {
@@ -203,6 +241,7 @@ impl PlayPlan {
                     state.vitals.reset_fall(pos);
                     return Ok(Flow::Done);
                 }
+                sess.event_pose.set(sess.teleport_id, (to, tyaw, tpitch));
             }
         }
         // `PlayerJumpEvent` (Paper `handleMovePlayer`): стоял на земле,
@@ -916,5 +955,46 @@ impl PlayPlan {
             }
         }
         Ok(Flow::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Шаги по 0,05 блока: каждый меньше порога, но событие приходит на
+    /// каждом втором, а не никогда.
+    #[test]
+    fn small_steps_add_up() {
+        let mut pose = EventPose::default();
+        let mut events = 0;
+        let mut x = 0.0;
+        for _ in 0..20 {
+            let here = ([x, 65.0, 0.0], 0.0, 0.0);
+            let from = pose.last(1, here);
+            x += 0.05;
+            let to = ([x, 65.0, 0.0], 0.0, 0.0);
+            if moved_enough(from, to) {
+                events += 1;
+                pose.set(1, to);
+            }
+        }
+        assert_eq!(events, 10);
+    }
+
+    #[test]
+    fn teleport_starts_anew() {
+        let mut pose = EventPose::default();
+        pose.set(1, ([0.0; 3], 0.0, 0.0));
+        let there = ([100.0, 65.0, 0.0], 90.0, 0.0);
+        assert_eq!(pose.last(2, there), there);
+        assert_eq!(pose.last(2, ([0.0; 3], 0.0, 0.0)), there);
+    }
+
+    #[test]
+    fn turns_are_summed() {
+        let from = ([0.0; 3], 0.0, 0.0);
+        assert!(!moved_enough(from, ([0.0; 3], 6.0, 4.0)));
+        assert!(moved_enough(from, ([0.0; 3], 6.0, 5.0)));
     }
 }

@@ -17,6 +17,27 @@ impl PlayPlan {
         tokio::time::timeout(PLUGIN_TIMEOUT, rx).await.ok()?.ok()
     }
 
+    /// `PlayerMoveEvent`. В Paper шаг ждёт обработчиков сколько нужно, поэтому
+    /// занятый поток плагинов не пропускает игрока: по таймауту шаг отменён.
+    /// Пустой ответ — плагины согласны или уже выключены.
+    pub(super) async fn player_move_event(
+        &self,
+        uuid: Uuid,
+        arg: impl FnOnce() -> String,
+    ) -> String {
+        let rx = self
+            .hooks()
+            .filter(|h| h.listens(Event::Move))
+            .and_then(|h| h.event(Event::Move, uuid, arg()));
+        let Some(rx) = rx else {
+            return String::new();
+        };
+        match tokio::time::timeout(MOVE_TIMEOUT, rx).await {
+            Ok(reply) => reply.unwrap_or_default(),
+            Err(_) => "c".to_owned(),
+        }
+    }
+
     /// Событие игрока из синхронного кода (команда, тик): поток ждёт ответа
     /// плагинов, как главный поток Paper. Без слушателей — сразу `None`.
     pub(super) fn sync_player_event(
