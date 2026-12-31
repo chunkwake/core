@@ -1,5 +1,5 @@
 //! `SpearUseGoal`: зомби с копьём подходит, опускает копьё, разгоняется
-//! сквозь цель и отходит.
+//! сквозь цель и отходит. Пиглин делает то же «мозгом» ([`Lance`]).
 
 use super::*;
 
@@ -141,5 +141,156 @@ impl Spear {
 impl Default for Spear {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Состояние `SpearAttack.SpearStatus`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Status {
+    #[default]
+    Absent,
+    Approach,
+    Charging,
+    Retreat,
+}
+
+/// Копьё в руках «мозга» пиглина: `SpearApproach(1.0, 10.0F)`,
+/// `SpearAttack(1.0, 1.0, 2.0F)` и `SpearRetreat(1.0)`. Просыпается каждый
+/// тик, и память о состоянии переживает потерю цели.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lance {
+    status: Status,
+    /// Идёт ли поведение, соответствующее состоянию.
+    running: bool,
+    engage: i32,
+    fleeing: i32,
+    away: Option<[f64; 3]>,
+    /// `WALK_TARGET`: стоит идти к цели.
+    walk: bool,
+    /// До какого тика идёт `MoveToTargetSink`: он останавливает навигацию,
+    /// и оттого пиглин отходит редко.
+    sink: Option<u32>,
+}
+
+#[chunkwake_units::own_unit]
+impl Lance {
+    pub(super) fn able(&self, m: &Mob, c: &Ctx) -> Option<Prey> {
+        Spear::able(m, c)
+    }
+
+    /// `Behavior.stop` того, что шло.
+    fn finish(&mut self, m: &mut Mob) {
+        m.nav.stop();
+        self.running = false;
+        self.away = None;
+        self.status = match self.status {
+            Status::Approach => Status::Charging,
+            Status::Charging => {
+                m.using_item = None;
+                m.stabbed.clear();
+                Status::Retreat
+            }
+            _ => Status::Absent,
+        };
+    }
+
+    pub(super) fn stop(&mut self, m: &mut Mob) {
+        if self.running {
+            self.finish(m);
+        }
+        self.walk = false;
+        self.sink = None;
+        m.nav.stop();
+        m.aggressive = false;
+    }
+
+    fn reached(m: &Mob, p: &Prey) -> bool {
+        m.pos.map(f64::floor) == p.pos.map(f64::floor)
+    }
+
+    /// `startEachNonRunningBehavior`.
+    fn wake(&mut self, m: &mut Mob, c: &mut Ctx, p: &Prey, mounted: f64) {
+        if self.sink.is_none() && self.walk {
+            if !Self::reached(m, p) && move_to(m, c, p.pos, 0, 1.0) {
+                self.sink = Some(m.tick_count + 150 + c.next_int(101) as u32);
+            } else {
+                self.walk = false;
+            }
+        }
+        self.walk = !(crate::in_reach(m, p) && c.sees(m, p));
+        if self.running || m.using_item.is_some() {
+            return;
+        }
+        match self.status {
+            Status::Absent => {
+                self.status = Status::Approach;
+                self.running = true;
+            }
+            Status::Charging => {
+                self.engage = crate::kinetic_use(m).unwrap_or(0);
+                self.away = None;
+                self.running = true;
+                m.using_item = Some(0);
+                m.stabbed.clear();
+            }
+            Status::Retreat => {
+                let near = dist2(m.pos, p.pos).sqrt();
+                let (min, max) = (9.0 + mounted - near, 11.0 + mounted - near);
+                self.away = land_away(m, c, min.max(0.0), max.max(1.0), p.pos);
+                self.fleeing = 0;
+                self.running = self.away.is_some();
+            }
+            // Прервано на полпути: `finish` состояние уже сменил.
+            Status::Approach => self.running = true,
+        }
+    }
+
+    pub(super) fn tick(&mut self, m: &mut Mob, c: &mut Ctx) {
+        let Some(p) = self.able(m, c) else {
+            return;
+        };
+        let speed = charge_speed(m);
+        let mounted = if m.passenger { 2.0 } else { 0.0 };
+        self.wake(m, c, &p, mounted);
+        m.look_ctl.look(p.eye());
+        // `tickEachRunningBehavior`: ходьба раньше копья.
+        if let Some(end) = self.sink
+            && (m.tick_count > end || m.nav.is_done() || !self.walk || Self::reached(m, &p))
+        {
+            m.nav.stop();
+            self.sink = None;
+            self.walk = false;
+        }
+        if !self.running {
+            return;
+        }
+        let d2 = dist2(m.pos, p.pos);
+        match self.status {
+            Status::Approach if d2 > 100.0 => {
+                move_to(m, c, p.pos, 0, speed);
+            }
+            Status::Charging if self.engage > 0 => {
+                self.engage -= 1;
+                if let Some(to) = self.away {
+                    move_to(m, c, to, 0, speed);
+                    if m.nav.is_done() {
+                        self.away = None;
+                    }
+                    return;
+                }
+                move_to(m, c, p.pos, 0, speed);
+                if d2 < 4.0 || m.nav.is_done() {
+                    let near = d2.sqrt();
+                    self.away = land_away(m, c, 6.0 + mounted - near, 7.0 + mounted - near, p.pos);
+                }
+            }
+            Status::Retreat if self.fleeing < 100 && !m.nav.is_done() => {
+                self.fleeing += 1;
+                if let Some(to) = self.away {
+                    move_to(m, c, to, 0, speed);
+                }
+            }
+            _ => self.finish(m),
+        }
     }
 }

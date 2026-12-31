@@ -25,6 +25,7 @@ mod enderman;
 mod entry;
 pub(in crate::play) mod golem_watch;
 mod happy_ghast;
+pub(in crate::play) mod hives;
 mod interact;
 mod loot;
 mod menus;

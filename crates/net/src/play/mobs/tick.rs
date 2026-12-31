@@ -518,7 +518,6 @@ impl PlayPlan {
         let mut frosts: Vec<(i32, u128, [f64; 3], f64)> = Vec::new();
         let mut vibrations = Vec::new();
         // `OfferFlowerGoal.stop`: кому вручить цветок (UUID, item).
-        let mut gift_poppies: Vec<(u128, i32)> = Vec::new();
         let mut enderman_blocks: Vec<([i32; 3], u32)> = Vec::new();
         // `BrittleIceBlock.stepOn`: хрупкий лёд под мобами.
         let mut cracks: Vec<[i32; 3]> = Vec::new();
@@ -646,8 +645,6 @@ impl PlayPlan {
             let mut nautilus_prey: Vec<u128> = Vec::new();
             let mut has_parrot = false;
             let mut dismounts = Vec::new();
-            // `OfferFlowerGoal`: кандидаты `#candidate_for_iron_golem_gift`.
-            let mut copper_golems: Vec<(u128, [f64; 3], bool)> = Vec::new();
             // `DragonHoldingPatternPhase.findNewTarget`: шанс посадки и атаки
             // зависит от числа живых кристаллов Края.
             let mut iron_golem_uuids: FastSet<u128> = FastSet::default();
@@ -747,9 +744,6 @@ impl PlayPlan {
                 if species == Species::Piglin {
                     // `PiglinAi.HUNTED_RECENTLY` у соседних взрослых пиглинов.
                     kin.push(e.mob.kin(id));
-                }
-                if species == Species::CopperGolem {
-                    copper_golems.push((e.mob.uuid, e.mob.pos, true));
                 }
             }
             {
@@ -921,14 +915,6 @@ impl PlayPlan {
             } else {
                 FastMap::default()
             };
-            let gift_candidates: Vec<(u128, [f64; 3], bool)> = {
-                let mut list: Vec<(u128, [f64; 3], bool)> = villager_points
-                    .iter()
-                    .map(|&(uuid, pos, _)| (uuid, pos, false))
-                    .collect();
-                list.extend(copper_golems);
-                list
-            };
             let menus = Menus::build(&mobs, &prey, &villager_points);
             let hurt = |trusted: u128, other: u128, at: i64, dealt: bool| {
                 let mut found = mb::TrustedHurt {
@@ -1007,6 +993,7 @@ impl PlayPlan {
                         .map(|sound| (e.mob.pos, e.mob.size(), sound))
                 })
                 .collect();
+            check_saddles(&mut mobs);
             // Всадники-мобы берут поводья: ведут навигацию скакуна.
             let reins = if any_vehicle {
                 take_reins(&mut mobs, min_y, difficulty)
@@ -1137,7 +1124,6 @@ impl PlayPlan {
                         let mut frosts = Vec::new();
                         let mut steps = Vec::new();
                         let mut vibrations = Vec::new();
-                        let mut gift_poppies = Vec::new();
                         let mut enderman_blocks = Vec::new();
                         let mut cracks = Vec::new();
                         let mut rng = rand::thread_rng();
@@ -1305,50 +1291,6 @@ impl PlayPlan {
                                     && let Some(h) = hand
                                 {
                                     e.mob.tick_steered(h.4, h.5);
-                                }
-                            }
-                            // `OfferFlowerGoal` + `IronGolem.offerFlower`.
-                            if species == Species::IronGolem && e.mob.alive() {
-                                if e.mob.offer_flower > 0 {
-                                    e.mob.offer_flower -= 1;
-                                    if e.mob.offer_flower == 0 {
-                                        packets.push((
-                                            id,
-                                            inv::entity_event(self.ids.entity_event, id, 34),
-                                        ));
-                                        let target = e.mob.offer_target.take();
-                                        if let Some(target) = target
-                                            && let Some((_, pos, accepts)) =
-                                                gift_candidates.iter().find(|c| c.0 == target)
-                                            && *accepts
-                                            && (pos[0] - e.mob.pos[0]).abs() <= 6.3
-                                            && (pos[2] - e.mob.pos[2]).abs() <= 6.3
-                                            && (pos[1] - e.mob.pos[1]).abs() <= 3.0
-                                            && let Some(poppy) = self.item_id("minecraft:poppy")
-                                        {
-                                            gift_poppies.push((target, poppy));
-                                        }
-                                    }
-                                } else if darken < 4 && rand::random::<u32>().is_multiple_of(8000) {
-                                    let target = gift_candidates
-                                        .iter()
-                                        .filter(|(_, pos, _)| {
-                                            (pos[0] - e.mob.pos[0]).abs() <= 6.3
-                                                && (pos[2] - e.mob.pos[2]).abs() <= 6.3
-                                                && (pos[1] - e.mob.pos[1]).abs() <= 3.0
-                                        })
-                                        .min_by(|a, b| {
-                                            mb::dist2(a.1, e.mob.pos)
-                                                .total_cmp(&mb::dist2(b.1, e.mob.pos))
-                                        });
-                                    if let Some((target, _, _)) = target {
-                                        e.mob.offer_flower = 400;
-                                        e.mob.offer_target = Some(*target);
-                                        packets.push((
-                                            id,
-                                            inv::entity_event(self.ids.entity_event, id, 11),
-                                        ));
-                                    }
                                 }
                             }
                             let monster = species.is_monster();
@@ -1617,18 +1559,7 @@ impl PlayPlan {
                                     .map(|effect| effect.amplifier)
                             });
                             if species == Species::Bee {
-                                if e.mob.anger_time == 0
-                                    && !e.mob.has_nectar
-                                    && e.mob.flower_target.is_none()
-                                {
-                                    e.mob.flower_target = self.bee_flower(w, &e.mob);
-                                }
-                                if e.mob.has_nectar
-                                    && let Some((at, next)) = self.bee_grow_crop(w, &e.mob)
-                                {
-                                    bee_works.push(BeeWork::Grow(at, next));
-                                    e.mob.crops_grown = e.mob.crops_grown.saturating_add(1);
-                                }
+                                self.bee_senses(w, &mut e.mob);
                             }
                             if std::mem::take(&mut e.mob.egg_ask) {
                                 e.mob.egg_spot = self.turtle_egg_near(w, e.mob.pos);
@@ -2317,15 +2248,12 @@ impl PlayPlan {
                                 e.mob.no_action = 0;
                             }
                             if let Some(hive) = e.mob.enter_hive.take() {
-                                let data =
-                                    mob_to_nbt(&e.mob, &self.survival.effects, &self.item_names);
-                                if self.wants(Event::EntityEnterBlock) {
-                                    bee_works.push(BeeWork::AskHive(id, hive, data));
-                                } else {
-                                    bee_works.push(BeeWork::Hive(hive, data));
-                                    despawned.push(id);
-                                }
-                                continue;
+                                // С метками, именем и PDC: улей помнит всё, кроме `FORGOTTEN`.
+                                let data = self.mob_entry_nbt(e);
+                                bee_works.push(BeeWork::Hive(id, hive, data));
+                            }
+                            if std::mem::take(&mut e.mob.bee.grow) {
+                                bee_works.push(BeeWork::Grow(id, e.mob.pos));
                             }
                             // `Vex.setLimitedLife`: истёк срок — discard без лута.
                             // Серный куб в этот же тик кладёт `SulfurExplode`:
@@ -2990,7 +2918,12 @@ impl PlayPlan {
                             }
                             let swims = e.mob.swims;
                             let posed = std::mem::replace(&mut e.swims, swims) != swims;
+                            let hidden = !e.mob.effects.is_empty()
+                                && invisible
+                                    .is_some_and(|&id| mb::effect_amplifier(&e.mob, id).is_some());
+                            let faded = std::mem::replace(&mut e.unseen, hidden) != hidden;
                             if posed
+                                || faded
                                 || old.burning == 0 && e.environment.burning > 0
                                 || old.burning > 0 && e.environment.burning == 0
                             {
@@ -3329,7 +3262,6 @@ impl PlayPlan {
                             booms,
                             trampling,
                             vibrations,
-                            gift_poppies,
                             enderman_blocks,
                             elder_curses,
                             exact_sounds,
@@ -3371,15 +3303,14 @@ impl PlayPlan {
                     booms.extend(part.10);
                     trampling.extend(part.11);
                     vibrations.extend(part.12);
-                    gift_poppies.extend(part.13);
-                    enderman_blocks.extend(part.14);
-                    elder_curses.extend(part.15);
-                    exact_sounds.extend(part.16);
-                    sulfur_blasts.extend(part.17);
-                    bee_works.extend(part.18);
-                    cracks.extend(part.19);
-                    treads.extend(part.20);
-                    frosts.extend(part.21);
+                    enderman_blocks.extend(part.13);
+                    elder_curses.extend(part.14);
+                    exact_sounds.extend(part.15);
+                    sulfur_blasts.extend(part.16);
+                    bee_works.extend(part.17);
+                    cracks.extend(part.18);
+                    treads.extend(part.19);
+                    frosts.extend(part.20);
                 }
             });
             drop_reins(&mut mobs, &reins);
@@ -3569,30 +3500,6 @@ impl PlayPlan {
             }
         }
         // `OfferFlowerGoal.stop`: цветок в antenna-слот медного голема.
-        if !gift_poppies.is_empty() {
-            let mut mobs = self.sim().mobs.lock().unwrap();
-            for (target, poppy) in gift_poppies {
-                let target_id = mobs
-                    .iter()
-                    .find(|(_, e)| e.mob.uuid == target)
-                    .map(|(&id, _)| id);
-                let Some(target_id) = target_id else {
-                    continue;
-                };
-                let stack = Stack::new(poppy, 1);
-                let Some(entry) = mobs.get_mut(&target_id) else {
-                    continue;
-                };
-                if entry.mob.antenna.is_some() {
-                    continue;
-                }
-                entry.mob.antenna = Some(stack);
-                packets.push((
-                    target_id,
-                    play::set_equipment(self.ids.set_equipment, target_id, &[(7, Some(stack))]),
-                ));
-            }
-        }
         for (pos, event) in vibrations {
             self.emit_vibration(pos, event);
         }
@@ -3611,19 +3518,8 @@ impl PlayPlan {
         // Пчёлы правят блоки после снятия замка мобов: `set_block` будит соседей.
         for work in bee_works {
             match work {
-                BeeWork::Grow(at, next) => {
-                    self.hub.send(
-                        None,
-                        play::level_event(self.ids.level_event, 2011, at, 15, false),
-                    );
-                    self.set_block(at, next);
-                }
-                BeeWork::Hive(hive, data) => self.bee_enter_hive(hive, data),
-                BeeWork::AskHive(id, hive, data) => {
-                    if self.hive_entry_allowed(id, hive) && self.remove_entity(id) {
-                        self.bee_enter_hive(hive, data);
-                    }
-                }
+                BeeWork::Grow(id, from) => self.bee_grow_crops(id, from),
+                BeeWork::Hive(id, hive, data) => self.bee_enter_hive(id, hive, data),
             }
         }
         for (id, species, feet) in trampling {

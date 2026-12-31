@@ -344,6 +344,7 @@ impl PlayPlan {
         lap(PH_FURNACES, watch);
         self.tick_brewing();
         self.tick_campfires();
+        self.tick_hives();
         self.tick_jukeboxes();
         self.tick_crafters();
         self.tick_trial_blocks();

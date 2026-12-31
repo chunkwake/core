@@ -34,6 +34,7 @@ fn species_priorities_match_register_goals() {
                         Goal::RabbitRaidGarden { .. } => "rabbit_raid_garden",
                         Goal::SilverfishMerge { .. } => "merge",
                         Goal::Stroll { .. } => "stroll",
+                        Goal::Roam(_) => "roam",
                         Goal::LookAtPlayer { .. } => "look",
                         Goal::LookAround { .. } => "around",
                         Goal::Muse(_) => "muse",
@@ -102,6 +103,7 @@ fn species_priorities_match_register_goals() {
                         Goal::HeadHome { .. } => "head_home",
                         Goal::PushDoor { .. } => "push_door",
                         Goal::Spear(_) => "spear",
+                        Goal::Lance(_) => "lance",
                         Goal::Errand(ref e) => e.key(),
                         Goal::Fox(ref f) => f.key(),
                         Goal::Panda(ref p) => p.key(),
@@ -286,7 +288,7 @@ fn species_priorities_match_register_goals() {
             (1, "allay_deliver"),
             (2, "allay_pickup"),
             (3, "allay_follow"),
-            (4, "stroll"),
+            (4, "roam"),
             (5, "muse")
         ]
     );

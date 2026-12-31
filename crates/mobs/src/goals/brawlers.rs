@@ -62,6 +62,8 @@ impl Roam {
                 // `closeEnough` 3: вплотную незачем.
                 (dist2(near.pos, m.pos) > 9.0).then_some(near.pos)
             }
+            // `RandomStroll.fly`.
+            _ if m.species == Species::Allay => crate::ghast::air_pos(m, c, 10, 7, -2),
             _ => land_pos(m, c, 10, 7),
         }
     }

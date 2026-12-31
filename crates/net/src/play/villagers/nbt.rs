@@ -187,6 +187,10 @@ impl PlayPlan {
             if let Some(t) = v.wander_target {
                 c.insert("WanderTarget".into(), Tag::IntArray(t.to_vec()));
             }
+            if let Some((at, radius)) = v.home_range {
+                c.insert("home_radius".into(), Tag::Int(radius));
+                c.insert("home_pos".into(), Tag::IntArray(at.to_vec()));
+            }
         }
         c.insert("Offers".into(), self.offers_nbt(v));
         if v.trader == TraderKind::Villager {
@@ -345,6 +349,8 @@ impl PlayPlan {
             offers: Vec::new(),
             despawn_delay: 0,
             wander_target: None,
+            home_range: None,
+            drink: None,
             last_restock: 0,
             restocks_today: 0,
             last_restock_check_day: 0,
@@ -757,6 +763,13 @@ pub(super) fn apply_villager_nbt(
     }
     if let Some(delay) = c.get("DespawnDelay").and_then(Tag::as_i64) {
         v.despawn_delay = delay.max(0) as i32;
+    }
+    if let Some(Tag::IntArray(at)) = c.get("home_pos")
+        && let [x, y, z] = at[..]
+        && let Some(radius) = c.get("home_radius").and_then(Tag::as_i64)
+        && radius >= 0
+    {
+        v.home_range = Some(([x, y, z], radius as i32));
     }
     if let Some(t) = c.get("WanderTarget") {
         let nums = match t {

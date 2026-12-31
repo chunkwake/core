@@ -202,6 +202,10 @@ pub(super) fn walk_value(m: &Mob, c: &Ctx, p: [i32; 3]) -> f64 {
     if m.species == Species::HappyGhast {
         return crate::ghast::walk_value(c.w, p);
     }
+    if m.species == Species::Bee {
+        let air = path::cell(c.w, p).has(path::Cell::AIR);
+        return if air { 10.0 } else { 0.0 };
+    }
     let info = c.info(p);
     if m.species == Species::Turtle && !m.turtle_has_egg && info.water {
         return 10.0;
@@ -519,12 +523,22 @@ pub(super) fn land_towards(
 /// стороне, куда моб смотрит, а нет земли — точка в воздухе.
 pub(super) fn fly_pos(m: &Mob, c: &mut Ctx) -> Option<[f64; 3]> {
     let view = -m.yaw.to_radians();
-    let dir = [f64::from(view.sin()), f64::from(view.cos())];
+    fly_along(m, c, [f64::from(view.sin()), f64::from(view.cos())])
+}
+
+/// То же в секторе ±90° от направления `dir`.
+pub(super) fn fly_along(m: &Mob, c: &mut Ctx, dir: [f64; 2]) -> Option<[f64; 3]> {
     let hover = generate(m, c, |m, c| {
         let d = dir_within(c, 8, 7, dir, std::f64::consts::FRAC_PI_2)?;
         let mut p = toward(m, c, 8.0, d);
         // `FlyingPathNavigation.isStableDestination`: сам блок — опора.
-        if outside(c, p) || !crate::full_block((c.w.shape)(p)) {
+        // У навигации пчелы — любой блок под точкой.
+        let steady = if m.species == Species::Bee {
+            !path::cell(c.w, [p[0], p[1] - 1, p[2]]).has(path::Cell::AIR)
+        } else {
+            crate::full_block((c.w.shape)(p))
+        };
+        if outside(c, p) || strays(m, 8.0, p) || !steady {
             return None;
         }
         let max = c.w.min_y + 383;
@@ -541,7 +555,17 @@ pub(super) fn fly_pos(m: &Mob, c: &mut Ctx) -> Option<[f64; 3]> {
         }
         (!(c.w.water)(p) && !has_malus(m, c, p)).then_some(p)
     });
-    hover.or_else(|| crate::ghast::air_pos(m, c, 8, 4, -2))
+    hover.or_else(|| {
+        let spot = crate::ghast::AirSpot {
+            h: 8,
+            v: 4,
+            lift: -2,
+            dir,
+            spread: std::f64::consts::FRAC_PI_2,
+            dry: false,
+        };
+        crate::ghast::air_spot(m, c, &spot)
+    })
 }
 
 /// `RandomPos.generateRandomDirectionWithinRadians`.

@@ -101,6 +101,10 @@ pub(crate) struct DimSim {
     pub(super) campfires: Mutex<FastMap<[i32; 3], crate::campfire::Campfire>>,
     /// Костры из загруженных чанков — подхватит тик.
     pub(super) pending_campfires: Mutex<Vec<[i32; 3]>>,
+    /// Ульи с пчёлами: сколько каждая сидит внутри.
+    pub(super) hives: Mutex<FastMap<[i32; 3], Vec<mobs::hives::Guest>>>,
+    /// Ульи, чьих жильцов перечитает тик.
+    pub(super) pending_hives: Mutex<Vec<[i32; 3]>>,
     /// Испытательные спавнеры, хранилища и зловещие предметы над игроками.
     pub(super) trials: Mutex<trial_blocks::TrialBlocks>,
     /// Сердца крикинга у игроков (`CreakingHeartBlockEntity`): позиция →
@@ -568,6 +572,8 @@ impl DimSim {
             || !self.pending_furnaces.lock().unwrap().is_empty()
             || !self.campfires.lock().unwrap().is_empty()
             || !self.pending_campfires.lock().unwrap().is_empty()
+            || !self.hives.lock().unwrap().is_empty()
+            || !self.pending_hives.lock().unwrap().is_empty()
             || !self.jukeboxes.lock().unwrap().is_empty()
             || !self.pending_jukeboxes.lock().unwrap().is_empty()
             || !self.playlists.lock().unwrap().is_empty()

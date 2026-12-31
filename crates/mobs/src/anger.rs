@@ -1,4 +1,4 @@
-//! `NeutralMob`: долгая злость нейтральных мобов, кроме пчелы (у неё своя).
+//! `NeutralMob`: долгая злость нейтральных мобов.
 
 use super::*;
 
@@ -18,6 +18,10 @@ pub struct LevelView {
     pub universal_anger: bool,
     /// `Level.isThundering`.
     pub thunder: bool,
+    /// `Level.isRaining`.
+    pub raining: bool,
+    /// Атрибут `gameplay/bees_stay_in_hive`: ночь или непогода.
+    pub bees_stay_in: bool,
     /// Секции с занятыми точками деревни (`PoiManager.isVillageCenter`).
     pub village_sections: Vec<[i32; 3]>,
     /// Занятые точки интереса.
@@ -40,6 +44,8 @@ pub static PLAIN_LEVEL: LevelView = LevelView {
     now: 0,
     universal_anger: false,
     thunder: false,
+    raining: false,
+    bees_stay_in: false,
     village_sections: Vec::new(),
     village_points: Vec::new(),
     villagers: Vec::new(),
@@ -85,6 +91,7 @@ impl Species {
                 | Species::PolarBear
                 | Species::ZombifiedPiglin
                 | Species::Enderman
+                | Species::Bee
         )
     }
 }
@@ -128,7 +135,8 @@ impl Mob {
     }
 }
 
-/// `NeutralMob.updatePersistentAnger(level, true)`.
+/// `NeutralMob.updatePersistentAnger`. Пчела (`false`) остывает и с целью на
+/// виду, остальных (`true`) цель злит заново каждый тик.
 pub(crate) fn update_anger(m: &mut Mob, s: &mut Senses) {
     m.resolve_anger(s.level.now);
     m.anger_time = m.anger_time.saturating_sub(1);
@@ -137,11 +145,15 @@ pub(crate) fn update_anger(m: &mut Mob, s: &mut Senses) {
     let before = m.angry_at;
     let alive = |u: u128| s.victim(u).is_some() || player(u);
     let target = m.target.filter(|&t| alive(t) && !safe(t));
+    let stay = m.species != Species::Bee;
     if let Some(t) = target {
         m.angry_at = Some(t);
-        m.start_anger_timer((s.rand)());
+        if stay || before != target {
+            m.start_anger_timer((s.rand)());
+        }
     }
-    let forget = before.is_some() && m.anger_time == 0 && target.is_none_or(|t| !player(t));
+    let forget =
+        before.is_some() && m.anger_time == 0 && target.is_none_or(|t| !player(t) || !stay);
     if forget || before.is_some_and(safe) {
         m.stop_being_angry();
     }

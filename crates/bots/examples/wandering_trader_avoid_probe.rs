@@ -167,15 +167,15 @@ async fn main() {
         }
     }
 
-    let parse = |needle: &str| -> [f64; 3] {
-        let line = chat
-            .lines()
-            .find(|line| line.contains(needle) && line.contains('['))
-            .unwrap_or_else(|| panic!("no Pos for {needle} in chat: {chat}"));
-        vec3(line).unwrap_or_else(|| panic!("no Pos in {line}"))
+    // Ответы идут в порядке запросов: торговец, зомби.
+    let mut places = chat.lines().filter_map(vec3);
+    let mut next = |who: &str| {
+        places
+            .next()
+            .unwrap_or_else(|| panic!("no Pos for {who} in chat: {chat}"))
     };
-    let trader = parse("wandering_trader");
-    let zombie = parse("minecraft:zombie");
+    let trader = next("wandering_trader");
+    let zombie = next("zombie");
     let dx = trader[0] - zombie[0];
     let dz = trader[2] - zombie[2];
     let distance = (dx * dx + dz * dz).sqrt();

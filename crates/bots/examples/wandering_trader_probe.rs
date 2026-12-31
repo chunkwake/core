@@ -51,11 +51,11 @@ fn last_number(text: &str) -> Option<f64> {
         .next_back()
 }
 
-/// `AbstractVillager.DATA_UNHAPPY_COUNTER` (17, INT).
+/// `AbstractVillager.DATA_UNHAPPY_COUNTER` (18, INT).
 fn unhappy(body: &[u8]) -> bool {
     let mut found = false;
     for i in 0..body.len().saturating_sub(2) {
-        if body[i] == 17 && body[i + 1] == 1 && body[i + 2] == 0 {
+        if body[i] == 18 && body[i + 1] == 1 && body[i + 2] == 0 {
             found = true;
         }
     }

@@ -268,7 +268,7 @@ impl PlayPlan {
                         nearest_hostile(v.pos, &threats, |p| self.has_line_of_sight(v.pos, p));
                 }
             }
-            if v.despawn_delay > 0 {
+            if v.despawn_delay > 0 && v.trading_player.is_none() {
                 v.despawn_delay -= 1;
                 if v.despawn_delay == 0 {
                     gone.push(id);
@@ -511,6 +511,9 @@ impl PlayPlan {
                     self.stop_showing(id, v);
                 }
                 self.sync_bonemeal_hand(id, v);
+            }
+            if v.trader == TraderKind::Wandering && !v.no_ai {
+                self.trader_drinks(id, v, &mut toll);
             }
             if v.trader == TraderKind::Wandering
                 && !v.no_ai

@@ -761,10 +761,13 @@ pub(super) fn navigation_for(species: Species) -> Navigation {
         | Species::ElderGuardian
         | Species::Tadpole => Navigation::water(false),
         Species::Dolphin => Navigation::water(true),
-        Species::Bat | Species::Phantom | Species::Ghast | Species::HappyGhast | Species::Allay => {
+        Species::Bat | Species::Phantom | Species::Ghast | Species::Wither | Species::Parrot => {
             Navigation::flying()
         }
-        Species::Bee | Species::Wither | Species::Parrot => Navigation::flying(),
+        Species::Allay | Species::Bee | Species::HappyGhast => Navigation::flying().needing(48.0),
+        Species::Llama | Species::TraderLlama => Navigation::new(false).needing(40.0),
+        Species::Fox => Navigation::new(false).needing(32.0),
+        Species::CopperGolem => Navigation::new(false).needing(48.0),
         Species::Drowned => Navigation::amphibious(),
         Species::Axolotl | Species::Frog | Species::Turtle => Navigation::amphibious(),
         _ => Navigation::new(matches!(species, Species::Spider | Species::CaveSpider)),
@@ -842,6 +845,7 @@ fn malus(species: Species) -> &'static [(path::PathType, f32)] {
             (Fire, -1.0),
             (Water, -1.0),
             (WaterBorder, 16.0),
+            (Cocoa, -1.0),
             (Fence, -1.0),
         ],
         Species::Fox => &[
@@ -856,7 +860,7 @@ fn malus(species: Species) -> &'static [(path::PathType, f32)] {
             (PowderSnow, -1.0),
             (OnTopOfPowderSnow, -1.0),
         ],
-        Species::Parrot => &[(FireInNeighbor, -1.0), (Fire, -1.0)],
+        Species::Parrot => &[(FireInNeighbor, -1.0), (Fire, -1.0), (Cocoa, -1.0)],
         Species::Sniffer => &[
             (FireInNeighbor, 16.0),
             (Fire, -1.0),

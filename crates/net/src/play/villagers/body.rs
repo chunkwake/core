@@ -43,6 +43,8 @@ pub struct Body {
     pull: Option<mb::EffectPull>,
     /// Последние разосланные цвета частиц эффектов.
     effect_meta: EffectLook,
+    /// Флаг невидимости, что знают клиенты.
+    unseen: bool,
     blocked: bool,
     stride: mb::steps::Stride,
     /// Последний осмотр блоков: место, номер правки мира и что задето.
@@ -421,6 +423,11 @@ impl PlayPlan {
                     early: false,
                 });
             }
+        }
+        let unseen = v.has_effect(self.survival.effects.get("minecraft:invisibility").copied());
+        if v.body.unseen != unseen {
+            v.body.unseen = unseen;
+            toll.flags.push(id);
         }
         let worn = !v.effects.is_empty();
         v.body.pull = worn.then(|| mb::EffectPull::of(&v.effects, kinds));

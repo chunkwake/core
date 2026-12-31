@@ -45,22 +45,6 @@ impl PlayPlan {
         }
     }
 
-    /// Улей или гнездо (`BlockTags.BEEHIVES`).
-    fn is_hive(&self, s: u32) -> bool {
-        self.survival
-            .block_tags
-            .get("minecraft:beehives")
-            .is_some_and(|h| h.contains(self.state_name(s)))
-    }
-
-    /// `BeehiveBlockEntity`: жильцы в `bees` (26.3) или старом `Bees`.
-    fn hive_bee_count(&self, pos: [i32; 3]) -> usize {
-        let Some(be) = self.block_entity(pos) else {
-            return 0;
-        };
-        hive_occupants(&be.nbt)
-    }
-
     /// `CampfireBlock.isSmokeyPos`: горящий костёр на 1..=5 блоков ниже.
     pub(super) fn smoked_hive(&self, pos: [i32; 3]) -> bool {
         (1..=5).any(|i| {
@@ -72,64 +56,27 @@ impl PlayPlan {
         })
     }
 
-    /// `BeehiveBlockEntity.emptyAllLivingFromHive` при поломке, ножницах или
-    /// бутылке: выпускает до трёх пчёл; дым костра под ульем не злит их.
-    pub(super) fn release_hive_bees(&self, pos: [i32; 3], old: u32, player: Option<Uuid>) -> usize {
-        if !self.is_hive(old) {
-            return 0;
+    /// После ножниц или бутылки: мёд сброшен, а пчёлы вылетают. Игроку
+    /// достаётся от всех, кроме задымлённых; раздатчик никого не злит.
+    fn harvested(&self, pos: [i32; 3], s: u32, by: Option<Uuid>) {
+        if by.is_none() {
+            self.reset_honey(pos, s);
+            self.empty_hive(pos, s, None, false);
+            return;
         }
-        let count = self.hive_bee_count(pos);
-        if count == 0 {
-            return 0;
+        if self.smoked_hive(pos) {
+            self.reset_honey(pos, s);
+            return;
         }
-        let smoked = self.smoked_hive(pos);
-        let target = player.and_then(|u| self.player_at(u).map(|_| u.as_u128()));
-        for _ in 0..count {
-            let at = [
-                pos[0] as f64 + 0.5 + rand::random::<f64>() * 0.5 - 0.25,
-                pos[1] as f64 + 0.5 + rand::random::<f64>() * 0.5 - 0.25,
-                pos[2] as f64 + 0.5 + rand::random::<f64>() * 0.5 - 0.25,
-            ];
-            self.spawn_mob_with(
-                crate::mobs::Species::Bee,
-                at,
-                rand::random::<f32>() * 360.0,
-                false,
-                None,
-                |m| {
-                    m.persistent = false;
-                    m.hive_pos = Some(pos);
-                    m.anger_time = if smoked { 0 } else { 400 };
-                    m.target = if smoked { None } else { target };
-                },
-            );
+        self.store_hive(pos);
+        if self
+            .block_entity(pos)
+            .is_some_and(|be| hive_occupants(&be.nbt) > 0)
+        {
+            self.anger_bees_near(pos);
         }
-        if let Some(mut be) = self.block_entity(pos) {
-            let had = be.nbt.remove("bees").is_some() || be.nbt.remove("Bees").is_some();
-            if had {
-                self.set_block_entity(pos, Some(be));
-            }
-        }
-        // `BeehiveBlock.angerNearbyBees`: уже вылетевшие пчёлы в 8×6×8.
-        if !smoked && let Some(uuid) = player {
-            let player_pos = self.player_at(uuid).map(|(p, _, _)| p);
-            if let Some(pp) = player_pos {
-                let mut mobs = self.sim().mobs.lock().unwrap();
-                for e in mobs.values_mut() {
-                    if e.mob.species != crate::mobs::Species::Bee || e.mob.target.is_some() {
-                        continue;
-                    }
-                    let dx = e.mob.pos[0] - pp[0];
-                    let dy = e.mob.pos[1] - pp[1];
-                    let dz = e.mob.pos[2] - pp[2];
-                    if dx.abs() <= 8.0 + 0.7 && dy.abs() <= 6.0 + 0.6 && dz.abs() <= 8.0 + 0.7 {
-                        e.mob.target = Some(uuid.as_u128());
-                        e.mob.anger_time = 400;
-                    }
-                }
-            }
-        }
-        count
+        self.reset_honey(pos, s);
+        self.empty_hive(pos, s, by, true);
     }
 
     /// `Block.popResource`.
@@ -172,8 +119,7 @@ impl PlayPlan {
                 self.pop_resource(pos, stack);
             }
         }
-        self.reset_honey(pos, s);
-        self.release_hive_bees(pos, s, by);
+        self.harvested(pos, s, by);
         if let Some(by) = by {
             self.emit_vibration_from(pos.map(|v| v as f64 + 0.5), "minecraft:shear", by);
         } else {
@@ -239,8 +185,7 @@ impl PlayPlan {
                 1.0,
             );
         }
-        self.reset_honey(pos, s);
-        self.release_hive_bees(pos, s, by.map(|(uuid, _)| uuid));
+        self.harvested(pos, s, by.map(|(uuid, _)| uuid));
         true
     }
 

@@ -9,6 +9,13 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::Fox(f) => f.tick(m, c),
         Goal::Panda(p) => p.tick(m, c),
         Goal::Visit(v) => v.tick(m, c),
+        Goal::Bee(b) => b.tick(m, c),
+        Goal::OfferFlower { ticks, target } => {
+            if let Some(p) = target.and_then(|t| c.anyone(t)) {
+                m.look_ctl.set(p.eye(), 30.0, 30.0);
+            }
+            *ticks -= 1;
+        }
         Goal::Breeze(g) => g.tick(m, c),
         Goal::Roam(g) => g.tick(m, c),
         Goal::Muse(g) => g.tick(m, c),
@@ -20,6 +27,7 @@ pub(super) fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::Lob(l) => l.tick(m, c),
         Goal::HeadHome { .. } | Goal::PushDoor { .. } => {}
         Goal::Spear(g) => g.tick(m, c),
+        Goal::Lance(g) => g.tick(m, c),
         Goal::Spellcast => {
             if let Some(p) = m.target.and_then(|t| c.anyone(t)) {
                 m.look_ctl.set(p.eye(), 30.0, 30.0);

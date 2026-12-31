@@ -866,6 +866,11 @@ impl PlayPlan {
                 blame
             },
         );
+        let frees_bees = match &cause {
+            Cause::MobExplosion(kind) => kind.contains("creeper") || kind.contains("wither"),
+            Cause::BadRespawnPoint => false,
+            _ => !fire,
+        };
         self.damage_tnt_targets(center, power, cause, creeper, blame);
         // `ServerExplosion.interactWithBlocks`: событие только когда взрыв
         // вообще трогает блоки; отмена не отменяет огонь.
@@ -892,6 +897,15 @@ impl PlayPlan {
                 chain.push(block);
                 continue;
             }
+            let hive = self.is_hive(state);
+            if hive {
+                self.store_hive(block);
+                // `BeehiveBlock.getDrops`: динамит, крипер и визер выгоняют
+                // пчёл, прочие взрывы губят их вместе с ульем.
+                if frees_bees {
+                    self.empty_hive(block, state, None, true);
+                }
+            }
             let be = self.block_entity(block);
             if be.is_some() {
                 self.jukebox_removed(block, state);
@@ -908,6 +922,9 @@ impl PlayPlan {
             self.unlink_chest(block, state);
             touched.extend(self.update_connections(block));
             self.wake_into(&mut touched, block, state);
+            if hive {
+                self.anger_bees_near(block);
+            }
             if rand::random::<f32>() < drop_chance {
                 let loot = self.dress_container_loot(
                     be.as_ref(),

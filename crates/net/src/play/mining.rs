@@ -892,6 +892,15 @@ impl PlayPlan {
             }
             return Ok(false);
         };
+        // `Block.playerWillDestroy`.
+        if self
+            .survival
+            .block_tags
+            .get("minecraft:guarded_by_piglins")
+            .is_some_and(|t| t.contains(self.state_name(now)))
+        {
+            self.anger_piglins(uuid, false);
+        }
         // Одна правка: тик не разошлёт промежуточные состояния соседей.
         self.wake_bed(pos);
         // Предмет в руке читаем до `world_edit`: канонический порядок —
@@ -1047,6 +1056,7 @@ impl PlayPlan {
         if let Some(c) = self.sim().campfires.lock().unwrap().remove(&pos) {
             self.save_campfire(pos, &c, false);
         }
+        self.store_hive(pos);
         if let Some(mut e) = removed {
             // Опыт за сготовленное — сферами на месте печи.
             let xp = e.f.take_xp(rand::random());
@@ -1067,17 +1077,15 @@ impl PlayPlan {
         }
         // Содержимое сундука — на землю.
         let be = self.block_entity(pos);
+        // `BeehiveBlock.playerDestroy`: жильцы вылетают и злятся. Шёлковое
+        // касание оставляет их на предмете.
+        let silk = drops.flatten().is_some_and(|stack| {
+            chunkwake_protocol::components::stack_level(stack.extra, "minecraft:silk_touch") > 0
+        });
         if be.is_some() {
-            // `BeehiveBlock.playerDestroy`: жильцы вылетают и злятся (кроме
-            // дыма костра под ульем). Шёлковое касание оставляет их на предмете.
-            let keeps_bees = drops.is_some_and(|held| {
-                held.is_some_and(|stack| {
-                    chunkwake_protocol::components::stack_level(stack.extra, "minecraft:silk_touch")
-                        > 0
-                })
-            });
-            if !keeps_bees {
-                self.release_hive_bees(pos, old, Some(uuid));
+            // В творческом режиме (`playerWillDestroy`) улей падает с пчёлами.
+            if self.is_hive(old) && !silk && drops.is_some() {
+                self.empty_hive(pos, old, Some(uuid), true);
             }
             let center = [
                 pos[0] as f64 + 0.5,
@@ -1104,6 +1112,13 @@ impl PlayPlan {
             self.set_block_entity(pos, None);
             if crate::redstone::is_lectern(self.state_name(old)) {
                 self.notify_lectern(pos);
+            }
+        }
+        if self.is_hive(old) {
+            if drops.is_none() && self.rule_flag("block_drops") {
+                self.drop_whole_hive(pos, old, be.as_ref());
+            } else if !silk {
+                self.anger_bees_near(pos);
             }
         }
         if let Some(held) = drops.filter(|_| items && !unstable_tnt) {
@@ -1138,6 +1153,30 @@ impl PlayPlan {
             );
         }
         Ok(true)
+    }
+
+    /// `BeehiveBlock.playerWillDestroy`: сломанный в творческом режиме улей
+    /// с мёдом или пчёлами остаётся предметом.
+    fn drop_whole_hive(&self, pos: [i32; 3], old: u32, be: Option<&BlockEntity>) {
+        let honey = self.survival.placement.prop(old, "honey_level");
+        let honey = honey.unwrap_or("0");
+        let bees = be.map(|be| crate::stack_nbt::hive_bees_in(&be.nbt));
+        let bees = bees.unwrap_or_default();
+        let Some(item) = self.item_id(self.state_name(old)) else {
+            return;
+        };
+        if bees.is_empty() && honey == "0" {
+            return;
+        }
+        let extra = chunkwake_protocol::components::intern(chunkwake_protocol::components::Extra {
+            bees,
+            block_state: Some(vec![("honey_level".into(), honey.into())]),
+            ..Default::default()
+        });
+        let mut stack = Stack::new(item, 1);
+        stack.extra = extra;
+        let vel = items::pop_velocity(rand::random(), rand::random());
+        self.drop_item(pos.map(f64::from), vel, stack, items::BLOCK_DELAY);
     }
 
     /// Ломает блок командой (`setblock destroy`, `fill destroy`): частицы и дроп.

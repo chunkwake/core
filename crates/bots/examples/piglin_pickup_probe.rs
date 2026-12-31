@@ -15,14 +15,20 @@ const Y: i32 = 100;
 const Z: i32 = 8;
 const ADV: &str = "minecraft:nether/distract_piglin";
 
+fn pack_pos([x, y, z]: [i32; 3]) -> i64 {
+    ((x as i64 & 0x3ffffff) << 38) | ((z as i64 & 0x3ffffff) << 12) | (y as i64 & 0xfff)
+}
+
 struct Probe {
     c: Client,
     sb_command: i32,
     sb_select: i32,
     sb_action: i32,
+    sb_use_on: i32,
     item_type: i32,
     seq: i32,
     item_spawns: u32,
+    health: f32,
     adv: HashMap<String, Vec<String>>,
 }
 
@@ -41,6 +47,10 @@ impl Probe {
                 Ok(Err(_)) => break,
                 Err(_) => break,
             };
+            for (_, body) in std::mem::take(&mut self.c.captured_by) {
+                // `set_health`: первым идёт здоровье.
+                self.health = f32::from_be_bytes(body[..4].try_into().unwrap());
+            }
             match ev {
                 Event::EntitySpawned { kind, .. } if kind == self.item_type => {
                     self.item_spawns += 1;
@@ -115,11 +125,18 @@ async fn main() {
         sb_command: sb("chat_command"),
         sb_select: sb("set_carried_item"),
         sb_action: sb("player_action"),
+        sb_use_on: sb("use_item_on"),
         item_type,
         seq: 0,
         item_spawns: 0,
+        health: 20.0,
         adv: HashMap::new(),
     };
+    p.c.capture_also = vec![
+        table
+            .id(State::Play, Direction::Clientbound, "set_health")
+            .unwrap(),
+    ];
     p.pump(2000).await;
 
     for line in [
@@ -162,6 +179,8 @@ async fn main() {
 
     // Бросаем слиток: пиглин подберёт его после задержки 40 тиков.
     p.drop_one().await;
+    // Иначе игрок поднимет слиток сам: он ходит после мобов в том же тике.
+    p.cmd(&format!("tp @s {}.5 {Y} {}.5", X + 4, Z)).await;
     let start = Instant::now();
     while !p
         .adv
@@ -202,5 +221,39 @@ async fn main() {
         p.item_spawns
     );
     println!("piglin pickup barter ok");
+
+    // Золотой шлем держит пиглинов в мире, пока игрок не откроет сундук.
+    for line in [
+        "kill @e[type=!minecraft:player]".to_string(),
+        "difficulty normal".to_string(),
+        "effect clear @s".to_string(),
+        "gamerule natural_health_regeneration false".to_string(),
+        "item replace entity @s armor.head with minecraft:golden_helmet".to_string(),
+        "item replace entity @s weapon.mainhand with minecraft:air".to_string(),
+        format!("tp @s {}.5 {Y} {Z}.5 -90 40", X + 1),
+        format!("setblock {} {Y} {Z} minecraft:chest", X + 3),
+        format!(
+            "summon minecraft:piglin {}.5 {Y} {Z}.5 {{PersistenceRequired:1b,\
+             IsImmuneToZombification:1b,CannotHunt:1b,Rotation:[-90f,0f],\
+             equipment:{{mainhand:{{id:\"minecraft:golden_sword\",count:1}}}}}}",
+            X - 2
+        ),
+    ] {
+        p.cmd(&line).await;
+    }
+    p.pump(4000).await;
+    let calm = p.health;
+    for _ in 0..3 {
+        p.seq += 1;
+        let mut w = p.packet(p.sb_use_on);
+        w.var_int(0).i64(pack_pos([X + 3, Y, Z])).var_int(4);
+        w.f32(0.5).f32(0.5).f32(0.5).bool(false).bool(false);
+        w.var_int(p.seq);
+        p.c.send_raw(&w.buf).await.unwrap();
+        p.pump(2500).await;
+    }
+    assert_eq!(calm, 20.0, "пиглин напал на игрока в золотом шлеме");
+    assert!(p.health < calm, "пиглин не разозлился на открывшего сундук");
+    println!("piglin guards the chest ok ({calm} -> {})", p.health);
     println!("piglin_pickup_probe: ok");
 }

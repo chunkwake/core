@@ -12,6 +12,16 @@ pub enum Act {
     Fight,
     Avoid,
     Celebrate,
+    Ride,
+}
+
+/// На ком сидит детёныш пиглина.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Saddle {
+    /// `isBabyRidingBaby`: под ним детёныш хоглина или пиглина.
+    pub kin: bool,
+    /// `wantsToStopRiding`: скакун вырос, ранен или сам остался без скакуна.
+    pub off: bool,
 }
 
 /// Память «мозга» пиглина и хоглина.
@@ -29,6 +39,18 @@ pub struct Mood {
     pub envy: Option<u128>,
     /// Идёт за увиденным золотом (`GoToWantedItem`).
     pub covets: bool,
+    /// `NEAREST_VISIBLE_BABY_HOGLIN` детёныша пиглина.
+    pony: Option<u128>,
+    /// `RIDE_TARGET`: кого седлает и до какого тика.
+    pub ride: Option<(u128, u32)>,
+    /// `Ticker` из `babySometimesRideBabyHoglin`.
+    ride_wait: u32,
+    pub saddle: Option<Saddle>,
+    /// Срок `ATTACK_TARGET` хоглина и зоглина и `ANGRY_AT` пиглинов; цель,
+    /// которую моб высмотрел сам, срока не имеет.
+    pub grudge: Option<u32>,
+    /// Тик, на котором цель забылась по сроку.
+    pub(super) forgot: Option<u32>,
     pub act: Act,
     /// Последняя замеченная обида.
     noticed: Option<u32>,
@@ -90,6 +112,62 @@ fn rout(m: &mut Mob, s: &mut Senses, from: u128) {
     m.out.push(Out::Rout(from));
 }
 
+/// Обидчика можно бить, и он не дальше нынешней цели на четыре блока
+/// (`isOtherTargetMuchFurtherAwayThanCurrentAttackTarget`).
+fn resents(m: &Mob, s: &Senses, foe: &Prey) -> bool {
+    let now = m.target.and_then(|t| anyone(s, t));
+    !s.untouchable.contains(&foe.uuid)
+        && now.is_none_or(|p| dist2(foe.pos, m.pos) <= dist2(p.pos, m.pos) + 16.0)
+        && dist2(foe.pos, m.pos) <= m.follow_range() * m.follow_range()
+}
+
+/// `PiglinAi.maybeRetaliate`: злость на 600 тиков себе и взрослым рядом.
+fn retaliate(m: &mut Mob, s: &mut Senses, mut foe: Prey) {
+    if m.mood.fear.is_some() || !resents(m, s, &foe) {
+        return;
+    }
+    // `setAngerTargetToNearestTargetablePlayerIfFound`.
+    if s.level.universal_anger && foe.kind == PreyKind::Player {
+        foe = s
+            .players
+            .iter()
+            .filter(|p| !s.untouchable.contains(&p.uuid) && sees(m, s, p))
+            .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+            .copied()
+            .unwrap_or(foe);
+    }
+    if foe.species == Some(Species::Hoglin) {
+        m.piglin_hunted_recently = span(s, 0, 600, 2400);
+    }
+    m.hold_grudge(foe.uuid);
+    m.out.push(Out::PiglinHunt { target: foe.uuid });
+}
+
+/// `babySometimesRideBabyHoglin` и `isBabyRidingBaby` из `updateActivity`.
+fn saddle_up(m: &mut Mob, s: &mut Senses) {
+    let now = m.tick_count;
+    if m.mood.ride.is_some_and(|(_, end)| now >= end) {
+        m.mood.ride = None;
+    }
+    if m.is_baby()
+        && m.mood.act == Act::Idle
+        && m.mood.ride.is_none()
+        && let Some(pony) = m.mood.pony
+    {
+        if m.mood.ride_wait == 0 {
+            m.mood.ride_wait = span(s, 0, 200, 800) - 1;
+        } else {
+            m.mood.ride_wait -= 1;
+            if m.mood.ride_wait == 0 {
+                m.mood.ride = Some((pony, span(s, now, 200, 600)));
+            }
+        }
+    }
+    if m.mood.ride.is_none() && m.mood.saddle.is_some_and(|on| on.kin) {
+        m.out.push(Out::StepOff);
+    }
+}
+
 /// `wasHurtBy`: новая обида.
 fn hurt(m: &mut Mob, s: &mut Senses) {
     let Some((by, stamp)) = m.last_hurt_by.filter(|h| m.mood.noticed != Some(h.1)) else {
@@ -104,6 +182,25 @@ fn hurt(m: &mut Mob, s: &mut Senses) {
         m.mood.pacified = 0;
         if m.is_baby() {
             rout(m, s, by);
+        } else if foe.species != Some(Species::Hoglin)
+            && !(m.mood.fear.is_some() && foe.species == Some(Species::Piglin))
+            && resents(m, s, &foe)
+            && sees(m, s, &foe)
+        {
+            m.hold_grudge(by);
+            m.out.push(Out::Herd(by));
+        }
+        return;
+    }
+    if m.species == Species::Zoglin {
+        if resents(m, s, &foe) {
+            m.hold_grudge(by);
+        }
+        return;
+    }
+    if m.species == Species::PiglinBrute {
+        if !matches!(foe.species, Some(Species::Piglin | Species::PiglinBrute)) {
+            retaliate(m, s, foe);
         }
         return;
     }
@@ -131,6 +228,8 @@ fn hurt(m: &mut Mob, s: &mut Senses) {
         }
     } else if foe.species == Some(Species::Hoglin) && outnumbered(m, s) {
         rout(m, s, by);
+    } else {
+        retaliate(m, s, foe);
     }
 }
 
@@ -164,6 +263,11 @@ fn look_round(m: &mut Mob, s: &mut Senses) {
         .then(|| nearest(&nemesis))
         .flatten()
         .or_else(|| nearest(&zombified).filter(|p| dist2(p.pos, m.pos) < 36.0));
+    m.mood.pony = m
+        .is_baby()
+        .then(|| nearest(&|p| p.species == Some(Species::Hoglin) && p.baby))
+        .flatten()
+        .map(|p| p.uuid);
     let envy = s
         .players
         .iter()
@@ -179,6 +283,16 @@ fn look_round(m: &mut Mob, s: &mut Senses) {
     }
 }
 
+/// Срок злости вышел.
+fn forget(m: &mut Mob) {
+    let now = m.tick_count;
+    if m.mood.grudge.is_some_and(|end| now >= end) {
+        m.mood.grudge = None;
+        m.mood.forgot = Some(now);
+        m.target = None;
+    }
+}
+
 /// Чувства до ИИ: обиды, страхи, праздник и голос.
 pub(crate) fn feel(m: &mut Mob, s: &mut Senses) {
     let now = m.tick_count;
@@ -186,10 +300,18 @@ pub(crate) fn feel(m: &mut Mob, s: &mut Senses) {
     // `HoglinAi.onHitTarget`: ударил пиглина, а их больше.
     if m.species == Species::Hoglin
         && let Some(hit) = m.struck.take()
-        && anyone(s, hit).is_some_and(|p| p.species == Some(Species::Piglin))
-        && outnumbered(m, s)
+        && !m.is_baby()
+        && let Some(p) = anyone(s, hit)
     {
-        rout(m, s, hit);
+        if p.species == Some(Species::Piglin) && outnumbered(m, s) {
+            rout(m, s, hit);
+        } else {
+            m.out.push(Out::Herd(hit));
+        }
+    }
+    forget(m);
+    if matches!(m.species, Species::Zoglin | Species::PiglinBrute) {
+        return;
     }
     if m.mood.fear.is_some_and(|(_, end)| now >= end) {
         m.mood.fear = None;
@@ -201,6 +323,9 @@ pub(crate) fn feel(m: &mut Mob, s: &mut Senses) {
         look_round(m, s);
     }
     m.piglin_dancing = m.mood.feast.is_some() && m.piglin_dancing;
+    if m.species == Species::Piglin {
+        saddle_up(m, s);
+    }
     // `BecomePassiveIfMemoryPresent`.
     if m.species == Species::Hoglin && m.flee_from.is_some() && now >= m.mood.pacified {
         m.mood.pacified = now + 200;
@@ -216,6 +341,8 @@ pub(crate) fn feel(m: &mut Mob, s: &mut Senses) {
         Act::Avoid
     } else if m.mood.feast.is_some() {
         Act::Celebrate
+    } else if m.mood.ride.is_some() {
+        Act::Ride
     } else {
         Act::Idle
     };
@@ -265,7 +392,7 @@ impl Mob {
     }
 
     /// Боится, усмирён или ещё мал: целей не выбирает.
-    pub(crate) fn stays_calm(&self) -> bool {
+    pub fn stays_calm(&self) -> bool {
         match self.species {
             Species::Piglin => self.is_baby() || self.mood.fear.is_some(),
             Species::Hoglin => self.mood.fear.is_some() || self.tick_count < self.mood.pacified,
@@ -273,9 +400,21 @@ impl Mob {
         }
     }
 
+    /// `setAttackTarget` хоглина и зоглина держит цель 200 тиков,
+    /// `setAngerTarget` пиглинов — 600.
+    pub fn hold_grudge(&mut self, foe: u128) {
+        let ticks = match self.species {
+            Species::Piglin | Species::PiglinBrute => 600,
+            _ => 200,
+        };
+        self.target = Some(foe);
+        self.mood.grudge = Some(self.tick_count + ticks);
+    }
+
     /// Бежит от `from` 5–20 секунд, а пиглин ещё и не охотится 30–120.
     pub fn take_fright(&mut self, from: u128, a: f64, b: f64) {
         self.target = None;
+        self.mood.grudge = None;
         self.mood.fear = Some((from, self.tick_count + 100 + (a * 301.0) as u32));
         if self.species == Species::Piglin {
             self.piglin_hunted_recently = 600 + (b * 1801.0) as u32;
@@ -429,6 +568,8 @@ pub struct PiglinLife {
     /// На кого и до какого тика смотрит.
     gaze: Option<(u128, u32)>,
     look_rest: u32,
+    /// Клетка детёныша хоглина, к которой проложен путь.
+    pony_at: [f64; 3],
     move_rest: u32,
 }
 
@@ -528,6 +669,43 @@ impl PiglinLife {
         }
     }
 
+    /// `Activity.RIDE`: `Mount` и `DismountOrSkipMounting`.
+    fn ride(&mut self, m: &mut Mob, c: &mut Ctx) {
+        let Some((pony, _)) = m.mood.ride else {
+            return;
+        };
+        if let Some(on) = m.mood.saddle {
+            if on.off {
+                m.mood.ride = None;
+                m.out.push(Out::StepOff);
+            } else if self.gaze.is_none() {
+                self.choose_look(m, c);
+            }
+            return;
+        }
+        let near = c
+            .anyone(pony)
+            .filter(|p| p.baby && dist2(p.pos, m.pos) < 64.0 && !was_hurt_recently(m));
+        let Some(p) = near else {
+            m.mood.ride = None;
+            return;
+        };
+        if m.passenger {
+            return;
+        }
+        if dist2(p.pos, m.pos) < 1.0 {
+            m.nav.stop();
+            m.out.push(Out::Climb(pony));
+            return;
+        }
+        m.look_ctl.look(p.eye());
+        let at = p.pos.map(f64::floor);
+        if m.nav.is_done() || dist2(at, self.pony_at) > 4.0 {
+            self.pony_at = at;
+            move_to(m, c, p.pos, 1, f64::from(0.8f32));
+        }
+    }
+
     fn choose_look(&mut self, m: &Mob, c: &mut Ctx) {
         for i in shuffled(c, [1, 1, 1, 1]) {
             let found = match i {
@@ -587,6 +765,10 @@ impl PiglinLife {
             && let Some((at, _)) = m.mood.feast
         {
             self.feast(m, c, at);
+            return;
+        }
+        if m.mood.act == Act::Ride {
+            self.ride(m, c);
             return;
         }
         if m.tick_count >= self.look_rest {
@@ -823,5 +1005,111 @@ mod tests {
             "не отошёл: {:?}",
             m.pos
         );
+    }
+
+    /// `ATTACK_TARGET` обиженного хоглина живёт 200 тиков.
+    #[test]
+    fn hoglin_forgets_the_offender_after_ten_seconds() {
+        let mut m = mob(Species::Hoglin);
+        let scene = Scene {
+            crowd: vec![someone(Species::WitherSkeleton, 9, 14.0)],
+            ..Scene::default()
+        };
+        m.last_hurt_by = Some((9, 0));
+        let (mut held, mut called) = (0, false);
+        run(&mut m, &scene, 260, |m| {
+            held += u32::from(m.target == Some(9));
+            m.pos = [0.5, 64.0, 0.5];
+            m.struck = None;
+            called |= m.out.drain(..).any(|o| o == Out::Herd(9));
+        });
+        assert!(called, "сородичей не позвал");
+        assert!((199..=201).contains(&held), "помнил {held}");
+        // Игрока он высмотрел сам, и срока у этой цели нет.
+        let mut m = mob(Species::Hoglin);
+        let scene = Scene {
+            players: vec![player(3, 10.0)],
+            ..Scene::default()
+        };
+        run(&mut m, &scene, 30, |m| m.pos = [0.5, 64.0, 0.5]);
+        run(&mut m, &scene, 400, |m| {
+            m.pos = [0.5, 64.0, 0.5];
+            assert_eq!(m.target, Some(3));
+        });
+    }
+
+    /// `ANGRY_AT`: пиглин помнит обидчика и за стеной, но 600 тиков, а игрок в
+    /// золоте после этого снова в безопасности.
+    #[test]
+    fn piglin_and_brute_hold_anger_for_thirty_seconds() {
+        for species in [Species::Piglin, Species::PiglinBrute] {
+            let mut m = mob(species);
+            let scene = Scene {
+                crowd: vec![someone(Species::WitherSkeleton, 9, 9.0)],
+                ..Scene::default()
+            };
+            m.last_hurt_by = Some((9, 0));
+            let (mut held, mut called) = (0, false);
+            run(&mut m, &scene, 660, |m| {
+                held += u32::from(m.target == Some(9));
+                m.pos = [0.5, 64.0, 0.5];
+                called |= m.out.drain(..).any(|o| o == Out::PiglinHunt { target: 9 });
+            });
+            assert!(called, "{species:?} не позвал своих");
+            assert!((599..=601).contains(&held), "{species:?} помнил {held}");
+        }
+    }
+
+    /// `babySometimesRideBabyHoglin`: через 10–40 секунд подходит вплотную,
+    /// садится, а через 10–30 секунд слезает.
+    #[test]
+    fn baby_piglin_rides_a_baby_hoglin() {
+        let mut m = mob(Species::Piglin);
+        m.age = -24_000;
+        let mut pony = someone(Species::Hoglin, 2, 5.0);
+        pony.baby = true;
+        let scene = Scene {
+            crowd: vec![pony],
+            ..Scene::default()
+        };
+        let (mut tick, mut up, mut down) = (0, None, None);
+        run(&mut m, &scene, 1700, |m| {
+            tick += 1;
+            // Не даём уйти гулять, пока не решил оседлать.
+            if m.mood.ride.is_none() {
+                m.pos = [0.5, 64.0, 0.5];
+            }
+            for o in m.out.drain(..) {
+                match o {
+                    Out::Climb(2) if up.is_none() => {
+                        up = Some(tick);
+                        m.passenger = true;
+                        m.mood.saddle = Some(Saddle {
+                            kin: true,
+                            off: false,
+                        });
+                    }
+                    Out::StepOff if down.is_none() => {
+                        down = Some(tick);
+                        m.passenger = false;
+                        m.mood.saddle = None;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let (up, down) = (up.expect("не сел"), down.expect("не слез"));
+        assert!((200..=950).contains(&up), "сел на {up}");
+        assert!((100..=600).contains(&(down - up)), "ехал {}", down - up);
+        // Скакуна ранили — слезает сразу.
+        m.mood.act = Act::Ride;
+        m.mood.ride = Some((2, m.tick_count + 500));
+        m.mood.saddle = Some(Saddle {
+            kin: true,
+            off: true,
+        });
+        run(&mut m, &scene, 2, |_| {});
+        assert!(m.out.contains(&Out::StepOff));
+        assert_eq!(m.mood.ride, None);
     }
 }

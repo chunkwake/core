@@ -787,6 +787,13 @@ impl PlayPlan {
                 Out::PiglinBarter => self.mob_piglin_barter(id, true),
                 Out::PiglinLetGo => self.mob_piglin_barter(id, false),
                 Out::Rout(from) => self.mob_rout(id, from),
+                Out::Herd(foe) => self.hoglin_herd(id, foe),
+                Out::Climb(pony) => self.piglin_climb(id, Uuid::from_u128(pony)),
+                Out::StepOff => {
+                    if let Some(rider) = self.command_target(entity_uuid(id)) {
+                        self.stop_riding(&rider);
+                    }
+                }
                 Out::SwingDoor { at, open } => self.set_door_open(at, open),
                 Out::Stab { used } => self.mob_stab(id, used),
                 Out::Voice => {
@@ -1145,6 +1152,13 @@ impl PlayPlan {
                 }
                 // `HurtByTargetGoal.alertOthers`: свои того же вида рядом без цели.
                 Out::ResetAnger => self.spread_universal_anger(id),
+                // `IronGolem.offerFlower`: событие 11 — протянул, 34 — убрал.
+                Out::OfferFlower(on) => {
+                    let event = if on { 11 } else { 34 };
+                    self.hub
+                        .send_about(id, inv::entity_event(self.ids.entity_event, id, event));
+                }
+                Out::GiveFlower(taker) => self.give_flower(taker),
                 Out::Alert(attacker) => {
                     let mut mobs = self.sim().mobs.lock().unwrap();
                     let Some((species, pos, r, owner)) = mobs

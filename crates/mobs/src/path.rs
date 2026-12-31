@@ -177,6 +177,8 @@ impl Cell {
     pub const FROG_PERCH: u16 = 128;
     /// `isSolidRender()`: стекло и листва опорой для прогулок не считаются.
     pub const RENDERS: u16 = 256;
+    /// `Bee.attractsBees`: цветок, к которому летит пчела.
+    pub const FLOWER: u16 = 512;
 
     /// Воздух.
     pub const AIR_CELL: Cell = Cell {
@@ -281,6 +283,13 @@ pub fn load_cells(
         }
         if tag("minecraft:frog_prefer_jump_to", name) {
             flags |= Cell::FROG_PERCH;
+        }
+        // Затопленные цветы не в счёт, у подсолнуха важен только верх.
+        if tag("minecraft:bee_attractive", name)
+            && pl.prop(s, "waterlogged") != Some("true")
+            && (name != "minecraft:sunflower" || pl.prop(s, "half") == Some("upper"))
+        {
+            flags |= Cell::FLOWER;
         }
         out.push(Cell { kind, flags });
     }
@@ -1738,7 +1747,7 @@ impl Path {
     }
 
     /// `sameAs`: те же узлы.
-    fn same_as(&self, other: &Path) -> bool {
+    pub fn same_as(&self, other: &Path) -> bool {
         self.nodes.len() == other.nodes.len()
             && self.nodes.iter().zip(&other.nodes).all(|(a, b)| a.0 == b.0)
     }
@@ -1757,7 +1766,7 @@ fn d2(a: [f64; 3], b: [f64; 3]) -> f64 {
 ///
 /// Игровое время — собственный счётчик тиков навигации: моб тикает каждый
 /// тик сервера, пока его чанк загружен, а вне загрузки ванильный моб тоже стоит.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Navigation {
     pub path: Option<Path>,
     /// `speedModifier`.
@@ -1791,10 +1800,43 @@ pub struct Navigation {
     pub can_open_doors: Option<bool>,
     pub can_pass_doors: Option<bool>,
     pub can_float: Option<bool>,
+    /// `setRequiredPathLength`: путь ищут не ближе, даже если моб видит хуже.
+    pub required: f32,
+    /// `setMaxVisitedNodesMultiplier`.
+    pub nodes: f32,
 }
 
-/// Множитель узлов поиска (`maxVisitedNodesMultiplier`).
-const NODES_MULTIPLIER: f32 = 1.0;
+impl Default for Navigation {
+    fn default() -> Self {
+        Self {
+            path: None,
+            speed: 0.0,
+            tick: 0,
+            last_stuck_check: 0,
+            last_stuck_pos: [0.0; 3],
+            timeout_node: [0; 3],
+            timeout_timer: 0,
+            last_timeout_check: 0,
+            timeout_limit: 0.0,
+            stuck: false,
+            target: None,
+            reach: 0,
+            last_recompute: 0,
+            delayed_recompute: false,
+            requested: None,
+            avoid_sun: false,
+            can_path_to_targets_below_surface: false,
+            climber: false,
+            kind: NavKind::default(),
+            to_position: None,
+            can_open_doors: None,
+            can_pass_doors: None,
+            can_float: None,
+            required: 16.0,
+            nodes: 1.0,
+        }
+    }
+}
 
 #[chunkwake_units::own_unit]
 impl Navigation {
@@ -1804,6 +1846,12 @@ impl Navigation {
             climber,
             ..Self::default()
         }
+    }
+
+    /// `setRequiredPathLength`.
+    pub fn needing(mut self, length: f32) -> Self {
+        self.required = length;
+        self
     }
 
     /// `WaterBoundPathNavigation`; `breaching` — дельфин (`BREACH`).
@@ -1946,12 +1994,12 @@ impl Navigation {
         {
             return Some(p.clone());
         }
-        let max_len = (follow_range as f32).max(16.0);
-        let max_visited = (follow_range * 16.0).floor() as i32;
+        let max_len = (follow_range as f32).max(self.required);
+        let max_visited = (max_len * 16.0).floor() as i32;
         let mut search = Search::new(w, m, self.kind);
         search.types = std::mem::take(&mut known.types);
         search.collisions = std::mem::take(&mut known.collisions);
-        let path = search.run(&[target], max_len, reach, max_visited, NODES_MULTIPLIER);
+        let path = search.run(&[target], max_len, reach, max_visited, self.nodes);
         known.types = search.types;
         known.collisions = search.collisions;
         let path = path?;

@@ -57,16 +57,12 @@ fn dyed_color_mixes_like_vanilla() {
 }
 
 #[test]
-fn trader_flees_eight_blocks_away_from_threats() {
-    assert_eq!(
-        super::trader_flee_target([0.0, 64.0, 0.0], [4.0, 64.0, 0.0]),
-        [-8.0, 64.0, 0.0]
-    );
+fn trader_keeps_the_vanilla_distance_from_each_foe() {
     use crate::mobs::Species;
-    assert!(super::trader_avoids(Species::Zombie));
-    assert!(super::trader_avoids(Species::Pillager));
-    assert!(super::trader_avoids(Species::Vex));
-    assert!(!super::trader_avoids(Species::Cow));
+    assert_eq!(super::trader_avoids(Species::Zombie), Some(8.0));
+    assert_eq!(super::trader_avoids(Species::Pillager), Some(15.0));
+    assert_eq!(super::trader_avoids(Species::Evoker), Some(12.0));
+    assert_eq!(super::trader_avoids(Species::Ravager), None);
 }
 
 #[test]
@@ -171,6 +167,8 @@ fn villager() -> Villager {
         offers: Vec::new(),
         despawn_delay: 0,
         wander_target: None,
+        home_range: None,
+        drink: None,
         last_restock: 0,
         restocks_today: 0,
         last_restock_check_day: 0,

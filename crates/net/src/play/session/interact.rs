@@ -327,8 +327,13 @@ impl PlayPlan {
                     .await?;
                     self.send_window(conn, &mut state.inv, Some(&w), w.id)
                         .await?;
+                    // `MinecartChest.interact`; воронка пиглинов не злит.
+                    let chest = size != 5;
                     sess.window = Some(w);
                     self.container_viewers(uuid, &[pos], true);
+                    if chest {
+                        self.anger_piglins(uuid, true);
+                    }
                     self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
                 }
                 // `MinecartFurnace.interact`: уголь — в топку (творческий не тратит).
@@ -671,6 +676,7 @@ impl PlayPlan {
             .await?;
         sess.window = Some(w);
         self.container_viewers(uuid, &[pos], true);
+        self.anger_piglins(uuid, true);
         Ok(true)
     }
 

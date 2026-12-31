@@ -9,6 +9,11 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::Fox(f) => f.start(m, c),
         Goal::Panda(p) => p.start(m, c),
         Goal::Visit(v) => v.start(m, c),
+        Goal::Bee(b) => b.start(m, c),
+        Goal::OfferFlower { ticks, .. } => {
+            *ticks = reduced(400);
+            m.out.push(Out::OfferFlower(true));
+        }
         Goal::Breeze(_) | Goal::Roam(_) | Goal::Muse(_) | Goal::PiglinLife(_) => {}
         Goal::Retreat => m.nav.stop(),
         Goal::Shun { to, speed } => {
@@ -30,6 +35,7 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             open: true,
         }),
         Goal::Spear(g) => g.start(m),
+        Goal::Lance(_) => m.aggressive = true,
         Goal::Spellcast => m.nav.stop(),
         Goal::Panic { speed, to } => {
             let (speed, to) = (*speed, *to);
@@ -203,13 +209,14 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::NearestOfKind { tg, .. } => {
             m.target = tg.target_mob;
+            m.mood.grudge = None;
             tg.unseen = 0;
         }
         Goal::HuntHoglin { tg } => {
-            m.target = tg.target_mob;
             tg.unseen = 0;
             m.piglin_hunted_recently = 600 + c.next_int(1801) as u32;
             if let Some(target) = tg.target_mob {
+                m.hold_grudge(target);
                 m.out.push(Out::PiglinHunt { target });
             }
         }
@@ -334,8 +341,15 @@ pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.target = Some(attacker);
             tg.target_mob = Some(attacker);
             *timestamp = stamp;
-            tg.unseen_memory = 300;
-            if *alert {
+            // `ANGRY_AT` держится и за стеной, пока не выйдет срок.
+            tg.unseen_memory = match m.species {
+                Species::Piglin | Species::PiglinBrute => 1200,
+                _ => 300,
+            };
+            // `BeeHurtByOtherGoal.alertOther`: рой зовёт та, что видит обидчика.
+            let calls = m.species != Species::Bee
+                || target_prey(m, c, attacker).is_some_and(|p| c.sees(m, &p));
+            if *alert && calls {
                 m.out.push(Out::Alert(attacker));
             }
             tg.unseen = 0;

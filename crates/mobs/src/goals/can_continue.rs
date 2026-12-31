@@ -9,6 +9,8 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::Fox(f) => f.can_continue(m, c),
         Goal::Panda(p) => p.can_continue(m, c),
         Goal::Visit(v) => v.can_continue(m, c),
+        Goal::Bee(b) => b.can_continue(m, c),
+        Goal::OfferFlower { ticks, .. } => *ticks > 0,
         Goal::Breeze(_) => true,
         Goal::Roam(_) => m.target.is_none(),
         Goal::Muse(g) => g.may(m),
@@ -22,6 +24,7 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         // `closeDoor = false`: дверь отпускают сразу.
         Goal::PushDoor { .. } => false,
         Goal::Spear(g) => g.can_continue(m, c),
+        Goal::Lance(g) => g.able(m, c).is_some(),
         Goal::Spellcast => m.spell_cast > 0,
         Goal::FloatAround { .. } => false,
         Goal::GhastTempt { .. } => can_use(g, m, c),
@@ -61,6 +64,12 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .is_some_and(|p| dist2(p.pos, m.pos) < *within * *within)
         }
         Goal::DefendVillage { tg, .. } => target_continue(tg, false, m, c),
+        Goal::AngryPlayer { tg }
+            if m.species == Species::Bee && (!stings(m) || m.target.is_none()) =>
+        {
+            tg.target_mob = None;
+            false
+        }
         Goal::AngryPlayer { tg } => target_continue(tg, true, m, c),
         Goal::EndermanLook { pending, tg, .. } => {
             if let Some(uuid) = *pending {
@@ -171,6 +180,7 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 && *try_ticks >= -*max_stay
                 && *try_ticks <= 1200
         }
+        Goal::Melee(_) if m.species == Species::Bee && !stings(m) => false,
         Goal::Melee(g) => {
             if g.spider && mob_brightness(m, c) >= 0.5 && c.next_int(100) == 0 {
                 m.target = None;
@@ -202,6 +212,8 @@ pub(super) fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             m.target = None;
             false
         }
+        // `BeeHurtByOtherGoal`: остыла — цель забыта.
+        Goal::HurtBy { .. } if m.species == Species::Bee && m.anger_time == 0 => false,
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::NearestPrey { see, tg, .. } => target_continue(tg, *see, m, c),
         Goal::NearestOfKind { see, tg, .. } => target_continue(tg, *see, m, c),

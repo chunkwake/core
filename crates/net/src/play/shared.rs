@@ -428,10 +428,14 @@ impl PlayPlan {
     fn own_flags(&self, id: i32) -> u8 {
         let sim = self.sim();
         if let Some(e) = sim.mobs.lock().unwrap().get(&id) {
-            return (u8::from(e.environment.burning > 0) * ON_FIRE) | (u8::from(e.mob.swims) << 4);
+            return (u8::from(e.environment.burning > 0) * ON_FIRE)
+                | (u8::from(e.mob.swims) << 4)
+                | (u8::from(e.unseen) * INVISIBLE);
         }
         if let Some(v) = sim.villagers.lock().unwrap().get(&id) {
-            return u8::from(v.body.environment.burning > 0) * ON_FIRE;
+            let id = self.survival.effects.get("minecraft:invisibility").copied();
+            return (u8::from(v.body.environment.burning > 0) * ON_FIRE)
+                | (u8::from(v.has_effect(id)) * INVISIBLE);
         }
         if let Some(e) = sim.armor_stands.lock().unwrap().get(&id) {
             return u8::from(e.invisible) * INVISIBLE;
@@ -498,7 +502,8 @@ impl PlayPlan {
     /// Пакет общих полей новому зрителю; `None` — всё по умолчанию.
     pub(super) fn shared_spawn(&self, id: i32) -> Option<Vec<u8>> {
         let shared = self.shared_of(id);
-        (shared != Shared::default()).then(|| self.shared_packet(id, &shared))
+        (shared != Shared::default() || self.own_flags(id) != 0)
+            .then(|| self.shared_packet(id, &shared))
     }
 
     /// `ent <uuid> shared` → цифры флагов и имя (JSON); `ent <uuid> shared

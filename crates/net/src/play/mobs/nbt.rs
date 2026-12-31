@@ -586,8 +586,16 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
             c.insert("HasNectar".into(), Tag::Byte(i8::from(m.has_nectar)));
             c.insert("HasStung".into(), Tag::Byte(i8::from(m.has_stung)));
             if let Some(h) = m.hive_pos {
-                c.insert("HivePos".into(), Tag::IntArray(h.to_vec()));
+                c.insert("hive_pos".into(), Tag::IntArray(h.to_vec()));
             }
+            if let Some(f) = m.bee.flower {
+                c.insert("flower_pos".into(), Tag::IntArray(f.to_vec()));
+            }
+            c.insert("TicksSincePollination".into(), Tag::Int(m.bee.hungry));
+            c.insert(
+                "CannotEnterHiveTicks".into(),
+                Tag::Int(m.hive_wait.min(i32::MAX as _) as i32),
+            );
             c.insert(
                 "CropsGrownSincePollination".into(),
                 Tag::Int(i32::from(m.crops_grown)),
@@ -905,12 +913,9 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         c.insert("item_based_steering".into(), Tag::Compound(steer));
     }
     // `NeutralMob.addPersistentAngerSaveData`.
-    if m.species.holds_anger() || m.species == Species::Bee {
+    if m.species.holds_anger() {
         c.insert("anger_end_time".into(), Tag::Long(m.anger_end));
-        let who = m
-            .angry_at
-            .or(m.target.filter(|_| m.species == Species::Bee));
-        if let Some(who) = who {
+        if let Some(who) = m.angry_at {
             c.insert("angry_at".into(), Tag::IntArray(uuid_ints(who)));
         }
     }
@@ -1002,6 +1007,21 @@ pub(super) fn load_mob_attributes(m: &mut Mob, c: &Compound) {
     }
     states.retain(|(_, s)| !s.is_empty());
     m.set_attr_states(states);
+}
+
+/// Память пчелы: улей (`HivePos` писали старые версии ядра), цветок и счётчики.
+pub(super) fn read_bee_memory(m: &mut Mob, c: &Compound) {
+    let at = |key: &str| match c.get(key) {
+        Some(Tag::IntArray(a)) => <[i32; 3]>::try_from(&a[..]).ok(),
+        _ => None,
+    };
+    let int = |key: &str| c.get(key).and_then(Tag::as_i64).map(|v| v.max(0) as i32);
+    m.hive_pos = at("hive_pos").or_else(|| at("HivePos")).or(m.hive_pos);
+    m.bee.flower = at("flower_pos").or(m.bee.flower);
+    m.bee.hungry = int("TicksSincePollination").unwrap_or(m.bee.hungry);
+    if let Some(wait) = int("CannotEnterHiveTicks") {
+        m.hive_wait = wait as _;
+    }
 }
 
 /// `ItemBasedSteering.load`.
@@ -1494,18 +1514,14 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
         m.tropical_variant = int("Variant").unwrap_or(0);
     }
     read_steering(&mut m, c);
-    if species.holds_anger() || species == Species::Bee {
+    if species.holds_anger() {
         read_anger(&mut m, c);
     }
     if species == Species::Bee {
         m.has_nectar = byte("HasNectar").is_some_and(|b| b != 0);
         m.has_stung = byte("HasStung").is_some_and(|b| b != 0);
         m.crops_grown = int("CropsGrownSincePollination").unwrap_or(0).clamp(0, 10) as u8;
-        if let Some(Tag::IntArray(a)) = c.get("HivePos")
-            && a.len() == 3
-        {
-            m.hive_pos = Some([a[0], a[1], a[2]]);
-        }
+        read_bee_memory(&mut m, c);
     }
     if matches!(
         species,

@@ -20,6 +20,8 @@ pub fn key(goal: &Goal, species: Species) -> &'static str {
         Goal::Fox(f) => f.key(),
         Goal::Panda(p) => p.key(),
         Goal::Visit(v) => v.key(),
+        Goal::Bee(b) => b.key(),
+        Goal::OfferFlower { .. } => "offer_flower",
         Goal::Breeze(_) => "breeze",
         Goal::Roam(_) => "roam",
         Goal::Muse(_) => "muse",
@@ -32,6 +34,7 @@ pub fn key(goal: &Goal, species: Species) -> &'static str {
         Goal::HeadHome { .. } => "move_towards_restriction",
         Goal::PushDoor { .. } => "raider_open_door",
         Goal::Spear(_) => "spear_use",
+        Goal::Lance(_) => "spear_attack",
         Goal::Float => match species {
             S::Fox => "fox_float",
             S::HappyGhast => "happy_ghast_float",

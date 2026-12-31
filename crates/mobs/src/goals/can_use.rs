@@ -9,6 +9,14 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::Fox(f) => f.can_use(m, c),
         Goal::Panda(p) => p.can_use(m, c),
         Goal::Visit(v) => v.can_use(m, c),
+        Goal::Bee(b) => b.can_use(m, c),
+        Goal::OfferFlower { target, .. } => {
+            if !c.s.bright_outside || c.next_int(8000) != 0 {
+                return false;
+            }
+            *target = gift_taker(m, c);
+            target.is_some()
+        }
         Goal::Breeze(_) => true,
         Goal::Roam(_) => m.target.is_none(),
         Goal::Muse(g) => g.may(m),
@@ -47,6 +55,7 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             found.is_some()
         }
         Goal::Spear(g) => g.can_use(m, c),
+        Goal::Lance(g) => g.able(m, c).is_some(),
         Goal::Float => {
             let floats =
                 !m.stays_still() && (deep_water(m, c.w) || m.wet.is_some_and(|(_, lava)| lava));
@@ -441,6 +450,10 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             {
                 return false;
             }
+            // `BeeAttackGoal`: пока злится и не потеряла жало.
+            if m.species == Species::Bee && !stings(m) {
+                return false;
+            }
             if i64::from(m.tick_count) - g.last_can_use < 20 {
                 return false;
             }
@@ -557,6 +570,10 @@ pub(super) fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             foe.is_some_and(|f| target_prey(m, c, f).is_some())
         }
         Goal::AngryPlayer { tg } => {
+            // `BeeBecomeAngryTargetGoal.beeCanTarget`.
+            if m.species == Species::Bee && !stings(m) {
+                return false;
+            }
             // Злиться не на кого: без перебора игроков.
             if (m.angry_at.is_none() && !c.s.level.universal_anger) || c.next_int(reduced(10)) != 0
             {

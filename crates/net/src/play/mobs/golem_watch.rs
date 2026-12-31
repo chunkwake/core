@@ -29,6 +29,8 @@ impl PlayPlan {
             now,
             universal_anger: self.rule_flag("universal_anger"),
             thunder: self.weather().thunder,
+            raining: self.wet_weather(),
+            bees_stay_in: self.bees_stay_in(),
             ..LevelView::default()
         };
         let (golems, stale, old) = {
@@ -99,6 +101,25 @@ impl PlayPlan {
                 m.stop_being_angry();
             }
         }
+    }
+
+    /// Мак от железного голема встаёт на пустую антенну медного и выпадет с ним.
+    pub(super) fn give_flower(&self, taker: u128) {
+        let Some(poppy) = self.item_id("minecraft:poppy") else {
+            return;
+        };
+        let id = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let found = mobs
+                .iter_mut()
+                .find(|(_, e)| e.mob.uuid == taker && e.mob.antenna.is_none());
+            let Some((&id, e)) = found else { return };
+            e.mob.antenna = Some(Stack::new(poppy, 1));
+            id
+        };
+        let slot = [(7, Some(Stack::new(poppy, 1)))];
+        self.hub
+            .send_about(id, play::set_equipment(self.ids.set_equipment, id, &slot));
     }
 
     /// `ResetUniversalAngerTargetGoal`: сородичи в дальности взгляда.

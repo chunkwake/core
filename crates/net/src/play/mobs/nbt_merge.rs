@@ -431,11 +431,7 @@ impl PlayPlan {
             if let Some(Tag::Byte(stung)) = nbt.get("HasStung") {
                 m.has_stung = *stung != 0;
             }
-            if let Some(Tag::IntArray(a)) = nbt.get("HivePos")
-                && a.len() == 3
-            {
-                m.hive_pos = Some([a[0], a[1], a[2]]);
-            }
+            super::nbt::read_bee_memory(m, nbt);
             if let Some(crops) = nbt.get("CropsGrownSincePollination").and_then(Tag::as_i64) {
                 m.crops_grown = crops.clamp(0, 10) as u8;
             }

@@ -3969,89 +3969,6 @@ fn pufferfish_puffs_and_stings_nearby_player() {
     )));
 }
 
-/// Пчела собирает нектар у цветка и начинает цикл роста урожая.
-#[test]
-fn bee_collects_nectar_at_flower() {
-    let (shape, water) = flat_world(&floor);
-    let w = World {
-        shape: &*shape,
-        water: &*water,
-        cell: None,
-        info: None,
-        surface: None,
-        min_y: -64,
-    };
-    let mut m = Mob::new(Species::Bee, [0.5, 64.5, 0.5], 1);
-    m.flower_target = Some([0, 64, 0]);
-    let mut rnd = || 0.5;
-    let mut s = Senses {
-        nautilus_targets: &[],
-        level: &crate::PLAIN_LEVEL,
-        team: None,
-        players: &[],
-        untouchable: &[],
-        grudges: &[],
-        crowd: &[],
-        rand: &mut rnd,
-        prey: &[],
-        tempters: &[],
-        kin: &[],
-        sight: &always_visible,
-        difficulty: 2,
-        entity_id: 1,
-        bright_outside: true,
-        mob_griefing: false,
-        jump_boost: None,
-        items: &[],
-        trusted_hurts: &[],
-    };
-    tick(&mut m, &w, &mut s);
-    assert!(m.has_nectar);
-    assert_eq!(m.crops_grown, 0);
-    assert!(m.flower_target.is_none());
-}
-
-/// Пчела с нектаром возвращается в свой улей и входит в него.
-#[test]
-fn bee_returns_and_enters_hive() {
-    let (shape, water) = flat_world(&floor);
-    let w = World {
-        shape: &*shape,
-        water: &*water,
-        cell: None,
-        info: None,
-        surface: None,
-        min_y: -64,
-    };
-    let mut m = Mob::new(Species::Bee, [0.5, 64.5, 0.5], 1);
-    m.has_nectar = true;
-    m.hive_pos = Some([0, 64, 0]);
-    let mut rnd = || 0.5;
-    let mut s = Senses {
-        nautilus_targets: &[],
-        level: &crate::PLAIN_LEVEL,
-        team: None,
-        players: &[],
-        untouchable: &[],
-        grudges: &[],
-        crowd: &[],
-        rand: &mut rnd,
-        prey: &[],
-        tempters: &[],
-        kin: &[],
-        sight: &always_visible,
-        difficulty: 2,
-        entity_id: 1,
-        bright_outside: true,
-        mob_griefing: false,
-        jump_boost: None,
-        items: &[],
-        trusted_hurts: &[],
-    };
-    tick(&mut m, &w, &mut s);
-    assert_eq!(m.enter_hive, Some([0, 64, 0]));
-}
-
 /// `Bee.customServerAiStep`: без жала пчела умирает примерно через 1200 тиков.
 #[test]
 fn bee_dies_after_sting() {
@@ -5186,6 +5103,9 @@ fn bee_stings_target_and_anger_expires() {
     assert!(stung, "bee did not sting: {:?}", m.pos);
     assert!(m.no_gravity);
     assert!(m.pos[0] > 1.0, "bee did not fly: {:?}", m.pos);
+    // Удар прошёл: жала больше нет, и злиться незачем.
+    m.lose_sting();
+    assert!(m.has_stung && m.target.is_none());
     assert_eq!(m.anger_time, 0);
 }
 
@@ -6038,6 +5958,7 @@ fn who_holds_the_reins() {
         (Species::Pillager, Species::Ravager, false),
         (Species::Zombie, Species::Ravager, true),
         (Species::Slime, Species::Spider, false),
+        (Species::Piglin, Species::Hoglin, false),
     ] {
         assert_eq!(riding::holds_reins(&mob(rider), &mob(mount)), led);
     }

@@ -404,7 +404,8 @@ fn registered(species: Species) -> (Selector, Selector) {
                     look(6, 8.0),
                 ]),
                 Selector::new(vec![
-                    hurt_by(1, true),
+                    // Сородичей зовёт `nether::hurt`.
+                    hurt_by(1, false),
                     of_kind(2, PreyKind::Player, true, false, 60),
                 ]),
             );
@@ -437,7 +438,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                     look(6, 8.0),
                 ]),
                 Selector::new(vec![
-                    hurt_by(1, true),
+                    hurt_by(1, false),
                     of_kind(2, PreyKind::Player, true, false, 60),
                     of_kind(3, PreyKind::Other, true, false, 60),
                 ]),
@@ -1533,10 +1534,14 @@ fn registered(species: Species) -> (Selector, Selector) {
         Species::Bat => {
             return (Selector::default(), Selector::default());
         }
-        // `Bee.registerGoals`: улей, цветы и месть — в `bee_ai_step`.
         Species::Bee => {
+            let bee = |priority, goal| (priority, Goal::Bee(Box::new(goal)));
+            let mut attack = Melee::new(f64::from(1.4f32), false);
+            attack.follow = true;
             return (
                 Selector::new(vec![
+                    (0, Goal::Melee(Box::new(attack))),
+                    bee(1, BeeGoal::EnterHive),
                     (
                         2,
                         Goal::Breed {
@@ -1555,6 +1560,9 @@ fn registered(species: Species) -> (Selector, Selector) {
                             anchor: None,
                         },
                     ),
+                    bee(3, BeeGoal::validate_hive()),
+                    bee(3, BeeGoal::validate_flower()),
+                    bee(4, BeeGoal::pollinate()),
                     (
                         5,
                         Goal::FollowParent {
@@ -1563,8 +1571,18 @@ fn registered(species: Species) -> (Selector, Selector) {
                             recalc: 0,
                         },
                     ),
+                    bee(5, BeeGoal::LocateHive),
+                    bee(5, BeeGoal::go_to_hive()),
+                    bee(6, BeeGoal::GoToFlower { ticks: 0 }),
+                    bee(7, BeeGoal::GrowCrop),
+                    bee(8, BeeGoal::Wander),
+                    (9, Goal::Float),
                 ]),
-                Selector::default(),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    angry_player(2),
+                    reset_anger(3, true),
+                ]),
             );
         }
         // `PiglinAi`: нападает на игроков без золота и охотится на взрослых
@@ -1578,13 +1596,14 @@ fn registered(species: Species) -> (Selector, Selector) {
                     (0, Goal::Float),
                     (1, Goal::Covet(Covet::default())),
                     (2, Goal::RangedCrossbow(Box::new(RangedCrossbow::new(1.0)))),
+                    (2, Goal::Lance(Box::default())),
                     (3, Goal::Melee(Box::new(attack))),
                     (4, Goal::Retreat),
                     (5, shun()),
                     (6, Goal::PiglinLife(Box::default())),
                 ]),
                 Selector::new(vec![
-                    hurt_by(1, true),
+                    hurt_by(1, false),
                     of_kind(2, PreyKind::Other, true, false, 60),
                     of_kind(3, PreyKind::Player, true, false, 60),
                     (
@@ -1780,6 +1799,13 @@ fn registered(species: Species) -> (Selector, Selector) {
                         Goal::GolemStroll {
                             speed: 0.6,
                             to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::OfferFlower {
+                            ticks: 0,
+                            target: None,
                         },
                     ),
                     look(7, 6.0),
@@ -2576,16 +2602,7 @@ fn registered(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     (3, Goal::AllayFollow { to: [0.0; 3] }),
-                    (
-                        4,
-                        Goal::Stroll {
-                            speed: 1.0,
-                            interval: 60,
-                            avoid_water: false,
-                            swim: true,
-                            to: [0.0; 3],
-                        },
-                    ),
+                    (4, Goal::Roam(Roam::new(1.0, (30, 60)))),
                     (5, muse(species)),
                 ]),
                 Selector::default(),

@@ -2,14 +2,12 @@
 
 use super::*;
 
-/// Правка блока пчелой, отложенная до конца прохода по мобам.
+/// Дело пчелы, отложенное до конца прохода по мобам.
 pub(super) enum BeeWork {
-    /// Опылённая культура: клетка и новое состояние.
-    Grow([i32; 3], u32),
-    /// Вход в улей: клетка и NBT пчелы.
-    Hive([i32; 3], Compound),
-    /// Вход, о котором сперва спрашивают плагины: пчела ещё в мире.
-    AskHive(i32, [i32; 3], Compound),
+    /// `BeeGrowCropGoal`: растит посевы под собой.
+    Grow(i32, [f64; 3]),
+    /// Вход в улей: кто, куда и её NBT.
+    Hive(i32, [i32; 3], Compound),
 }
 
 #[own_unit]
@@ -169,72 +167,6 @@ impl PlayPlan {
         }
     }
 
-    /// `BeehiveBlockEntity.addOccupant`: пчела входит в улей, её NBT остаётся
-    /// в `bees`; мёд прибавляется на 1 (до 5).
-    pub(super) fn bee_enter_hive(&self, hive: [i32; 3], data: Compound) {
-        let mut be = self
-            .block_entity(hive)
-            .unwrap_or(chunkwake_world::BlockEntity {
-                id: "minecraft:beehive".into(),
-                nbt: Compound::new(),
-            });
-        let mut list = match be.nbt.get("bees") {
-            Some(Tag::List(list)) => list.clone(),
-            _ => Vec::new(),
-        };
-        list.push(Tag::Compound(Compound::from([(
-            "entity_data".into(),
-            Tag::Compound(data),
-        )])));
-        be.nbt.insert("bees".into(), Tag::List(list));
-        self.set_block_entity(hive, Some(be));
-        if let Some(s) = self.block(hive) {
-            let level = self
-                .survival
-                .placement
-                .prop(s, "honey_level")
-                .and_then(|v| v.parse::<u8>().ok())
-                .unwrap_or(0);
-            if level < 5
-                && let Some(next) =
-                    self.survival
-                        .placement
-                        .with_prop(s, "honey_level", &(level + 1).to_string())
-            {
-                self.set_block(hive, next);
-            }
-        }
-    }
-
-    /// Ближайший цветок (`#minecraft:flowers`) в радиусе 5 для `BeePollinateGoal`.
-    pub(super) fn bee_flower(&self, w: &WorldView<'_>, m: &Mob) -> Option<[i32; 3]> {
-        let flowers = self.survival.block_tags.get("minecraft:flowers")?;
-        let b = [
-            m.pos[0].floor() as i32,
-            m.pos[1].floor() as i32,
-            m.pos[2].floor() as i32,
-        ];
-        let mut best = None;
-        let mut best_d = f64::MAX;
-        for dx in -5..=5 {
-            for dy in -3..=3 {
-                for dz in -5..=5 {
-                    let p = [b[0] + dx, b[1] + dy, b[2] + dz];
-                    let Some(s) = w.block(p) else { continue };
-                    if !flowers.contains(self.state_name(s)) {
-                        continue;
-                    }
-                    let d = f64::from(dx * dx + dy * dy + dz * dz);
-                    if d < best_d {
-                        best_d = d;
-                        best = Some(p);
-                    }
-                }
-            }
-        }
-        best
-    }
-
     /// `MoveToBlockGoal.findNearestBlock` зомби: черепашье яйцо под открытым
     /// местом в 24 блоках вбок и 3 по высоте. Обходятся только секции с яйцами.
     pub(super) fn turtle_egg_near(&self, w: &WorldView<'_>, at: [f64; 3]) -> Option<[i32; 3]> {
@@ -349,51 +281,6 @@ impl PlayPlan {
         }
         let pitch = 0.9 + rand::random::<f32>() * 0.2;
         self.block_sound(None, "minecraft:entity.turtle.egg_break", at, 0.7, pitch);
-    }
-
-    /// `BeeGrowCropGoal`: с шансом 0.3 раз в 20 тиков поднимает на 1 возраст
-    /// культуры из `#minecraft:bee_growables`.
-    pub(super) fn bee_grow_crop(&self, w: &WorldView<'_>, m: &Mob) -> Option<([i32; 3], u32)> {
-        if !m.has_nectar
-            || m.crops_grown >= 10
-            || !m.tick_count.is_multiple_of(20)
-            || rand::random::<f32>() >= 0.3
-        {
-            return None;
-        }
-        let growables = self.survival.block_tags.get("minecraft:bee_growables")?;
-        let b = [
-            m.pos[0].floor() as i32,
-            m.pos[1].floor() as i32,
-            m.pos[2].floor() as i32,
-        ];
-        for dy in 1..=2 {
-            let p = [b[0], b[1] - dy, b[2]];
-            let Some(s) = w.block(p) else { continue };
-            let name = self.state_name(s);
-            if !growables.contains(name) {
-                continue;
-            }
-            let Some(age) = self
-                .survival
-                .placement
-                .prop(s, "age")
-                .and_then(|v| v.parse::<u8>().ok())
-            else {
-                continue;
-            };
-            let Some(next_age) = bee_crop_next_age(name, age) else {
-                continue;
-            };
-            let next = self
-                .survival
-                .placement
-                .with_prop(s, "age", &next_age.to_string());
-            if let Some(next) = next {
-                return Some((p, next));
-            }
-        }
-        None
     }
 
     pub(in crate::play) fn water_at(&self, s: Option<u32>) -> bool {

@@ -777,7 +777,13 @@ impl PlayPlan {
     /// Ставит или убирает блок-сущность; чанк сохранится и перекодируется.
     pub(super) fn set_block_entity(&self, pos: [i32; 3], be: Option<BlockEntity>) {
         let trial = be.as_ref().is_some_and(|be| trial_blocks::ticks(&be.id));
+        let hive = be
+            .as_ref()
+            .is_some_and(|be| mobs::hives::is_hive_entity(&be.id));
         self.put_block_entity(pos, be);
+        if hive {
+            self.adopt_hive(pos);
+        }
         if trial {
             self.trial_block_changed(pos);
         }

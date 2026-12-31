@@ -193,7 +193,7 @@ pub(super) fn goat_ram_cooldown(m: &Mob, c: &mut Ctx) -> i32 {
 pub(super) fn target_prey(m: &Mob, c: &Ctx, uuid: u128) -> Option<Prey> {
     c.prey(uuid).or_else(|| {
         let player_ok = match m.species {
-            Species::Llama | Species::TraderLlama => true,
+            Species::Llama | Species::TraderLlama | Species::Bee => true,
             Species::IronGolem => !m.player_created,
             // `TamableAnimal.canAttack`: хозяина не трогает.
             Species::Wolf => m.owner != Some(uuid),
@@ -209,6 +209,10 @@ pub(super) fn target_continue(
     m: &mut Mob,
     c: &mut Ctx,
 ) -> bool {
+    // Срок `ATTACK_TARGET` вышел (`nether::feel`).
+    if m.mood.forgot == Some(m.tick_count) {
+        return false;
+    }
     let Some(uuid) = m.target.or(tg.target_mob) else {
         return false;
     };
@@ -363,7 +367,7 @@ pub(super) fn phantom_touching_target(m: &Mob) -> bool {
 }
 
 /// `LivingEntity.wasHurtRecently`: `hurtTime > 0` (10 тиков после урона).
-pub(super) fn was_hurt_recently(m: &Mob) -> bool {
+pub fn was_hurt_recently(m: &Mob) -> bool {
     m.last_damage_source
         .is_some_and(|(stamp, _)| m.tick_count.wrapping_sub(stamp) <= 10)
 }

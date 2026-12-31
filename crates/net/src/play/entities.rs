@@ -1157,7 +1157,6 @@ mob_fields!(
     axolotl_air,
     has_nectar,
     crops_grown,
-    flower_target,
     hive_pos,
     tropical_variant,
     has_stung,

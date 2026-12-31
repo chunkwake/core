@@ -646,10 +646,10 @@ pub struct Mob {
     pub axolotl_air: i32,
     /// `Entity.isInWater` на прошлом тике (нужен урону аксолотля).
     pub in_water: bool,
-    /// `Bee`: есть нектар, счётчик выращенных культур и цель-цветок.
+    /// `Bee`: есть нектар, счётчик выращенных культур и память целей.
     pub has_nectar: bool,
     pub crops_grown: u8,
-    pub flower_target: Option<[i32; 3]>,
+    pub bee: goals::BeeMind,
     /// `Bee`: улей, куда возвращаться, и точка входа в текущем тике.
     pub hive_pos: Option<[i32; 3]>,
     pub enter_hive: Option<[i32; 3]>,
@@ -724,10 +724,6 @@ pub struct Mob {
     pub owner_target: Option<u128>,
     /// `Vex`: срок жизни истёк — удалить без лута (`discard`).
     pub discard: bool,
-    /// `IronGolem.offerFlowerTick`: 400 тиков показа цветка.
-    pub offer_flower: i32,
-    /// `OfferFlowerGoal.entity`: UUID кандидата (житель или медный голем).
-    pub offer_target: Option<u128>,
     /// `CopperGolem.EQUIPMENT_SLOT_ANTENNA` (`EquipmentSlot.SADDLE`).
     pub antenna: Option<Stack>,
     /// Текущая фаза `EnderDragonPhase`.
@@ -1205,7 +1201,7 @@ impl Mob {
             in_water: false,
             has_nectar: false,
             crops_grown: 0,
-            flower_target: None,
+            bee: goals::BeeMind::default(),
             hive_pos: None,
             enter_hive: None,
             hive_wait: 0,
@@ -1245,8 +1241,6 @@ impl Mob {
             vex_charging: false,
             owner_target: None,
             discard: false,
-            offer_flower: 0,
-            offer_target: None,
             antenna: None,
             dragon_phase: DRAGON_HOVERING,
             dragon: None,

@@ -75,6 +75,36 @@ pub(super) fn sort_jockeys(mobs: &FastMap<i32, MobEntry>, ids: &mut [i32]) {
     ids.sort_unstable_by_key(|id| (mobs[id].vehicle_seat, *id));
 }
 
+/// На ком сидят детёныши пиглинов (`isBabyRidingBaby`, `wantsToStopRiding`).
+pub(super) fn check_saddles(mobs: &mut FastMap<i32, MobEntry>) {
+    let hurt = |m: &mb::Mob| mb::goals::was_hurt_recently(m);
+    let seats: Vec<(i32, Option<mb::goals::Saddle>)> = mobs
+        .iter()
+        .filter(|(_, e)| e.mob.species == Species::Piglin)
+        .filter(|(_, e)| e.vehicle.is_some() && e.mob.is_baby() || e.mob.mood.saddle.is_some())
+        .map(|(&id, e)| {
+            let on = e.vehicle.and_then(|v| mobs.get(&v)).map(|mount| {
+                let m = &mount.mob;
+                let piglin = m.species == Species::Piglin;
+                mb::goals::Saddle {
+                    kin: m.is_baby() && (piglin || m.species == Species::Hoglin),
+                    off: !m.is_baby()
+                        || !m.alive()
+                        || hurt(&e.mob)
+                        || hurt(m)
+                        || piglin && mount.vehicle.is_none(),
+                }
+            });
+            (id, on)
+        })
+        .collect();
+    for (id, on) in seats {
+        if let Some(e) = mobs.get_mut(&id) {
+            e.mob.mood.saddle = on;
+        }
+    }
+}
+
 /// Кто из мобов правит скакуном: (всадник, скакун). Поводья уже у всадника.
 pub(super) fn take_reins(
     mobs: &mut FastMap<i32, MobEntry>,
@@ -561,6 +591,8 @@ pub(in crate::play) struct MobEntry {
     pub(in crate::play) vehicle_seat: u8,
     /// Поза плавания, о которой знает клиент.
     pub(super) swims: bool,
+    /// `LivingEntity.updateInvisibilityStatus`: на мобе невидимость.
+    pub(in crate::play) unseen: bool,
     /// Игрок-наездник на этом мобе (`rideTick`); для верблюда это переднее место.
     pub(in crate::play) rider: Option<(Uuid, i32)>,
     /// Остальные игроки за передним: один на верблюде, трое на счастливом
@@ -669,6 +701,10 @@ pub(super) struct MobMeta {
     /// `Fox.DATA_TYPE_ID`/`DATA_FLAGS_ID`/`DATA_TRUSTED_ID_0/1`.
     pub(super) fox_variant: u8,
     pub(super) fox_flags: u8,
+    /// `Bee.DATA_FLAGS_ID`: кувырок 2, ужалила 4, в пыльце 8.
+    pub(super) bee_flags: u8,
+    /// `NeutralMob.isAngry`: у злых пчёл и волков своя текстура.
+    pub(super) angry: bool,
     pub(super) fox_trusted: [Option<u128>; 2],
     /// `Goat.DATA_IS_SCREAMING_GOAT`/`DATA_HAS_LEFT_HORN`/`DATA_HAS_RIGHT_HORN`.
     pub(super) goat_screaming: bool,
@@ -806,6 +842,8 @@ impl Default for MobMeta {
             ocelot_trusting: false,
             fox_variant: crate::mobs::FOX_RED,
             fox_flags: 0,
+            bee_flags: 0,
+            angry: false,
             fox_trusted: [None, None],
             goat_screaming: false,
             goat_left_horn: true,
@@ -869,6 +907,12 @@ impl Default for MobMeta {
 
 #[chunkwake_units::own_unit]
 impl MobMeta {
+    /// `DATA_ANGER_END_TIME`: клиент лишь сравнивает его со временем мира, а
+    /// срок злого моба ваниль двигает каждый тик — шлём «навсегда» и «никогда».
+    fn anger_end(&self) -> i64 {
+        if self.angry { i64::MAX } else { -1 }
+    }
+
     pub(super) fn of(m: &Mob) -> Self {
         Self {
             mooshroom_brown: m.mooshroom_brown,
@@ -931,6 +975,10 @@ impl MobMeta {
             ocelot_trusting: m.ocelot_trusting,
             fox_variant: m.fox_variant,
             fox_flags: m.fox_flags,
+            bee_flags: u8::from(m.bee.rolling) << 1
+                | u8::from(m.has_stung) << 2
+                | u8::from(m.has_nectar) << 3,
+            angry: m.anger_time > 0,
             fox_trusted: m.fox_trusted,
             goat_screaming: m.goat_screaming,
             goat_left_horn: m.goat_left_horn,
@@ -1228,6 +1276,9 @@ impl MobMeta {
                 if old.is_none_or(|m| m.wolf_collar != self.wolf_collar) {
                     out.push((21, Meta::Int(i32::from(self.wolf_collar))));
                 }
+                if changed(|m| m.angry) {
+                    out.push((22, Meta::VarLong(self.anger_end())));
+                }
                 if old.is_none_or(|m| m.wolf_variant != self.wolf_variant) {
                     out.push((23, Meta::WolfVariant(self.wolf_variant)));
                 }
@@ -1369,6 +1420,14 @@ impl MobMeta {
             // `Ocelot.DATA_TRUSTING`: 18 после полей `Animal`/`AgeableMob`.
             Species::Ocelot if changed(|m| m.ocelot_trusting) => {
                 out.push((18, Meta::Bool(self.ocelot_trusting)));
+            }
+            Species::Bee => {
+                if old.is_none_or(|m| m.bee_flags != self.bee_flags) {
+                    out.push((18, Meta::Byte(self.bee_flags)));
+                }
+                if changed(|m| m.angry) {
+                    out.push((19, Meta::VarLong(self.anger_end())));
+                }
             }
             // `Fox`: тип (18, INT), флаги (19, BYTE), доверенные (20/21).
             Species::Fox => {
@@ -1689,7 +1748,9 @@ impl MobEntry {
     }
 
     pub(in crate::play) fn shared_bits(&self) -> u8 {
-        self.shared.as_ref().map_or(0, |s| s.bits()) | u8::from(self.mob.swims) << 4
+        self.shared.as_ref().map_or(0, |s| s.bits())
+            | u8::from(self.mob.swims) << 4
+            | u8::from(self.unseen) << 5
     }
 
     /// `setPersistent(false)`: моб не пишется в сохранение.
@@ -1727,6 +1788,7 @@ impl MobEntry {
             vehicle: None,
             vehicle_seat: 0,
             swims: false,
+            unseen: false,
             rider: None,
             rear_riders: Vec::new(),
             fall: 0.0,

@@ -597,31 +597,24 @@ pub(super) fn block_manhattan(a: [i32; 3], b: [i32; 3]) -> i32 {
     (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
 }
 
-/// `WanderingTrader.AvoidEntityGoal`: цель в 8 блоках от угрозы.
-pub(super) fn trader_flee_target(pos: [f64; 3], threat: [f64; 3]) -> [f64; 3] {
-    let dx = pos[0] - threat[0];
-    let dz = pos[2] - threat[2];
-    let len = (dx * dx + dz * dz).sqrt().max(0.01);
-    [pos[0] + dx / len * 8.0, pos[1], pos[2] + dz / len * 8.0]
-}
-
-/// `WanderingTrader.AvoidEntityGoal`: зомби и иллагеры (включая вексов).
-pub(super) fn trader_avoids(species: crate::mobs::Species) -> bool {
+/// `WanderingTrader.registerGoals`, `AvoidEntityGoal`: кого и за сколько
+/// блоков сторонится.
+pub(super) fn trader_avoids(species: crate::mobs::Species) -> Option<f64> {
     use crate::mobs::Species;
-    matches!(
-        species,
+    match species {
         Species::Zombie
-            | Species::ZombieVillager
-            | Species::Drowned
-            | Species::Husk
-            | Species::Frostbite
-            | Species::Pillager
-            | Species::Vindicator
-            | Species::Evoker
-            | Species::Illusioner
-            | Species::Ravager
-            | Species::Vex
-    )
+        | Species::ZombieVillager
+        | Species::ZombifiedPiglin
+        | Species::Drowned
+        | Species::Husk
+        | Species::Frostbite
+        | Species::Vindicator
+        | Species::Vex => Some(8.0),
+        Species::Zoglin => Some(10.0),
+        Species::Evoker | Species::Illusioner => Some(12.0),
+        Species::Pillager => Some(15.0),
+        _ => None,
+    }
 }
 
 /// `SetWalkTargetFromBlockMemory(MEETING_POINT, …, close 6, maxDist 100)`:

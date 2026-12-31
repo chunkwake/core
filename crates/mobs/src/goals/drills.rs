@@ -115,6 +115,37 @@ fn zombie_charges_with_the_spear() {
     assert!(used >= 98, "{used}");
 }
 
+/// `SpearAttack` пиглина: срок копья считается каждый тик, а не через один,
+/// и выпад повторяется.
+#[test]
+fn piglin_charges_with_the_spear_again_and_again() {
+    const SPEAR: i32 = 777_001;
+    crate::set_kinetic_items(|| vec![(SPEAR, 100)]);
+    let mut m = Mob::new(Species::Piglin, [16.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    m.equipment[0] = Some(Stack::new(SPEAR, 1));
+    let foes = [foe(7, [0.5, 64.0, 0.5])];
+    let (mut spans, mut since, mut first) = (Vec::new(), None, None);
+    drill(&mut m, &foes, 600, |m, tick| {
+        assert!(m.strike.take().is_none(), "ударил копьём как мечом");
+        match (m.using_item.is_some(), since) {
+            (true, None) => {
+                since = Some(tick);
+                first.get_or_insert(m.pos[0]);
+            }
+            (false, Some(from)) => {
+                spans.push(tick - from);
+                since = None;
+            }
+            _ => {}
+        }
+    });
+    let x = first.expect("копьё не опущено");
+    assert!((8.5..=10.6).contains(&x), "опустил в {x}");
+    assert!(spans.len() >= 3, "{spans:?}");
+    assert!(spans.iter().all(|t| (99..=101).contains(t)), "{spans:?}");
+}
+
 /// Без копья в руке таран не начинается: обычный бой.
 #[test]
 fn bare_handed_zombie_never_lowers_a_spear() {

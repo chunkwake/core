@@ -49,6 +49,10 @@ pub(crate) fn rotate_towards(from: f32, to: f32, max: f32) -> f32 {
 
 /// `LookControl.tick`. Тело (`yBodyRot`) у нас — это `yaw`.
 pub fn look_tick(m: &mut Mob) {
+    // `BeeLookControl`: злая не вертит головой, а у цветка держит наклон.
+    if m.species == Species::Bee && m.anger_time > 0 {
+        return;
+    }
     // `FoxLookControl`: спящая не вертит головой, а в засаде и в прыжке
     // наклон тела не сбрасывается.
     let mut poised = false;
@@ -72,6 +76,7 @@ pub fn look_tick(m: &mut Mob) {
         _ => None,
     };
     // `resetXRotOnTick`; `FrogLookControl` не трогает наклон, пока есть добыча.
+    poised |= m.bee.pollinating;
     if !poised && swim_turn.is_none() && !(m.species == Species::Frog && m.frog_tongue_target >= 0)
     {
         m.pitch = 0.0;

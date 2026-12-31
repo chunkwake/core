@@ -13,6 +13,8 @@ pub(super) struct Aftermath {
     knock: f64,
     /// `causeExtraKnockback`: синус и минус косинус поворота бьющего.
     side: [f64; 2],
+    /// Пчела бьёт один раз: жало остаётся в цели.
+    stings: bool,
     /// `IronGolem.doHurtTarget`: цель подлетает на 0.4.
     lift: bool,
     /// `HoglinBase.throwTarget`: сила `attack_knockback` взрослого хоглина.
@@ -132,7 +134,10 @@ impl PlayPlan {
             Species::Hoglin | Species::Zoglin => {
                 after.throw = if m.is_baby() { 0.0 } else { power };
             }
-            Species::Bee => after.sound = Some("minecraft:entity.bee.sting"),
+            Species::Bee => {
+                after.stings = true;
+                after.sound = Some("minecraft:entity.bee.sting");
+            }
             // `dealDamage` слизня: только урон.
             _ if species.is_cube() => after.sound = Some("minecraft:entity.slime.attack"),
             _ => {
@@ -378,6 +383,11 @@ impl PlayPlan {
 
     /// `playAttackSound` и отдача: `causeExtraKnockback` гасит ход бьющего.
     fn settle_blow(&self, after: &Aftermath, from: [f64; 3]) {
+        if after.stings
+            && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&after.id)
+        {
+            e.mob.lose_sting();
+        }
         if after.knock > 0.0
             && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&after.id)
         {

@@ -186,6 +186,10 @@ pub struct Villager {
     pub despawn_delay: i32,
     /// `WanderingTrader.WanderTarget`: цель прогулки.
     pub wander_target: Option<[i32; 3]>,
+    /// `Mob.setHomeTo` торговца: центр и радиус, дальше которого не уходит.
+    pub home_range: Option<([i32; 3], i32)>,
+    /// `UseItemGoal`: пьёт зелье (`true`) или молоко, осталось тиков.
+    pub drink: Option<(bool, i32)>,
     /// Игровое время последнего пополнения (`LastRestock`).
     pub last_restock: i64,
     /// `RestocksToday`.
@@ -407,7 +411,7 @@ pub struct Villager {
 #[chunkwake_units::own_unit]
 impl Villager {
     /// `LivingEntity.addEffect`: сильнее — заменяет, равный — продлевает.
-    pub(super) fn has_effect(&self, id: Option<i32>) -> bool {
+    pub(in crate::play) fn has_effect(&self, id: Option<i32>) -> bool {
         id.is_some_and(|id| self.effects.iter().any(|e| e.id == id))
     }
 

@@ -2,14 +2,21 @@
 
 use super::*;
 
+/// `Consumable.consumeTicks` зелья и молока.
+const DRINK_TICKS: i32 = 32;
+
 #[own_unit]
 impl PlayPlan {
     /// `TradeWithVillager.tick`: еда и requestedItems.
     pub(super) fn trader_threat(&self, v: &Villager) -> Option<[f64; 3]> {
         let mobs = self.sim().mobs.lock().unwrap();
         mobs.values()
-            .filter(|e| e.mob.alive() && trader_avoids(e.mob.species))
-            .filter(|e| crate::mobs::dist2(e.mob.pos, v.pos) <= 64.0)
+            .filter(|e| {
+                e.mob.alive()
+                    && (e.mob.pos[1] - v.pos[1]).abs() <= 4.0
+                    && trader_avoids(e.mob.species)
+                        .is_some_and(|r| crate::mobs::dist2(e.mob.pos, v.pos) <= r * r)
+            })
             .min_by(|a, b| {
                 crate::mobs::dist2(a.mob.pos, v.pos)
                     .total_cmp(&crate::mobs::dist2(b.mob.pos, v.pos))
@@ -28,10 +35,16 @@ impl PlayPlan {
         if v.trading_player.is_none()
             && let Some(threat) = self.trader_threat(v)
         {
-            let away = trader_flee_target(v.pos, threat);
-            v.move_target = Some(away);
+            // `AvoidEntityGoal`: `DefaultRandomPos.getPosAway(16, 7)`.
+            if v.move_speed != 0.5 || v.move_target.is_none() {
+                v.move_target = self.away_point(v.pos, threat);
+            }
             v.move_speed = 0.5;
-            return self.walk_step(v, away, 0.5);
+            let step = v.move_target.and_then(|to| self.walk_step(v, to, 0.5));
+            if step.is_none() && v.body.on_ground {
+                v.move_target = None;
+            }
+            return step;
         }
         if v.trading_player.is_none()
             && let Some(target) = v.wander_target
@@ -49,7 +62,101 @@ impl PlayPlan {
                 return self.walk_step(v, center, 0.35);
             }
         }
-        None
+        if v.trading_player.is_some() {
+            return None;
+        }
+        let feet = v.pos.map(|c| c.floor() as i32);
+        let scared = v.last_hurt_at.is_some_and(|at| self.game_time() - at <= 40);
+        if scared && v.move_speed != 0.5 {
+            // `PanicGoal(0.5)`: `DefaultRandomPos.getPos(5, 4)`.
+            v.move_target = self.land_random_point(v.pos, 5, 4);
+            v.move_speed = 0.5;
+        } else if v.move_target.is_none() {
+            v.move_speed = 0.35;
+            let home = v.home_range;
+            let strays = |p: [i32; 3]| {
+                home.is_some_and(|(at, r)| block_dist_sqr(at, p) >= i64::from(r) * i64::from(r))
+            };
+            if strays(feet) {
+                // `MoveTowardsRestrictionGoal(0.35)`.
+                v.move_target = home.and_then(|(at, _)| self.sink_fallback_walk_target(feet, at));
+            } else if rand::random::<u32>().is_multiple_of(120) {
+                // `WaterAvoidingRandomStrollGoal(0.35)`.
+                v.move_target = self
+                    .land_random_point(v.pos, 10, 7)
+                    .filter(|p| !strays(p.map(|c| c.floor() as i32)));
+            }
+        }
+        let target = v.move_target?;
+        let step = self.walk_step(v, target, v.move_speed);
+        if step.is_none() && v.body.on_ground {
+            v.move_target = None;
+            v.move_speed = 0.0;
+        }
+        step
+    }
+
+    /// `UseItemGoal` торговца: в темноте пьёт зелье невидимости, на свету —
+    /// молоко, если всё ещё невидим.
+    pub(super) fn trader_drinks(&self, id: i32, v: &mut Villager, toll: &mut Toll) {
+        let unseen = self.survival.effects.get("minecraft:invisibility").copied();
+        let hand = |item: Option<Stack>| {
+            let packet = play::set_equipment(self.ids.set_equipment, id, &[(0, item)]);
+            self.hub.send_about(id, packet);
+            let using = play::Meta::Byte(u8::from(item.is_some()));
+            let packet = play::entity_meta(self.ids.set_entity_data, id, &[(8, using)]);
+            self.hub.send_about(id, packet);
+        };
+        let Some((potion, left)) = v.drink else {
+            let bright = self.bright_outside();
+            if v.has_effect(unseen) == bright {
+                let Some(item) = self.item_id(if bright {
+                    "minecraft:milk_bucket"
+                } else {
+                    "minecraft:potion"
+                }) else {
+                    return;
+                };
+                let mut stack = Stack::new(item, 1);
+                if !bright {
+                    let brew = self.with_potion(stack.extra, "minecraft:invisibility");
+                    stack.extra = brew.unwrap_or(stack.extra);
+                }
+                v.drink = Some((!bright, DRINK_TICKS));
+                hand(Some(stack));
+            }
+            return;
+        };
+        let left = left - 1;
+        v.drink = (left > 0).then_some((potion, left));
+        // `Consumable.shouldEmitParticlesAndSounds`: после 7 тиков из 32,
+        // каждый четвёртый, и ещё раз на последнем глотке.
+        if DRINK_TICKS - left > 7 && left % 4 == 0 {
+            let sip = if potion {
+                "minecraft:entity.wandering_trader.drink_potion"
+            } else {
+                "minecraft:entity.wandering_trader.drink_milk"
+            };
+            let pitch = 0.9 + rand::random::<f32>() * 0.1;
+            toll.sounds.push((v.pos, sip.into(), 0.5, pitch));
+        }
+        if left > 0 {
+            return;
+        }
+        let done = if potion {
+            if let Some(effect) = unseen {
+                v.add_effect(crate::survival::Effect::plain(effect, 0, 3600));
+            }
+            "minecraft:entity.wandering_trader.disappeared"
+        } else {
+            v.effects.clear();
+            "minecraft:entity.wandering_trader.reappeared"
+        };
+        toll.treads
+            .push((v.pos, "minecraft:drink", v.uuid.as_u128()));
+        let pitch = 0.9 + rand::random::<f32>() * 0.2;
+        toll.sounds.push((v.pos, done.into(), 1.0, pitch));
+        hand(None);
     }
 
     pub(in crate::play) fn villager_type_id(&self, name: &str) -> i32 {
@@ -128,6 +235,8 @@ impl PlayPlan {
             offers: Vec::new(),
             despawn_delay: 0,
             wander_target: None,
+            home_range: None,
+            drink: None,
             last_restock: 0,
             restocks_today: 0,
             last_restock_check_day: 0,
@@ -444,6 +553,7 @@ impl PlayPlan {
             };
             v.despawn_delay = 48000;
             v.wander_target = Some(base);
+            v.home_range = Some((base, 16));
             v.uuid
         };
         let base = [

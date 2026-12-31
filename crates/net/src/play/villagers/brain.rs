@@ -20,9 +20,11 @@ impl PlayPlan {
         later: &mut Vec<Later>,
         gossip: &mut Vec<(i32, i32)>,
     ) -> Option<([f64; 3], f32)> {
-        // `MEETING_POINT` ищется до выбора цели, иначе стек не увидит встречу.
-        if v.activity == Activity::Meet
-            && v.meeting_point.is_none()
+        // `AcquirePoi(MEETING)` из core-пакета: взрослый занимает колокол в
+        // любое время дня, раз в 20–40 тиков.
+        if v.meeting_point.is_none()
+            && v.age >= 0
+            && (self.game_time() + i64::from(id)) % 30 == 0
             && let Some(bell) = self.meeting_point_near(v.pos)
         {
             v.meeting_point = Some(bell);
@@ -31,19 +33,6 @@ impl PlayPlan {
             // `AcquirePoi(MEETING_POINT, …, Optional.of((byte)14))`.
             self.hub
                 .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
-        }
-        // `WanderingTrader.registerGoals` → `AvoidEntityGoal<Zombie>` и
-        // `AvoidEntityGoal<Illager>`: без торговли торговец убегает от
-        // зомби/иллагеров/вексов в 8 блоках со множителем 0.5. Это идёт раньше
-        // `VillagerPanicTrigger`, иначе паника съедает ход.
-        if v.trader == TraderKind::Wandering
-            && v.trading_player.is_none()
-            && let Some(threat) = self.trader_threat(v)
-        {
-            let away = trader_flee_target(v.pos, threat);
-            v.move_target = Some(away);
-            v.move_speed = 0.5;
-            return self.walk_step(v, away, 0.5);
         }
         // `VillagerPanicTrigger` (core, priority 0): `HURT_BY` или
         // `NEAREST_HOSTILE` включают `Activity.PANIC`; `start` один раз
@@ -138,28 +127,8 @@ impl PlayPlan {
         {
             return Some(step);
         }
-        // `WanderingTrader.WanderToPositionGoal(0.35)`: идёт к `WanderTarget`
-        // и стирает его по достижении.
-        if v.trader == TraderKind::Wandering
-            && v.trading_player.is_none()
-            && let Some(target) = v.wander_target
-        {
-            let center = [
-                f64::from(target[0]) + 0.5,
-                f64::from(target[1]),
-                f64::from(target[2]) + 0.5,
-            ];
-            if crate::mobs::dist2(v.pos, center) < 2.25 {
-                v.wander_target = None;
-            } else {
-                v.move_target = Some(center);
-                v.move_speed = 0.35;
-                return self.walk_step(v, center, 0.35);
-            }
-        }
-        // `GoToWantedItem` (work-пакет, приоритет 5).
-        if v.activity == Activity::Work
-            && v.move_target.is_none()
+        // `GoToWantedItem` (core-пакет, приоритет 5): в любое время дня.
+        if v.move_target.is_none()
             && let Some(step) = self.pickup_step(v)
         {
             return Some(step);
@@ -660,6 +629,30 @@ impl PlayPlan {
                         }
                         v.goal_timer = 0;
                     }
+                    // `InteractWith(VILLAGER, 8, speed, 2)`: детей рядом нет —
+                    // подойти к взрослому.
+                    Some(IdleGoal::InteractVillager) => {
+                        let near = others
+                            .iter()
+                            .filter(|(other, _, pos)| {
+                                *other != id
+                                    && interact_with_villager_ok(
+                                        crate::mobs::dist2(v.pos, *pos),
+                                        self.has_line_of_sight(v.pos, *pos),
+                                    )
+                            })
+                            .min_by(|a, b| {
+                                crate::mobs::dist2(v.pos, a.2)
+                                    .total_cmp(&crate::mobs::dist2(v.pos, b.2))
+                            });
+                        if let Some((_, _, pos)) = near
+                            && v.move_target.is_none()
+                        {
+                            v.look_at = Some([pos[0], pos[1] + 1.62, pos[2]]);
+                            v.move_target = stop_point(v.pos, *pos, 2.0);
+                        }
+                        v.goal_timer = 0;
+                    }
                     Some(IdleGoal::DoNothing) => {
                         v.branch_timer -= 1;
                         if v.branch_timer <= 0 {
@@ -789,7 +782,9 @@ impl PlayPlan {
         )
         .first()?;
         let target = match goal {
-            Goal::Work => v.job_site.and_then(|p| self.stand_near(p, v.pos)),
+            // К блоку ведут `StrollToPoi` и `SetWalkTargetFromBlockMemory`,
+            // сам по себе он не притягивает.
+            Goal::Work | Goal::Idle => v.move_target,
             Goal::Rest => {
                 let home = v.home?;
                 // `SleepInBed.checkExtraStartConditions`: кровать ближе 2 от
@@ -827,25 +822,6 @@ impl PlayPlan {
                     let center = [bell[0] as f64 + 0.5, v.pos[1], bell[2] as f64 + 0.5];
                     v.move_target = stop_point(v.pos, center, 6.0);
                 }
-                v.move_target
-            }
-            Goal::Idle => {
-                if v.move_target.is_none() || v.wander_timer <= 0 {
-                    let base = v.job_site.or(v.home).unwrap_or([
-                        v.pos[0].floor() as i32,
-                        v.pos[1].floor() as i32,
-                        v.pos[2].floor() as i32,
-                    ]);
-                    let dx = f64::from(rand::random::<u32>() % 13) - 6.0;
-                    let dz = f64::from(rand::random::<u32>() % 13) - 6.0;
-                    v.move_target = Some([
-                        base[0] as f64 + 0.5 + dx,
-                        v.pos[1],
-                        base[2] as f64 + 0.5 + dz,
-                    ]);
-                    v.wander_timer = 100 + (rand::random::<u32>() % 100) as i32;
-                }
-                v.wander_timer -= 1;
                 v.move_target
             }
         }?;

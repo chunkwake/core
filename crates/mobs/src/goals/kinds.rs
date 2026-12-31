@@ -30,6 +30,10 @@ pub enum CrossbowPull {
 /// других мобов.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Out {
+    /// `IronGolem.offerFlower`: протянул мак или убрал.
+    OfferFlower(bool),
+    /// Медный голем берёт мак себе на антенну.
+    GiveFlower(u128),
     /// `ResetUniversalAngerTargetGoal`: сородичи тоже забывают цель.
     ResetAnger,
     /// `FollowFlockLeaderGoal`: рыбы, вставшие за вожаком (`-1` — пусто).
@@ -278,6 +282,14 @@ pub enum Out {
     PiglinLetGo,
     /// `broadcastRetreat`: взрослые сородичи рядом бегут от этого же врага.
     Rout(u128),
+    /// `HoglinAi.broadcastAttackTarget`: взрослые хоглины рядом берут цель,
+    /// если она ближе их собственной.
+    Herd(u128),
+    /// Детёныш пиглина садится на детёныша хоглина или на того, кто уже
+    /// сидит на нём (`Piglin.getTopPassenger`).
+    Climb(u128),
+    /// `stopRiding`.
+    StepOff,
     /// `DoorBlock.setOpen`.
     SwingDoor {
         at: [i32; 3],
@@ -512,6 +524,14 @@ pub enum Goal {
     Fox(FoxGoal),
     /// Черепашьи яйца и точки деревни ([`Visit`]).
     Visit(Box<Visit>),
+    /// `OfferFlowerGoal`: железный голем протягивает мак жителю или медному
+    /// голему; медный его берёт.
+    OfferFlower {
+        ticks: i32,
+        target: Option<u128>,
+    },
+    /// Улей, цветы и прогулки пчелы.
+    Bee(Box<BeeGoal>),
     /// `BreezeAi` целиком.
     Breeze(Box<Breeze>),
     /// Праздная ходьба мобов с «мозгом» ([`Roam`]).
@@ -542,6 +562,8 @@ pub enum Goal {
     },
     /// `SpearUseGoal`: таран копьём.
     Spear(Box<Spear>),
+    /// Копьё пиглина: `SpearApproach`, `SpearAttack`, `SpearRetreat`.
+    Lance(Box<Lance>),
     /// Стая рыб и дельфин ([`Aqua`]).
     Aqua(Aqua),
     /// `FloatGoal`.
@@ -1016,12 +1038,14 @@ impl Goal {
             Goal::Fox(f) => f.flags(),
             Goal::Panda(p) => p.flags(),
             Goal::Visit(v) => v.flags(),
+            Goal::Bee(b) => b.flags(),
+            Goal::OfferFlower { .. } => MOVE | LOOK,
             Goal::Breeze(_) => MOVE | LOOK,
             Goal::Roam(_) | Goal::Retreat | Goal::Shun { .. } => MOVE,
             Goal::Covet(_) | Goal::PiglinLife(_) => MOVE | LOOK,
             Goal::Muse(g) => g.flags(),
             Goal::Spell(_) => 0,
-            Goal::Lob(_) | Goal::Spear(_) => MOVE | LOOK,
+            Goal::Lob(_) | Goal::Spear(_) | Goal::Lance(_) => MOVE | LOOK,
             Goal::HeadHome { .. } => MOVE,
             Goal::PushDoor { .. } => 0,
             Goal::Breed { .. } | Goal::Tempt { .. } | Goal::Melee(_) => MOVE | LOOK,
@@ -1117,6 +1141,9 @@ impl Goal {
         if let Goal::Visit(v) = self {
             return v.every_tick();
         }
+        if let Goal::Bee(b) = self {
+            return b.every_tick();
+        }
         matches!(
             self,
             Goal::Float
@@ -1158,6 +1185,7 @@ impl Goal {
                 | Goal::CubeAttack { .. }
                 | Goal::BreakDoor(_)
                 | Goal::Lob(_)
+                | Goal::Lance(_)
         )
     }
 }

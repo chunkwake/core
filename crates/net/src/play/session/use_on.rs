@@ -1397,6 +1397,11 @@ impl PlayPlan {
             };
             if let Some(stat) = open_stat {
                 self.award_stat(uuid, "minecraft:custom", stat, 1);
+                // Сундук, бочка, эндер-сундук и шалкер: пиглины видят вора.
+                if stat.starts_with("minecraft:open_") || stat == "minecraft:trigger_trapped_chest"
+                {
+                    self.anger_piglins(uuid, true);
+                }
             }
             self.send_window_data(conn, &mut w, state.xp.seed, uuid)
                 .await?;

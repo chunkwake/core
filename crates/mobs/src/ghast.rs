@@ -641,16 +641,48 @@ pub(super) fn walk_value(w: &World, p: [i32; 3]) -> f64 {
 
 /// `AirAndWaterRandomPos.getPos` в секторе ±90° от взгляда; дом держит рядом.
 pub(crate) fn air_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32, lift: i32) -> Option<[f64; 3]> {
+    let view = -m.yaw.to_radians();
+    let spot = AirSpot {
+        h,
+        v,
+        lift,
+        dir: [f64::from(view.sin()), f64::from(view.cos())],
+        spread: std::f64::consts::FRAC_PI_2,
+        dry: false,
+    };
+    air_spot(m, c, &spot)
+}
+
+/// Где искать точку в воздухе (`AirAndWaterRandomPos.generateRandomPos`).
+pub(crate) struct AirSpot {
+    pub h: i32,
+    pub v: i32,
+    /// `flyingHeight`: сдвиг по высоте.
+    pub lift: i32,
+    /// Направление по X и Z и отклонение от него в радианах.
+    pub dir: [f64; 2],
+    pub spread: f64,
+    /// `AirRandomPos`: не в воде.
+    pub dry: bool,
+}
+
+pub(crate) fn air_spot(m: &Mob, c: &mut Ctx, spot: &AirSpot) -> Option<[f64; 3]> {
+    let &AirSpot {
+        h,
+        v,
+        lift,
+        dir,
+        spread,
+        dry,
+    } = spot;
     let reach = f64::from(h);
     let restrict = m.home.is_some_and(|(p, r)| {
         let far = f64::from(r) + reach + 1.0;
         dist2(p.map(|v| f64::from(v) + 0.5), m.pos) < far * far
     });
     goals::generate(m, c, |m, c| {
-        let view = -m.yaw.to_radians();
-        let dir = [f64::from(view.sin()), f64::from(view.cos())];
         let angle = path::atan2(dir[1], dir[0]) - std::f64::consts::FRAC_PI_2
-            + (2.0 * (c.s.rand)() - 1.0) * std::f64::consts::FRAC_PI_2;
+            + (2.0 * (c.s.rand)() - 1.0) * spread;
         let dist = (c.s.rand)().sqrt() * reach * std::f64::consts::SQRT_2;
         let (x, z) = (-dist * angle.sin(), dist * angle.cos());
         if x.abs() > reach || z.abs() > reach {
@@ -679,7 +711,7 @@ pub(crate) fn air_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32, lift: i32) -> Option
         while p[1] < max && path::cell(c.w, p).has(path::Cell::SOLID) {
             p[1] += 1;
         }
-        (!goals::has_malus(m, c, p)).then_some(p)
+        (!goals::has_malus(m, c, p) && !(dry && (c.w.water)(p))).then_some(p)
     })
 }
 

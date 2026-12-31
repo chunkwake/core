@@ -145,6 +145,10 @@ pub fn holds_reins(rider: &Mob, mount: &Mob) -> bool {
         && !mount.no_ai
         && !raid
         && !mount.species.is_nautilus()
+        && !matches!(
+            mount.species,
+            Species::Hoglin | Species::Zoglin | Species::Piglin
+        )
         && !rider.species.is_cube()
 }
 

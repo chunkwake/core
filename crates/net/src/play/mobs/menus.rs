@@ -201,6 +201,7 @@ fn needs_crowd(s: Species) -> bool {
         || matches!(
             s,
             Species::Parrot
+                | Species::IronGolem
                 | Species::Fox
                 | Species::Strider
                 | Species::Hoglin

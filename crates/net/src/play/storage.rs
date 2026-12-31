@@ -298,6 +298,12 @@ impl PlayPlan {
                     .filter(|(_, be)| be.id == "minecraft:campfire")
                     .map(|(p, _)| *p),
             );
+            self.sim().pending_hives.lock().unwrap().extend(
+                c.block_entities
+                    .iter()
+                    .filter(|(_, be)| mobs::hives::is_hive_entity(&be.id))
+                    .map(|(p, _)| *p),
+            );
             self.sim().pending_beacons.lock().unwrap().extend(
                 c.block_entities
                     .iter()
@@ -484,12 +490,21 @@ impl PlayPlan {
             .filter(|(_, be)| trial_blocks::ticks(&be.id))
             .map(|(p, _)| *p)
             .collect();
+        let hives: Vec<[i32; 3]> = column
+            .block_entities
+            .iter()
+            .filter(|(_, be)| mobs::hives::is_hive_entity(&be.id))
+            .map(|(p, _)| *p)
+            .collect();
         let mut world = self.dim_state().edited.write().unwrap();
         if let std::collections::hash_map::Entry::Vacant(e) = world.entry((x, z)) {
             e.insert((column, 0));
             drop(world);
             for pos in trials {
                 self.adopt_trial_block(pos);
+            }
+            for pos in hives {
+                self.adopt_hive(pos);
             }
             self.dim_state()
                 .chunk_frames

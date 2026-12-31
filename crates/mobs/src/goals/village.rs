@@ -126,6 +126,30 @@ pub(super) fn village_foe(m: &Mob, c: &Ctx) -> Option<u128> {
     found
 }
 
+/// `OfferFlowerGoal.getGolemBoundingBox`: рамка голема шире на 6 и выше на 2
+/// задевает того, кому цветок.
+pub(super) fn gift_reaches(m: &Mob, p: &Prey) -> bool {
+    let (w, h) = m.size();
+    let side = (w + p.body.width) / 2.0 + 6.0;
+    (p.pos[0] - m.pos[0]).abs() < side
+        && (p.pos[2] - m.pos[2]).abs() < side
+        && p.pos[1] < m.pos[1] + h + 2.0
+        && p.pos[1] + p.body.height > m.pos[1] - 2.0
+}
+
+/// Ближайший из `#candidate_for_iron_golem_gift` в шести блоках на виду.
+pub(super) fn gift_taker(m: &Mob, c: &Ctx) -> Option<u128> {
+    c.s.crowd
+        .iter()
+        .filter(|p| match p.species {
+            None => p.kind == PreyKind::Villager,
+            Some(s) => s == Species::CopperGolem,
+        })
+        .filter(|p| dist2(p.pos, m.pos) <= 36.0 && gift_reaches(m, p) && c.sees(m, p))
+        .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+        .map(|p| p.uuid)
+}
+
 /// `NeutralMob.isAngryAt` для игрока, которого можно бить.
 pub(super) fn angry_at(m: &Mob, c: &Ctx, uuid: u128) -> bool {
     let all = c.s.level.universal_anger

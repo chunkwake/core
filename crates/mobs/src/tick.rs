@@ -68,21 +68,6 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         bat_ai_step(m, w, s);
         return;
     }
-    if m.species == Species::Bee {
-        // Любовь, корм в руке и родитель важнее цветов; злой пчеле не до них.
-        if m.target.is_none() && m.anger_time == 0 && peaceful_goals(m, w, s) {
-            m.no_gravity = true;
-            let walk = walker(m, w, s.difficulty, false);
-            if let Some((to, speed)) = m.nav.tick(w, &walk, m.follow_range()) {
-                m.move_ctl.set_wanted(to, speed);
-            }
-        } else {
-            bee_ai_step(m, s);
-        }
-        path::move_control(m, w, in_water(m, w));
-        goals::look_tick(m);
-        return;
-    }
     if m.species == Species::Dolphin && m.item_target.is_some() {
         dolphin_ai_step(m, w, s.difficulty);
         path::move_control(m, w, in_water(m, w));
@@ -143,6 +128,9 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
     m.goals = goals;
     m.targets = targets;
+    if m.species == Species::Bee {
+        goals::bee_step(m, &mut goals::Ctx { w, s });
+    }
     if m.species.holds_anger() {
         update_anger(m, s);
     }
@@ -176,7 +164,10 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         return;
     }
     let walk = walker(m, w, s.difficulty, water);
-    if let Some((to, speed)) = m.nav.tick(w, &walk, m.follow_range()) {
+    // Над цветком пчелу ведёт сама цель, путь ждёт.
+    if !m.bee.pollinating
+        && let Some((to, speed)) = m.nav.tick(w, &walk, m.follow_range())
+    {
         m.move_ctl.set_wanted(to, speed);
     }
     if m.steed.is_some() {
@@ -215,15 +206,6 @@ pub(super) fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
             ghast_face_movement_direction(m, s);
         }
     }
-}
-
-/// Проход одного `goalSelector`; `true` — какая-то цель сейчас ведёт моба.
-fn peaceful_goals(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
-    let mut goals = std::mem::take(&mut m.goals);
-    goals.tick(m, &mut goals::Ctx { w, s });
-    let busy = goals.running(|_| true);
-    m.goals = goals;
-    busy
 }
 
 /// `Mob.aiStep`: рамка моба, раздутая на 1 блок по XZ, задевает предмет.
@@ -471,7 +453,11 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             }
         }
     }
-    if matches!(m.species, Species::Piglin | Species::Hoglin) && !m.no_ai {
+    if matches!(
+        m.species,
+        Species::Piglin | Species::PiglinBrute | Species::Hoglin | Species::Zoglin
+    ) && !m.no_ai
+    {
         goals::feel(m, s);
     }
     if nautilus_charging {
@@ -493,6 +479,9 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     }
     if m.species == Species::Ravager {
         ravager_tick(m);
+    }
+    if m.species == Species::Bee {
+        goals::bee_after(m, s);
     }
     // `Rabbit.aiStep`: `moreCarrotTicks -= nextInt(3)` до нуля.
     if m.species == Species::Rabbit && m.alive() && m.more_carrot_ticks > 0 {
@@ -518,7 +507,12 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     if m.jump {
         let liquid = water || m.wet.is_some_and(|(_, lava)| lava);
         if liquid && (!m.on_ground || goals::deep_water(m, w)) {
-            m.vel[1] += 0.04;
+            // `Bee.jumpInLiquid`: лёгкая, всплывает медленнее.
+            m.vel[1] += if m.species == Species::Bee {
+                0.01
+            } else {
+                0.04
+            };
         } else if m.on_ground && m.no_jump_delay == 0 {
             m.vel[1] = m.vel[1].max(jump_power(s.jump_boost));
             m.no_jump_delay = 10;

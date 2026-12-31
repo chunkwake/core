@@ -355,6 +355,8 @@ impl PlayPlan {
             .find(|e| e.mob.uuid == target)
             .filter(|e| e.mob.species == Species::Hoglin)
             .map(|e| e.mob.hoglin_cannot_be_hunted);
+        let places: Vec<(u128, [f64; 3])> =
+            mobs.values().map(|e| (e.mob.uuid, e.mob.pos)).collect();
         for e in mobs.values_mut() {
             let m = &mut e.mob;
             let kin = m.species == Species::Piglin || m.species == Species::PiglinBrute;
@@ -374,8 +376,75 @@ impl PlayPlan {
                 }
                 m.piglin_hunted_recently = 600 + rand::random::<u32>() % 1801;
             }
-            m.target = Some(target);
+            let held = m
+                .target
+                .filter(|_| m.mood.grudge.is_some())
+                .and_then(|t| self.foe_pos(&places, t))
+                .zip(self.foe_pos(&places, target));
+            if held.is_none_or(|(old, new)| mb::dist2(new, m.pos) < mb::dist2(old, m.pos)) {
+                m.hold_grudge(target);
+            }
         }
+    }
+
+    /// Где стоит моб или игрок с этим UUID.
+    fn foe_pos(&self, mobs: &[(u128, [f64; 3])], who: u128) -> Option<[f64; 3]> {
+        mobs.iter()
+            .find(|e| e.0 == who)
+            .map(|e| e.1)
+            .or_else(|| self.player_at(Uuid::from_u128(who)).map(|p| p.0))
+    }
+
+    /// `PiglinAi.angerNearbyPiglins`: праздные пиглины в 16 блоках от игрока,
+    /// открывшего хранилище (`seen` — лишь те, кто его видит) или сломавшего
+    /// `#guarded_by_piglins`.
+    pub(in crate::play) fn anger_piglins(&self, player: Uuid, seen: bool) {
+        let Some(at) = self.player_at(player).map(|p| p.0) else {
+            return;
+        };
+        let near: Vec<(i32, [f64; 3])> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.iter()
+                .filter(|(_, e)| {
+                    let (m, w) = (&e.mob, e.mob.size().0 / 2.0 + 0.3 + 16.0);
+                    m.species == Species::Piglin
+                        && m.alive()
+                        && !m.is_baby()
+                        && m.mood.act == crate::mobs::goals::Act::Idle
+                        && (m.pos[0] - at[0]).abs() < w
+                        && (m.pos[2] - at[2]).abs() < w
+                        && m.pos[1] < at[1] + 17.8
+                        && m.pos[1] + m.size().1 > at[1] - 16.0
+                })
+                .map(|(&id, e)| (id, e.mob.eye()))
+                .collect()
+        };
+        if near.is_empty() || !self.player_collects(player) {
+            return;
+        }
+        let eye = [at[0], at[1] + 1.62, at[2]];
+        let angry: Vec<i32> = self.with_world(|w| {
+            near.into_iter()
+                .filter(|(_, from)| !seen || self.clear_line(w, *from, eye))
+                .map(|(id, _)| id)
+                .collect()
+        });
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        for id in angry {
+            if let Some(e) = mobs.get_mut(&id) {
+                e.mob.hold_grudge(player.as_u128());
+            }
+        }
+    }
+
+    /// Можно ли бить этого игрока: не творческий и не зритель.
+    fn player_collects(&self, player: Uuid) -> bool {
+        self.hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .any(|p| p.entry.uuid == player && p.collects)
     }
 
     /// `broadcastRetreat`: взрослые сородичи рядом бегут от того же врага.
@@ -390,6 +459,71 @@ impl PlayPlan {
             if other != id && near && m.species == species && !m.is_baby() {
                 m.take_fright(from, rand::random(), rand::random());
             }
+        }
+    }
+
+    /// `HoglinAi.broadcastAttackTarget`.
+    pub(super) fn hoglin_herd(&self, id: i32, foe: u128) {
+        let at = |mobs: &FastMap<i32, MobEntry>, who: u128| {
+            mobs.values()
+                .find(|e| e.mob.uuid == who)
+                .map(|e| e.mob.pos)
+                .or_else(|| self.player_at(Uuid::from_u128(who)).map(|p| p.0))
+        };
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        let (Some(pos), Some(new)) = (mobs.get(&id).map(|e| e.mob.pos), at(&mobs, foe)) else {
+            return;
+        };
+        let herd: Vec<i32> = mobs
+            .iter()
+            .filter(|&(&other, e)| {
+                let m = &e.mob;
+                other != id
+                    && m.species == Species::Hoglin
+                    && m.alive()
+                    && !m.is_baby()
+                    && (0..3).all(|i| (m.pos[i] - pos[i]).abs() <= 17.0)
+                    && !m.stays_calm()
+            })
+            .map(|(&other, _)| other)
+            .collect();
+        for other in herd {
+            let (own, target) = (mobs[&other].mob.pos, mobs[&other].mob.target);
+            let nearer = target
+                .filter(|&t| at(&mobs, t).is_some_and(|p| mb::dist2(p, own) < mb::dist2(new, own)))
+                .unwrap_or(foe);
+            if let Some(e) = mobs.get_mut(&other) {
+                e.mob.hold_grudge(nearer);
+            }
+        }
+    }
+
+    /// `Piglin.startRiding`: третьим — на второго, а не на самого хоглина.
+    pub(super) fn piglin_climb(&self, id: i32, pony: Uuid) {
+        let top = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let Some((&pony, _)) = mobs.iter().find(|(_, e)| e.mob.uuid == pony.as_u128()) else {
+                return;
+            };
+            let mut top = pony;
+            for _ in 0..2 {
+                let rider = mobs
+                    .iter()
+                    .filter(|(_, e)| e.vehicle == Some(top))
+                    .min_by_key(|(id, e)| (e.vehicle_seat, **id));
+                let Some((&rider, _)) = rider else { break };
+                top = rider;
+            }
+            top
+        };
+        if top == id {
+            return;
+        }
+        if let (Some(rider), Some(mount)) = (
+            self.command_target(entity_uuid(id)),
+            self.command_target(entity_uuid(top)),
+        ) {
+            self.start_riding(&rider, &mount);
         }
     }
 

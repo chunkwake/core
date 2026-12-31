@@ -291,6 +291,8 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     {
         return None;
     }
+    // `Bee.hurtServer`: от удара бросает цветок.
+    m.bee.pollinating = false;
     // `WitherBoss.hurtServer`: пока идёт фаза неуязвимости.
     if m.wither_invul > 0
         && !matches!(

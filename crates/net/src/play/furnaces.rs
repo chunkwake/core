@@ -195,8 +195,8 @@ impl PlayPlan {
     }
 
     /// Записывает печь в блок-сущность (`saveAdditional`).
-    /// Записывает в блок-сущность живое состояние печи или костра в `pos`:
-    /// между событиями счётчики готовки меняются только в памяти.
+    /// Записывает в блок-сущность живое состояние печи, костра или улья
+    /// в `pos`: между событиями счётчики меняются только в памяти.
     pub(super) fn store_cooking(&self, pos: [i32; 3]) {
         let furnace = self
             .sim()
@@ -214,6 +214,7 @@ impl PlayPlan {
         {
             self.save_campfire(pos, &c, false);
         }
+        self.store_hive(pos);
     }
 
     /// То же для всех печей и костров измерения — перед записью чанков.
@@ -227,6 +228,7 @@ impl PlayPlan {
             .copied()
             .collect();
         at.extend(self.sim().campfires.lock().unwrap().keys().copied());
+        at.extend(self.sim().hives.lock().unwrap().keys().copied());
         for pos in at {
             self.store_cooking(pos);
         }

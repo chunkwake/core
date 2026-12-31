@@ -25,7 +25,7 @@ pub(super) fn patrol_size(effective_difficulty: f32) -> i32 {
 #[own_unit]
 impl PlayPlan {
     /// `ServerLevel.isBrightOutside`.
-    pub(super) fn bright_outside(&self) -> bool {
+    pub(in crate::play) fn bright_outside(&self) -> bool {
         let weather = self.weather();
         self.sky_darken_now(self.active_dim(), weather.rain, weather.thunder) < 4
     }

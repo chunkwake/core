@@ -9,6 +9,18 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::Fox(f) => f.stop(m, c),
         Goal::Panda(p) => p.stop(m, c),
         Goal::Visit(v) => v.stop(m),
+        Goal::Bee(b) => b.stop(m),
+        Goal::OfferFlower { ticks, target } => {
+            m.out.push(Out::OfferFlower(false));
+            let taker = target.take().and_then(|t| c.anyone(t));
+            if *ticks == 0
+                && let Some(p) = taker
+                && p.species == Some(Species::CopperGolem)
+                && gift_reaches(m, &p)
+            {
+                m.out.push(Out::GiveFlower(p.uuid));
+            }
+        }
         Goal::Breeze(g) => g.stop(m),
         Goal::Roam(_) | Goal::Retreat | Goal::Shun { .. } => m.nav.stop(),
         Goal::Covet(_) => {
@@ -25,6 +37,7 @@ pub(super) fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             open: false,
         }),
         Goal::Spear(g) => g.stop(m),
+        Goal::Lance(g) => g.stop(m),
         Goal::Spellcast => m.evoker_spell = 0,
         // `LlamaFollowCaravanGoal.stop`: покинуть караван.
         Goal::LlamaCaravan { speed, .. } => {

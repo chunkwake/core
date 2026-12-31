@@ -307,7 +307,7 @@ impl PlayPlan {
                         self.set_block_entity(
                             target,
                             Some(BlockEntity {
-                                id: name.clone(),
+                                id: "minecraft:beehive".into(),
                                 nbt: crate::stack_nbt::hive_block_nbt(&bees),
                             }),
                         );
